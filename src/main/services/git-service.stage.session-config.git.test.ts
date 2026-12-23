@@ -108,11 +108,18 @@ describe('Stage all', () => {
   });
 
   it('refuses generated entries under a name the status doesn’t filter', async () => {
-    write('.mcp.json', ONLY_MINE); commit('Mine');
-    git('mv', '.mcp.json', 'notes.json'); write('notes.json', BOTH);
+    // Enough entries of the user's own that git still sees a rename.
+    const many = Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map((name) => [name, MINE]));
+    write('.mcp.json', json(many)); commit('Mine');
+    git('mv', '.mcp.json', 'notes.json'); write('notes.json', json({ ...many, clubhouse: GENERATED }));
     const index = git('ls-files', '--stage');
     expect(await stageAll(repo)).toMatchObject({ ok: false, message: expect.stringContaining('"notes.json"') });
     expect(git('ls-files', '--stage')).toBe(index);
+    git('add', 'notes.json');
+    const all = git('ls-files', '--stage');
+    expect(git('status', '--porcelain')).toBe('R  .mcp.json -> notes.json');
+    expect(await stageAll(repo)).toMatchObject({ ok: false, message: expect.stringContaining('"notes.json"') });
+    expect(git('ls-files', '--stage')).toBe(all);
   });
 
   it('finishes a merge once the user has resolved the file, and refuses it before', async () => {
@@ -153,6 +160,53 @@ describe('Stage all in less usual repositories', () => {
     expect(staged()).toEqual(['in/a.txt']);
     expect(await stage(repo, 'out/.mcp.json')).toMatchObject({ ok: false, message: expect.stringContaining('sparse') });
     expect(staged()).toEqual(['in/a.txt']);
+  });
+
+  it('keeps the merged version of a file outside a sparse checkout, which git left off the disk', async () => {
+    write('in/a.txt', 'a\n'); write('out/.mcp.json', ONLY_MINE); commit('Folders');
+    git('checkout', '-q', '-b', 'other'); write('in/a.txt', 'theirs\n'); write('out/.mcp.json', json({ mine: MINE, second: MINE })); commit('Theirs');
+    git('checkout', '-q', 'work'); write('in/a.txt', 'ours\n'); commit('Ours');
+    git('sparse-checkout', 'set', '--cone', 'in');
+    expect(() => git('merge', '-q', 'other')).toThrow();
+    expect(fs.existsSync(path.join(repo, 'out/.mcp.json'))).toBe(false);
+    write('in/a.txt', 'both\n');
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(git('rev-parse', ':out/.mcp.json')).toBe(git('rev-parse', 'other:out/.mcp.json'));
+    expect(git('ls-files', '--unmerged')).toBe('');
+  });
+
+  it('keeps a staged file marked skip-worktree by hand and missing from disk', async () => {
+    write('.mcp.json', ONLY_MINE); git('add', '-A'); git('update-index', '--skip-worktree', '.mcp.json');
+    fs.rmSync(path.join(repo, '.mcp.json'));
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(servers(':.mcp.json')).toEqual({ mine: MINE });
+    write('.github/mcp.json', BOTH); git('add', '.github/mcp.json'); git('update-index', '--skip-worktree', '.github/mcp.json');
+    fs.rmSync(path.join(repo, '.github/mcp.json'));
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(servers(':.github/mcp.json')).toEqual({ mine: MINE });
+    expect(git('diff', '--name-only')).toBe('');
+  });
+
+  it('names an untracked config file outside a sparse checkout, and stages the rest', async () => {
+    write('in/a.txt', 'a\n'); commit('Folder'); git('sparse-checkout', 'set', '--cone', 'in');
+    write('new/.mcp.json', ONLY_MINE); write('new/other.txt', 'other\n'); write('new/.github/mcp.json', ONLY_GENERATED);
+    write('in/a.txt', 'changed\n'); write('in/.mcp.json', BOTH);
+    const result = await stageAll(repo);
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain('new/.mcp.json'); expect(result.message).toContain('new/other.txt');
+    expect(result.message).not.toContain('new/.github/mcp.json');
+    expect(staged()).toEqual(['in/.mcp.json', 'in/a.txt']);
+    expect(servers(':in/.mcp.json')).toEqual({ mine: MINE });
+  });
+
+  it('leaves an edit outside a sparse checkout alone, but takes staged generated entries out', async () => {
+    write('in/a.txt', 'a\n'); write('out/.mcp.json', ONLY_MINE); commit('Folders'); git('sparse-checkout', 'set', '--cone', 'in');
+    write('out/.mcp.json', BOTH); git('add', '--sparse', 'out/.mcp.json');
+    const edit = json({ mine: MINE, second: MINE }); write('out/.mcp.json', edit);
+    expect(git('status', '--porcelain')).toBe('MM out/.mcp.json');
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(servers(':out/.mcp.json')).toEqual({ mine: MINE });
+    expect(read('out/.mcp.json')).toBe(edit);
   });
 
   it('stages past a file it can’t read when that file has nothing left to stage', async () => {

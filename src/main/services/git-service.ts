@@ -16,6 +16,7 @@ import {
   MAX_SESSION_CONFIG_BYTES,
   SESSION_CONFIG_EXCLUDE_SPECS,
   SessionConfigRefusalError,
+  filterSessionConfigSide,
   filterSessionConfigSideOrThrow,
   isSessionConfigPath,
   normalizeSessionConfigPath,
@@ -632,59 +633,95 @@ async function isOutsideSparseCheckout(topRoot: string, rel: string, op: GitOp):
   }
 }
 
+/** What `planSessionConfigStaging` found: index changes to make, and files only git can answer for, by refusing them. */
+interface SessionConfigStagePlan {
+  steps: SessionConfigStageStep[];
+  refused: string[];
+}
+
 /**
  * What to stage for the session config files among `rows`, read before anything
  * changes. Throws `SessionConfigRefusalError` for one that has something left to
  * stage and can't be classified.
+ *
+ * Git's status decides what is left to stage, never the disk alone: a file can be
+ * missing because a sparse checkout or skip-worktree left it out. Where git has
+ * nothing to stage from the worktree, only what the index already holds is
+ * checked, so generated entries staged earlier still come out.
  */
-async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[], op: GitOp): Promise<SessionConfigStageStep[]> {
+async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[], sparse: boolean, named: boolean, op: GitOp): Promise<SessionConfigStagePlan> {
   const steps: SessionConfigStageStep[] = [];
-  const sparse = rows.length > 0 && await tryGitExec(['config', '--type=bool', '--get', 'core.sparseCheckout'], topRoot, op) === 'true';
+  const refused: string[] = [];
+  const outside = async (rel: string) => sparse && await isOutsideSparseCheckout(topRoot, rel, op);
   for (const { x, y, path: rel, origPath } of rows) {
+    const passedOver = y !== ' ' && await outside(rel);
+    const fromIndex = y === ' ' || passedOver;
     if (origPath && isSessionConfigPath(origPath)) {
-      if (y !== ' ' && !isGoneFromWorktree(x, y) && !isSessionConfigPath(rel)) {
+      if (!isSessionConfigPath(rel) && (fromIndex || !isGoneFromWorktree(x, y))) {
         // Under another name the status shows the file as it is, so its generated entries must go first.
-        const moved = filterSessionConfigSideOrThrow(origPath, await readSessionConfigWorkingBlob(topRoot, rel), rel);
-        if (moved.kind === 'omit' || moved.kind === 'replace') throw new SessionConfigRefusalError('session_config_renamed', rel);
+        const moved = await readOwnSessionConfig(topRoot, origPath, rel, fromIndex);
+        if (moved?.kind === 'omit' || moved?.kind === 'replace') throw new SessionConfigRefusalError('session_config_renamed', rel);
       }
-      if (y === 'R') steps.push({ kind: 'remove', path: origPath });
+      if (y === 'R' && !await outside(origPath)) steps.push({ kind: 'remove', path: origPath });
     }
     if (!isSessionConfigPath(rel)) continue;
+    if (x === '?') {
+      if (passedOver) {
+        // Git names an untracked file it won't stage. One the status hides is not worth naming.
+        const own = filterSessionConfigSide(rel, await readSessionConfigWorkingBlob(topRoot, rel));
+        if (own.kind !== 'omit' && own.kind !== 'absent') refused.push(rel);
+        continue;
+      }
+    } else if (passedOver && named) {
+      refused.push(rel);
+      continue;
+    }
     // Already out of the index. A file still there is either ignored, or has an untracked row of its own.
     if (x === 'D' && y === ' ') continue;
-    const outside = sparse && await isOutsideSparseCheckout(topRoot, rel, op);
-    if (outside && (x === ' ' || x === '?')) continue;
-    if (isGoneFromWorktree(x, y)) {
+    if (!fromIndex && isGoneFromWorktree(x, y)) {
       steps.push({ kind: 'remove', path: rel });
       continue;
     }
 
-    let disk: Buffer | null;
-    let own: ReturnType<typeof filterSessionConfigSideOrThrow>;
-    try {
-      disk = await readSessionConfigWorkingBlob(topRoot, rel);
-      own = filterSessionConfigSideOrThrow(rel, disk);
-    } catch (err) {
-      // The index already has just this file, so there is nothing left to stage.
-      if (y === ' ' && err instanceof SessionConfigRefusalError) continue;
-      throw err;
-    }
+    const own = await readOwnSessionConfig(topRoot, rel, rel, fromIndex);
+    if (!own) continue;
     if (own.kind === 'absent') {
-      steps.push({ kind: 'remove', path: rel });
+      // Missing during a merge conflict resolves it as a deletion. Any other status means the file went after git looked.
+      if (CONFLICT_CODES.has(`${x}${y}`)) steps.push({ kind: 'remove', path: rel });
       continue;
     }
     if (own.kind === 'unchanged') {
-      if (y !== ' ') steps.push(outside ? { kind: 'content', path: rel, content: own.content } : { kind: 'add', path: rel });
+      if (!fromIndex) steps.push({ kind: 'add', path: rel });
       continue;
     }
     const head = await readSessionConfigTreeBlob(topRoot, 'HEAD', rel);
-    const diff = reconcileSessionConfigDiffOrThrow(rel, head, disk);
+    const diff = reconcileSessionConfigDiffOrThrow(rel, head, own.raw);
     if (diff.changed && diff.afterPresent) steps.push({ kind: 'content', path: rel, content: diff.modified });
     else if (diff.changed || head === null) {
       if (x !== '?') steps.push({ kind: 'remove', path: rel });
     } else if (x !== ' ') steps.push({ kind: 'head', path: rel });
   }
-  return steps;
+  return { steps, refused };
+}
+
+/**
+ * Reads `rel` from the index or the worktree and classifies it as `configPath`.
+ * One that can't be classified throws from the worktree, and is null from the
+ * index, where there is nothing left to stage.
+ */
+async function readOwnSessionConfig(
+  topRoot: string,
+  configPath: string,
+  rel: string,
+  fromIndex: boolean,
+): Promise<{ kind: 'absent' | 'unchanged' | 'omit' | 'replace'; raw: Buffer | null } | null> {
+  try {
+    const raw = fromIndex ? await readSessionConfigIndexBlob(topRoot, rel) : await readSessionConfigWorkingBlob(topRoot, rel);
+    return { kind: filterSessionConfigSideOrThrow(configPath, raw, rel).kind, raw };
+  } catch (err) {
+    if (fromIndex && err instanceof SessionConfigRefusalError && err.reason !== 'session_config_git_read_failed') return null;
+    throw err;
+  }
 }
 
 /** Writes `content` as the blob `git add` would make for `rel`, with its line-ending and other filters applied. */
@@ -724,14 +761,14 @@ async function stageOwnChanges(op: GitOp, dirPath: string, filePath?: string): P
   // Unchanged, ignored or missing: git's own answer is the right one.
   if (oneConfig && rows.length === 0) return runResultDetailed(['add', '--', filePath], dirPath, undefined, op, false, undefined, true);
 
+  const sparse = rows.length > 0 && await tryGitExec(['config', '--type=bool', '--get', 'core.sparseCheckout'], topRoot, op) === 'true';
   const commands: string[][] = [];
   try {
-    const steps = await planSessionConfigStaging(topRoot, rows, op);
+    const { steps, refused } = await planSessionConfigStaging(topRoot, rows, sparse, oneConfig, op);
+    // Git won't stage a file outside the sparse checkout, and its error says how to.
+    if (oneConfig && refused.length > 0) return runResultDetailed(['add', '--', ...refused], topRoot, undefined, op, false, undefined, true);
     if (oneConfig && steps.length === 0) {
       if (rows.every((row) => row.y === ' ')) return { value: { ok: true, message: '' } };
-      // Outside a sparse checkout git refuses the file itself, and says how to stage it.
-      const own = await runResultDetailed(['add', '--dry-run', '--', filePath], dirPath, undefined, op, false, undefined, true);
-      if (!own.value.ok) return own;
       return {
         value: { ok: false, message: `Nothing left to stage in "${filePath}": what isn't staged is session config that Clubhouse generated.` },
         failure: { errorType: 'validation', timedOut: false },
@@ -743,9 +780,12 @@ async function stageOwnChanges(op: GitOp, dirPath: string, filePath?: string): P
       else {
         const head = await readTreeBlob(sessionGit(topRoot), 'HEAD', step.path);
         const oid = step.kind === 'content' ? await writeBlobFor(topRoot, step.path, step.content, op) : head.oid;
-        commands.push(['update-index', '--add', '--cacheinfo', `${head?.mode ?? '100644'},${oid},${step.path}`]);
+        // A new entry loses the skip-worktree mark, and a file left out of the worktree would then look deleted.
+        const skipped = (await gitExec(['ls-files', '-t', '-z', '--', step.path], topRoot, undefined, op, undefined, true)).startsWith('S ');
+        commands.push(['update-index', '--add', '--cacheinfo', `${head?.mode ?? '100644'},${oid},${step.path}`, ...(skipped ? ['--skip-worktree', '--', step.path] : [])]);
       }
     }
+    if (refused.length > 0) commands.push(['add', '--', ...refused]);
   } catch (err) {
     const refused = err instanceof SessionConfigRefusalError;
     return {
@@ -755,12 +795,19 @@ async function stageOwnChanges(op: GitOp, dirPath: string, filePath?: string): P
   }
 
   let result: Attempt<GitOpResult> = { value: { ok: true, message: '' } };
+  let passedOver: Attempt<GitOpResult> | undefined;
   if (!oneConfig) result = await runResultDetailed(['add', '-A', '--', scope, ...SESSION_CONFIG_EXCLUDE_SPECS], cwd, undefined, op);
+  if (sparse && result.failure?.exitCode === 1) {
+    // Git staged the rest and named the untracked files outside the sparse checkout, so carry on and report them last.
+    passedOver = result;
+    result = { value: { ok: true, message: '' } };
+  }
   for (const args of commands) {
-    if (!result.value.ok) return result;
+    if (!result.value.ok) break;
     result = await runResultDetailed(args, topRoot, undefined, op, false, undefined, true);
   }
-  return result;
+  if (!passedOver) return result;
+  return result.value.ok ? passedOver : { ...result, value: { ok: false, message: `${passedOver.value.message}\n${result.value.message}` } };
 }
 
 async function isDirectory(dirPath: string, filePath: string): Promise<boolean> {
