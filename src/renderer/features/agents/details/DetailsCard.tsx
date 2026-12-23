@@ -5,35 +5,21 @@ import { useId, type ReactNode } from 'react';
  * name and a one-line summary that already answers its question. Every card
  * follows the shared open-state policy; clicking the header toggles it in place.
  */
-export function DetailsCard({ id, title, summary, open, onToggle, right, action, children, embedded = false }: {
+export function DetailsCard({ id, title, summary, open, onToggle, action, children }: {
   id: string;
   title: string;
   /** The answer on one line, shown open or closed ("6 files +94 −51"). */
   summary?: ReactNode;
   open: boolean;
   onToggle: () => void;
-  /** Small trailing content in the header, such as a meter. */
-  right?: ReactNode;
   /**
    * A control at the end of the header, outside the toggle button so it can
    * be interactive itself (the Orchestration card's switch).
    */
   action?: ReactNode;
   children?: ReactNode;
-  /** Evidence within a containing card, with a heading instead of an accordion. */
-  embedded?: boolean;
 }) {
   const bodyId = useId();
-  if (embedded) {
-    return (
-      <section aria-label={title} data-testid={`details-card-${id}`}>
-        <h3 className="pr-3.5 pl-[33px] pt-2 pb-1 text-xs font-semibold text-ctp-subtext1">
-          {title} <span className="font-normal text-ctp-overlay1" data-testid={`details-card-${id}-summary`}>{summary}</span>
-        </h3>
-        {children}
-      </section>
-    );
-  }
   const toggle = (
     <button
       type="button"
@@ -50,7 +36,6 @@ export function DetailsCard({ id, title, summary, open, onToggle, right, action,
       {summary !== undefined && summary !== '' && (
         <span className="min-w-0 truncate text-xs text-ctp-overlay1" title={typeof summary === 'string' ? summary : undefined} data-testid={`details-card-${id}-summary`}>{summary}</span>
       )}
-      {right && <span className="ml-auto flex-shrink-0 flex items-center gap-1">{right}</span>}
     </button>
   );
   return (
@@ -67,6 +52,18 @@ export function DetailsCard({ id, title, summary, open, onToggle, right, action,
         </div>
       ) : toggle}
       {open && <div id={bodyId} className="pb-1.5">{children}</div>}
+    </section>
+  );
+}
+
+/** Evidence within a containing card, with a heading instead of an accordion. */
+export function EmbeddedCard({ id, title, summary, children }: { id: string; title: string; summary: ReactNode; children?: ReactNode }) {
+  return (
+    <section aria-label={title} data-testid={`details-card-${id}`}>
+      <h3 className="pr-3.5 pl-[33px] pt-2 pb-1 text-xs font-semibold text-ctp-subtext1">
+        {title} <span className="font-normal text-ctp-overlay1" data-testid={`details-card-${id}-summary`}>{summary}</span>
+      </h3>
+      {children}
     </section>
   );
 }

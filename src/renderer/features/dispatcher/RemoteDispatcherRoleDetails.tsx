@@ -3,7 +3,7 @@ import type { ControllerReadResult } from '../../../shared/controller-chat';
 import { isSelectedDispatcherDetails, type SelectedDispatcherDetails } from '../../../shared/selected-dispatcher-details';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { Button } from '../../components/Button';
-import { CardNote, CardRow, DetailsCard } from '../agents/details/DetailsCard';
+import { CardNote, CardRow, EmbeddedCard } from '../agents/details/DetailsCard';
 import { Evidence } from '../agents/details/RemoteDetailsEvidence';
 import { RemoteActionsEvidence } from '../agents/details/RemoteActionsEvidence';
 import { OtherMachinesList, otherMachinesSummary } from './OtherMachinesList';
@@ -72,7 +72,7 @@ export function RemoteDispatcherRoleDetails({ machineId, dispatcherName, publish
   return <aside className="w-[340px] flex-shrink-0 min-h-0 overflow-y-auto flex flex-col gap-2 py-3 pr-3.5" aria-label="Dispatcher host details" data-testid="remote-dispatcher-snapshot-cards">
     <p className="px-3 text-xs text-ctp-overlay1" role="status" data-testid="remote-dispatcher-role-status">{value ? `Read-only Dispatcher metadata read from ${sat?.alias || 'the selected host'} at ${new Date(details!.readAt).toLocaleTimeString()}.` : note}</p>
     <Button kind="ghost" disabled={!eligible || result.status === 'loading'} onClick={() => setRetry((n) => n + 1)}>Refresh Dispatcher details</Button>
-    <DetailsCard embedded id="settings" title="Settings" summary={settings ? `${settings.provider} · ${settings.model}` : enabled === undefined ? 'unavailable' : enabled ? 'On · host snapshot' : 'Turned off · host snapshot'} open onToggle={() => {}}>
+    <EmbeddedCard id="settings" title="Settings" summary={settings ? `${settings.provider} · ${settings.model}` : enabled === undefined ? 'unavailable' : enabled ? 'On · host snapshot' : 'Turned off · host snapshot'}>
       {enabled !== undefined && <CardRow label="Dispatcher">{enabled ? 'On' : 'Turned off'} · host snapshot</CardRow>}
       {snapshotOnly && enabled === false && <CardNote>The snapshot does not say whether a Dispatcher was previously created.</CardNote>}
       {(value || snapshotOnly) && enabled === undefined && <CardNote>{omitted('dispatcher') ? 'Dispatcher settings were omitted from this host snapshot.' : 'Dispatcher on/off state is not included in the host snapshot.'}</CardNote>}
@@ -90,8 +90,8 @@ export function RemoteDispatcherRoleDetails({ machineId, dispatcherName, publish
         <CardNote>Configured on the host for its next start. Provider loading and runtime use are not confirmed here.</CardNote>
       </>}
       {card('settings') ? <Evidence card={card('settings')!} /> : <CardNote>{note}</CardNote>}
-    </DetailsCard>
-    <DetailsCard embedded id="connections" title="Connections" summary={card('connections')?.summary || 'unavailable'} open onToggle={() => {}}>
+    </EmbeddedCard>
+    <EmbeddedCard id="connections" title="Connections" summary={card('connections')?.summary || 'unavailable'}>
       {publishedLink && <><CardRow label="Connection from here" labelWidth="wide">{publishedLink}</CardRow><CardNote>This computer’s published controller-connection observation. It is not the selected computer’s connection inventory.</CardNote></>}
       {value && eligible && value.details.connectionPages === 1
         ? <RemoteDispatcherConnectionPages machine={machine} roleAgentId={value.agentId} sources={value.details.connectionPageSources} contextKey={key}>
@@ -99,18 +99,18 @@ export function RemoteDispatcherRoleDetails({ machineId, dispatcherName, publish
         </RemoteDispatcherConnectionPages>
         : card('connections') ? <Evidence card={card('connections')!} /> : <CardNote>{note}</CardNote>}
       {value && eligible && value.details.connectionPages !== 1 && <CardNote>This host shares the Dispatcher Connections summary only. Source pages need a host update.</CardNote>}
-    </DetailsCard>
-    <DetailsCard embedded id="other-machines" title="Other computers" summary={peers ? otherMachinesSummary(peers) : 'unavailable'} open onToggle={() => {}}>
+    </EmbeddedCard>
+    <EmbeddedCard id="other-machines" title="Other computers" summary={peers ? otherMachinesSummary(peers) : 'unavailable'}>
       {peers ? <><OtherMachinesList compact remotes={peers} /><CardNote>From the selected host’s confirmed shared snapshot; role metadata is read separately.</CardNote></>
         : <CardNote>{!value && !snapshotOnly ? note : !sat?.snapshotReceipt ? 'Waiting for a confirmed host snapshot. Earlier private fields are withheld.' : omitted('dispatcherPresence') ? 'Other computers were omitted from this host snapshot.' : 'The selected host has not shared its Other computers list. An absent list is not an empty network.'}</CardNote>}
-    </DetailsCard>
-    <DetailsCard embedded id="actions" title="Actions" summary={card('actions')?.summary || 'unavailable'} open onToggle={() => {}}>
+    </EmbeddedCard>
+    <EmbeddedCard id="actions" title="Actions" summary={card('actions')?.summary || 'unavailable'}>
       {value && eligible && value.details.inventoryPages === 1 && value.details.inventorySources?.includes(REMOTE_ACTION_PAGE_SOURCE)
         ? <RemoteDispatcherActionsPages machine={machine} roleAgentId={value.agentId} dispatcherName={dispatcherName} contextKey={key}>
           {card('actions') ? <RemoteActionsEvidence card={card('actions')!} agentName={dispatcherName} /> : <CardNote>{note}</CardNote>}
         </RemoteDispatcherActionsPages>
         : card('actions') ? <RemoteActionsEvidence card={card('actions')!} agentName={dispatcherName} /> : <CardNote>{note}</CardNote>}
       {value && eligible && !(value.details.inventoryPages === 1 && value.details.inventorySources?.includes(REMOTE_ACTION_PAGE_SOURCE)) && <CardNote>This host shares the Dispatcher Actions summary only. Relationship pages need a host update.</CardNote>}
-    </DetailsCard>
+    </EmbeddedCard>
   </aside>;
 }

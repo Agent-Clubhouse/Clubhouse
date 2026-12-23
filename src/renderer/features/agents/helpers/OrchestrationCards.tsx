@@ -62,10 +62,8 @@ export function OrchestrationCardPair({ agent, model, isOpen, onToggle }: {
       maxHelpers={orch.policy?.maxHelpers}
       orchestrating={orchestrating}
       open={!showOrchestrate || isOpen('orchestrate')}
-      onToggle={() => onToggle('orchestrate')}
       approvals={approvals}
       onRemoved={reloadConfigs}
-      embedded
     />
   ) : null;
   if (!showOrchestrate) return helpers;
