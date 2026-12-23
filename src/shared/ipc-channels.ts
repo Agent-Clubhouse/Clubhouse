@@ -104,15 +104,6 @@ export const IPC = {
     FORK_PLUGIN: 'managed:fork-plugin',
     PREVIEW_SETUP: 'managed:preview-setup',
   },
-  /** The project's legacy agent defaults (#3245): read-only, imported as parts or copied into a plain agent when asked. */
-  LEGACY_DEFAULTS: {
-    DESCRIBE: 'legacy-defaults:describe',
-    PREVIEW_IMPORT: 'legacy-defaults:preview-import',
-    IMPORT: 'legacy-defaults:import',
-    PREVIEW_COPY: 'legacy-defaults:preview-copy',
-    COPY: 'legacy-defaults:copy',
-    PREVIEW_COPY_NEW: 'legacy-defaults:preview-copy-new',
-  },
   PTY: {
     SPAWN_SHELL: 'pty:spawn-shell',
     WRITE: 'pty:write',
@@ -274,7 +265,6 @@ export const IPC = {
     WRITE_SOURCE_AGENT_TEMPLATE_CONTENT: 'agent:write-source-agent-template-content',
     DELETE_SOURCE_AGENT_TEMPLATE: 'agent:delete-source-agent-template',
     GET_PROJECT_CONFIG_BREAKDOWN: 'agent:get-project-config-breakdown',
-    REMOVE_PLUGIN_INJECTION_ITEM: 'agent:remove-plugin-injection-item',
     LIST_SESSIONS: 'agent:list-sessions',
     UPDATE_SESSION_NAME: 'agent:update-session-name',
     READ_SESSION_TRANSCRIPT: 'agent:read-session-transcript',

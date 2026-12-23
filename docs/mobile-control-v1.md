@@ -1153,9 +1153,9 @@ A conflict found at creation, such as a folder or branch already in use or a mis
 
 The receipt returns as soon as the agent's record exists. Its worktree is made in the background, as on the desktop:
 
-`result: {agentId, projectId, name, branch, worktreePath, state:"creating"|"sleeping", legacyDefaults?:"not_copied"}`
+`result: {agentId, projectId, name, branch, worktreePath, state:"creating"|"sleeping"}`
 
-A phone's create never copies the project's legacy agent defaults (instructions, permission rules, MCP servers and commands saved before Clubhouse-managed agents, #3245). `legacyDefaults: "not_copied"` is present when the project has some, so the phone can say that the user can copy them from the project's settings on the desktop. It is absent otherwise; older desktops never send it.
+A phone's create never copies the project's legacy agent defaults (instructions, permission rules, MCP servers and commands saved before Clubhouse-managed agents, #3245). Desktops from November and December 2026 may add `legacyDefaults: "not_copied"` when the project has some; newer ones don't send it, because no page copies them any more.
 
 The snapshot (via `snapshot:refresh`) shows the agent, then its creation ending as ready (sleeping) or failed. To give it a first prompt, wait for it to leave `creating`, then send `agent.start {agentId, message}`.
 

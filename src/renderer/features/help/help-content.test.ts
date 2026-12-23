@@ -305,7 +305,7 @@ describe('1.0 pages (#3902)', () => {
       for (const part of [
         '**Free Agent Mode**', 'Off became Ask first, and on became Auto or Full access', '**Settings > Agents & CLIs**', '**Settings > Annex Network**',
         'Removed, with their data. Files git tracks in a project', 'Your old profiles file is kept as it was', 'API 0.7, 0.8 or 0.9',
-        "**Copy this project's legacy defaults**", 'The classic layout has been removed',
+        'before managed agents stay in its `.clubhouse/settings.json`', 'The classic layout has been removed',
       ]) expect(content, part).toContain(part);
     });
   });

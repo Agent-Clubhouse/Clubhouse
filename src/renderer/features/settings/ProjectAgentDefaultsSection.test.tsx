@@ -1,7 +1,6 @@
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ProjectAgentDefaultsSection } from './ProjectAgentDefaultsSection';
-import type { LegacyDefaultsSummary } from '../../../shared/legacy-defaults-types';
 
 function renderSection(overrides: Partial<React.ComponentProps<typeof ProjectAgentDefaultsSection>> = {}) {
   return render(
@@ -11,25 +10,6 @@ function renderSection(overrides: Partial<React.ComponentProps<typeof ProjectAge
     />,
   );
 }
-
-const NO_LEGACY: LegacyDefaultsSummary = {
-  hasValues: false, instructions: '', pluginInstructions: [], permissions: { allow: [], deny: [] },
-  mcpServers: [], mcpJsonValid: true, mcpJson: '', commands: {}, inheritingMcp: [], plainAgents: [], pluginsWithParts: [],
-};
-
-const LEGACY: LegacyDefaultsSummary = {
-  hasValues: true,
-  instructions: 'Default instructions',
-  pluginInstructions: [],
-  permissions: { allow: ['Read(**)', 'Edit(**)'], deny: ['WebFetch'] },
-  mcpServers: [{ key: 'docs' }],
-  mcpJsonValid: true,
-  mcpJson: '{"mcpServers":{"docs":{"command":"docs-mcp"}}}',
-  commands: { buildCommand: 'make' },
-  inheritingMcp: [{ id: 'a1', name: 'scout' }],
-  plainAgents: [{ id: 'a1', name: 'scout', cli: 'Claude Code' }, { id: 'a2', name: 'pilot', cli: 'Copilot CLI' }],
-  pluginsWithParts: [],
-};
 
 const breakdown = (over: Record<string, unknown> = {}) => ({
   userInstructions: '', pluginInstructionBlocks: [], allowRules: [], denyRules: [],
@@ -46,12 +26,6 @@ describe('ProjectAgentDefaultsSection', () => {
     });
     window.clubhouse.agentSettings.saveProjectUserDefaults = vi.fn().mockResolvedValue(undefined);
     window.clubhouse.agentSettings.getProjectConfigBreakdown = vi.fn().mockResolvedValue(breakdown());
-    window.clubhouse.agentSettings.removePluginInjectionItem = vi.fn().mockResolvedValue(true);
-    window.clubhouse.legacyDefaults.describe = vi.fn().mockResolvedValue(LEGACY);
-    window.clubhouse.legacyDefaults.previewImport = vi.fn().mockResolvedValue({ parts: [], notes: [] });
-    window.clubhouse.legacyDefaults.importAsParts = vi.fn().mockResolvedValue({ created: [], existing: [], notes: [] });
-    window.clubhouse.legacyDefaults.previewCopy = vi.fn().mockResolvedValue({ agentName: 'scout', cli: 'Claude Code', changes: [], blocked: null });
-    window.clubhouse.legacyDefaults.copyIntoAgent = vi.fn().mockResolvedValue({ agentName: 'scout', cli: 'Claude Code', changes: [], blocked: null });
     if (!window.clubhouse.plugin) {
       (window.clubhouse as any).plugin = {};
     }
@@ -143,103 +117,14 @@ describe('ProjectAgentDefaultsSection', () => {
     });
   });
 
-  describe('legacy defaults (#3245)', () => {
-    it('shows the saved values read-only, with where the MCP servers still apply', async () => {
-      renderSection();
-      const section = await screen.findByTestId('legacy-defaults-section');
-      expect(within(section).getByText('Default instructions')).toBeInTheDocument();
-      expect(within(section).getByText('Read(**)')).toBeInTheDocument();
-      expect(within(section).getByText('WebFetch')).toBeInTheDocument();
-      expect(within(section).getByText(/docs-mcp/)).toBeInTheDocument();
-      expect(within(section).getByText('make')).toBeInTheDocument();
-      expect(within(section).getByTestId('legacy-mcp-reach')).toHaveTextContent('Still given at start to scout, plain agent without an MCP file of its own.');
-      expect(within(section).queryAllByRole('textbox')).toHaveLength(0);
-    });
-
-    it('says plainly which plugins now add their instructions and servers as parts, even with nothing else saved', async () => {
-      window.clubhouse.legacyDefaults.describe = vi.fn().mockResolvedValue({ ...NO_LEGACY, pluginsWithParts: ['buddy'] });
-      renderSection();
-      expect(await screen.findByTestId('legacy-plugin-parts-notice')).toHaveTextContent('buddy now adds its instructions and servers as parts. Add them to an agent or template to use them.');
-      expect(screen.queryByText('Instructions')).not.toBeInTheDocument();
-    });
-
-    it('isn\'t shown when the project has no legacy values', async () => {
-      window.clubhouse.legacyDefaults.describe = vi.fn().mockResolvedValue(NO_LEGACY);
-      renderSection();
-      await screen.findByText('Agent environment');
-      await waitFor(() => expect(window.clubhouse.legacyDefaults.describe).toHaveBeenCalled());
-      expect(screen.queryByTestId('legacy-defaults-section')).not.toBeInTheDocument();
-    });
-
-    it('keeps a plugin item attributed, and removing it reads the values again', async () => {
-      window.clubhouse.agentSettings.getProjectConfigBreakdown = vi.fn().mockResolvedValue(breakdown({
-        allowRules: [{ id: 'allow-rule:1', label: 'Bash(plugin-cmd)', value: 'Bash(plugin-cmd) /* plugin:foo */', provenance: { source: 'plugin', pluginId: 'foo' } }],
-      }));
-      renderSection();
-      expect(await screen.findByText('Bash(plugin-cmd)')).toBeInTheDocument();
-      expect(screen.getByText('foo')).toBeInTheDocument();
-      fireEvent.click(screen.getByLabelText('Remove this item'));
-      fireEvent.click(await screen.findByText('Remove'));
-      await waitFor(() => expect(window.clubhouse.agentSettings.removePluginInjectionItem).toHaveBeenCalledWith('/project', 'allow-rule:1', 'Bash(plugin-cmd) /* plugin:foo */'));
-      await waitFor(() => expect(window.clubhouse.legacyDefaults.describe).toHaveBeenCalledTimes(2));
-    });
-
-    it('refreshes the breakdown and shows an alert when removing a stale item fails (#4667 follow-up item 2)', async () => {
-      const getBreakdown = vi.fn()
-        .mockResolvedValueOnce(breakdown({
-          allowRules: [{ id: 'allow-rule:1', label: 'Bash(stale)', value: 'Bash(stale) /* plugin:foo */', provenance: { source: 'plugin', pluginId: 'foo' } }],
-        }))
-        .mockResolvedValueOnce(breakdown());
-      window.clubhouse.agentSettings.getProjectConfigBreakdown = getBreakdown;
-      window.clubhouse.agentSettings.removePluginInjectionItem = vi.fn().mockRejectedValue(new Error('HTTP 409 stale'));
-
-      renderSection();
-      expect(await screen.findByText('Bash(stale)')).toBeInTheDocument();
-      fireEvent.click(screen.getByLabelText('Remove this item'));
-      fireEvent.click(await screen.findByText('Remove'));
-
-      await waitFor(() => expect(getBreakdown).toHaveBeenCalledTimes(2));
-      expect(await screen.findByRole('alert')).toHaveTextContent(/HTTP 409 stale/);
-      await waitFor(() => expect(screen.queryByText('Bash(stale)')).not.toBeInTheDocument());
-    });
-
-    it('previews an import as parts and imports only when confirmed', async () => {
-      window.clubhouse.legacyDefaults.previewImport = vi.fn().mockResolvedValue({
-        parts: [{ kind: 'block', name: 'app legacy instructions', status: 'new' }, { kind: 'mcp', name: 'docs', status: 'in_library' }],
-        notes: ['Permission rules aren\'t parts: each CLI has its own syntax.'],
-      });
-      window.clubhouse.legacyDefaults.importAsParts = vi.fn().mockResolvedValue({
-        created: [{ id: 'p1', kind: 'block', name: 'app legacy instructions' }], existing: [{ id: 'p2', kind: 'mcp', name: 'docs' }], notes: [],
-      });
-      renderSection();
-      fireEvent.click(await screen.findByTestId('legacy-import-open'));
-      const dialog = await screen.findByTestId('legacy-import-dialog');
-      expect(await within(dialog).findByText('app legacy instructions')).toBeInTheDocument();
-      expect(within(dialog).getByText(/already in your library/)).toBeInTheDocument();
-      expect(within(dialog).getByText(/Permission rules aren't parts/)).toBeInTheDocument();
-      expect(window.clubhouse.legacyDefaults.importAsParts).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByTestId('legacy-import-confirm'));
-      expect(await screen.findByText(/Imported app legacy instructions/)).toBeInTheDocument();
-      expect(window.clubhouse.legacyDefaults.importAsParts).toHaveBeenCalledWith('/project');
-    });
-
-    it('previews a copy into the chosen plain agent and copies only when confirmed', async () => {
-      window.clubhouse.legacyDefaults.previewCopy = vi.fn().mockImplementation(async (_p: string, id: string) => (id === 'a2'
-        ? { agentName: 'pilot', cli: 'Copilot CLI', blocked: null, changes: [
-          { item: 'permissions', target: '.github/settings.local.json', action: 'skip', detail: 'Copilot CLI has no allow and deny rules, so they aren\'t copied.' },
-          { item: 'instructions', target: '.github/copilot-instructions.md', action: 'append', detail: 'The project\'s instructions (1 lines) are added to the end.' },
-        ] }
-        : { agentName: 'scout', cli: 'Claude Code', blocked: null, changes: [{ item: 'instructions', target: 'CLAUDE.md', action: 'unchanged', detail: 'Already in the file.' }] }));
-      renderSection();
-      fireEvent.click(await screen.findByTestId('legacy-copy-open'));
-      const dialog = await screen.findByTestId('legacy-copy-dialog');
-      expect(await within(dialog).findByText(/Already in the file/)).toBeInTheDocument();
-      expect(screen.getByTestId('legacy-copy-confirm')).toBeDisabled();
-      fireEvent.change(within(dialog).getByLabelText('Agent'), { target: { value: 'a2' } });
-      expect(await within(dialog).findByText(/no allow and deny rules/)).toBeInTheDocument();
-      expect(window.clubhouse.legacyDefaults.copyIntoAgent).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByTestId('legacy-copy-confirm'));
-      await waitFor(() => expect(window.clubhouse.legacyDefaults.copyIntoAgent).toHaveBeenCalledWith('/project', 'a2'));
-    });
+  it('offers to clean up what uninstalled plugins left, and reads what is left again', async () => {
+    window.clubhouse.agentSettings.getProjectConfigBreakdown = vi.fn()
+      .mockResolvedValueOnce(breakdown({ orphanedPluginIds: ['old-plugin'] }))
+      .mockResolvedValue(breakdown());
+    renderSection();
+    expect(await screen.findByText('old-plugin')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Clean up'));
+    await waitFor(() => expect(window.clubhouse.plugin.cleanupProjectInjections).toHaveBeenCalledWith('old-plugin', '/project'));
+    await waitFor(() => expect(screen.queryByTestId('orphan-plugin-injections')).not.toBeInTheDocument());
   });
 });

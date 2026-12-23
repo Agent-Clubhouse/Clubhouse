@@ -513,23 +513,18 @@ describe('annex-server', () => {
 
         const { port } = await startAndPair();
 
-        // Unpaired callers refused on all 4 routes.
+        // Unpaired callers refused on all 3 routes.
         asUnpaired();
         expect([401, 403]).toContain((await request(port, 'GET', '/api/v1/projects/proj-1/agents/durable-1/mcp-servers')).status);
         asUnpaired();
         expect([401, 403]).toContain((await request(port, 'DELETE', '/api/v1/projects/proj-1/agents/durable-1/skills/review')).status);
         asUnpaired();
         expect([401, 403]).toContain((await request(port, 'GET', '/api/v1/projects/proj-1/config-breakdown')).status);
-        asUnpaired();
-        expect([401, 403]).toContain((await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:plugin-demo-lint', expectedValue: 'plugin-demo-lint' })).status);
 
         // Malformed IDs and traversal names refused with 400.
         expect((await request(port, 'GET', '/api/v1/projects/..%2Fetc/agents/durable-1/mcp-servers')).status).toBe(400);
         expect((await request(port, 'DELETE', '/api/v1/projects/proj-1/agents/durable-1/skills/..%2Foutside')).status).toBe(400);
         expect((await request(port, 'GET', '/api/v1/projects/..%2Fetc/config-breakdown')).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:../outside', expectedValue: 'outside' })).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'agent-template:../outside', expectedValue: 'outside' })).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:plugin-demo-lint' })).status).toBe(400);
 
         // 1. Parsed MCP server list returns redacted project-scoped servers only.
         const mcpRes = await request(port, 'GET', '/api/v1/projects/proj-1/agents/durable-1/mcp-servers');
@@ -571,28 +566,9 @@ describe('annex-server', () => {
         ]));
         expect(JSON.parse(breakdownJson.breakdown.mcpServers[0].value).env).toEqual({ SECRET_TOKEN: '<redacted>', OK: '1' });
 
-        // 4. Remove plugin injection item refuses user-owned items (403), refuses stale values (409), and removes valid plugin items.
-        const userDenyRes = await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'deny-rule:0', expectedValue: 'Bash(rm -rf *)' });
-        expect(userDenyRes.status).toBe(403);
-        expect(JSON.parse(userDenyRes.body).error).toBe('not_plugin_item');
-        const userSkillRes = await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:my-user-skill', expectedValue: 'my-user-skill' });
-        expect(userSkillRes.status).toBe(403);
-        expect(JSON.parse(userSkillRes.body).error).toBe('not_plugin_item');
-        await expect(fs.promises.stat(userSkillDir)).resolves.toBeDefined();
-
-        const staleRes = await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:plugin-demo-lint', expectedValue: 'wrong-name' });
-        expect(staleRes.status).toBe(409);
-        expect(JSON.parse(staleRes.body).error).toBe('breakdown_item_stale');
-
-        const removeRes = await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:plugin-demo-lint', expectedValue: 'plugin-demo-lint' });
-        expect(removeRes.status).toBe(200);
-        expect(JSON.parse(removeRes.body)).toMatchObject({ removed: true, itemId: 'skill:plugin-demo-lint' });
-        await expect(fs.promises.stat(sourceSkillDir)).rejects.toThrow();
-
-        // Replaying the same POST now returns 409 breakdown_item_stale.
-        const replayRes = await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:plugin-demo-lint', expectedValue: 'plugin-demo-lint' });
-        expect(replayRes.status).toBe(409);
-        expect(JSON.parse(replayRes.body).error).toBe('breakdown_item_stale');
+        // Removing one item went with the page that offered it.
+        expect((await request(port, 'POST', '/api/v1/projects/proj-1/config-breakdown/remove', { itemId: 'skill:plugin-demo-lint', expectedValue: 'plugin-demo-lint' })).status).toBe(404);
+        await expect(fs.promises.stat(sourceSkillDir)).resolves.toBeDefined();
       } finally {
         await fs.promises.rm(root, { recursive: true, force: true });
       }
@@ -663,149 +639,6 @@ describe('annex-server', () => {
         expect(await fs.promises.readFile(path.join(templatesDir, 'plugin-demo-bot', 'README.md'), 'utf8')).toBe('# Bot');
         expect((await request(port, 'DELETE', '/api/v1/projects/proj-1/source-agent-templates/plugin-demo-bot')).status).toBe(200);
         await expect(fs.promises.stat(path.join(templatesDir, 'plugin-demo-bot'))).rejects.toThrow();
-      } finally {
-        await fs.promises.rm(root, { recursive: true, force: true });
-      }
-    });
-  });
-
-  describe('remote legacy-defaults parity routes (#4667)', () => {
-    it('serves all 6 legacy-defaults routes with pairing/role checks, secret redaction and non-destructive writes', async () => {
-      const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'annex-legacy-defaults-'));
-      const wtDir = path.join(root, '.clubhouse', 'agents', 'plain-1');
-      try {
-        await fs.promises.mkdir(wtDir, { recursive: true });
-        await fs.promises.mkdir(path.join(root, '.clubhouse'), { recursive: true });
-        await fs.promises.writeFile(
-          path.join(root, '.clubhouse', 'settings.json'),
-          JSON.stringify({
-            agentDefaults: {
-              instructions: 'Project legacy rule token=sk-secret1234567890123456',
-              permissions: { allow: ['Read(*)'], deny: ['Bash(rm -rf *)'] },
-              mcpJson: JSON.stringify({
-                mcpServers: {
-                  gh: { command: 'npx', args: ['--token', 'ghp_1234567890abcdefghij123456'], env: { API_KEY: 'super-secret-val', MODE: 'fast' } },
-                },
-              }),
-              buildCommand: 'npm run build',
-            },
-          }),
-          'utf8',
-        );
-        const savedPlain = {
-          id: 'durable-plain',
-          name: 'Plain One',
-          color: 'indigo',
-          orchestrator: 'claude-code',
-          worktreePath: wtDir,
-          createdAt: '2026-01-01T00:00:00.000Z',
-        };
-        vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj-1', name: 'Project One', path: root }] as never);
-        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([savedPlain] as never);
-        vi.mocked(agentConfigModule.getDurableConfig).mockImplementation(async (_p, id) => (id === 'durable-plain' ? savedPlain : null) as never);
-        vi.mocked(agentConfigModule.updateDurableConfig).mockResolvedValue(savedPlain as never);
-        vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValue({
-          id: 'claude-code',
-          displayName: 'Claude Code',
-          conventions: {
-            configDir: '.claude',
-            localInstructionsFile: 'CLAUDE.md',
-            legacyInstructionsFile: 'CLAUDE.md',
-            localSettingsFile: 'settings.local.json',
-            mcpConfigFile: '.mcp.json',
-            skillsDir: 'skills',
-            agentTemplatesDir: 'agents',
-          },
-          writeInstructions: async (dir: string, content: string) => {
-            await fs.promises.writeFile(path.join(dir, 'CLAUDE.md'), content, 'utf8');
-          },
-        } as never);
-
-        const { port } = await startAndPair();
-
-        // Unpaired callers refused with 401 on all 6 routes
-        const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
-          ['GET', '/api/v1/projects/proj-1/legacy-defaults', undefined],
-          ['GET', '/api/v1/projects/proj-1/legacy-defaults/import-preview', undefined],
-          ['POST', '/api/v1/projects/proj-1/legacy-defaults/import', {}],
-          ['GET', '/api/v1/projects/proj-1/agents/durable-plain/legacy-defaults/copy-preview', undefined],
-          ['POST', '/api/v1/projects/proj-1/agents/durable-plain/legacy-defaults/copy', {}],
-          ['GET', '/api/v1/projects/proj-1/legacy-defaults/new-agent-copy-preview?name=keen-heron', undefined],
-        ];
-        for (const [method, route, body] of routes) {
-          asUnpaired();
-          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
-        }
-
-        // Satellite-only peers refused with 403 on all 6 routes
-        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
-        for (const [method, route, body] of routes) {
-          const res = await request(port, method, route, body);
-          expect(res.status, `satellite ${method} ${route}`).toBe(403);
-        }
-        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
-
-        // Invalid IDs / query / body / oversized body refused with 400 / 413
-        expect((await request(port, 'GET', '/api/v1/projects/..%2Fetc/legacy-defaults')).status).toBe(400);
-        expect((await request(port, 'GET', '/api/v1/projects/proj-1/legacy-defaults?extra=1')).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/projects/proj-1/legacy-defaults/import', { extra: true })).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/projects/proj-1/legacy-defaults/import', { pad: 'x'.repeat(5000) })).status).toBe(413);
-        expect((await request(port, 'GET', '/api/v1/projects/proj-1/legacy-defaults/new-agent-copy-preview?name=..%2Fbad')).status).toBe(400);
-
-        // 1. Describe returns redacted summary and never leaks secrets
-        const descRes = await request(port, 'GET', '/api/v1/projects/proj-1/legacy-defaults');
-        expect(descRes.status).toBe(200);
-        expect(descRes.body).not.toContain('ghp_1234567890abcdefghij123456');
-        expect(descRes.body).not.toContain('super-secret-val');
-        expect(descRes.body).not.toContain('sk-secret1234567890123456');
-        expect(JSON.parse(descRes.body)).toMatchObject({
-          projectId: 'proj-1',
-          summary: expect.objectContaining({ hasValues: true, mcpJsonValid: true }),
-        });
-
-        // 2. Preview import (read-only)
-        const previewImportRes = await request(port, 'GET', '/api/v1/projects/proj-1/legacy-defaults/import-preview');
-        expect(previewImportRes.status).toBe(200);
-        expect(JSON.parse(previewImportRes.body)).toMatchObject({
-          projectId: 'proj-1',
-          preview: expect.objectContaining({ parts: expect.any(Array), notes: expect.any(Array) }),
-        });
-
-        // 3. Preview copy into existing plain agent (read-only)
-        const previewCopyRes = await request(port, 'GET', '/api/v1/projects/proj-1/agents/durable-plain/legacy-defaults/copy-preview');
-        expect(previewCopyRes.status).toBe(200);
-        expect(JSON.parse(previewCopyRes.body)).toMatchObject({
-          projectId: 'proj-1',
-          agentId: 'durable-plain',
-          preview: expect.objectContaining({ agentName: 'Plain One', blocked: null }),
-        });
-
-        // 4. Preview copy into new agent (read-only)
-        const previewNewRes = await request(port, 'GET', '/api/v1/projects/proj-1/legacy-defaults/new-agent-copy-preview?name=keen-heron');
-        expect(previewNewRes.status).toBe(200);
-        expect(JSON.parse(previewNewRes.body)).toMatchObject({
-          projectId: 'proj-1',
-          preview: expect.objectContaining({ agentName: 'keen-heron', blocked: null }),
-        });
-
-        // 5. Copy into existing plain agent writes to worktree and keeps saved legacy defaults intact
-        const copyRes = await request(port, 'POST', '/api/v1/projects/proj-1/agents/durable-plain/legacy-defaults/copy', {});
-        expect(copyRes.status).toBe(200);
-        expect(JSON.parse(copyRes.body)).toMatchObject({
-          projectId: 'proj-1',
-          agentId: 'durable-plain',
-          result: expect.objectContaining({ agentName: 'Plain One', blocked: null }),
-        });
-        // 6. Import as parts creates library parts additively and leaves saved legacy defaults untouched
-        const importRes = await request(port, 'POST', '/api/v1/projects/proj-1/legacy-defaults/import', {});
-        expect(importRes.status).toBe(200);
-        expect(JSON.parse(importRes.body)).toMatchObject({
-          projectId: 'proj-1',
-          result: expect.objectContaining({ created: expect.any(Array), existing: expect.any(Array), notes: expect.any(Array) }),
-        });
-        const savedAfter = JSON.parse(await fs.promises.readFile(path.join(root, '.clubhouse', 'settings.json'), 'utf8'));
-        expect(savedAfter.agentDefaults.buildCommand).toBe('npm run build');
-        expect(savedAfter.agentDefaults.instructions).toContain('Project legacy rule');
       } finally {
         await fs.promises.rm(root, { recursive: true, force: true });
       }

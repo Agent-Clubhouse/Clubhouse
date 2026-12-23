@@ -3,7 +3,6 @@
  * - GET    /api/v1/projects/:id/agents/:id/mcp-servers
  * - DELETE /api/v1/projects/:id/agents/:id/skills/:skillName
  * - GET    /api/v1/projects/:id/config-breakdown
- * - POST   /api/v1/projects/:id/config-breakdown/remove
  *
  * Reuses the exact same host functions as local IPC handlers while enforcing
  * strict name/path validation, symlink refusal, and secret redaction.
@@ -16,28 +15,22 @@ import { isDisposedAgent } from '../../shared/agent-helpers';
 import { isValidPluginId } from '../../shared/manifest-validator';
 import {
   AGENT_CONFIG_PARITY_LIMITS,
-  expectedRemovalValueForItem,
-  isValidRemoteRemovalExpectedValue,
-  isValidRemoteRemovalItemId,
   type RemoteDeleteSkillResponse,
   type RemoteMcpServersResponse,
   type RemoteProjectConfigBreakdownResponse,
-  type RemoteRemovePluginInjectionResponse,
 } from '../../shared/remote-agent-config-parity';
 import { isProviderSkillName } from '../../shared/remote-agent-provider-skills';
 import { MANAGED_SKILLS_MANIFEST, skillsFolderOf } from '../../shared/skills-folder';
-import type { DurableAgentConfig, McpServerEntry, ProjectConfigBreakdown, ProvenancedConfigItem } from '../../shared/types';
+import type { DurableAgentConfig, McpServerEntry, ProjectConfigBreakdown } from '../../shared/types';
 import { isSecretKey, REDACTED, redactSecretValues } from '../telemetry/diag-redaction';
 import {
   InvalidEntryNameError,
   InvalidEntryPathError,
   assertSafeExistingEntryTarget,
-  resolveSourceEntryRootSegments,
   splitSafeEntrySubdir,
   type SettingsConventions,
 } from './agent-settings-service';
 import { isSecretEnvName } from './asset-catalog/validation';
-import { PluginInjectionRemovalError, type RemovePluginInjectionOptions } from './config-provenance-service';
 
 export class AgentConfigParityError extends Error {
   constructor(readonly code: string, readonly statusCode: number) {
@@ -57,7 +50,6 @@ export interface AgentConfigParityHostDeps {
   readMcpConfig: (worktreePath: string, conv?: SettingsConventions) => Promise<McpServerEntry[]>;
   deleteSkill: (worktreePath: string, skillName: string, conv?: SettingsConventions) => Promise<void>;
   getProjectConfigBreakdown: (projectPath: string, knownPluginIds: string[]) => Promise<ProjectConfigBreakdown>;
-  removePluginInjectionItem: (projectPath: string, itemId: string, options?: RemovePluginInjectionOptions) => Promise<boolean>;
 }
 
 export function redactMcpServerEntryForRemote(entry: McpServerEntry): McpServerEntry {
@@ -139,20 +131,6 @@ export function redactProjectConfigBreakdownForRemote(
     })),
     orphanedPluginIds: [...breakdown.orphanedPluginIds],
   };
-}
-
-export function validateRemovalItemId(itemId: unknown): string {
-  if (!isValidRemoteRemovalItemId(itemId)) {
-    throw new AgentConfigParityError('invalid_item_id', 400);
-  }
-  return itemId;
-}
-
-export function validateRemovalExpectedValue(expectedValue: unknown): string {
-  if (!isValidRemoteRemovalExpectedValue(expectedValue)) {
-    throw new AgentConfigParityError('invalid_expected_value', 400);
-  }
-  return expectedValue;
 }
 
 export async function readMcpServersForRemote(
@@ -302,92 +280,4 @@ export async function readProjectConfigBreakdownForRemote(
     throw new AgentConfigParityError('config_breakdown_too_large', 413);
   }
   return response;
-}
-
-function findBreakdownItem(breakdown: ProjectConfigBreakdown, itemId: string): ProvenancedConfigItem | undefined {
-  if (itemId.startsWith('instructions:plugin:')) {
-    return breakdown.pluginInstructionBlocks.find((item) => item.id === itemId);
-  }
-  if (itemId.startsWith('allow-rule:')) {
-    return breakdown.allowRules.find((item) => item.id === itemId);
-  }
-  if (itemId.startsWith('deny-rule:')) {
-    return breakdown.denyRules.find((item) => item.id === itemId);
-  }
-  if (itemId.startsWith('skill:')) {
-    return breakdown.skills.find((item) => item.id === itemId);
-  }
-  if (itemId.startsWith('agent-template:')) {
-    return breakdown.agentTemplates.find((item) => item.id === itemId);
-  }
-  if (itemId.startsWith('mcp:')) {
-    return breakdown.mcpServers.find((item) => item.id === itemId);
-  }
-  return undefined;
-}
-
-export async function removePluginInjectionItemForRemote(
-  deps: AgentConfigParityHostDeps,
-  project: AgentConfigParityProjectRef,
-  rawItemId: unknown,
-  rawExpectedValue: unknown,
-): Promise<RemoteRemovePluginInjectionResponse> {
-  const itemId = validateRemovalItemId(rawItemId);
-  const expectedValue = validateRemovalExpectedValue(rawExpectedValue);
-
-  // Reload live breakdown on host and refuse unless the target is plugin-owned and matches expectedValue.
-  const breakdown = await deps.getProjectConfigBreakdown(project.path, []);
-  const current = findBreakdownItem(breakdown, itemId);
-  if (!current) {
-    throw new AgentConfigParityError('breakdown_item_stale', 409);
-  }
-  if (current.provenance.source !== 'plugin') {
-    throw new AgentConfigParityError('not_plugin_item', 403);
-  }
-  if (expectedRemovalValueForItem(current) !== expectedValue) {
-    throw new AgentConfigParityError('breakdown_item_stale', 409);
-  }
-
-  if (itemId.startsWith('skill:')) {
-    const skillName = itemId.slice('skill:'.length);
-    try {
-      const rootSegments = await resolveSourceEntryRootSegments(project.path, 'skill');
-      await assertSafeExistingEntryTarget(project.path, rootSegments, skillName, 'skill');
-    } catch (err) {
-      if (isEntryValidationError(err, 'skill')) {
-        throw new AgentConfigParityError('invalid_item_id', 400);
-      }
-      throw err;
-    }
-  } else if (itemId.startsWith('agent-template:')) {
-    const templateName = itemId.slice('agent-template:'.length);
-    try {
-      const rootSegments = await resolveSourceEntryRootSegments(project.path, 'agent template');
-      await assertSafeExistingEntryTarget(project.path, rootSegments, templateName, 'agent template');
-    } catch (err) {
-      if (isEntryValidationError(err, 'agent template')) {
-        throw new AgentConfigParityError('invalid_item_id', 400);
-      }
-      throw err;
-    }
-  }
-
-  let removed: boolean;
-  try {
-    removed = await deps.removePluginInjectionItem(project.path, itemId, { expectedValue, pluginOnly: true });
-  } catch (err) {
-    if (err instanceof PluginInjectionRemovalError) {
-      throw new AgentConfigParityError(err.code, err.code === 'not_plugin_item' ? 403 : 409);
-    }
-    throw err;
-  }
-  if (!removed) {
-    throw new AgentConfigParityError('breakdown_item_stale', 409);
-  }
-  return {
-    version: 1,
-    projectId: project.id,
-    itemId,
-    removed,
-  };
 }

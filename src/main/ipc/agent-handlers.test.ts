@@ -301,14 +301,6 @@ describe('agent-handlers', () => {
       { folderName: 'helper-1', branchName: 'helper-1/work', branchFrom: 'orch/standby' }, {});
   });
 
-  it('CREATE_DURABLE copies the project\'s legacy defaults only when asked with an explicit true (#3245)', async () => {
-    const handler = handlers.get(IPC.AGENT.CREATE_DURABLE)!;
-    await handler({}, '/project', 'copier', '#ff0000', undefined, true, undefined, undefined, undefined, undefined, undefined, { copyLegacyDefaults: true });
-    expect(vi.mocked(agentConfig.createDurable).mock.lastCall?.[10]).toEqual({ copyLegacyDefaults: true });
-    await handler({}, '/project', 'copier', '#ff0000', undefined, true, undefined, undefined, undefined, undefined, undefined, { copyLegacyDefaults: 'yes' });
-    expect(vi.mocked(agentConfig.createDurable).mock.lastCall?.[10]).toEqual({});
-  });
-
   describe('Dispatcher singleton guards (#2535)', () => {
     it('DELETE_DURABLE refuses the Dispatcher by id or by folder', async () => {
       await expect(handlers.get(IPC.AGENT.DELETE_DURABLE)!({}, 'dispatcher-folder', 'any')).rejects.toThrow("The Dispatcher can't be deleted.");

@@ -2836,14 +2836,6 @@ export interface DurableCreationRunOptions {
   inject?: (config: DurableAgentConfig) => Promise<void>;
   /** An inject failure fails the creation: the agent can't work without it (a managed helper's setup, #2899). */
   injectRequired?: boolean;
-  /**
-   * Copy the project's legacy agent defaults (instructions, permissions, MCP
-   * servers and commands) into the new worktree, as legacy-defaults.ts copies
-   * them (#3245). Only when the person asked: the New agent page's "Copy this
-   * project's legacy defaults". Without it nothing of them is written; a
-   * managed agent never gets them (#3243).
-   */
-  copyLegacyDefaults?: boolean;
   /** MCP creation stays unconnected from its first record until bootstrap is approved. */
   connectToDispatcher?: false;
   /** Optional commit-time fence checked before initial record creation, during worktree setup, and at the final ready commit. */
@@ -2851,7 +2843,7 @@ export interface DurableCreationRunOptions {
 }
 
 /** The creation options a createDurable caller can set. */
-export type DurableCreationCopyOptions = Pick<DurableCreationRunOptions, 'copyLegacyDefaults' | 'creationRequestId' | 'connectToDispatcher' | 'contextWindow' | 'writePrecondition'>;
+export type DurableCreationCopyOptions = Pick<DurableCreationRunOptions, 'creationRequestId' | 'connectToDispatcher' | 'contextWindow' | 'writePrecondition'>;
 
 export interface DurableCreationHandle {
   /** The new agent's record, in the 'creating' state. */
@@ -3596,20 +3588,6 @@ async function runDurableCreation(
       emit('worktree_added', await reachStage('worktree_added'));
     }
 
-    // The project's legacy defaults go in only when the person asked (#3245).
-    // A value the CLI can't take is skipped; a failed copy is logged, never fatal.
-    checkCancelled();
-    if (initial.worktreePath && options.copyLegacyDefaults) {
-      try {
-        const { copyIntoNewAgent } = await import('./legacy-defaults');
-        await copyIntoNewAgent(projectPath, cloneAgent(initial), async (fields) => { await update((agent) => { Object.assign(agent, fields); }); });
-      } catch (err) {
-        if (err instanceof DurableCreationCancelledError) throw err;
-        appLog('core:agent-config', 'warn', 'Failed to copy the project\'s legacy defaults into the new agent', {
-          meta: { agentName: initial.name, error: errorText(err) },
-        });
-      }
-    }
     if (options.inject) {
       checkCancelled();
       try {
@@ -3823,17 +3801,8 @@ export async function createDurable(
   mcpIds?: string[],
   mcpConfigs?: Record<string, Record<string, string>>,
   worktreeOptions: DurableWorktreeOptions = {},
-  /** `copyLegacyDefaults` when the person asked for the project's legacy defaults (#3245). */
   copyOptions: DurableCreationCopyOptions = {},
 ): Promise<DurableAgentConfig> {
-  // The copy's preview reads the default folder and branch (legacy-defaults.ts), so it can't
-  // promise what another folder, branch or base would hold: refuse the pair up front (#3245).
-  if (copyOptions.copyLegacyDefaults && (worktreeOptions.folderName !== undefined || worktreeOptions.branchName !== undefined || worktreeOptions.branchFrom !== undefined)) {
-    throw tagError(new Error(
-      'Copying the project\'s legacy defaults can\'t be combined with a folder name, branch name or branch to start from. '
-      + 'Create the agent first, then copy them from the project\'s settings.',
-    ), 'validation');
-  }
   const handle = await beginDurableCreation(projectPath, {
     ...worktreeOptions,
     ...(copyOptions.creationRequestId && { creationRequestId: copyOptions.creationRequestId }),

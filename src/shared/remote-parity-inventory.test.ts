@@ -151,7 +151,7 @@ describe('remote parity inventory ratchet', () => {
     expect(problems(REMOTE_PARITY_INVENTORY)).toEqual([]);
   });
   it('keeps reviewed gaps specific rather than resetting them to generic debt', () => {
-    const prefixes = ['app:', 'project:', 'group-project:', 'annex:', 'annex-client:', 'legacy-defaults:', 'plugin:', 'log:', 'process:', 'marketplace:', 'canvas-cmd:', 'feedback:'];
+    const prefixes = ['app:', 'project:', 'group-project:', 'annex:', 'annex-client:', 'plugin:', 'log:', 'process:', 'marketplace:', 'canvas-cmd:', 'feedback:'];
     for (const [channel, row] of Object.entries(REMOTE_PARITY_INVENTORY)) {
       if (!prefixes.some(prefix => channel.startsWith(prefix))) continue;
       expect(row.reason, channel).not.toBe('Existing channel awaiting area-specific parity review.');
@@ -321,24 +321,6 @@ it('backs all 5 #4674 feedback parity channels and leaves zero unclassified feed
     kind: 'remote',
     equivalent: { route: { method: 'PATCH', path: '/api/v1/app/settings' } },
   });
-});
-
-it('backs all 6 #4667 legacy-defaults channels with registered routes and leaves zero unclassified legacy-defaults:* channels', () => {
-  const expected: ReadonlyArray<[string, string, string]> = [
-    [IPC.LEGACY_DEFAULTS.DESCRIBE, 'GET', '/api/v1/projects/project/legacy-defaults'],
-    [IPC.LEGACY_DEFAULTS.PREVIEW_IMPORT, 'GET', '/api/v1/projects/project/legacy-defaults/import-preview'],
-    [IPC.LEGACY_DEFAULTS.IMPORT, 'POST', '/api/v1/projects/project/legacy-defaults/import'],
-    [IPC.LEGACY_DEFAULTS.PREVIEW_COPY, 'GET', '/api/v1/projects/project/agents/agent/legacy-defaults/copy-preview'],
-    [IPC.LEGACY_DEFAULTS.COPY, 'POST', '/api/v1/projects/project/agents/agent/legacy-defaults/copy'],
-    [IPC.LEGACY_DEFAULTS.PREVIEW_COPY_NEW, 'GET', '/api/v1/projects/project/legacy-defaults/new-agent-copy-preview'],
-  ];
-  for (const [channel, method, routePath] of expected) {
-    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
-  }
-  const remainingLegacy = Object.entries(REMOTE_PARITY_INVENTORY)
-    .filter(([id, row]) => id.startsWith('legacy-defaults:') && row.kind === 'legacy-unclassified')
-    .map(([id]) => id);
-  expect(remainingLegacy).toEqual([]);
 });
 
 it('classifies all 13 #4676 annex:* channels (3 remote, 10 host-only) with registered routes', () => {

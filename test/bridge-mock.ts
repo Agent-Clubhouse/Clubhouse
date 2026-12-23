@@ -238,7 +238,6 @@ export function createBridgeMock() {
         mcpServers: [],
         orphanedPluginIds: [],
       }),
-      removePluginInjectionItem: async () => false,
       updatePluginAgentDefaults: async () => undefined,
       setPluginManagedParts: async () => undefined,
       readPluginManagedParts: async () => undefined,
@@ -1112,17 +1111,6 @@ export function createBridgeMock() {
       answer: async () => 'stale',
       enter: async () => 'unavailable',
       onChanged: () => noop,
-    },
-    legacyDefaults: {
-      describe: async () => ({
-        hasValues: false, instructions: '', pluginInstructions: [], permissions: { allow: [], deny: [] },
-        mcpServers: [], mcpJsonValid: true, mcpJson: '', commands: {}, inheritingMcp: [], plainAgents: [], pluginsWithParts: [],
-      }),
-      previewImport: async () => ({ parts: [], notes: [] }),
-      importAsParts: async () => ({ created: [], existing: [], notes: [] }),
-      previewCopy: async () => ({ agentName: '', cli: '', changes: [], blocked: null }),
-      copyIntoAgent: async () => ({ agentName: '', cli: '', changes: [], blocked: null }),
-      previewCopyNew: async () => ({ agentName: '', cli: '', changes: [], blocked: null }),
     },
     managed: {
       listParts: async () => ({ ok: true, value: [] }),

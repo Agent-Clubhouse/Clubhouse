@@ -3,8 +3,8 @@
 Issue #3245 gives every project setting one owner. A project holds only its
 environment: what every agent in it runs under. What an agent does belongs to
 its Clubhouse-managed template and parts, or to a plain agent's own files. The
-project's older agent defaults are legacy: read-only, and copied or imported
-only when someone asks.
+project's older agent defaults are legacy: kept as saved, and nothing edits
+them.
 
 The table in code is `src/shared/project-settings-ownership.ts`. A new
 `agentDefaults` key doesn't compile until it is given an owner there.
@@ -21,7 +21,7 @@ The table in code is `src/shared/project-settings-ownership.ts`. A new
 | Managed template or agent | Instructions, skills, MCP servers, access, Clubhouse permissions, model, effort, runtime, context, helper policy, quick-run profile | The template, its parts, and the agent's own settings | Managed delivery at each start. Never the project's legacy defaults (#3243) |
 | Provider-native | Permission and tool rule syntax | The CLI's own settings files in the agent's folder | The CLI |
 | Plain agent | Its instructions file, MCP file, local settings, build, test and lint commands | Its own folder and settings | The CLI, and Clubhouse's wildcards |
-| Legacy (read-only) | `agentDefaults.instructions`, `permissions`, `mcpJson`, `buildCommand`, `testCommand`, `lintCommand` | Shown read-only under Legacy defaults | See below |
+| Legacy (read-only) | `agentDefaults.instructions`, `permissions`, `mcpJson`, `buildCommand`, `testCommand`, `lintCommand` | Nowhere | See below |
 | Retired | `agentDefaults.freeAgentMode`, `profileId`, `persona`, `mission` | Nowhere | Only one-time migrations |
 
 ## Effective value and source
@@ -41,76 +41,25 @@ For each setting an agent runs with, the value and where it came from:
 
 `read_settings` reports the environment settings with their source. It never
 returns instructions, permission rules, MCP JSON or commands, by design (see
-[settings-read-mcp.md](settings-read-mcp.md)); the project's settings page
-shows those.
+[settings-read-mcp.md](settings-read-mcp.md)).
 
 ## Legacy defaults
 
-They're kept exactly as saved, so a rollback needs nothing restored. Nothing
-writes them from the settings page any more: the page shows them read-only,
-and a save of the Agent environment never includes them.
+They're kept exactly as saved, and nothing writes them from the settings page.
+Until December 2026 that page showed them read-only, could import them as parts
+or copy them into a plain agent, and the New agent page offered the same copy.
+All of that is gone; the values stay in `.clubhouse/settings.json`.
 
 Where they still apply, until they're retired:
 
-- **New plain agents**, only when "Copy this project's legacy defaults" is on
-  in the New agent page or the classic New agent dialog. It's on by default
-  while the project has legacy values, and the form lists what would be
-  copied. Only into the agent's own new worktree.
 - **Plain agents without an MCP file of their own** get the legacy MCP
-  servers at start, with their wildcards filled from the legacy commands. The
-  settings page names them.
-- **Never** into a managed agent, a managed helper, or a plain agent created
-  without the form: `create_managed_agent` with `managed: false`, a phone's
-  `agent.create`, another computer over Annex, or the plugin API (the Canvas
-  new agent included). The MCP, phone and Annex results carry
-  `legacyDefaults: "not_copied"` when the project has legacy values; the
-  plugin API's result doesn't change.
+  servers at start, with their wildcards filled from the legacy commands.
+- **Never** for a managed agent or a managed helper. Nothing copies any of them
+  into a new agent.
 
-The switch to managed of an agent that still used Clubhouse Mode reads them,
-as before (managed-agents D58).
-
-### Copy into a plain agent
-
-Copy to a plain agent (settings page) and the New agent copy do the same:
-
-| Value | What happens |
-|-------|--------------|
-| Instructions | Written to the CLI's instructions file when it's empty, else added to the end. Skipped when the text is already there. Wildcards filled for the agent |
-| Permission rules | Added to the agent's local settings, keeping its own. Skipped, with a reason, on a CLI without allow and deny rules (Copilot CLI) |
-| MCP servers | Added to its MCP file, keeping servers it already has under the same name. With its own file, it no longer gets the project's servers at start. Codex: written only when it has no TOML file yet |
-| Commands | Become the agent's own build, test and lint commands where it has none |
-
-The preview lists each file or setting and what happens to it. Nothing is
-written until the copy is confirmed.
-
-For a new agent the preview reads the files its worktree will start with:
-what git checks out for its branch (the existing `<name>/standby` branch, or
-the project's HEAD). A repository that tracks its own `CLAUDE.md`,
-`AGENTS.md`, `.mcp.json` or `.codex/config.toml` keeps them: the copy adds to
-them exactly as previewed.
-
-**Changed from before #3245.** The old automatic snapshot overwrote the new
-worktree's instructions and MCP file with the project's defaults, replacing
-any committed copy, and replaced the permission rules in its local settings.
-The copy now adds to what's there and never replaces a tracked file. Its
-permission rules are kept and the legacy ones added after them.
-
-### Import as parts
-
-- The instructions become one library block, named after the project. Legacy
-  commands are filled in where the text uses `@@BuildCommand`,
-  `@@TestCommand` or `@@LintCommand`, and listed under "Project commands"
-  otherwise. Other wildcards a managed agent doesn't fill are named in the
-  preview.
-- Each MCP server becomes an MCP part, with the same checks as the switch to
-  managed: environment values become variable names, and a server the
-  catalog refuses is named with the reason.
-- Permission rules can't be parts.
-- Plugin instructions and servers become that plugin's parts (see below), as
-  if the plugin had written them since #3245. The plugin's next write updates
-  them.
-- A part with the same content already in the library isn't made again.
-- Parts record their source as an import from project defaults.
+A create over MCP, Annex or a phone used to answer `legacyDefaults:
+"not_copied"` when the project had legacy values. The field was optional and is
+no longer sent.
 
 ## Plugin contributions
 
@@ -140,19 +89,15 @@ since no part replaces it.
 **Existing plain agents lose a plugin's MCP servers at their next start after
 the plugin writes them.** Until then they got them from the project's legacy
 MCP servers; afterwards those are the plugin's parts, which only agents that
-list them get. The same goes for a plugin's instructions in agents created
-with the legacy copy from then on. The settings page says which plugins now
-add parts ("<plugin> now adds its instructions and servers as parts"), and so
-does each part's description in the library.
+list them get. Each part's description in the library says so.
 
 A part's name follows a renamed project at the plugin's next write. Until then, its saved items stay
-read-only like the rest, and Import as parts turns them into the plugin's
-parts without changing the saved values. The plugin API version is
+as they are. The plugin API version is
 unchanged: every method keeps its signature.
 
 ## Later
 
 - Not scheduled. The deprecation window is longer than one beta. A later
-  change may remove the read-only section, the MCP inheritance and the
+  change may remove the MCP inheritance and the
   wildcard fill from legacy commands, but saved legacy values are never
   deleted: they stay in the project's settings file.

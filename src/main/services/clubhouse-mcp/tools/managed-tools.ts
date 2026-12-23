@@ -13,7 +13,6 @@ import { accessWithExecutionPolicy, hasExecutionPolicy, validateStoredExecutionP
  * delete_agent (#3182) deletes an agent with its helpers: every choice is an
  * argument and nothing opens a dialog; its grant asks first by default.
  */
-import { legacyDefaultsNotCopied } from '../../legacy-defaults';
 import { createHash, randomBytes } from 'crypto';
 import * as path from 'path';
 import { callGrantIsApproved, grantApprovalContext, registerGlobalTool } from '../tool-registry';
@@ -1044,8 +1043,6 @@ export function registerManagedTools(): void {
       };
       // Templates and orchestration defaults cannot implicitly bootstrap a connection.
       input.settings = { ...input.settings, orchestration: { ...input.settings?.orchestration, connectToDispatcher: false } };
-      // A plain agent made here gets none of the project's legacy defaults (#3245): say so.
-      const legacy = plain ? await legacyDefaultsNotCopied(project.path) : undefined;
       if (importId) {
         const creationCall = callKey(callerId, 'create_managed_agent', { ...args, project: project.path }).split('\0');
         const creationKey = creationCall[creationCall.length - 1];
@@ -1115,8 +1112,7 @@ export function registerManagedTools(): void {
           });
       }
       return createDispatcherManagedAgent(callerId, args, project, CREATE_GRANTS,
-        () => asDispatcher(callerId, () => createManagedAgent(project.path, input, checkAccess, undefined, { capGrants })),
-        legacy ? { legacyDefaults: legacy, note: 'This project has legacy agent defaults. They weren\'t copied into the new agent; the user can copy them from the project\'s settings.' } : {});
+        () => asDispatcher(callerId, () => createManagedAgent(project.path, input, checkAccess, undefined, { capGrants })));
     });
 
   tool('restart_agent', RESTART_GRANTS,
