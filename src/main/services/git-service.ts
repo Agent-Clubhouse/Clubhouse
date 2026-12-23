@@ -27,6 +27,7 @@ import {
   indexMarkOptions,
   isGoneFromWorktree,
   parseStatusZ,
+  parseTreeEntry,
   readIndexEntries as readGitIndexEntries,
   readSessionConfigDiskFile,
   readSessionConfigIndexEntries,
@@ -227,6 +228,19 @@ async function readSessionConfigIndexBlob(gitCwd: string, repoRel: string): Prom
   }
 }
 
+/** What HEAD has at `rel`. A link there holds no config of its own, so its `raw` is null. */
+async function readHeadSessionConfig(topRoot: string, rel: string): Promise<{ mode: string; oid: string; raw: Buffer | null } | null> {
+  const git = sessionGit(topRoot);
+  try {
+    return await readTreeBlob(git, 'HEAD', rel);
+  } catch (err) {
+    if (!(err instanceof SessionConfigRefusalError) || err.reason !== 'session_config_unsupported_mode') throw err;
+    const entry = parseTreeEntry((await git.text(['ls-tree', '-z', '-l', 'HEAD', '--', rel])).split('\0')[0]);
+    if (entry?.mode !== '120000') throw err;
+    return { mode: entry.mode, oid: entry.oid, raw: null };
+  }
+}
+
 async function readSessionConfigWorkingBlob(workRoot: string, repoRel: string): Promise<Buffer | null> {
   return (await readSessionConfigDiskFile(workRoot, repoRel))?.raw ?? null;
 }
@@ -259,7 +273,7 @@ async function classifyStatusSessionConfigRow(
     return true;
   }
 
-  const headRaw = await readSessionConfigTreeBlob(topRoot, 'HEAD', origRel ?? rel);
+  const headRaw = (await readHeadSessionConfig(topRoot, origRel ?? rel))?.raw ?? null;
   let hasRealChange = false;
 
   if (x !== ' ' && x !== '?') {
@@ -612,8 +626,8 @@ export async function checkout(dirPath: string, branchName: string): Promise<Git
 /** One index change that stages a session config file's own content without what Clubhouse generated in it. */
 type SessionConfigStageStep =
   | { kind: 'add' | 'remove'; path: string }
-  | { kind: 'head'; path: string }
-  | { kind: 'content'; path: string; content: string };
+  | { kind: 'head'; path: string; mode: string; oid: string }
+  | { kind: 'content'; path: string; mode: string; content: string };
 
 /** Whether `git add` passes over `rel` because it is outside the sparse checkout. A dry run is the only answer every git version gives. */
 async function isOutsideSparseCheckout(topRoot: string, rel: string, op: GitOp): Promise<boolean> {
@@ -687,12 +701,12 @@ async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[], s
       if (!fromIndex) steps.push({ kind: 'add', path: rel });
       continue;
     }
-    const head = await readSessionConfigTreeBlob(topRoot, 'HEAD', rel);
-    const diff = reconcileSessionConfigDiffOrThrow(rel, head, own.raw);
-    if (diff.changed && diff.afterPresent) steps.push({ kind: 'content', path: rel, content: diff.modified });
+    const head = await readHeadSessionConfig(topRoot, rel);
+    const diff = reconcileSessionConfigDiffOrThrow(rel, head?.raw ?? null, own.raw);
+    if (diff.changed && diff.afterPresent) steps.push({ kind: 'content', path: rel, mode: head?.raw ? head.mode : '100644', content: diff.modified });
     else if (diff.changed || head === null) {
       if (x !== '?') steps.push({ kind: 'remove', path: rel });
-    } else if (x !== ' ') steps.push({ kind: 'head', path: rel });
+    } else if (x !== ' ') steps.push({ kind: 'head', path: rel, mode: head.mode, oid: head.oid });
   }
   return { steps, refused };
 }
@@ -771,11 +785,10 @@ async function stageOwnChanges(op: GitOp, dirPath: string, filePath?: string): P
       if (step.kind === 'add') commands.push(['add', '--', step.path]);
       else if (step.kind === 'remove') commands.push(['update-index', '--force-remove', '--', step.path]);
       else {
-        const head = await readTreeBlob(sessionGit(topRoot), 'HEAD', step.path);
-        const oid = step.kind === 'content' ? await writeBlobFor(topRoot, step.path, step.content, op) : head.oid;
+        const oid = step.kind === 'content' ? await writeBlobFor(topRoot, step.path, step.content, op) : step.oid;
         // A new entry loses its marks, and a file left out of the worktree would then look deleted.
         const marks = indexMarkOptions(await gitExec(['ls-files', '-v', '-z', '--', step.path], topRoot, undefined, op, undefined, true));
-        commands.push(['update-index', '--add', '--cacheinfo', `${head?.mode ?? '100644'},${oid},${step.path}`], ...marks.map((mark) => ['update-index', mark, '--', step.path]));
+        commands.push(['update-index', '--add', '--cacheinfo', `${step.mode},${oid},${step.path}`], ...marks.map((mark) => ['update-index', mark, '--', step.path]));
       }
     }
     if (refused.length > 0) commands.push(['add', '--', ...refused]);

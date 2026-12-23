@@ -151,6 +151,28 @@ describe('Stage all in less usual repositories', () => {
     expect(fs.readFileSync(path.join(repo, target, 'config.toml'), 'utf-8')).toBe('model = "o3"\n');
   });
 
+  it.skipIf(process.platform === 'win32')('stages the user’s own entries of a file that took a committed link’s place', async () => {
+    write('shared.json', ONLY_MINE); fs.symlinkSync('shared.json', path.join(repo, '.mcp.json')); commit('Link');
+    fs.rmSync(path.join(repo, '.mcp.json')); write('.mcp.json', BOTH); write('work.txt', 'work\n');
+    expect((await getGitInfo(repo)).status.map((file) => file.path).sort()).toEqual(['.mcp.json', 'work.txt']);
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(staged()).toEqual(['.mcp.json', 'work.txt']);
+    expect(git('ls-files', '--stage', '.mcp.json')).toMatch(/^100644 /);
+    expect(servers(':.mcp.json')).toEqual({ mine: MINE });
+    expect(read('.mcp.json')).toBe(BOTH);
+  });
+
+  it.skipIf(process.platform === 'win32').each([false, true])('keeps a committed link when only a generated file took its place (staged before: %s)', async (before) => {
+    write('shared.json', ONLY_MINE); fs.symlinkSync('shared.json', path.join(repo, '.mcp.json')); commit('Link');
+    const link = git('ls-files', '--stage', '.mcp.json');
+    fs.rmSync(path.join(repo, '.mcp.json')); write('.mcp.json', ONLY_GENERATED); write('work.txt', 'work\n');
+    if (before) git('add', '.mcp.json');
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(staged()).toEqual(['work.txt']);
+    expect(git('ls-files', '--stage', '.mcp.json')).toBe(link);
+    expect(read('.mcp.json')).toBe(ONLY_GENERATED);
+  });
+
   it('passes over tracked config outside a sparse checkout, as git add -A does, and says so for one file', async () => {
     write('in/a.txt', 'a\n'); write('out/.mcp.json', ONLY_MINE); write('out/.github/mcp.json', ONLY_MINE); commit('Folders');
     git('sparse-checkout', 'set', '--cone', 'in');
