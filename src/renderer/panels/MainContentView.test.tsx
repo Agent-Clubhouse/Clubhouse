@@ -85,9 +85,6 @@ vi.mock('../features/settings/KeyboardShortcutsSettingsView', () => ({
 vi.mock('../features/settings/EditorSettingsView', () => ({
   EditorSettingsView: () => <div data-testid="editor-settings" />,
 }));
-vi.mock('../features/settings/GoobersSettingsView', () => ({
-  GoobersSettingsView: () => <div data-testid="goobers-settings" />,
-}));
 vi.mock('../features/settings/GroupProjectsSettingsView', () => ({
   GroupProjectsSettingsView: () => <div data-testid="group-projects-settings" />,
 }));
@@ -309,13 +306,6 @@ describe('MainContentView annex plugin gating', () => {
     await renderSettled(<MainContentView />);
     expect(screen.getByTestId('annex-disabled-view')).toBeInTheDocument();
     expect(screen.queryByTestId('plugin-content-view')).not.toBeInTheDocument();
-  });
-
-  it('routes to GoobersSettingsView when settingsSubPage is goobers', async () => {
-    await act(async () => { useUIStore.setState({ explorerTab: 'settings', settingsSubPage: 'goobers', settingsContext: 'app' }); });
-
-    await renderSettled(<MainContentView />);
-    expect(screen.getByTestId('goobers-settings')).toBeInTheDocument();
   });
 
   it('routes managed-orchestration alias to HelpersSettingsView (#3926)', async () => {

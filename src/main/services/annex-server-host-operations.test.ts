@@ -997,7 +997,7 @@ describe('annex-server', () => {
     it('serves the folder catalog and the same review, submit and GET-only flow', async () => {
       const { port } = await startAndPair();
       expect((await request(port, 'GET', '/api/v1/folder-settings')).status).toBe(200);
-      const change = { target: { kind: 'goobers.instanceRoot' }, revision: 'a'.repeat(64), expected: '', value: '/host/path' };
+      const change = { target: { kind: 'plugin.directory', pluginId: 'dirs', scope: 'app', key: 'dir' }, revision: 'a'.repeat(64), expected: '', value: '/host/path' };
       expect((await request(port, 'POST', '/api/v1/folder-settings/reviews', change)).status).toBe(200);
       expect(hostPickFixture.folder.operations.admit).toHaveBeenCalledWith(expect.any(String), change, expect.any(Function));
       expect((await request(port, 'POST', '/api/v1/folder-settings/operations', { operation: 'fixture', admission: 'inert' })).status).toBe(202);

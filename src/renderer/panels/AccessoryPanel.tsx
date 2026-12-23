@@ -38,15 +38,11 @@ const MANAGED_PAGES: SettingsCategory[] = [
 export function useSettingsCategories(): { app: SettingsCategory[]; project: SettingsCategory[] } {
   const previewChannel = useUpdateStore((s) => s.settings.previewChannel);
   const [showExperimental, setShowExperimental] = useState(false);
-  const [showGoobers, setShowGoobers] = useState(false);
   const initFeedback = useFeedbackStore((s) => s.init);
   useEffect(() => { void initFeedback(); }, [initFeedback]);
   useEffect(() => {
     window.clubhouse.app.isPreviewEligible().then((isPreview) => {
       setShowExperimental(isPreview);
-    });
-    window.clubhouse.app.getExperimentalSettings().then((s) => {
-      setShowGoobers(!!s.goobers);
     });
   }, [previewChannel]);
 
@@ -70,7 +66,6 @@ export function useSettingsCategories(): { app: SettingsCategory[]; project: Set
     // Annex is stable (#1151), so its page shows with Preview off too (#2811). One page for the network (#3067).
     { label: 'Annex Network', page: 'annex' },
     { label: 'Repository imports', page: 'repository-imports' },
-    ...(showGoobers ? [{ label: 'Goobers', page: 'goobers' as SettingsSubPage }] : []),
     { label: 'Updates', page: 'updates' },
     { label: 'Logging', page: 'logging' },
     { label: 'Feedback', page: 'feedback' },

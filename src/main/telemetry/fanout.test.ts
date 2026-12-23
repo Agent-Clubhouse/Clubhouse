@@ -322,7 +322,7 @@ describe('review fixes', () => {
       sessionCaps: { traces: 3, logs: 2 },
     });
     for (let i = 0; i < 10; i++) r.flow('clubhouse.git.commit', {}, () => undefined); // Azure only
-    for (let i = 0; i < 10; i++) r.event('clubhouse.goobers.liveness'); // Azure only
+    for (let i = 0; i < 10; i++) r.event('clubhouse.agent.session_capture'); // Azure only
     r.flow('clubhouse.agent.create', {}, () => undefined, { classify: () => ({ error: 'write_failed' }) });
     r.event('clubhouse.app.unclean_exit');
     await r.forceFlush(1000);
@@ -404,11 +404,11 @@ describe('filters', () => {
     expect(f.log({ name: 'clubhouse.app.unclean_exit', attributes: {} })).toBe(true);
     expect(f.log({ name: 'clubhouse.ui.feature_used', attributes: {} })).toBe(true);
     expect(f.log({ name: 'clubhouse.ui.hang', attributes: {} })).toBe(true);
-    expect(f.log({ name: 'clubhouse.goobers.liveness', attributes: {} })).toBe(false);
+    expect(f.log({ name: 'clubhouse.agent.session_capture', attributes: {} })).toBe(false);
     expect(f.metric('clubhouse.app.sessions')).toBe(true);
     expect(f.metric('clubhouse.telemetry.dropped')).toBe(true);
     expect(f.metric('clubhouse.agent.runs')).toBe(false);
-    expect(f.metric('clubhouse.goobers.polls')).toBe(false);
+    expect(f.metric('clubhouse.annex.replays')).toBe(false);
     expect(f.log({ name: 'clubhouse.telemetry.enabled', attributes: {} })).toBe(true);
     expect(f.log({ name: 'clubhouse.telemetry.disabled', attributes: {} })).toBe(true);
   });

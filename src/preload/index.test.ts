@@ -32,7 +32,6 @@ import { mcpBinding } from './mcpBinding';
 import { agentPanel } from './agentPanel';
 import { panelBrowser } from './panelBrowser';
 import { hookServer } from './hookServer';
-import { goobers } from './goobers';
 import { voice } from './voice';
 import { voiceRemote } from './voice-remote';
 import { voiceGroup } from './voice-group';
@@ -174,7 +173,6 @@ describe('preload IPC bridge', () => {
       agentPanel,
       canvas,
       hookServer,
-      goobers,
       voice,
       voiceRemote,
       voiceGroup,

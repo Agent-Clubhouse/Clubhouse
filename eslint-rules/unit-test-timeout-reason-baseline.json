@@ -47,7 +47,6 @@
     "src/main/services/dispatcher-federation-requests.test.ts": 2,
     "src/main/services/dispatcher/dispatcher-memory-migration.test.ts": 1,
     "src/main/services/framebriar/feedback-service.sdk.test.ts": 13,
-    "src/main/services/goobers-address.test.ts": 2,
     "src/main/services/group-project-delete-stores.test.ts": 1,
     "src/main/services/group-project-network.sim.test.ts": 1,
     "src/main/services/group-project-outcomes.sim.test.ts": 1,

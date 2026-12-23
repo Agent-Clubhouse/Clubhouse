@@ -100,7 +100,7 @@ Five keys were renamed in #2775, so the names say provider for the CLI an agent 
 - **Secrets and raw config:** `agents.json` and `settings.json` as a whole, `mcpJson`, `mcpConfigs`, launch wrappers, `commandPrefix`, the old `profiles.json`, Annex pairing, TLS and device data, the CLI token, nonces, and the whole telemetry settings file.
 - **Free text that can hold a credential:** build, test and lint commands, project instructions and permissions.
 - **Session and work data:** session ids and history, `pendingTask`, handoff notes.
-- **Editor, Goobers and security settings.** Nothing an agent needs to explain its own behavior. The security store only holds the retired `allowLocalFileWebviews` key, which nothing reads (#3869).
+- **Editor and security settings.** Nothing an agent needs to explain its own behavior. The security store only holds the retired `allowLocalFileWebviews` key, which nothing reads (#3869).
 
 ### Removed keys
 

@@ -883,36 +883,6 @@ export function RemotePluginsSettingsView({ fingerprint, hostName, connected }: 
   );
 }
 
-export function RemoteGoobersSettingsView({ fingerprint, hostName, connected }: RemotePageProps) {
-  const lifetime = useRemoteHumanLifetime(fingerprint);
-
-  return (
-    <SettingsPage
-      title="Goobers"
-      description="Instance root folder and daemon configuration."
-      testId="remote-goobers-settings"
-    >
-      <SettingsSection title="Instance root">
-        <SettingsBlock>
-          <FolderSettingsPanel
-            key={fingerprint}
-            host={fingerprint}
-            label={hostName}
-            generation={lifetime}
-            connected={connected}
-          />
-        </SettingsBlock>
-      </SettingsSection>
-
-      <SettingsSection title="Local only settings">
-        <SettingsField label="Binary path" help={remoteControlReason('app.goobers.binary', hostName)} disabled />
-        <SettingsField label="Auto-connect" help={remoteControlReason('app.goobers.auto-connect', hostName)} disabled />
-        <SettingsField label="Manage daemon" help={remoteControlReason('app.goobers.manage-daemon', hostName)} disabled />
-      </SettingsSection>
-    </SettingsPage>
-  );
-}
-
 const LOG_RETENTION_LABELS: Record<LogRetention, string> = {
   low: 'Low',
   medium: 'Medium',
@@ -1488,7 +1458,6 @@ export function RemoteExperimentalSettingsView({ fingerprint, hostName, connecte
       <RemoteAppSettingsStatus hostName={hostName} connected={connected} controller={controller} />
 
       <div className="mt-[22px]">
-        <RemoteCatalogField settingKey="experimental.goobers" hostName={hostName} controller={controller} connected={connected} />
         <RemoteCatalogField settingKey="experimental.dispatcherDebug" hostName={hostName} controller={controller} connected={connected} />
         <RemoteCatalogField settingKey="experimental.voiceGroupCalls" hostName={hostName} controller={controller} connected={connected} />
         <RemoteCatalogField settingKey="app.restart" hostName={hostName} controller={controller} connected={connected} />

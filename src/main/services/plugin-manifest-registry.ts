@@ -8,7 +8,6 @@ import { manifest as browserManifest } from '../../renderer/plugins/builtin/brow
 import { manifest as gitManifest } from '../../renderer/plugins/builtin/git/manifest';
 import { manifest as canvasManifest } from '../../renderer/plugins/builtin/canvas/manifest';
 import { manifest as stickyNoteManifest } from '../../renderer/plugins/builtin/sticky-note/manifest';
-import { manifest as goobersManifest } from '../../renderer/plugins/builtin/goobers/manifest';
 import { manifest as groupProjectManifest } from '../../renderer/plugins/builtin/group-project/manifest';
 import { appLog } from './log-service';
 import { discoverCommunityPlugins, type DiscoveredPlugin } from './plugin-discovery';
@@ -53,7 +52,6 @@ const builtinManifestById = new Map<string, PluginManifest>([
   [canvasManifest.id, canvasManifest],
   [groupProjectManifest.id, groupProjectManifest],
   [stickyNoteManifest.id, stickyNoteManifest],
-  [goobersManifest.id, goobersManifest],
 ]);
 
 let manifestsEnabled = true;

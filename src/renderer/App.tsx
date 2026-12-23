@@ -157,10 +157,7 @@ export function App() {
             .filter((p) => p.status === 'matched')
             .map((p) => p.id);
           // Merge built-in project-scoped plugins
-          let expFlags = {};
-          try { expFlags = await window.clubhouse.app.getExperimentalSettings(); } catch { /* ignore */ }
-          if (isSuperseded()) return;
-          const builtinIds = getBuiltinProjectPluginIds(expFlags);
+          const builtinIds = getBuiltinProjectPluginIds();
           const merged = [...new Set([...matchedIds, ...builtinIds])];
           usePluginStore.getState().loadProjectPluginConfig(activeProjectId, merged);
         }
@@ -186,9 +183,6 @@ export function App() {
           }) as string[] | undefined;
         } catch { /* no saved config — will use builtin defaults */ }
         if (isSuperseded()) return;
-        let expFlags = {};
-        try { expFlags = await window.clubhouse.app.getExperimentalSettings(); } catch { /* ignore */ }
-        if (isSuperseded()) return;
         if (Array.isArray(saved)) {
           // Drop removed built-ins (e.g. the Hub) from the persisted list.
           const stripped = stripRetiredPluginIds(saved, (id) => id in usePluginStore.getState().plugins);
@@ -204,7 +198,7 @@ export function App() {
         }
         const merged = Array.isArray(saved)
           ? saved
-          : getBuiltinProjectPluginIds(expFlags);
+          : getBuiltinProjectPluginIds();
         usePluginStore.getState().loadProjectPluginConfig(activeProjectId, merged);
       }
     };

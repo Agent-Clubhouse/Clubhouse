@@ -7,7 +7,6 @@ import { appParityCalls } from './annex-app-parity-client';
 import { telemetryParityCalls } from './annex-telemetry-parity-client';
 import { managedReadCalls } from './annex-managed-reads-client';
 import { groupParityCalls } from './annex-group-parity-client';
-import { goobersParityCalls } from './annex-goobers-parity-client';
 import { boardCalls } from './annex-board-client';
 import { gitCalls } from './annex-git-client';
 import { answerIf, answerOfStatus, detailsAnswer, detailsParams } from './annex-details-answer';
@@ -210,7 +209,7 @@ import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
 import { HANDOFF_ARTIFACT_LIMITS, HANDOFF_ARTIFACT_ROUTES } from '../../shared/handoff-artifacts';
 import { HandoffArtifactError } from './handoff-artifact-errors';
 import { AGENT_ICON_ERROR_PREFIX, isAgentIconAdmission, isAgentIconReceipt, isAgentIconView, sameAgentIconTarget, type AgentIconAdmission, type AgentIconChange, type AgentIconTarget } from '../../shared/remote-agent-icon';
-import { FOLDER_SETTING_ERROR_PREFIX, isFolderSettingAdmission, isFolderSettingReceipt, isFolderSettingsView, FOLDER_SETTING_LIMITS, sameFolderSettingTarget, type FolderSettingTarget } from '../../shared/remote-folder-setting';
+import { FOLDER_SETTING_ERROR_PREFIX, isFolderSettingAdmission, isFolderSettingReceipt, isFolderSettingsView, FOLDER_SETTING_LIMITS, sameFolderSettingTarget, withoutGoobersFolder, type FolderSettingTarget } from '../../shared/remote-folder-setting';
 import { ANNEX_STREAM_SCOPE_FRAME, isAnnexStreamScope } from '../../shared/annex-stream-scope';
 import { TerminalDropClient, type LocalTerminalDropIntent } from './terminal-file-drop-client';
 import type { LocalTerminalDropOperation, TerminalDropManifest } from '../../shared/terminal-file-drop';
@@ -4019,10 +4018,6 @@ export const {
   requestGroupParityAnswerAutoJoinOffer, requestGroupParitySetOwnGrant, requestGroupParityAddMember, requestGroupParityExcludeMember,
   requestGroupParityConfirmUnlinkedMembers, requestGroupParitySetAutomaticMembership, requestGroupParityCreateHosts, requestGroupParityCreateOnHost,
 } = groupParityCalls(satelliteHttpsRequest);
-export const {
-  requestGoobersState, requestGoobersValidateRoot, requestGoobersListRuns, requestGoobersConnect, requestGoobersDisconnect, requestGoobersDaemonStart,
-  requestGoobersDaemonStop,
-} = goobersParityCalls(satelliteHttpsRequest);
 export type { RemoteLaunchWrapperWriteResult };
 
 // Managed-library and template write parity (#4662)
@@ -4745,7 +4740,7 @@ export const { review: reviewAgentIcon, submit: submitAgentIcon, outcome: reques
 });
 
 export async function requestFolderSettings(host: string) {
-  const result = await hostOperationRequest(host, FOLDER_SETTING_ERROR_PREFIX, 'folder-settings', FOLDER_SETTING_LIMITS.responseBytes);
+  const result = withoutGoobersFolder(await hostOperationRequest(host, FOLDER_SETTING_ERROR_PREFIX, 'folder-settings', FOLDER_SETTING_LIMITS.responseBytes));
   if (!isFolderSettingsView(result)) throw new Error(`${FOLDER_SETTING_ERROR_PREFIX}_invalid_response`);
   return result;
 }

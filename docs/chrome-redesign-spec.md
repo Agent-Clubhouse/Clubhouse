@@ -208,7 +208,7 @@ v1 needs no plugin changes. The mapping:
 | `tab` with `layout: 'sidebar-content'` (default) | Explorer entry plus accessory column | Title-bar tab. Its `SidebarPanel` swaps into the sidebar body. |
 | `tab` with `layout: 'full'` | Explorer entry, full-width content | Title-bar tab. The agent tree stays in the sidebar. |
 | `tab.title` / `railItem.title` | Window title | Breadcrumb text |
-| `railItem` (`position: 'top'`) | Rail button | Canvas and Review get the two inline app-row buttons. Every other top item goes in the app-row overflow menu. Today that is Goobers (`builtin/goobers/manifest.ts:18`) and any external plugin with a top rail item. |
+| `railItem` (`position: 'top'`) | Rail button | Canvas and Review get the two inline app-row buttons. Every other top item goes in the app-row overflow menu. Today that is any external plugin with a top rail item. |
 | `railItem` (`position: 'bottom'`) | Rail bottom | Footer icon with a tooltip |
 | Badges (`badgeStore`) | Rail and tab badges | Tab label count, project header roll-up, app row count |
 | Annex gating (`annexEnabled`) | Dimmed rail and tab items | Same rule, applied to the title-bar tab and the app row |

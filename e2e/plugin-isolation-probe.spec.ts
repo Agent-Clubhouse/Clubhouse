@@ -437,7 +437,6 @@ test('proves OOPIF distinct PID, absent preload bridge, one-shot port echo, sibl
         ['html-preview:permissions', []],
         ['feedback:get-status', []],
         ['telemetry-settings:get-status', []],
-        ['goobers:get-state', []],
       ];
 
       const mainFrameResult = await probe.invokeRecordedHandlerAsFrame(
@@ -492,7 +491,6 @@ test('proves OOPIF distinct PID, absent preload bridge, one-shot port echo, sibl
       'html-preview:permissions',
       'feedback:get-status',
       'telemetry-settings:get-status',
-      'goobers:get-state',
     ]) {
       expect(subframeGuardProof.subframeResults[channel]).toEqual({
         ok: false,

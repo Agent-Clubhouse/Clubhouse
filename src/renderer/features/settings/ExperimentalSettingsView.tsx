@@ -15,11 +15,6 @@ export const EXPERIMENTAL_FEATURES: Array<{
   description: string;
 }> = [
   {
-    id: 'goobers',
-    label: 'Goobers',
-    description: 'Monitor and control a local Goobers instance from an app-level panel. Not available on Windows. Requires app restart.',
-  },
-  {
     id: DISPATCHER_DEBUG_FLAG,
     label: 'Dispatcher debug view',
     description: 'Adds a sidebar row for the Dispatcher\'s controller, whose chat opens read-only, and shows the tool calls, Clubhouse updates and agents\' raw news the Dispatcher\'s chat hides, marked as debug. Changes nothing the Dispatcher does.',

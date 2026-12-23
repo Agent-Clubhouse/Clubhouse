@@ -1196,21 +1196,6 @@ export const IPC = {
     /** Renderer → main: (legId). That leg's peer connection failed: it pauses, then leaves after the grace. */
     LEG_MEDIA_LOST: 'voice-group:leg-media-lost',
   },
-  GOOBERS: {
-    GET_STATE: 'goobers:get-state',
-    VALIDATE_ROOT: 'goobers:validate-root',
-    CONNECT: 'goobers:connect',
-    DISCONNECT: 'goobers:disconnect',
-    LIST_RUNS: 'goobers:list-runs',
-    DAEMON_START: 'goobers:daemon-start',
-    DAEMON_STOP: 'goobers:daemon-stop',
-    /** Main → renderer broadcast: connection/daemon/health transitions. */
-    STATE_CHANGED: 'goobers:state-changed',
-    /** Main → renderer broadcast: targeted cache invalidation. */
-    DATA_INVALIDATED: 'goobers:data-invalidated',
-    /** Main → renderer broadcast: the saved Goobers settings changed outside a window (a paired computer saved one). */
-    SETTINGS_CHANGED: 'goobers:settings-changed',
-  },
   TELEMETRY: {
     /** Renderer → main, fire-and-forget: a batch of renderer telemetry items. */
     EMIT: 'telemetry:emit',

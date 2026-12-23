@@ -115,7 +115,7 @@ The `changes` job classifies the diff with `node scripts/ci/classify-changes.mjs
 
     An unrelated edit to a file with a darwin branch elsewhere doesn't count, and neither does a darwin platform mock in a test.
 
-The macOS unit job needs no classification, because it runs on every code PR once macOS isn't paused. Its fixed test list covers auto-update, the keychain, the login shell, the CLI paths, the FSEvents watchers (`goobers-service`, `file-watch-service`), the app menu, window chrome and shortcuts. `vitest related` adds the change's own tests ([Local first check](#local-first-check)).
+The macOS unit job needs no classification, because it runs on every code PR once macOS isn't paused. Its fixed test list covers auto-update, the keychain, the login shell, the CLI paths, the FSEvents watcher (`file-watch-service`), the app menu, window chrome and shortcuts. `vitest related` adds the change's own tests ([Local first check](#local-first-check)).
 
 The Squirrel code in `src/main/index.ts` is the Windows installer hook (`electron-squirrel-startup`). The macOS update path lives in `auto-update-service`, which the macOS unit job tests on every PR once macOS isn't paused.
 
@@ -204,7 +204,7 @@ This section describes the jobs as configured. Both are skipped while macOS is p
   - `secret-store` (keychain) and `install-kind`;
   - `shell` (zsh login env), and `shared` (the `/opt/homebrew` CLI paths);
   - `window-handlers` and `app-handlers`;
-  - `goobers-service` and `file-watch-service` (FSEvents);
+  - `file-watch-service` (FSEvents);
   - `menu` (the app menu);
   - `renderer/chrome`;
   - the terminal `clipboard` and `keyboardShortcutsStore` (Cmd versus Ctrl).

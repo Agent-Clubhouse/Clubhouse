@@ -11,7 +11,7 @@ import { IsolatedPluginModuleError, pluginFrameHost } from './isolation/frame-ho
 import { installIsolatedHostBridge } from './isolation/host-forwarder';
 import { pluginHotkeyRegistry } from './plugin-hotkeys';
 import { removeStyles } from './plugin-styles';
-import { getBuiltinPlugins, getDefaultEnabledIds, type ExperimentalFlags } from './builtin';
+import { getBuiltinPlugins, getDefaultEnabledIds } from './builtin';
 import { preRegisterFromManifest } from './canvas-widget-registry';
 import { rendererLog } from './renderer-logger';
 import { dynamicImportModule } from './dynamic-import';
@@ -293,8 +293,8 @@ function unregisterPackThemes(pluginId: string, themes: PluginThemeDeclaration[]
  * Includes ALL project/dual-scoped builtins — the app-first gate in
  * handleProjectSwitch() controls actual activation via appEnabled.
  */
-export function getBuiltinProjectPluginIds(experimentalFlags: ExperimentalFlags = {}): string[] {
-  return getBuiltinPlugins(experimentalFlags)
+export function getBuiltinProjectPluginIds(): string[] {
+  return getBuiltinPlugins()
     .filter(({ manifest }) =>
       manifest.scope === 'project' || manifest.scope === 'dual',
     )
@@ -316,17 +316,17 @@ export async function initializePluginSystem(): Promise<void> {
   rendererLog('core:plugins', 'info', 'Initializing plugin system');
 
   try {
-    // Fetch experimental flags to gate conditional built-in plugins
-    let experimentalFlags: ExperimentalFlags = {};
+    // Saved experimental flags, for the canvas migration and the cleanup of old ones below
+    let experimentalFlags: Record<string, boolean> = {};
     try {
       experimentalFlags = await window.clubhouse.app.getExperimentalSettings();
     } catch {
-      // Default to empty — no experimental plugins
+      // Default to empty — nothing to migrate
     }
 
     // Register built-in plugins
-    const builtins = getBuiltinPlugins(experimentalFlags);
-    const defaults = getDefaultEnabledIds(experimentalFlags);
+    const builtins = getBuiltinPlugins();
+    const defaults = getDefaultEnabledIds();
     for (const { manifest, module: mod } of builtins) {
       store.registerPlugin(manifest, 'builtin', '', 'registered');
       // Built-in manifests are loaded by initializeTrustedManifests in the main

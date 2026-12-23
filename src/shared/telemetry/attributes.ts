@@ -230,8 +230,6 @@ export const ERROR_TYPES = [
   'handshake_timeout',
   'not_connected',
   'send_failed',
-  // Goobers (§4.13)
-  'goobers_daemon_failed',
 ] as const;
 
 export const OUTCOMES = ['ok', 'error', 'cancelled', 'timeout', 'skipped'] as const;
@@ -264,7 +262,7 @@ export type GitOp = (typeof GIT_OPS)[number];
  * chat runtime settings are left to the chat telemetry mapping (§9.1).
  */
 export const SETTINGS_KEYS = [
-  'clipboard', 'editor', 'mcp', 'security', 'goobers', 'annex', 'notifications', 'orchestrators', 'headless',
+  'clipboard', 'editor', 'mcp', 'security', 'annex', 'notifications', 'orchestrators', 'headless',
   'free_agent', 'badge', 'update', 'logging', 'sound', 'session', 'experimental', 'marketplace', 'theme', 'chat_idle', 'orchestration',
   'source_control',
 ] as const;
@@ -293,7 +291,7 @@ export const PLUGIN_API_VERSION_VALUES: readonly string[] = SUPPORTED_PLUGIN_API
 
 /** Built-in plugins (§4.10): the only plugin ids ever sent raw. */
 export const BUILTIN_PLUGIN_IDS = [
-  'terminal', 'files', 'browser', 'git', 'canvas', 'review', 'group-project', 'sticky-note', 'goobers',
+  'terminal', 'files', 'browser', 'git', 'canvas', 'review', 'group-project', 'sticky-note',
 ] as const;
 
 // --- The registry -----------------------------------------------------------
@@ -959,24 +957,6 @@ export const ATTR = {
   annexControlChannel: enumAttr('clubhouse.annex.control.channel', ['ws', 'rest']),
   annexReplayResult: enumAttr('clubhouse.annex.replay.result', ['ok', 'gap', 'send_failed']),
   identityRegenReason: enumAttr('clubhouse.annex.identity.reason', ['corrupt', 'reset']),
-  /**
-   * Satellite REST route template, from ANNEX_HTTP_ROUTE_TABLE (a test keeps
-   * them in sync); never a concrete path or query.
-   */
-  // Goobers (§4.13, §12 H12). Codes only, never messages: most
-  // messages interpolate the instance root, address or instance ids.
-  goobersDaemonState: enumAttr('clubhouse.goobers.state', ['running', 'not-running', 'starting', 'stopping', 'unknown']),
-  goobersConnection: enumAttr('clubhouse.goobers.connection', ['idle', 'connecting', 'connected', 'degraded', 'error']),
-  goobersError: enumAttr('clubhouse.goobers.error', [
-    'none', 'unsupported-platform', 'not-configured', 'not-a-goobers-instance-root', 'decommissioned-root',
-    'invalid-instance-id', 'instance-id-unreadable', 'invalid-root', 'binary-not-found', 'binary-not-executable',
-    'non-loopback-address', 'unexpected-readyz-status', 'identity-check-failed', 'identity-unverifiable',
-    'identity-mismatch', 'auth-required', 'recovering', 'recovery-stalled', 'degraded', 'lifecycle-busy',
-    'daemon-control-disabled', 'daemon-start-failed', 'daemon-start-unknown', 'daemon-stop-failed', 'other',
-  ]),
-  goobersStreamMode: enumAttr('clubhouse.goobers.stream.mode', ['live', 'reconnecting', 'polling', 'unavailable']),
-  goobersModel: enumAttr('clubhouse.goobers.model', ['instance', 'run', 'workflow']),
-  sseTerminalReason: enumAttr('clubhouse.sse.terminal_reason', ['auth-required', 'no-read-model', 'schema-changed']),
   // Feedback (Framebriar screenshot feedback, #2309). States, counts and codes only:
   // never notes, images or invitations. The report id is `feedbackReportId`, for the
   // developer destination only (#2524).
@@ -1013,6 +993,10 @@ export const ATTR = {
    * built at runtime (e.g. per-key managed-settings channels) are `other`.
    */
   ipcChannel: enumAttr('clubhouse.ipc.channel', [...ipcChannelNames(), 'other']),
+  /**
+   * Satellite REST route template, from ANNEX_HTTP_ROUTE_TABLE (a test keeps
+   * them in sync); never a concrete path or query.
+   */
   annexRoute: enumAttr('clubhouse.annex.route', [
     'POST /api/v1/projects/:id/agents/:id/managed-hooks',
     'POST /api/v1/agents/:id/agent-artifacts/:id/capabilities',
@@ -1334,13 +1318,6 @@ export const ATTR = {
     'POST /api/v1/group-projects/:id/members/confirm-unlinked',
     'POST /api/v1/group-projects/:id/automatic-membership',
     'POST /api/v1/group-projects/:id/own-grants',
-    'GET /api/v1/goobers/state',
-    'POST /api/v1/goobers/validate-root',
-    'GET /api/v1/goobers/runs',
-    'POST /api/v1/goobers/connect',
-    'POST /api/v1/goobers/disconnect',
-    'POST /api/v1/goobers/daemon/start',
-    'POST /api/v1/goobers/daemon/stop',
     'GET /api/v1/group-projects/:id',
     'GET /api/v1/group-projects/:id/bulletin/digest',
     'GET /api/v1/group-projects/:id/bulletin/topics/:id',
@@ -1643,11 +1620,6 @@ export const SPANS = {
   'clubhouse.agent.permission': { level: 'standard', root: true },
   /** One Clubhouse MCP tool call served to an agent. */
   'clubhouse.mcp.tool_call': { level: 'standard', root: true },
-  // Goobers (§4.13)
-  /** subscribe() → the first reconcile (liveness) result. */
-  'clubhouse.goobers.activate': { level: 'standard', root: true },
-  'clubhouse.goobers.daemon.start': { level: 'standard', root: true },
-  'clubhouse.goobers.daemon.stop': { level: 'standard', root: true },
   /** One renderer ipcRenderer.invoke handled in main, per channel. Detailed only. */
   'clubhouse.ipc.invoke': { level: 'detailed', root: true },
   /** pre_tool → post_tool / tool_error from the hook server. Detailed only. */
@@ -2072,37 +2044,6 @@ export const METRICS = {
     description: 'Event replays requested by reconnecting clients, by result',
     attributes: ['clubhouse.annex.replay.result'],
   },
-  // Goobers (§4.13)
-  'clubhouse.goobers.polls': {
-    kind: 'counter', unit: '{poll}', level: 'detailed',
-    description: 'Goobers liveness poll ticks that ran',
-    attributes: [],
-  },
-  'clubhouse.goobers.poll.skipped': {
-    kind: 'counter', unit: '{poll}', level: 'detailed',
-    description: 'Poll ticks skipped because the previous one was still running',
-    attributes: [],
-  },
-  'clubhouse.goobers.poll.duration': {
-    kind: 'histogram', unit: 's', level: 'detailed',
-    description: 'Goobers liveness poll time',
-    attributes: [],
-  },
-  'clubhouse.goobers.data.age': {
-    kind: 'gauge', unit: 's', level: 'standard',
-    description: 'Seconds since the last fresh payload, per model, sampled at each poll tick (§12 H12)',
-    attributes: ['clubhouse.goobers.model'],
-  },
-  'clubhouse.goobers.sse.reconnects': {
-    kind: 'counter', unit: '{reconnect}', level: 'standard',
-    description: 'Goobers event-stream drops that went back to reconnecting',
-    attributes: [],
-  },
-  'clubhouse.goobers.sse.terminals': {
-    kind: 'counter', unit: '{stream}', level: 'standard',
-    description: 'Goobers event streams that stopped for good this lifecycle, by reason',
-    attributes: ['clubhouse.sse.terminal_reason'],
-  },
   'clubhouse.telemetry.export.failures': {
     kind: 'counter',
     unit: '{export}',
@@ -2230,10 +2171,6 @@ export const EVENTS = {
   'clubhouse.annex.identity.regenerated': { level: 'errors' },
   /** The satellite could not set up TLS and serves plain HTTP (security-relevant, §4.12). */
   'clubhouse.annex.tls_fallback': { level: 'errors' },
-  /** Goobers liveness changed (daemon state, connection or error code). Only on transitions. */
-  'clubhouse.goobers.liveness': { level: 'standard' },
-  /** The Goobers event stream changed mode (live / reconnecting / polling / unavailable). */
-  'clubhouse.goobers.stream.mode': { level: 'standard' },
   /** A store hit corruption or fell back to a backup (§12 H1). Silent today; always worth knowing. */
   'clubhouse.persist.recovery': { level: 'errors' },
   /** A data-loss guard blocked saves. Sent once per store and reason per session. */

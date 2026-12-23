@@ -8,10 +8,8 @@ import { FOLDER_SETTING_ERROR_PREFIX as PREFIX, FOLDER_SETTING_LIMITS as LIMIT, 
 import { isRevision } from '../../shared/remote-host-operation';
 import * as projects from './project-store';
 import * as pluginManifests from './plugin-manifest-registry';
-import { defaultEnabledPluginIds } from '../../shared/builtin-plugin-defaults';
-import { getSettingsForRenderer as getExperimentalSettings } from './experimental-settings';
+import { DEFAULT_PLUGIN_IDS } from '../../shared/builtin-plugin-defaults';
 import { readKey as readPluginStorage, writeKey as writePluginStorage } from './plugin-storage';
-import { goobersService, validateInstanceRoot } from './goobers-service';
 import { AnnexHostOperations, HostOperationError, type HostOperationAdapter } from './annex-host-operations';
 import { isRecord } from '../../shared/records';
 
@@ -53,8 +51,7 @@ async function savedList(key: string): Promise<string[] | undefined> {
 }
 async function pluginEnabled(manifest: PluginManifest, scope: string): Promise<boolean> {
   // The window merges the defaults into the saved app list at every start, so they count even when it was saved without them.
-  const goobers = getExperimentalSettings().goobers === true;
-  const app = new Set([...(await savedList('app-enabled') ?? []), ...defaultEnabledPluginIds(goobers)]);
+  const app = new Set([...(await savedList('app-enabled') ?? []), ...DEFAULT_PLUGIN_IDS]);
   if (!app.has(manifest.id)) return false;
   if (scope === 'app') return true;
   // A saved project list is used as it is. Without one, every bundled project plugin is on.
@@ -64,12 +61,6 @@ async function pluginEnabled(manifest: PluginManifest, scope: string): Promise<b
 
 // Resolved when used: importing the route must not read native state.
 const defaults = {
-  goobers: {
-    supported: () => goobersService.isSupportedPlatform,
-    read: () => goobersService.getInstanceRoot(),
-    write: (value: string) => goobersService.saveInstanceRoot(value),
-    validate: (root: string) => validateInstanceRoot(root),
-  },
   projects: () => projects.peekProjectsChecked({ strict: true }),
   manifests: (): PluginManifest[] => pluginManifests.listAllManifests(),
   readSettings: (scope: string, pluginId: string) => readPluginStorage({ pluginId: '_system', scope: 'global', key: settingsStorageKey(scope, pluginId) }),
@@ -84,13 +75,13 @@ const defaults = {
   enabled: (manifest: PluginManifest, scope: string) => pluginEnabled(manifest, scope),
 };
 export type FolderSettingHostDeps = typeof defaults;
-type State = { value: string; revision: string; label: string; scope: string; description?: string; check?: FolderSettingRow['check']; stored?: Record<string, unknown> };
+type State = { value: string; revision: string; label: string; scope: string; description?: string; stored: Record<string, unknown> };
 
 export function createFolderSettingHost(overrides: Partial<FolderSettingHostDeps> = {}, onApplied: (target: FolderSettingTarget, value: string) => void = () => undefined) {
-  const deps: FolderSettingHostDeps = { ...defaults, ...overrides, goobers: { ...defaults.goobers, ...overrides.goobers } };
+  const deps: FolderSettingHostDeps = { ...defaults, ...overrides };
   const declared = (manifest: PluginManifest | undefined, key: string) => manifest?.contributes?.settings?.find(s => s.key === key && s.type === 'directory');
 
-  async function pluginState(target: Extract<FolderSettingTarget, { kind: 'plugin.directory' }>, current: () => void): Promise<State> {
+  async function state(target: FolderSettingTarget, current: () => void): Promise<State> {
     const manifest = deps.manifests().find(m => m.id === target.pluginId);
     let scope = 'App';
     const setting = declared(manifest, target.key);
@@ -117,14 +108,6 @@ export function createFolderSettingHost(overrides: Partial<FolderSettingHostDeps
     return { value, stored: values, label: `${manifest.name}: ${setting.label}`.slice(0, 300), scope, ...(setting.description && { description: setting.description }),
       revision: hash([target, stored === undefined ? null : stored]) };
   }
-  async function state(target: FolderSettingTarget, current: () => void): Promise<State> {
-    if (target.kind === 'plugin.directory') return pluginState(target, current);
-    if (!deps.goobers.supported()) return fail('target_unavailable');
-    const value = deps.goobers.read();
-    const result = value ? await deps.goobers.validate(value) : undefined; current();
-    return { value, label: 'Goobers instance root', scope: 'App', description: 'The folder that holds the Goobers instance.', revision: hash([target, value]),
-      ...(result && { check: result.ok ? { ok: true } : { ok: false, message: result.error?.message?.slice(0, 1000) } }) };
-  }
 
   async function view(current: () => void): Promise<FolderSettingsView> {
     current();
@@ -133,10 +116,9 @@ export function createFolderSettingHost(overrides: Partial<FolderSettingHostDeps
       if (rows.length >= LIMIT.rows) { truncated = true; return; }
       try {
         const s = await state(target, current);
-        rows.push({ target, label: s.label, scope: s.scope, ...(s.description && { description: s.description }), value: s.value, revision: s.revision, ...(s.check && { check: s.check }) });
+        rows.push({ target, label: s.label, scope: s.scope, ...(s.description && { description: s.description }), value: s.value, revision: s.revision });
       } catch (error) { if (!(error instanceof HostOperationError)) throw error; current(); /* A row the host cannot read is left out, never guessed. */ }
     };
-    if (deps.goobers.supported()) await add({ kind: 'goobers.instanceRoot' });
     const registry = await deps.projects(); current();
     for (const manifest of deps.manifests()) {
       const settings = (manifest.contributes?.settings ?? []).filter(s => s.type === 'directory');
@@ -167,8 +149,7 @@ export function createFolderSettingHost(overrides: Partial<FolderSettingHostDeps
           if (final !== value) return fail('path_changed');
           fence();
           try {
-            if (request.target.kind === 'goobers.instanceRoot') await deps.goobers.write(value);
-            else await deps.writeSettings(request.target.scope, request.target.pluginId, { ...(latest.stored ?? {}), [request.target.key]: value });
+            await deps.writeSettings(request.target.scope, request.target.pluginId, { ...latest.stored, [request.target.key]: value });
           } catch { return { applied: null, error: `${PREFIX}_outcome_unknown` }; }
           try {
             const after = await state(request.target, () => undefined);

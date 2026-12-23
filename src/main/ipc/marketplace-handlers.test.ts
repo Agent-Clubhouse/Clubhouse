@@ -155,7 +155,7 @@ describe('marketplace-handlers', () => {
     },
   );
 
-  it.each([['files', 'built-in plugin'], ['goobers', 'built-in plugin'], ['canvas-hub', 'built-in app view'], ['group-projects', 'built-in app view']])(
+  it.each([['files', 'built-in plugin'], ['canvas', 'built-in plugin'], ['canvas-hub', 'built-in app view'], ['group-projects', 'built-in app view']])(
     'rejects INSTALL_PLUGIN with reserved pluginId %j before installing',
     (pluginId, owner) => {
       const handler = handlers.get(IPC.MARKETPLACE.INSTALL_PLUGIN)!;

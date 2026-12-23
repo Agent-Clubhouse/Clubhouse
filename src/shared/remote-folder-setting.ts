@@ -2,8 +2,8 @@ import { HOST_OPERATION_LIMITS, isHostOperationAdmission, isHostOperationReceipt
 import { isRecord } from './records';
 
 /**
- * Folder settings that use a native folder picker locally: the Goobers instance root and plugin
- * settings declared as directories. A remote person types a path on the selected host; the host
+ * Folder settings that use a native folder picker locally: plugin settings declared as directories.
+ * A remote person types a path on the selected host; the host
  * decides whether it is acceptable. The controller's own filesystem is never read or sent.
  *
  *   read    GET  /api/v1/folder-settings                  -> FolderSettingsView
@@ -12,13 +12,9 @@ import { isRecord } from './records';
  *   status  GET  /api/v1/folder-settings/operations/:id   -> FolderSettingReceipt
  *
  * Host checks for a non-empty value: absolute, no control characters, exists, is a directory and is
- * readable by the host app. An empty value clears the setting, as editing the local field does. The
- * Goobers row also reports the same instance-root check the local field shows; like local, that
- * result does not block saving.
+ * readable by the host app. An empty value clears the setting, as editing the local field does.
  */
-export type FolderSettingTarget =
-  | { kind: 'goobers.instanceRoot' }
-  | { kind: 'plugin.directory'; pluginId: string; /** 'app' or a project id, as plugin settings are stored. */ scope: string; key: string };
+export interface FolderSettingTarget { kind: 'plugin.directory'; pluginId: string; /** 'app' or a project id, as plugin settings are stored. */ scope: string; key: string }
 export interface FolderSettingRow {
   target: FolderSettingTarget;
   label: string;
@@ -27,8 +23,6 @@ export interface FolderSettingRow {
   description?: string;
   value: string;
   revision: string;
-  /** Goobers only: the host's instance-root check for `value`, the text the local field shows. */
-  check?: { ok: boolean; message?: string };
 }
 export interface FolderSettingsView { version: 1; settings: FolderSettingRow[]; truncated: boolean }
 export interface FolderSettingChange { target: FolderSettingTarget; revision: string; expected: string; value: string }
@@ -41,13 +35,15 @@ export const FOLDER_SETTING_ERROR_PREFIX = 'folder_setting';
 
 const segment = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_.-]{1,200}$/.test(v) && v !== '.' && v !== '..';
 export const hasControlCharacter = (value: string): boolean => [...value].some(c => { const code = c.charCodeAt(0); return code < 32 || code === 127; });
-export const isFolderSettingTarget = (v: unknown): v is FolderSettingTarget => isRecord(v) && (v.kind === 'goobers.instanceRoot'
-  ? Object.keys(v).length === 1
-  : v.kind === 'plugin.directory' && Object.keys(v).every(k => ['kind', 'pluginId', 'scope', 'key'].includes(k))
-    && segment(v.pluginId) && segment(v.scope) && segment(v.key));
+export const isFolderSettingTarget = (v: unknown): v is FolderSettingTarget => isRecord(v) && v.kind === 'plugin.directory' && Object.keys(v).every(k => ['kind', 'pluginId', 'scope', 'key'].includes(k))
+  && segment(v.pluginId) && segment(v.scope) && segment(v.key);
 export const sameFolderSettingTarget = (a: FolderSettingTarget, b: FolderSettingTarget) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
-const canonical = (t: FolderSettingTarget) => t.kind === 'goobers.instanceRoot' ? [t.kind] : [t.kind, t.pluginId, t.scope, t.key];
+const canonical = (t: FolderSettingTarget) => [t.kind, t.pluginId, t.scope, t.key];
 export const isFolderSettingValue = (v: unknown): v is string => typeof v === 'string' && v.length <= FOLDER_SETTING_LIMITS.pathChars && !hasControlCharacter(v);
+
+/** A host from before the Goobers integration was removed (#4720) also lists its instance folder. */
+export const withoutGoobersFolder = (v: unknown): unknown => !isRecord(v) || !Array.isArray(v.settings) ? v
+  : { ...v, settings: v.settings.filter(r => !(isRecord(r) && isRecord(r.target) && r.target.kind === 'goobers.instanceRoot')) };
 
 export function isFolderSettingsView(v: unknown): v is FolderSettingsView {
   return isRecord(v) && v.version === 1 && typeof v.truncated === 'boolean' && Array.isArray(v.settings) && v.settings.length <= FOLDER_SETTING_LIMITS.rows
@@ -55,8 +51,7 @@ export function isFolderSettingsView(v: unknown): v is FolderSettingsView {
     && v.settings.every(r => isRecord(r) && isFolderSettingTarget(r.target) && typeof r.label === 'string' && r.label.length > 0 && r.label.length <= 300
       && typeof r.scope === 'string' && r.scope.length > 0 && r.scope.length <= 300
       && (r.description === undefined || typeof r.description === 'string' && r.description.length <= 1000)
-      && isFolderSettingValue(r.value) && isRevision(r.revision)
-      && (r.check === undefined || isRecord(r.check) && typeof r.check.ok === 'boolean' && (r.check.message === undefined || typeof r.check.message === 'string' && r.check.message.length <= 1000)))
+      && isFolderSettingValue(r.value) && isRevision(r.revision))
     && new Set(v.settings.map(r => JSON.stringify(canonical((r as FolderSettingRow).target)))).size === v.settings.length;
 }
 const isSummary = (s: unknown): s is FolderSettingSummary => isRecord(s) && Object.keys(s).length === 1 && isFolderSettingValue(s.value);
