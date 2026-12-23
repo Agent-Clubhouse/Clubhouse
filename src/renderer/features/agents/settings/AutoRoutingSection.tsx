@@ -88,20 +88,14 @@ export function AutoRoutingSection({
   const availableToAdd = candidateOptions.filter((o) => !order.includes(o.id));
   const locked = saving || readState !== 'ok';
 
+  /** Saves the choices shown, turned on, with `change` over them. */
+  const save = (change: Partial<DurableAgentAutoRouting> = {}) => {
+    void commit({ ...config, enabled: true, providerOrder: order, level, ...change });
+  };
+
   const toggleEnabled = () => {
-    if (enabled) {
-      void commit({
-        ...(config ?? { enabled: false }),
-        enabled: false,
-      });
-    } else {
-      void commit({
-        ...(config ?? {}),
-        enabled: true,
-        providerOrder: config?.providerOrder?.length ? config.providerOrder : defaultOrder(currentProvider, candidateOptions),
-        level: config?.level ?? DURABLE_AUTO_DEFAULT_LEVEL,
-      });
-    }
+    if (enabled) void commit({ ...config, enabled: false });
+    else save();
   };
 
   const togglePaused = () => {
@@ -109,57 +103,21 @@ export function AutoRoutingSection({
     void commit({ ...config, enabled: true, paused: !paused });
   };
 
-  const changeLevel = (nextLevel: AutoLevel) => {
-    void commit({
-      ...(config ?? { enabled: true }),
-      enabled: true,
-      providerOrder: order,
-      level: nextLevel,
-    });
-  };
-
   const moveProvider = (index: number, delta: -1 | 1) => {
     const target = index + delta;
     if (target < 0 || target >= order.length) return;
     const nextOrder = [...order];
     [nextOrder[index], nextOrder[target]] = [nextOrder[target], nextOrder[index]];
-    void commit({
-      ...(config ?? { enabled: true }),
-      enabled: true,
-      providerOrder: nextOrder,
-      level,
-    });
+    save({ providerOrder: nextOrder });
   };
 
   const removeProvider = (id: string) => {
     const nextOrder = order.filter((p) => p !== id);
-    if (nextOrder.length === 0) return;
-    void commit({
-      ...(config ?? { enabled: true }),
-      enabled: true,
-      providerOrder: nextOrder,
-      level,
-    });
+    if (nextOrder.length > 0) save({ providerOrder: nextOrder });
   };
 
   const addProvider = (id: string) => {
-    if (!id || order.includes(id)) return;
-    void commit({
-      ...(config ?? { enabled: true }),
-      enabled: true,
-      providerOrder: [...order, id],
-      level,
-    });
-  };
-
-  const pinProvider = () => {
-    void commit({
-      ...(config ?? { enabled: false }),
-      enabled: false,
-      paused: false,
-      providerOrder: order,
-      level,
-    });
+    if (id && !order.includes(id)) save({ providerOrder: [...order, id] });
   };
 
   return (
@@ -211,7 +169,7 @@ export function AutoRoutingSection({
               id="agent-settings-auto-routing-level"
               value={level}
               disabled={locked}
-              onChange={(e) => changeLevel(e.target.value as AutoLevel)}
+              onChange={(e) => save({ level: e.target.value as AutoLevel })}
               className={selectClass}
             >
               {AUTO_LEVELS.map((lvl) => (
@@ -281,7 +239,7 @@ export function AutoRoutingSection({
                 <Button
                   kind="quiet"
                   disabled={locked}
-                  onClick={pinProvider}
+                  onClick={() => save({ enabled: false, paused: false })}
                 >
                   Pin provider
                 </Button>
