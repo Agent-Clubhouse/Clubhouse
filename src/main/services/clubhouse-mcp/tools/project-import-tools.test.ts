@@ -655,6 +655,13 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     expect(current.gitCalls).toEqual([]);
   });
 
+  it('keeps a recent stopped attempt listed, and creates no agent for it', async () => {
+    const { receipt } = await seedStoppedAttempt({});
+    expect((await handlers.get(IPC.PROJECT.IMPORT_LIST)!(event)).value).toEqual([expect.objectContaining(receipt)]);
+    expect((await call('create_managed_agent', { project: destination, importId: receipt.id, name: 'independent' })).body.reason).toBe('project_not_registered');
+    expect(await agentConfig.listDurable(destination)).toEqual([]);
+  });
+
   it('shows a claim a person released in an earlier version, and still refuses to use it', async () => {
     const id = crypto.randomUUID();
     const { receipt } = await seedStoppedAttempt({ id, retirement: {
