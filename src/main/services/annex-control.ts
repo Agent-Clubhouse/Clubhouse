@@ -58,7 +58,7 @@ import {
 import { ANNEX_CONTRACT_RANGE, negotiateAnnexContractVersion, type AnnexContractRange } from '../../shared/annex-operations-contract';
 import { isRefusal, type AnnexAuthResult, type AnnexCaller, type AnnexPrincipal } from './annex-authorizer';
 import * as annexTls from './annex-tls';
-import { refuseUpgrade, WS_DEFLATE_OPTIONS } from './annex-wire';
+import { refusedUpgradeCode, refuseUpgrade, WS_DEFLATE_OPTIONS } from './annex-wire';
 import { appLog } from './log-service';
 import { backoff, socketLiveness } from './timing';
 import { CLIPBOARD_IMAGE_MAX_BASE64, MOBILE_CONTENT_MAX_BASE64 } from '../../shared/annex-binary-limits';
@@ -1568,26 +1568,6 @@ interface OutgoingHooks {
   closed(code: number, byUs: boolean): void;
 }
 
-/** Whether a refused upgrade says the pairing is gone, from its small JSON body. */
-function refusedForPairing(res: IncomingMessage): Promise<boolean> {
-  return new Promise((resolve) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    const done = () => {
-      let error: unknown;
-      try { error = (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { error?: unknown }).error; } catch { /* telemetry-exempt: a refusal without a JSON body is a plain one */ }
-      resolve(error === 'peer_not_paired' || error === 'needs_pairing');
-    };
-    res.on('data', (chunk: Buffer) => {
-      size += chunk.length;
-      if (size <= 16 * 1024) chunks.push(chunk);
-    });
-    res.on('end', done);
-    res.on('error', done);
-    res.on('close', done);
-  });
-}
-
 function terminalTlsError(err: unknown): boolean {
   return ['cert-mismatch', 'cert-expired', 'cert-not-yet-valid'].includes(classifyConnectionError(err))
     || typeof err === 'object' && err !== null && 'code' in err && err.code === 'ERR_ANNEX_NEEDS_PAIRING';
@@ -1634,7 +1614,7 @@ function openOutgoing(fingerprint: string, host: string, port: number, tlsOption
       try { ws.terminate(); } catch { /* telemetry-exempt: refused upgrade */ }
     };
     if (res.statusCode === 401) {
-      void refusedForPairing(res).then((pairingGone) => { hooks?.refused(pairingGone); finish(); });
+      void refusedUpgradeCode(res).then((code) => { hooks?.refused(code === 'peer_not_paired' || code === 'needs_pairing'); finish(); });
       return;
     }
     if (res.statusCode === 403) hooks?.refused(false);

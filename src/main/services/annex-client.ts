@@ -91,6 +91,7 @@ import * as tls from 'tls';
 import type Bonjour from 'bonjour-service';
 import type { Browser, Service as RemoteService } from 'bonjour-service';
 import { createBonjour, stopMdnsPart } from './annex-mdns';
+import { refusedUpgradeCode } from './annex-wire';
 import { annexNetworkProfile } from './annex-network-profile';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
@@ -1304,20 +1305,6 @@ function noteRestRefusal(sat: SatelliteConnectionInternal, status: number | unde
   if (refusal) markNeedsPairing(sat, refusal);
 }
 
-function readSmallBody(res: http.IncomingMessage): Promise<string> {
-  return new Promise((resolve) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    res.on('data', (chunk: Buffer) => {
-      size += chunk.length;
-      if (size <= 16 * 1024) chunks.push(chunk);
-    });
-    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    res.on('error', () => resolve(''));
-    res.on('close', () => resolve(Buffer.concat(chunks).toString('utf8')));
-  });
-}
-
 // ---------------------------------------------------------------------------
 // Connection management
 // ---------------------------------------------------------------------------
@@ -1431,14 +1418,12 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
     ws.on('unexpected-response', (req, res) => {
       if (sat.ws !== ws) return;
       sat.ws = null;
-      void readSmallBody(res).then((text) => {
+      void refusedUpgradeCode(res).then((code) => {
         try { req.destroy(); } catch { /* telemetry-exempt: closing a refused upgrade */ }
         try { ws.terminate(); } catch { /* telemetry-exempt: closing a refused upgrade */ }
         // Cleanup above belongs only to the refused socket. A later attempt (or
         // disconnect/stop) owns the record now, even when the record is reused.
         if (satellites.get(sat.fingerprint) !== sat || sat.connectionAttempt !== attempt) return;
-        let code: unknown;
-        try { code = (JSON.parse(text) as { error?: unknown }).error; } catch { /* telemetry-exempt: a refusal without a JSON body is handled as a plain one */ }
         const refusal = needsPairingRefusalFor(code);
         if (refusal) { markNeedsPairing(sat, refusal); return; }
         const status = res.statusCode ?? 0;

@@ -4,6 +4,7 @@
  * decides who may read an answer; callers check that first.
  */
 import { createHash } from 'crypto';
+import type { IncomingMessage } from 'http';
 import type { Duplex } from 'stream';
 import { brotliCompressSync, constants, gzipSync } from 'zlib';
 
@@ -117,4 +118,22 @@ export function refuseUpgrade(socket: Duplex, status: keyof typeof REFUSAL_TEXT,
   const json = JSON.stringify(body);
   socket.once('finish', () => socket.destroy());
   socket.end(`HTTP/1.1 ${status} ${REFUSAL_TEXT[status]}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: close\r\n\r\n${json}`);
+}
+
+/** The error code a refused upgrade's small JSON body gives, if it has one. */
+export function refusedUpgradeCode(res: IncomingMessage): Promise<unknown> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const done = () => {
+      let error: unknown;
+      try { error = (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { error?: unknown }).error; } catch { /* telemetry-exempt: a refusal without a JSON body is a plain one */ }
+      resolve(error);
+    };
+    res.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size <= 16 * 1024) chunks.push(chunk);
+    });
+    for (const event of ['end', 'error', 'close']) res.on(event, done);
+  });
 }
