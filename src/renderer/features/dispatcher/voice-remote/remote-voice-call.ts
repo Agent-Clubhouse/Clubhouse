@@ -24,8 +24,8 @@ import {
   type RemoteVoiceErrorCode, type RemoteVoiceEvent, type RemoteVoiceEventNotice, type RemoteVoicePeer,
   type RemoteVoiceStartResult,
 } from '../../../../shared/voice-remote';
-import { watchPlaybackDrain, type PlaybackDrainDeps, type PlaybackDrainWatch } from '../voice/useAudioLevel';
-import { VOICE_MIC_CONSTRAINTS, errorName, isMicRefusal, micRefusedMessage, stopTracks, type CallMediaDeps } from '../voice/call-media';
+import { watchPlaybackDrain, type PlaybackDrainDeps } from '../voice/useAudioLevel';
+import { CallBase, VOICE_MIC_CONSTRAINTS, errorName, isMicRefusal, micRefusedMessage, stopTracks, type CallMediaDeps } from '../voice/call-media';
 import { TRANSCRIPT_MAX_LINES, type TranscriptLine } from '../voice/voice-transcript';
 
 export type RemoteVoicePhase = 'idle' | 'starting' | 'live' | 'reconnecting';
@@ -62,31 +62,18 @@ export interface RemoteVoiceCallDeps extends CallMediaDeps {
 
 export const IDLE_REMOTE_CALL: RemoteVoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, code: null, mode: 'active', remote: null, transcript: [], attention: null };
 
-export class RemoteVoiceCall {
-  private state: RemoteVoiceCallState = IDLE_REMOTE_CALL;
-  private readonly listeners = new Set<() => void>();
-  private stream: MediaStream | null = null;
-  private peer: RTCPeerConnection | null = null;
-  private sessionId: string | null = null;
-  private generation = 0;
+export class RemoteVoiceCall extends CallBase<RemoteVoiceCallState, RemoteVoiceCallDeps> {
   private resumes = 0;
   private lineSeq = 0;
   private offEvents: (() => void) | null = null;
-  private drainWatch: PlaybackDrainWatch | null = null;
-  private endingSessionId: string | null = null;
   private drainedSessionId: string | null = null;
   private awaitingResume = false;
   /** Events for a session whose id hasn't come back yet. */
   private early: RemoteVoiceEvent[] = [];
 
-  constructor(private readonly machine: string, private readonly who: () => RemoteVoicePeer, private readonly deps: RemoteVoiceCallDeps) {}
-
-  getState = (): RemoteVoiceCallState => this.state;
-
-  subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
-  };
+  constructor(private readonly machine: string, private readonly who: () => RemoteVoicePeer, deps: RemoteVoiceCallDeps) {
+    super(IDLE_REMOTE_CALL, deps);
+  }
 
   async start(): Promise<void> {
     if (this.state.phase !== 'idle') return;
@@ -293,27 +280,13 @@ export class RemoteVoiceCall {
     this.stopDrain();
     this.endingSessionId = null;
     this.drainedSessionId = null;
-    if (this.stream) {
-      for (const track of this.stream.getTracks()) track.removeEventListener('ended', this.refreshMic);
-      stopTracks(this.stream);
-    }
-    this.stream = null;
-    this.closePeer();
-    this.deps.playRemote(null);
+    this.releaseMedia();
     if (tellHost && this.sessionId) this.tellHostToStop(this.sessionId);
     this.sessionId = null;
     this.awaitingResume = false;
     this.early = [];
     // The transcript stays for the ended screen; the next call clears it.
     this.set({ phase: 'idle', micLive: false, muted: false, mode: 'active', remote: null, attention: null, error, code });
-  }
-
-  private closePeer(): void {
-    if (!this.peer) return;
-    this.peer.ontrack = null;
-    this.peer.onconnectionstatechange = null;
-    try { this.peer.close(); } catch { /* telemetry-exempt: already closed. */ }
-    this.peer = null;
   }
 
   /** Never throws, even if the bridge to main is gone. */
@@ -335,11 +308,6 @@ export class RemoteVoiceCall {
       () => { this.tellHostPlaybackDrained(sessionId); },
       this.deps.drainDeps,
     );
-  }
-
-  private stopDrain(): void {
-    this.drainWatch?.stop();
-    this.drainWatch = null;
   }
 
   private tellHostPlaybackDrained(sessionId: string): void {
@@ -366,15 +334,5 @@ export class RemoteVoiceCall {
   private isPeerDropped(): boolean {
     const state = this.peer?.connectionState;
     return !this.peer || state === 'disconnected' || state === 'failed' || state === 'closed';
-  }
-
-  private refreshMic = (): void => {
-    const live = !!this.stream?.getTracks().some((t) => t.readyState === 'live');
-    if (live !== this.state.micLive) this.set({ micLive: live });
-  };
-
-  private set(patch: Partial<RemoteVoiceCallState>): void {
-    this.state = { ...this.state, ...patch };
-    for (const listener of this.listeners) listener();
   }
 }

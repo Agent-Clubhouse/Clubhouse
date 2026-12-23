@@ -29,8 +29,8 @@ import {
   type VoiceTranscriptChanged,
   type VoiceTranscriptTurn,
 } from '../../../../shared/voice';
-import { VOICE_MIC_CONSTRAINTS, errorName, isMicRefusal, micRefusedMessage, stopTracks, type CallMediaDeps } from './call-media';
-import { watchPlaybackDrain, type PlaybackDrainDeps, type PlaybackDrainWatch } from './useAudioLevel';
+import { CallBase, VOICE_MIC_CONSTRAINTS, errorName, isMicRefusal, micRefusedMessage, stopTracks, type CallMediaDeps } from './call-media';
+import { watchPlaybackDrain, type PlaybackDrainDeps } from './useAudioLevel';
 import { closeVoiceDataChannel, relayVoiceDataChannel } from './voice-data-channel';
 
 export type VoicePhase = 'idle' | 'starting' | 'live';
@@ -93,24 +93,15 @@ export const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>
 
 export const IDLE_CALL: VoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null, heard: [] };
 
-export class VoiceCall {
-  private state: VoiceCallState = IDLE_CALL;
-  private readonly listeners = new Set<() => void>();
-  private stream: MediaStream | null = null;
-  private peer: RTCPeerConnection | null = null;
+export class VoiceCall extends CallBase<VoiceCallState, VoiceCallDeps> {
   private dataChannel: RTCDataChannel | null = null;
   private dataPortId: string | null = null;
-  private sessionId: string | null = null;
-  /** Bumped by every end, so a start that is still awaiting sees it was ended. */
-  private generation = 0;
   /** Listening for main's notice that the session ended, only while a call is on. */
   private offEnded: (() => void) | null = null;
   private offEnding: (() => void) | null = null;
   private offMode: (() => void) | null = null;
   private offDataPort: (() => void) | null = null;
   private offWords: (() => void) | null = null;
-  private drainWatch: PlaybackDrainWatch | null = null;
-  private endingSessionId: string | null = null;
   private lastVoiceSignature = '';
 
   private finalWordsSessionId: string | null = null;
@@ -128,14 +119,9 @@ export class VoiceCall {
   /** Whether a group call sends the microphone here. Always true on a call of its own. */
   private routed = true;
 
-  constructor(private readonly deps: VoiceCallDeps) {}
-
-  getState = (): VoiceCallState => this.state;
-
-  subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
-  };
+  constructor(deps: VoiceCallDeps) {
+    super(IDLE_CALL, deps);
+  }
 
   async start(): Promise<void> {
     if (this.state.phase !== 'idle') return;
@@ -361,8 +347,7 @@ export class VoiceCall {
     this.offEnded = null;
     this.offEnding?.();
     this.offEnding = null;
-    this.drainWatch?.stop();
-    this.drainWatch = null;
+    this.stopDrain();
     this.endingSessionId = null;
     this.lastVoiceSignature = '';
     this.offMode?.();
@@ -383,18 +368,7 @@ export class VoiceCall {
     const finalWords = tellMain && wasActive && this.sessionId !== null ? this.offWords : null;
     if (!finalWords) this.offWords?.();
     this.offWords = null;
-    if (this.stream) {
-      for (const track of this.stream.getTracks()) track.removeEventListener('ended', this.refreshMic);
-      stopTracks(this.stream);
-    }
-    this.stream = null;
-    if (this.peer) {
-      this.peer.ontrack = null;
-      this.peer.onconnectionstatechange = null;
-      try { this.peer.close(); } catch { /* telemetry-exempt: already closed. */ }
-    }
-    this.peer = null;
-    this.deps.playRemote(null);
+    this.releaseMedia();
     if (tellMain && wasActive) {
       const sessionId = this.sessionId;
       // Window-detected connection loss (peer failed, data channel closed or errored) closes the
@@ -456,16 +430,6 @@ export class VoiceCall {
       this.lastVoiceSignature = sig;
       if (sig) this.drainWatch?.noteOutputActivity();
     }
-  }
-
-  private refreshMic = (): void => {
-    const live = !!this.stream?.getTracks().some((t) => t.readyState === 'live');
-    if (live !== this.state.micLive) this.set({ micLive: live });
-  };
-
-  private set(patch: Partial<VoiceCallState>): void {
-    this.state = { ...this.state, ...patch };
-    for (const listener of this.listeners) listener();
   }
 }
 
