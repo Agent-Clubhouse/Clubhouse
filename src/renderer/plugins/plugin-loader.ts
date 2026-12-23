@@ -1373,6 +1373,8 @@ export async function hotReloadPlugin(
     const communityPlugins = await window.clubhouse.plugin.discoverCommunity().catch(async (err: unknown) => {
       // It is stopped by now, so its row says why.
       const error = `Could not read the plugins folder: ${err instanceof Error ? err.message : String(err)}. Restart Clubhouse to try again.`;
+      // Here and below: a start may have come while the folder was read. Stopped first, so the row keeps the reason.
+      await stopPlugin(pluginId, fence);
       await checkPluginEffect(fence);
       usePluginStore.getState().setPluginStatus(pluginId, 'errored', error);
       throw new Error(error);
@@ -1390,7 +1392,6 @@ export async function hotReloadPlugin(
 
   if (!discovered) {
     rendererLog('core:plugins', 'error', `Plugin ${pluginId} no longer found at ${entry.pluginPath}`);
-    // Here and below: a start may have come while the folder was read. Stopped first, so the row keeps the reason.
     await stopPlugin(pluginId, fence);
     await checkPluginEffect(fence);
     store.setPluginStatus(pluginId, 'errored', 'Plugin files not found after update');

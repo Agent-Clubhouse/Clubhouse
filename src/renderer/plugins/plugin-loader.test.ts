@@ -2399,6 +2399,7 @@ describe('plugin-loader', () => {
     });
 
     it.each([
+      ['the folder cannot be read', 'unreadable', 'errored', 'EACCES'],
       ['its files are gone', undefined, 'errored', 'not found'],
       ['its manifest is refused', { engine: { api: 0.1 } }, 'incompatible', ''],
       ['its id changed', { id: 'someone-else' }, 'incompatible', 'someone-else'],
@@ -2410,10 +2411,13 @@ describe('plugin-loader', () => {
       mockDynamicImport.mockResolvedValue(mod);
       mockPlugin.discoverCommunity.mockImplementation(async () => {
         await activatePlugin('slipped');
+        if (change === 'unreadable') throw new Error('EACCES');
         return change ? [{ manifest: { ...manifest, ...change }, pluginPath: '/plugins/slipped', fromMarketplace: false }] : [];
       });
 
-      await hotReloadPlugin('slipped');
+      const reloading = hotReloadPlugin('slipped');
+      if (change === 'unreadable') await expect(reloading).rejects.toThrow('EACCES');
+      else await reloading;
 
       expect(mod.activate).toHaveBeenCalledOnce();
       expect(mod.deactivate).toHaveBeenCalledOnce();
