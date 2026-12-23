@@ -574,17 +574,10 @@ export function downloadFile(
   });
 }
 
-export function verifySHA256(filePath: string, expectedHash: string): Promise<boolean> {
-  return new Promise((resolve, reject) => {
-    const hash = crypto.createHash('sha256');
-    const stream = fs.createReadStream(filePath);
-    stream.on('data', (chunk) => hash.update(chunk));
-    stream.on('end', () => {
-      const actual = hash.digest('hex');
-      resolve(actual === expectedHash);
-    });
-    stream.on('error', reject);
-  });
+export async function verifySHA256(filePath: string, expectedHash: string): Promise<boolean> {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk);
+  return hash.digest('hex') === expectedHash;
 }
 
 // ---------------------------------------------------------------------------
