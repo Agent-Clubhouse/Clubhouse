@@ -49,7 +49,7 @@ export function useRemoteRead<T>(
   scopeNow.current = scope;
   const update = (change: Partial<Held<T>>) => setHeld((now) => (now.scope === scope ? { ...now, ...change } : now));
 
-  const reload = async () => {
+  const ask = async (before: Partial<Held<T>>) => {
     if (!connected) return;
     const mine = ++latest.current;
     const answer = (change: Partial<Held<T>>) => {
@@ -58,7 +58,7 @@ export function useRemoteRead<T>(
       update({ ...change, loading: false });
     };
     reading.current = true;
-    update({ loading: true, error: null });
+    update({ ...before, loading: true });
     try {
       const value = await read();
       answer({ value });
@@ -67,6 +67,7 @@ export function useRemoteRead<T>(
       answer({ error: failed });
     }
   };
+  const reload = () => ask({ error: null });
 
   useEffect(() => {
     setHeld({ scope, ...nothing<T>() });
@@ -85,7 +86,8 @@ export function useRemoteRead<T>(
       update({ error: typeof failedToSave === 'string' ? failedToSave : failedToSave(err) });
     } finally {
       update({ saving: false });
-      if (reading.current && scopeNow.current === scope) void reload();
+      // Why the change failed stays shown.
+      if (reading.current && scopeNow.current === scope) void ask({});
     }
   };
 

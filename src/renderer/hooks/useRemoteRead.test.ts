@@ -133,6 +133,19 @@ describe('useRemoteRead', () => {
     expect(result.current).toMatchObject({ value: 'read after', loading: false });
   });
 
+  it('still says why a change failed while it asks again for the read that the change overtook', async () => {
+    const { ask, give } = answers();
+    const { result } = open(ask);
+    await give(0, 'a');
+    act(() => { void result.current.reload(); });
+    const change = answers();
+    act(() => { void result.current.save(change.change, 'Could not save it.'); });
+    await change.fail(0);
+    expect(result.current).toMatchObject({ value: 'a', error: 'Could not save it.', loading: true, saving: false });
+    await give(2, 'newer');
+    expect(result.current).toMatchObject({ value: 'newer', error: 'Could not save it.', loading: false });
+  });
+
   it('asks nothing for a change that ends after the page closed or went to another computer', async () => {
     const { ask, give } = answers();
     const { result, rerender, unmount } = open(ask);
