@@ -966,7 +966,6 @@ export function ChromeSidebar() {
           chat={chat}
           iconUrl={chat ? remoteAgentIcons[chat.id] : undefined}
           active={active}
-          showController
           controllerActive={dispatcherShown && remoteControllerSelected && selectedRemoteMachine === remote.machineId}
           onSelectController={() => openDispatcher({ remoteMachine: remote.machineId, remoteController: true })}
           onSelect={() => openDispatcher({ remoteMachine: remote.machineId })}

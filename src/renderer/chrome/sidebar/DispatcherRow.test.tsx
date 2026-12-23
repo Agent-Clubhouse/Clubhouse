@@ -133,24 +133,22 @@ describe('the controller and remote rows\' avatars', () => {
   });
 
   it('draws a remote Dispatcher from its chat agent and icon', () => {
-    render(<RemoteDispatcherRow remote={remote()} chat={chat({ id: 'remote||s1||chat', name: 'Tael', icon: 'x.png' })} iconUrl="data:image/png;base64,AAAA" active={false} showController={false} onSelect={() => {}} />);
+    render(<RemoteDispatcherRow remote={remote()} chat={chat({ id: 'remote||s1||chat', name: 'Tael', icon: 'x.png' })} iconUrl="data:image/png;base64,AAAA" active={false} onSelect={() => {}} />);
     expect(screen.getByTestId('remote-dispatcher-avatar').querySelector('img')).toHaveAttribute('src', 'data:image/png;base64,AAAA');
   });
 
   it('falls back to the Dispatcher’s letter without a chat, and is still a target', () => {
     const onSelect = vi.fn();
-    render(<RemoteDispatcherRow remote={remote({ dispatcherName: null, label: 'Dispatcher on Mini' })} active={false} showController={false} onSelect={onSelect} />);
-    expect(screen.getByTestId('dispatcher-avatar-fallback')).toHaveTextContent('D');
+    render(<RemoteDispatcherRow remote={remote({ dispatcherName: null, label: 'Dispatcher on Mini' })} active={false} onSelect={onSelect} />);
+    expect(within(screen.getByTestId('remote-dispatcher-row')).getByTestId('dispatcher-avatar-fallback')).toHaveTextContent('D');
     fireEvent.click(screen.getByRole('treeitem', { name: 'Dispatcher on Mini' }));
     expect(onSelect).toHaveBeenCalledTimes(1);
   });
 
-  it('dims an offline Dispatcher and says so, with the controller one level under it only in Debug', () => {
-    const { rerender } = render(<RemoteDispatcherRow remote={remote({ state: 'offline' })} active={false} showController={false} onSelect={() => {}} />);
+  it('dims an offline Dispatcher and says so, with the controller one level under it', () => {
+    render(<RemoteDispatcherRow remote={remote({ state: 'offline' })} active={false} onSelect={() => {}} />);
     expect(screen.getByTestId('remote-dispatcher-row')).toHaveClass('opacity-60');
     expect(screen.getByTestId('remote-dispatcher-row')).toHaveTextContent('offline');
-    expect(screen.queryByTestId('remote-dispatcher-controller')).toBeNull();
-    rerender(<RemoteDispatcherRow remote={remote({ state: 'offline' })} active={false} showController onSelect={() => {}} />);
     const owner = screen.getByRole('treeitem', { name: 'Tael on Mini' });
     const controller = within(screen.getByTestId('remote-dispatcher-controller')).getByRole('treeitem');
     expect(owner).toHaveAttribute('aria-level', '1');
