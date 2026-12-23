@@ -524,6 +524,14 @@ export function classifyStartFailure(err: unknown): StartFailureClass {
   return 'availability';
 }
 
+/** When the last of the limits already known to be reached comes back. */
+function knownReachedReset(entry: QuotaEntry, now: number): number | undefined {
+  return entry.windows
+    .filter((w) => w.limitReached && !w.syntheticReset && w.resetsAt !== undefined && w.resetsAt > now)
+    .map((w) => w.resetsAt!)
+    .sort((a, b) => b - a)[0];
+}
+
 /**
  * Auto leaves this provider alone for a fixed while. Runtime rate limits
  * are cooldown evidence, not evidence that any plan window is exhausted.
@@ -535,10 +543,7 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
     const now = Date.now();
     // A limit we already know is reached says when it comes back.
     const knownReset = kind === 'quota'
-      ? resetsAt ?? entry.windows
-        .filter((w) => w.limitReached && !w.syntheticReset && w.resetsAt !== undefined && w.resetsAt > now)
-        .map((w) => w.resetsAt!)
-        .sort((a, b) => b - a)[0]
+      ? resetsAt ?? knownReachedReset(entry, now)
       : undefined;
     const until = knownReset && knownReset > now ? knownReset : now + COOLDOWN_MS[kind];
     if (kind === 'quota') {
@@ -756,12 +761,7 @@ export function watchSessionQuota(options: { backgroundSampling?: boolean } = {}
       if (kind && running?.orchestrator) {
         const now = Date.now();
         const providerId = running.orchestrator;
-        const knownReset = kind === 'quota'
-          ? entryFor(providerId).windows
-            .filter((w) => w.limitReached && !w.syntheticReset && w.resetsAt !== undefined && w.resetsAt > now)
-            .map((w) => w.resetsAt!)
-            .sort((a, b) => b - a)[0]
-          : undefined;
+        const knownReset = kind === 'quota' ? knownReachedReset(entryFor(providerId), now) : undefined;
         void noteProviderFailure(providerId, kind);
         if (kind === 'quota' && data.willRetry !== true) {
           emitQuotaSignal({
