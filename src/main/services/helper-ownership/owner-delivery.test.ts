@@ -294,7 +294,26 @@ describe('an item its owner may already have', () => {
     expect(listPending()).toEqual([expect.objectContaining({ text: 'first', unconfirmed: 1 })]);
   });
 
-  it('tries once more at most, however often it is asked meanwhile', async () => {
+  it('goes without another turn when it is asked again during the second run', async () => {
+    failing.error = () => new AgentWaitingError('orch');
+    await report();
+    failing.sends = [];
+    // It takes the third: both runs before were refused, and each was asked again meanwhile.
+    for (let i = 0; i < 2; i += 1) {
+      vi.mocked(deliverHelperUpdate).mockImplementationOnce(async (_to, text) => {
+        failing.sends.push(text);
+        publishAppEvent({ type: 'turn.started', agentId: 'orch', via: 'hook' });
+        throw new AgentWaitingError('orch');
+      });
+    }
+    failing.on = false;
+    await turnEnds();
+    expect(failing.sends).toHaveLength(3);
+    expect(sent.updates).toEqual([{ to: 'orch', text: expect.stringContaining('report') }]);
+    expect(listPending()).toEqual([]);
+  });
+
+  it('stops after three tries, however often it is asked meanwhile', async () => {
     failing.error = () => new AgentWaitingError('orch');
     await report();
     failing.sends = [];
@@ -304,7 +323,8 @@ describe('an item its owner may already have', () => {
       throw new AgentWaitingError('orch');
     });
     await turnEnds();
-    expect(failing.sends).toHaveLength(2);
+    expect(failing.sends).toHaveLength(3);
+    expect(listPending()).toHaveLength(1);
   });
 
   it.each([

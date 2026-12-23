@@ -52,6 +52,8 @@ import { errorText } from '../../../shared/error-text';
 export const OWNER_ASLEEP_REPORT_MS = 2 * 60 * 60 * 1000;
 /** Unconfirmed sends of one item before turns stop sending it again: the first and two repeats. */
 export const MAX_UNCONFIRMED_SENDS = 3;
+/** Tries of one item in one drain that is asked again while it runs. */
+const MAX_DRAIN_TRIES = 3;
 /** How far up an owner chain is followed before the Dispatcher takes over. */
 const MAX_CHAIN = 8;
 
@@ -255,7 +257,8 @@ const sendsLeft = (item: InboxItem) => (item.unconfirmed ?? 0) < MAX_UNCONFIRMED
 /**
  * Give an owner what waited for it, oldest first, as one message. An item out
  * of unconfirmed sends goes only when the owner has just woken (`woke`). Asked
- * again meanwhile, it runs once more, for what was kept or refused since.
+ * again meanwhile, it runs again, for what was kept or refused since: each item
+ * is tried at most MAX_DRAIN_TRIES times, so a send that asks again can't loop.
  */
 export async function drainOwner(ownerId: string, woke = false): Promise<void> {
   if (draining.has(ownerId)) {
@@ -264,20 +267,23 @@ export async function drainOwner(ownerId: string, woke = false): Promise<void> {
   }
   draining.add(ownerId);
   try {
-    const maybeSent = await drainOnce(ownerId, woke);
-    const again = drainAgain.get(ownerId);
-    if (again !== undefined) await drainOnce(ownerId, again, maybeSent);
+    const tries = new Map<string, number>();
+    for (let next: boolean | undefined = woke; next !== undefined; next = drainAgain.get(ownerId)) {
+      drainAgain.delete(ownerId);
+      await drainOnce(ownerId, next, tries);
+    }
   } finally {
     draining.delete(ownerId);
     drainAgain.delete(ownerId);
   }
 }
 
-/** Returns the items the owner may have got without confirming; `skip` leaves those of the drain before out. */
-async function drainOnce(ownerId: string, woke: boolean, skip: ReadonlySet<string> = new Set()): Promise<ReadonlySet<string>> {
-  let items = pendingForOwner(ownerId).filter((i) => !skip.has(i.id) && (woke || sendsLeft(i)));
+/** `tries` counts what this drain tried; an item the owner may have got without confirming is not tried again. */
+async function drainOnce(ownerId: string, woke: boolean, tries: Map<string, number>): Promise<void> {
+  let items = pendingForOwner(ownerId).filter((i) => (tries.get(i.id) ?? 0) < MAX_DRAIN_TRIES && (woke || sendsLeft(i)));
   // Kept items never wake their owner, the Dispatcher included: they go to one that runs.
-  if (items.length === 0 || !isRunning(ownerId)) return new Set();
+  if (items.length === 0 || !isRunning(ownerId)) return;
+  for (const { id } of items) tries.set(id, (tries.get(id) ?? 0) + 1);
   let sending: InboxItem[] = [];
   try {
     const queuedQuestions = items.filter((i) => i.kind === 'question');
@@ -297,7 +303,7 @@ async function drainOnce(ownerId: string, woke: boolean, skip: ReadonlySet<strin
     const open = items.filter(stillOpen);
     const closed = items.filter((i) => !open.includes(i)).map((i) => i.id);
     if (closed.length) removePending(closed);
-    if (open.length === 0) return new Set();
+    if (open.length === 0) return;
     const header = `[Clubhouse] ${open.length === 1 ? 'This was' : `These ${open.length} things were`} kept until you could take ${open.length === 1 ? 'it' : 'them'}, about your helpers:`;
     const text = [header, ...open.map((i) => (i.unconfirmed ? `${MAY_REPEAT}\n${i.text}` : i.text))].join('\n\n');
     const routed: RoutedMessagePart[] = open.flatMap((i) => [
@@ -309,7 +315,7 @@ async function drainOnce(ownerId: string, woke: boolean, skip: ReadonlySet<strin
     if (isDispatcherAgentId(ownerId)) {
       const { isStopping } = await import('../pty-manager');
       const awake = () => isRunning(ownerId) && !isStopping(ownerId);
-      if (!awake()) return new Set();
+      if (!awake()) return;
       // A chat Dispatcher may restart its conversation within the delivery, so only a terminal one is checked again there.
       delivered = await deliverToTheDispatcher(ownerId, { kind: 'message', text, routed }, getAgentRuntime(ownerId)?.kind === 'pty' ? awake : undefined);
     } else {
@@ -324,6 +330,7 @@ async function drainOnce(ownerId: string, woke: boolean, skip: ReadonlySet<strin
   } catch (err) {
     // telemetry-exempt: logged; the items stay queued for the next try
     if (mayHaveLanded(err)) {
+      for (const { id } of sending) tries.set(id, MAX_DRAIN_TRIES);
       const held = countUnconfirmed(sending.map((i) => i.id)).filter((i) => !sendsLeft(i));
       if (held.length) {
         appLog('core:orchestration', 'warn', 'Helper items were sent several times without confirmation; keeping them for their owner\'s next wake', {
@@ -334,9 +341,7 @@ async function drainOnce(ownerId: string, woke: boolean, skip: ReadonlySet<strin
     appLog('core:orchestration', 'warn', 'Could not deliver queued helper items to their owner', {
       meta: { ownerId, error: errorText(err) },
     });
-    if (mayHaveLanded(err)) return new Set(sending.map((i) => i.id));
   }
-  return new Set();
 }
 
 // ── An owner asleep too long ────────────────────────────────────────────────
