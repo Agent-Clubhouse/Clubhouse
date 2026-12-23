@@ -32,6 +32,7 @@ import { cliStateDir, homePath, validateHookUrl, buildHookCurlCommand, writeTerm
 import { isClubhouseHookEntry, preserveUnchangedSnapshot } from '../services/config-pipeline';
 import { logFailure } from '../services/log-failure';
 import { isClaudeModelAlias } from './claude-model-aliases';
+import { modelArgs, resumeArgs, toolArgs } from './cli-args';
 
 const TOOL_VERBS: Record<string, string> = {
   Bash: 'Running command',
@@ -186,14 +187,7 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
     const binary = this.findBinary();
     const args: string[] = [];
 
-    // Session resume: --resume <id> for specific session, --continue for most recent
-    if (opts.resume) {
-      if (opts.sessionId) {
-        args.push('--resume', opts.sessionId);
-      } else {
-        args.push('--continue');
-      }
-    }
+    args.push(...resumeArgs(opts));
 
     if (opts.freeAgentMode) {
       if (opts.permissionMode === 'skip-all') {
@@ -206,18 +200,12 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
       args.push('--permission-mode', opts.access === 'plan' ? 'plan' : 'acceptEdits');
     }
 
-    if (opts.model && opts.model !== 'default') {
-      args.push('--model', opts.model);
-    }
+    args.push(...modelArgs(opts.model));
     // A flag rather than /autocompact, which saves to the user's own settings (#2660).
     if (opts.contextWindow) args.push('--autocompact', opts.contextWindow);
     if (opts.effort) args.push('--effort', opts.effort);
 
-    if (opts.allowedTools && opts.allowedTools.length > 0) {
-      for (const tool of opts.allowedTools) {
-        args.push('--allowedTools', tool);
-      }
-    }
+    args.push(...toolArgs('--allowedTools', opts.allowedTools));
 
     if (opts.systemPrompt) {
       args.push('--append-system-prompt', opts.systemPrompt);
@@ -296,13 +284,7 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
     // --continue for the most recent one in this directory.  Previously the
     // caller appended a bare --continue for every provider; owning it here lets
     // each CLI express resume in its own vocabulary.
-    if (opts.resume) {
-      if (opts.sessionId) {
-        args.push('--resume', opts.sessionId);
-      } else {
-        args.push('--continue');
-      }
-    }
+    args.push(...resumeArgs(opts));
 
     args.push('--output-format', opts.outputFormat || 'stream-json');
     args.push('--verbose');
@@ -314,21 +296,10 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
       args.push('--permission-mode', 'auto');
     }
 
-    if (opts.model && opts.model !== 'default') {
-      args.push('--model', opts.model);
-    }
+    args.push(...modelArgs(opts.model));
 
-    if (opts.allowedTools && opts.allowedTools.length > 0) {
-      for (const tool of opts.allowedTools) {
-        args.push('--allowedTools', tool);
-      }
-    }
-
-    if (opts.disallowedTools && opts.disallowedTools.length > 0) {
-      for (const tool of opts.disallowedTools) {
-        args.push('--disallowedTools', tool);
-      }
-    }
+    args.push(...toolArgs('--allowedTools', opts.allowedTools));
+    args.push(...toolArgs('--disallowedTools', opts.disallowedTools));
 
     if (opts.systemPrompt) {
       args.push('--append-system-prompt', opts.systemPrompt);

@@ -176,15 +176,17 @@ export abstract class BaseProvider implements OrchestratorProvider {
     // The binary lookup reads the shell environment; load it without blocking main first, then
     // look up without a synchronous login shell (#5511).
     await loadShellEnvironment();
+    const found = await this.lookUpBinary();
+    return typeof found === 'string' ? { available: true } : found;
+  }
+
+  /** The CLI's path, or the availability answer that says why there is none. */
+  protected async lookUpBinary(): Promise<string | { available: false; error: string }> {
     try {
-      await this.findBinaryAsync();
-      return { available: true };
+      return await this.findBinaryAsync();
     } catch (err: unknown) {
       // telemetry-exempt: Binary availability is returned to the caller with the lookup error.
-      return {
-        available: false,
-        error: err instanceof Error ? err.message : `Could not find ${this.displayName}`,
-      };
+      return { available: false, error: err instanceof Error ? err.message : `Could not find ${this.displayName}` };
     }
   }
 

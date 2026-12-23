@@ -27,6 +27,7 @@ import { QUIESCENT_PASTE_TIMING } from './paste-timing';
 import { probeCopilotModels, type ModelProbeContext } from './model-probes';
 import { cliStateDir, homePath, parseModelChoicesFromHelp, validateHookUrl, buildHookCurlCommand, mergeHookEntries, parseJsonlFile, firstSessionId } from './shared';
 import { isCopilotClubhouseHookEntry } from './copilot-hooks-document';
+import { joinedPrompt, modelArgs, resumeArgs, toolArgs } from './cli-args';
 import { appLog } from '../services/log-service';
 import { logFailure } from '../services/log-failure';
 import { buildCliSpawnEnv, getShellEnvironment } from '../util/shell';
@@ -183,11 +184,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
     // only on interactive sessions: no prompt, or a durable agent woken with a
     // first message, which uses -i (run the prompt, then stay interactive).
     if (opts.resume && (!hasPrompt || opts.interactive)) {
-      if (opts.sessionId) {
-        args.push('--resume', opts.sessionId);
-      } else {
-        args.push('--continue');
-      }
+      args.push(...resumeArgs(opts));
     } else if (opts.interactive && await this.supportsSessionIdFlag(binary)) {
       // A fresh durable session: name its id up front (#2156), so the run's
       // session is known without searching the store afterwards.
@@ -202,20 +199,14 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
       args.push('--allow-all-tools');
     }
 
-    if (opts.model && opts.model !== 'default') {
-      args.push('--model', opts.model);
-    }
+    args.push(...modelArgs(opts.model));
     if (opts.contextWindow) args.push('--context', opts.contextWindow);
     if (opts.effort) args.push('--reasoning-effort', opts.effort);
 
-    if (opts.allowedTools && opts.allowedTools.length > 0) {
-      for (const tool of opts.allowedTools) {
-        args.push('--allow-tool', tool);
-      }
-    }
+    args.push(...toolArgs('--allow-tool', opts.allowedTools));
 
     if (hasPrompt) {
-      args.push(opts.interactive ? '-i' : '-p', [opts.systemPrompt, opts.mission].filter(Boolean).join('\n\n'));
+      args.push(opts.interactive ? '-i' : '-p', joinedPrompt(opts));
     }
 
     args.push(...this.buildAgentFileArgs({ agentFile: opts.agentFile, agentSource: opts.agentSource }));
@@ -325,13 +316,10 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
     if (!opts.mission) return null;
 
     const binary = this.findBinary();
-    const parts: string[] = [];
-    if (opts.systemPrompt) parts.push(opts.systemPrompt);
-    parts.push(opts.mission);
     // --autopilot lets Copilot CLI v1.0.23+ run autonomously without per-step
     // approval round-trips. Headless mode is non-interactive by definition, so
     // we always opt in here.
-    const args = ['-p', parts.join('\n\n'), '--allow-all', '--autopilot', '--output-format', 'json'];
+    const args = ['-p', joinedPrompt(opts), '--allow-all', '--autopilot', '--output-format', 'json'];
 
     // Continue the most recent session.  Previously appended by the caller for
     // every provider; owned here so each CLI expresses resume in its own terms.
@@ -341,9 +329,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
       args.push('--continue');
     }
 
-    if (opts.model && opts.model !== 'default') {
-      args.push('--model', opts.model);
-    }
+    args.push(...modelArgs(opts.model));
 
     return { binary, args, outputKind: 'stream-json' };
   }
