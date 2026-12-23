@@ -75,12 +75,22 @@ type SanitizedIndexOp =
   | { kind: 'replace-oid'; path: string; mode: string; oid: string }
   | { kind: 'replace-text'; path: string; mode: string; content: string };
 
+/** Inherited, these would point git at another repository, index or object store than the folder it runs in. */
+const REPOSITORY_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'];
+
+/** The environment git runs in here, with `extra` on top. */
+export function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env = cleanInheritedEnv({ ...process.env });
+  for (const name of REPOSITORY_ENV) delete env[name];
+  // English messages: some failures are recognised by their text.
+  return cleanSpawnEnv({ ...env, ...extra, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' });
+}
+
 function gitBuffer(cwd: string, args: string[], opts: GitOptions = {}): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const child = execFile('git', args, {
       cwd,
-      // English messages: some failures are recognised by their text.
-      env: cleanSpawnEnv({ ...cleanInheritedEnv({ ...process.env }), ...opts.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }),
+      env: gitEnv(opts.env),
       maxBuffer: 64 * 1024 * 1024,
       encoding: 'buffer',
       timeout: GIT_TIMEOUT_MS,
@@ -250,7 +260,8 @@ async function sanitizeTree(root: string, commitOrTree: string): Promise<string>
   });
 }
 
-async function isWhollyAppManagedOnDisk(root: string, rel: string): Promise<boolean> {
+/** Whether the file on disk is session config with nothing of the user's in it, which a snapshot leaves out. */
+export async function isWhollyAppManagedOnDisk(root: string, rel: string): Promise<boolean> {
   if (!isSessionConfigPath(rel)) return false;
   const full = path.join(root, rel);
   const st = await lstatOrNull(full);
@@ -264,22 +275,23 @@ async function isWhollyAppManagedOnDisk(root: string, rel: string): Promise<bool
   }
 }
 
-interface GitOptions {
+export interface GitOptions {
   env?: Record<string, string>;
   /** Written to stdin. */
   input?: string;
 }
 
-async function git(cwd: string, args: string[], opts?: GitOptions): Promise<string> {
+export async function git(cwd: string, args: string[], opts?: GitOptions): Promise<string> {
   return (await gitBuffer(cwd, args, opts)).toString('utf-8');
 }
 
-function splitZ(raw: string): string[] {
+/** The entries of git's `-z` output. */
+export function splitZ(raw: string): string[] {
   return raw.split('\0').filter(Boolean);
 }
 
 /** Run `work` against a temporary index of its own, so the user's is never touched. */
-async function withTempIndex<T>(work: (env: { GIT_INDEX_FILE: string }) => Promise<T>): Promise<T> {
+export async function withTempIndex<T>(work: (env: { GIT_INDEX_FILE: string }) => Promise<T>): Promise<T> {
   const indexFile = path.join(os.tmpdir(), `clubhouse-checkpoint-${randomUUID()}.index`);
   try {
     return await work({ GIT_INDEX_FILE: indexFile });

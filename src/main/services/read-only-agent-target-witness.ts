@@ -112,29 +112,6 @@ function primaryMetadataReceipt(root: string, relative: string, signature: strin
   // Separate factory retains primitives only, never the decoded document.
   return unchanged(() => inventory(root, relative, maxBytes).signature, signature);
 }
-/**
- * INTERNAL raw metadata snapshot for scoped host projectors, never a wire DTO.
- * The caller must derive and admit registered related roots before calling,
- * validate collection schemas, whitelist selected fields, and retain receipt.
- * Only these fixed metadata filenames are supported. No load/recovery/writes.
- */
-export function readReadOnlyPrimaryMetadata(root: string, relative: 'projects.json' | '.clubhouse/agents.json' | 'dispatcher-connections.json', options: { maxBytes?: number; budget: ReadOnlyMetadataBudget }): {
-  raw: unknown; missing: boolean; receipt: { current(): boolean };
-  /** Internal observed root tuple only; never serialized or used as authority. */
-  rootNamespace?: string;
-} {
-  if (typeof root !== 'string' || !root || root.length > 4096 || !path.isAbsolute(root) || root.includes('\0')
-    || !['projects.json', '.clubhouse/agents.json', 'dispatcher-connections.json'].includes(relative)) throw new Error('Metadata root was not admitted.');
-  if (!options?.budget) throw new ReadOnlyMetadataLimitError('Metadata budget was not admitted.');
-  try {
-    const { value, signature, byteLength, rootNamespace } = inventory(root, relative, options.maxBytes, options.budget);
-    return { raw: value, missing: false, rootNamespace, receipt: primaryMetadataReceipt(root, relative, signature, Math.max(1, byteLength)) };
-  } catch (error) {
-    if (relative !== '.clubhouse/agents.json' || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    return { raw: [], missing: true, receipt: unchanged(() => absentAgentInventory(root)) };
-  }
-}
-
 /** Bind the complete primary list actually read, including disposed/empty membership. */
 export function captureReadOnlyAgentInventoryWitness(projectPath: string, expected: readonly DurableAgentConfig[]): { current(): boolean } {
   const read = () => {

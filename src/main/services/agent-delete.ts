@@ -42,7 +42,7 @@ import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl, se
 import { tel, withErrorType } from '../telemetry/facade';
 import { ATTR } from '../../shared/telemetry/attributes';
 import type { AgentDeleteMode, AgentDeleteResult, DeleteResult, HelperCascadeResult, HelperDeleteChoice, WorktreeStatus } from '../../shared/types';
-import { LegacyPlainPatchError, legacyPlainPatchRefusal } from './legacy-plain-patch';
+import { SavePatchError, savePatchRefusal } from './save-patch-before-delete';
 
 export type { AgentDeleteMode, AgentDeleteResult };
 
@@ -142,7 +142,7 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
   // The local destination picker does not supply a reviewed agent-tool intent.
   // Refuse this unsupported composition before loading/recovering agent state.
   if (request.mode === 'save-patch' && hasDeleteReview()) {
-    const refused = legacyPlainPatchRefusal(new LegacyPlainPatchError('legacy_patch_guarded_context_unsupported'));
+    const refused = savePatchRefusal(new SavePatchError('reviewed_delete'));
     return { ok: false, message: `${refused.message} Nothing was stopped or deleted.` };
   }
   await assertDeleteReview(projectPath, agentId);
@@ -161,20 +161,19 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
     };
   }
 
-  let patch: Awaited<ReturnType<typeof agentConfig.prepareLegacySaveAsPatch>> | undefined;
+  let patch: Awaited<ReturnType<typeof agentConfig.prepareSaveAsPatch>> | undefined;
   if (request.mode === 'save-patch') {
     if (helpers.length) return { ok: false, message: 'A plain patch cannot preserve these helpers. Keep the agent and handle its helpers separately. Nothing was changed.' };
     if (request.checkWorktree && !request.forceWorktree) return { ok: false, message: 'Deleting after a nonempty patch needs an explicit worktree force choice for this caller. Nothing was changed.' };
-    try { patch = await agentConfig.prepareLegacySaveAsPatch(projectPath, agentId, request.savePath!, patchOriginal); patch.current(); }
+    try { patch = await agentConfig.prepareSaveAsPatch(projectPath, agentId, request.savePath!, patchOriginal); patch.current(); }
     catch (error) {
-      const refused = legacyPlainPatchRefusal(error);
+      const refused = savePatchRefusal(error);
       appLog('core:agent-config', 'info', 'Plain patch deletion refused', { meta: { agentId, reason: refused.code } });
       return { ok: false, message: `${refused.message} Nothing was stopped or deleted; any partial output was kept.` };
     }
   }
 
-  // Save-patch uses protected replay instead of status/diff that may refresh the live index.
-  const checksWorktree = request.mode !== 'save-patch' && !!request.checkWorktree && losesWorktree(request.mode) && !!agent.worktreePath;
+  const checksWorktree = !!request.checkWorktree && losesWorktree(request.mode) && !!agent.worktreePath;
   // Checked before the helpers are touched, so a refusal changes nothing.
   if (checksWorktree) {
     const refused = worktreeRefusal(agent.name, await agentConfig.getWorktreeStatus(projectPath, agentId), request, 'Nothing was changed.');
@@ -281,7 +280,7 @@ function worktreeRefusal(name: string, status: WorktreeStatus, request: AgentDel
   return null;
 }
 
-async function deleteInMode(projectPath: string, agentId: string, request: AgentDeleteRequest, patch?: Awaited<ReturnType<typeof agentConfig.prepareLegacySaveAsPatch>>): Promise<DeleteResult> {
+async function deleteInMode(projectPath: string, agentId: string, request: AgentDeleteRequest, patch?: Awaited<ReturnType<typeof agentConfig.prepareSaveAsPatch>>): Promise<DeleteResult> {
   let result: DeleteResult;
   switch (request.mode) {
     case 'commit-push': result = await agentConfig.deleteCommitAndPush(projectPath, agentId); break;
