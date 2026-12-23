@@ -24,7 +24,6 @@
   "src/main/services/actions/index.test.ts": 2,
   "src/main/services/actions/rights.test.ts": 1,
   "src/main/services/active-theme-store.test.ts": 4,
-  "src/main/services/agent-config-delete-patch.test.ts": 2,
   "src/main/services/agent-config.test.ts": 6,
   "src/main/services/agent-provider-mcp-files.test.ts": 1,
   "src/main/services/agent-provider-mcp-registered.test.ts": 1,

@@ -3,7 +3,7 @@
  * plugin config, connections, dispatcher, and chat image import and handshake
  * retry. Split from annex-server.test.ts (#4519), whose mocks it shares.
  */
-import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 // Keep first: registers the shared mocks before any other import loads.
 import { suiteTls } from './__fixtures__/annex-server-parent-mocks';
 import { app } from 'electron';
@@ -47,9 +47,6 @@ describe('annex-server', () => {
   // The connection stores save under userData, which the app always has. The electron mock's
   // folder is never created: in annex-server.test.ts, these cases ran after ones that made it.
   beforeAll(() => { fs.mkdirSync(app.getPath('userData'), { recursive: true }); });
-
-  beforeEach(() => {
-  });
 
   afterEach(() => {
     annexServer.stop();

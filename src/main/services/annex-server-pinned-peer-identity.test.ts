@@ -104,9 +104,6 @@ describe('annex-server', () => {
   // annex-server.test.ts, these cases ran after ones that made it.
   beforeAll(() => { fs.mkdirSync(app.getPath('userData'), { recursive: true }); });
 
-  beforeEach(() => {
-  });
-
   afterEach(() => {
     annexServer.stop();
     permissionQueue.reset(); // Test isolation; transport shutdown deliberately preserves live requests.

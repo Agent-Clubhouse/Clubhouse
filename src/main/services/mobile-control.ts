@@ -205,7 +205,6 @@ interface Entry {
   latest: MobileResponse;
   /** Host-only original effective pairing for opted-in human commands; absent keeps legacy receipt behavior. */
   humanPairing?: string;
-  /** Its guarded dedicated route owns all publication; generic lookup must not reveal even pending/settled presence. */
   /** Only this command has an explicitly versioned private GET result projection. */
   groupCreate?: true;
 }
