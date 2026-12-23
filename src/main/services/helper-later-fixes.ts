@@ -199,7 +199,7 @@ function candidatesFor(
   return found;
 }
 
-const NOTHING_FOUND = { changes: [], candidates: [], candidatesOmitted: 0, candidateCount: 0, revertCount: 0, busyFiles: 0 };
+const NOTHING_FOUND: Omit<HelperLaterFixes, 'status' | 'unknownReason'> = { changes: [], candidates: [], candidatesOmitted: 0, candidateCount: 0, revertCount: 0, busyFiles: 0 };
 const unknown = (unknownReason: HelperLaterFixUnknown): HelperLaterFixes => ({ ...NOTHING_FOUND, status: 'unknown', unknownReason });
 
 /** The GitHub pull requests a record names. */
