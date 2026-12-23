@@ -78,7 +78,6 @@ import type {
   VoiceAnswerKind, VoiceBackend, VoiceBackendClosed, VoiceBackendSession, VoiceEvent, VoiceSessionSettings,
 } from './backend';
 import { delegationToolInstruction, voiceDelegationTool } from './voice-delegation';
-import { hasAsciiControl } from '../../../shared/ascii-control';
 
 /** The Voice Live API version of the WebRTC guide and the current reference. */
 export const AZURE_VOICE_LIVE_API_VERSION = '2026-07-15';
@@ -130,6 +129,14 @@ export type AzureVoiceCredentialKind = 'entra' | 'key';
 /** Only this module can read a credential's value. */
 const secrets = new WeakMap<AzureVoiceCredential, string>();
 
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return true;
+  }
+  return false;
+}
+
 /**
  * An Entra access token or a resource key, wrapped so it never prints.
  * Main's wiring makes one; only this module reads its value, for the one
@@ -152,7 +159,7 @@ export class AzureVoiceCredential {
   private static wrap(kind: AzureVoiceCredentialKind, value: string): AzureVoiceCredential {
     const trimmed = typeof value === 'string' ? value.trim() : '';
     // A header value: no line breaks or other control characters.
-    if (!trimmed || trimmed.length > 16 * 1024 || hasAsciiControl(trimmed)) {
+    if (!trimmed || trimmed.length > 16 * 1024 || hasControlCharacter(trimmed)) {
       throw new TypeError('That Azure credential is not usable.');
     }
     const credential = new AzureVoiceCredential(kind);
