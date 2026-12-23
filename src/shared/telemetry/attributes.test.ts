@@ -124,8 +124,6 @@ const SAMPLES: Record<keyof typeof ATTR, { good: TelAttr; key: string }> = {
   sessionCaptureSource: { good: ATTR.sessionCaptureSource('run_store'), key: 'clubhouse.session.capture.source' },
   sessionStaleReason: { good: ATTR.sessionStaleReason('exit_early'), key: 'clubhouse.session.stale.reason' },
   sessionResumeResult: { good: ATTR.sessionResumeResult('fresh_stalled'), key: 'clubhouse.session.resume.result' },
-  targetsCount: { good: ATTR.targetsCount(3), key: 'clubhouse.targets.count' },
-  deliveryResult: { good: ATTR.deliveryResult('unsupported_runtime'), key: 'clubhouse.delivery.result' },
   // Workspace (Phase 5)
   gitOp: { good: ATTR.gitOp('push'), key: 'clubhouse.git.op' },
   gitTimedOut: { good: ATTR.gitTimedOut(true), key: 'clubhouse.git.timed_out' },
@@ -575,7 +573,6 @@ describe('telemetry attribute registry', () => {
         "clubhouse.child_process.type",
         "clubhouse.config.format",
         "clubhouse.cost.estimate",
-        "clubhouse.delivery.result",
         "clubhouse.dispatcher.memory.agent_pages",
         "clubhouse.dispatcher.memory.broken_links",
         "clubhouse.dispatcher.memory.bytes",
@@ -884,7 +881,6 @@ describe('telemetry attribute registry', () => {
         "clubhouse.shutdown.step",
         "clubhouse.size_bucket",
         "clubhouse.startup.kind",
-        "clubhouse.targets.count",
         "clubhouse.telemetry.destination",
         "clubhouse.telemetry.signal",
         "clubhouse.theme.builtin_id",
@@ -970,7 +966,7 @@ describe('telemetry attribute registry', () => {
 
   it('declares a span for every user-initiated git operation', () => {
     for (const op of ['checkout', 'stage', 'unstage', 'stage_all', 'unstage_all', 'discard', 'commit', 'push', 'pull',
-      'create_branch', 'stash', 'stash_pop', 'diff', 'show_commit', 'worktree_list']) {
+      'stash', 'stash_pop', 'diff', 'show_commit', 'worktree_list']) {
       expect(isKnownSpan(`clubhouse.git.${op}`), op).toBe(true);
     }
   });

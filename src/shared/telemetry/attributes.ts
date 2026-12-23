@@ -266,7 +266,7 @@ export function countBucket(n: number): CountBucket {
 /** User-initiated git operations (§4.8), plus the polled status. */
 export const GIT_OPS = [
   'checkout', 'stage', 'unstage', 'stage_all', 'unstage_all', 'discard', 'commit', 'push', 'pull',
-  'create_branch', 'stash', 'stash_pop', 'diff', 'show_commit', 'worktree_list',
+  'stash', 'stash_pop', 'diff', 'show_commit', 'worktree_list',
   'head_sha', 'diff_numstat', 'branch_changes', 'branch_patch', 'branch_log', 'pr_info', 'open_pr',
   'status', 'other',
 ] as const;
@@ -862,8 +862,6 @@ export const ATTR = {
   sessionResumeResult: enumAttr('clubhouse.session.resume.result', [
     'resumed', 'fresh_not_found', 'fresh_stalled', 'fresh_user', 'fresh_other', 'failed_not_found', 'failed_early_exit',
   ]),
-  targetsCount: intAttr('clubhouse.targets.count'),
-  deliveryResult: enumAttr('clubhouse.delivery.result', ['delivered', 'woken', 'not_running', 'unsupported_runtime']),
   // Workspace (§4.7–4.10). Counts are bucketed with countBucket().
   gitOp: enumAttr('clubhouse.git.op', GIT_OPS),
   gitTimedOut: boolAttr('clubhouse.git.timed_out'),
@@ -1226,7 +1224,6 @@ export const SPANS = {
   'clubhouse.git.push': { level: 'standard', root: true },
   'clubhouse.git.open_pr': { level: 'standard', root: true },
   'clubhouse.git.pull': { level: 'standard', root: true },
-  'clubhouse.git.create_branch': { level: 'standard', root: true },
   'clubhouse.git.stash': { level: 'standard', root: true },
   'clubhouse.git.stash_pop': { level: 'standard', root: true },
   'clubhouse.git.diff': { level: 'standard', root: true },
