@@ -1296,27 +1296,15 @@ export interface StartupMarker {
 }
 
 // ── IPC request types ──────────────────────────────────────────────────
-export interface PluginStorageReadRequest {
-  pluginId: string;
-  scope: 'project' | 'project-local' | 'global';
+export interface PluginStorageReadRequest extends PluginStorageListRequest {
   key: string;
-  projectPath?: string;
 }
 
-export interface PluginStorageWriteRequest {
-  pluginId: string;
-  scope: 'project' | 'project-local' | 'global';
-  key: string;
+export interface PluginStorageWriteRequest extends PluginStorageReadRequest {
   value: unknown;
-  projectPath?: string;
 }
 
-export interface PluginStorageDeleteRequest {
-  pluginId: string;
-  scope: 'project' | 'project-local' | 'global';
-  key: string;
-  projectPath?: string;
-}
+export type PluginStorageDeleteRequest = PluginStorageReadRequest;
 
 export interface PluginStorageListRequest {
   pluginId: string;
