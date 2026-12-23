@@ -23,7 +23,6 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { randomBytes } from 'crypto';
-import { execFile } from 'child_process';
 import { sameExactFileIdentity, type ExactFileIdentity } from '../../util/exact-file-identity';
 import { composeInstructions } from '../asset-catalog/composer';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
@@ -69,6 +68,7 @@ import {
   type LoadedPluginEntry,
 } from './projection';
 import { enforceNativeInputPreflight, inspectNativeInputs } from './native-preflight';
+import { insideWithoutLinks, isWithin, trackedFiles } from './worktree-paths';
 
 /** Written beside the managed skills so a later start removes only what Clubhouse put there. */
 export const SKILLS_MANIFEST = MANAGED_SKILLS_MANIFEST;
@@ -465,64 +465,6 @@ async function moveAside(
   await fsp.cp(dir, target, { recursive: true, verbatimSymlinks: true });
   await removeSkillDir(worktree, worktreeId, rootPin, { path: dir, id: dirId }, path.basename(dir));
   appLog('core:managed', 'info', 'Moved a skill folder Clubhouse did not write out of the way', { meta: { folder: path.basename(dir) } });
-}
-
-/** Whether `target` is `base` or inside it, both already absolute. */
-function isWithin(base: string, target: string): boolean {
-  const rel = path.relative(base, target);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-}
-
-/**
- * Whether `target` sits inside `base` with no symlink (or junction) on the
- * way down, and still does once links are resolved. A linked skills folder
- * would make a move empty a folder outside the agent's (D48).
- */
-export async function insideWithoutLinks(base: string, target: string): Promise<boolean> {
-  if (!isWithin(base, target)) return false;
-  let cur = base;
-  for (const part of path.relative(base, target).split(path.sep).filter(Boolean)) {
-    cur = path.join(cur, part);
-    try {
-      if ((await fsp.lstat(cur)).isSymbolicLink()) return false;
-    } catch {
-      // telemetry-exempt: can't be checked, so it isn't treated as safe to move from.
-      return false;
-    }
-  }
-  try {
-    const [realBase, realTarget] = await Promise.all([fsp.realpath(base), fsp.realpath(target)]);
-    return isWithin(realBase, realTarget);
-  } catch {
-    // telemetry-exempt: can't be resolved, so it isn't treated as safe to move from.
-    return false;
-  }
-}
-
-export type TrackedFiles = { ok: true; files: string[] } | { ok: false; code: string };
-
-/**
- * Files git tracks under `rels` in `cwd`, relative with forward slashes.
- * None when `cwd` isn't in a git checkout. Any other failure (git missing,
- * dubious ownership, a timeout, too much output) gives its error code, so a
- * caller never mistakes it for "nothing is tracked".
- */
-export function trackedFiles(cwd: string, rels: string[]): Promise<TrackedFiles> {
-  if (rels.length === 0) return Promise.resolve({ ok: true, files: [] });
-  return new Promise((resolve) => {
-    // LC_ALL=C keeps git's messages in English, so "not a git repository" can be recognized.
-    execFile('git', ['--literal-pathspecs', 'ls-files', '-z', '--', ...rels], { cwd, timeout: 10_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: { ...process.env, LC_ALL: 'C' } }, (err, stdout, stderr) => {
-      if (err) {
-        // telemetry-exempt: not a git checkout, so nothing is tracked.
-        if (/not a git repository/i.test(String(stderr))) { resolve({ ok: true, files: [] }); return; }
-        const e = err as NodeJS.ErrnoException & { signal?: NodeJS.Signals | null; code?: string | number | null };
-        // telemetry-exempt: the caller logs the code and moves nothing.
-        resolve({ ok: false, code: String(e.code ?? e.signal ?? 'unknown') });
-        return;
-      }
-      resolve({ ok: true, files: String(stdout).split('\0').filter(Boolean).map((f) => f.replace(/\\/g, '/')) });
-    });
-  });
 }
 
 interface OtherSkillFolders {
@@ -1526,7 +1468,7 @@ async function isTrackedFile(worktree: string, rel: string): Promise<boolean | n
  */
 async function planAntigravityMcpMerge(worktree: string, servers: Record<string, McpServerDef>): Promise<void> {
   const { CLUBHOUSE_MCP_SERVER_NAME, planManagedServers } = await import('../../orchestrators/antigravity/mcp-config');
-  const { emptyOwnership, fail, memoryReceiptStore, setAntigravityReceiptStore } = await import('../../orchestrators/antigravity/workspace-json');
+  const { committedOwnership, fail } = await import('../../orchestrators/antigravity/workspace-json');
   const MCP = ANTIGRAVITY_PATHS.mcpConfig;
   await refusingAntigravityMcp(async () => {
     if (CLUBHOUSE_MCP_SERVER_NAME in servers) return fail(MCP, 'collision', 'a managed server may not be named "clubhouse"');
@@ -1568,13 +1510,7 @@ async function planAntigravityMcpMerge(worktree: string, servers: Record<string,
     } finally {
       await handle.close();
     }
-    // Read committed ownership read-only without mutating the receipt store.
-    const placeholder = memoryReceiptStore();
-    const store = setAntigravityReceiptStore(placeholder);
-    setAntigravityReceiptStore(store);
-    const receipt = await store.get(file);
-    const owned = receipt ? { ...emptyOwnership(), ...receipt.committed } : emptyOwnership();
-    planManagedServers(current, owned, servers);
+    planManagedServers(current, await committedOwnership(file), servers);
   });
 }
 

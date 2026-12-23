@@ -191,6 +191,11 @@ export function fileReceiptStore(storeFile: () => string): ReceiptStore {
 
 let receiptStore: ReceiptStore = fileReceiptStore(() => path.join(app.getPath('userData'), 'antigravity-workspace-receipts.json'));
 
+/** What the committed receipt says Clubhouse owns in `file`. Writes nothing, and a pending record never confers ownership. */
+export async function committedOwnership(file: string): Promise<CommittedOwnership> {
+  return { ...emptyOwnership(), ...(await receiptStore.get(file))?.committed };
+}
+
 /** Replace the receipt store (tests). Returns the previous one. */
 export function setAntigravityReceiptStore(store: ReceiptStore): ReceiptStore {
   const previous = receiptStore;
