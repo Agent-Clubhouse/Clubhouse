@@ -161,11 +161,6 @@ export function localMember(): NetworkMember | null {
 /** Hears every accepted membership message, with the fingerprint that sent it. */
 export const onNetworkMessage = listeners.on;
 
-/** What each member has told this machine, keyed by fingerprint. */
-export function memberViews(): ReadonlyMap<string, MemberView> {
-  return views;
-}
-
 /** Whether a channel to or from this device is open (whether or not it has said hello yet). */
 export function hasChannel(fingerprint: string): boolean {
   for (const ch of channels) if (ch.fingerprint === fingerprint) return true;

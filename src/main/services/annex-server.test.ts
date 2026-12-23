@@ -10080,10 +10080,11 @@ describe('annex-server', () => {
         await startAndPair();
         await upgradeControl();
         expect(annexControl._inboundSocketForTesting(MEMBER.fingerprint)).toBeDefined();
-        expect(annexControl.canServe()).toBe(true);
+        const setTarget = vi.spyOn(annexControl, 'setControlTarget');
         annexServer.stop();
         expect(annexControl._inboundSocketForTesting(MEMBER.fingerprint)).toBeUndefined();
-        expect(annexControl.canServe()).toBe(false);
+        expect(setTarget.mock.calls).toEqual([[null]]);
+        setTarget.mockRestore();
       }, 15_000);
     });
   });
