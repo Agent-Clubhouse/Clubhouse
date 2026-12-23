@@ -771,6 +771,10 @@ describe('Annex Network membership (#3061)', () => {
         // A device paired one-to-one isn't a member yet.
         peers.set(N.toLowerCase(), memberPeer(N, '0e', 'New Mac', { role: 'controller' }));
         expect(membership.refusesNewMember(N)).toBe(true);
+        // The phone hears why it's skipped, unless there's a new one beside it.
+        expect(membership.vouchFromPhone(PHONE, [NEW])).toEqual({ added: [], skipped: [{ fingerprint: N, reason: 'one-to-one' }] });
+        expect(membership.vouchFromPhone(PHONE, [NEW, member(fp('0d'), '0d', 'Another Mac')])).toEqual({ added: [], skipped: [], refused: true });
+        expect(peers.get(N.toLowerCase())?.role).toBe('controller');
         stays();
       });
 
@@ -790,6 +794,7 @@ describe('Annex Network membership (#3061)', () => {
         membership.noteLocalRemoval(A);
         peers.delete(A);
         expect(membership.refusesNewMember(A)).toBe(true);
+        expect(membership.vouchFromPhone(PHONE, [member(A, '0a', 'Studio')])).toEqual({ added: [], skipped: [], refused: true });
         // Not even with a later pairing, which would otherwise end the removal.
         listener!(B, view([member(A, '0a', 'Studio', { pairingId: 'pairing-later-001', joinedAt: '2030-01-01T00:00:00.000Z' })]));
         expect(peers.has(A)).toBe(false);

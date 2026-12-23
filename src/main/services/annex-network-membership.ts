@@ -882,7 +882,8 @@ export function vouchFromPhone(phone: string, members: NetworkMember[]): VouchRe
   const sender = annexPeers.getPeer(phone);
   if (sender?.role !== 'member' || sender.kind !== 'phone') return result;
   const s = state();
-  if (members.some((m) => refusesNewMember(m.fingerprint, s))) return { ...result, refused: true };
+  // One saved here, such as one paired one-to-one, isn't new: it's skipped below with its reason.
+  if (members.some((m) => !annexPeers.getPeer(lower(m.fingerprint)) && refusesNewMember(m.fingerprint, s))) return { ...result, refused: true };
   const now = new Date().toISOString();
   for (const input of members) {
     const fp = lower(input.fingerprint);
