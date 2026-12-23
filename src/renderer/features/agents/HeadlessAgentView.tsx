@@ -9,7 +9,7 @@ import { changedPaths } from './states/timeline';
 import { useNow, useRunTranscript } from './states/useRunTranscript';
 import { useRunFiles } from './states/useDiffStats';
 import { runTargetAgentId } from './states/run-git';
-import { FileDiffInset, StopIcon, TerminalIcon, TranscriptInset } from './states/RunInsets';
+import { StopIcon, useRunInset } from './states/RunInsets';
 import { ModelLabel, ToolbarSeparator } from './states/parts';
 import { Button } from '../../components/Button';
 import { Tooltip } from '../../components/Tooltip';
@@ -42,12 +42,12 @@ export function HeadlessAgentView({ agent, stacked }: Props) {
   const { steps, totals, eventCount, toolTick } = useRunTranscript(agent.id, true);
   const now = useNow(active);
   const [confirmKill, setConfirmKill] = useState(false);
-  const [inset, setInset] = useState<{ kind: 'transcript' } | { kind: 'file'; path: string } | null>(null);
 
   const cwd = agent.runCwd ?? agent.worktreePath;
   const paths = useMemo(() => changedPaths(steps, cwd), [steps, cwd]);
   const target = { projectId: agent.projectId, agentId: runTargetAgentId(agent) };
   const files = useRunFiles(paths, cwd, agent.runBaseSha, toolTick, target);
+  const { transcriptButton, monitor } = useRunInset({ agentId: agent.id, cwd, base: agent.runBaseSha, target });
 
   const phase = livePhase(agent, steps.length > 0 || eventCount > 0, totals.summary !== null);
   const run: RunInfo = {
@@ -67,15 +67,7 @@ export function HeadlessAgentView({ agent, stacked }: Props) {
     <>
       <ModelLabel orchestrator={cli} model={agent.model} />
       <ToolbarSeparator />
-      <Button
-        kind="quiet"
-        icon={<TerminalIcon />}
-        aria-pressed={inset?.kind === 'transcript'}
-        onClick={() => setInset(inset?.kind === 'transcript' ? null : { kind: 'transcript' })}
-        data-testid="run-transcript-button"
-      >
-        Transcript
-      </Button>
+      {transcriptButton}
       {!stacked && (
         <Tooltip content="Pop out">
           <Button
@@ -109,13 +101,7 @@ export function HeadlessAgentView({ agent, stacked }: Props) {
         now={now}
         stacked={stacked}
         actions={actions}
-        selectedFile={inset?.kind === 'file' ? inset.path : null}
-        onSelectFile={cwd ? (path) => setInset(inset?.kind === 'file' && inset.path === path ? null : { kind: 'file', path }) : undefined}
-        inset={inset?.kind === 'transcript'
-          ? <TranscriptInset agentId={agent.id} onClose={() => setInset(null)} />
-          : inset?.kind === 'file' && cwd
-            ? <FileDiffInset cwd={cwd} path={inset.path} base={agent.runBaseSha} target={target} onClose={() => setInset(null)} />
-            : undefined}
+        {...monitor}
       />
       <ConfirmDestructiveAction
         open={confirmKill}
