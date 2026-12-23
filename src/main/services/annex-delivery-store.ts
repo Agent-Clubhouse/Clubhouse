@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 import { isMachineFingerprint } from '../../shared/agent-address';
+import { canonicalJson } from '../../shared/canonical';
 import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexDeliveryReceipt, AnnexDeliveryStatus } from '../../shared/annex-delivery';
 import type { McpToolResult } from './clubhouse-mcp/types';
 import { validHeldMessageApprovalFields, type HeldMessageApprovalFields } from './held-message-approval';
@@ -143,12 +144,7 @@ const empty = (): DeliveryFile => ({ version: 1, outbox: [], inbox: [], deliveri
 
 /** Stable hashes also reject a reused id whose arguments changed key order only. */
 export function deliveryHash(value: unknown): string {
-  const canonical = (v: unknown): string => {
-    if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
-    if (v && typeof v === 'object') return `{${Object.entries(v).filter(([, x]) => x !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, x]) => `${JSON.stringify(k)}:${canonical(x)}`).join(',')}}`;
-    return JSON.stringify(v) ?? 'null';
-  };
-  return createHash('sha256').update(canonical(value)).digest('hex');
+  return createHash('sha256').update(canonicalJson(value)).digest('hex');
 }
 
 export function boundedDeliveryResult(result: McpToolResult): McpToolResult {

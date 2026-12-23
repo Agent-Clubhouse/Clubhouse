@@ -25,6 +25,7 @@ import {
 import { isCopilotClubhouseHookEntry } from '../orchestrators/copilot-hooks-document';
 import { isClubhouseHookCommand } from './clubhouse-owned-files';
 import { ANTIGRAVITY_STATUS_HOOK_NAME } from '../../shared/providers/antigravity';
+import { canonical } from '../../shared/canonical';
 import { isRecord, onlyKeys } from '../../shared/records';
 
 /**
@@ -1059,24 +1060,13 @@ export function isEmptySessionConfigSkeleton(relPath: string, content: string): 
   return false;
 }
 
-function canonicalValue(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalValue).join(',')}]`;
-  if (isRecord(value)) {
-    const entries = Object.entries(value)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([k, v]) => `${JSON.stringify(k)}:${canonicalValue(v)}`);
-    return `{${entries.join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
-
 /** Canonical sorted-key JSON representation, or null if invalid, commented, or has duplicate keys. */
 export function canonicalJsonText(text: string): string | null {
   if (hasJsoncComments(text)) return null;
   try {
     const node = parseJsonc(text);
     if (hasAnyDuplicateKey(node)) return null;
-    return canonicalValue(toPlain(node));
+    return canonical(toPlain(node));
   } catch {
     return null;
   }

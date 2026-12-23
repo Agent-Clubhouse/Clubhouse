@@ -56,6 +56,7 @@ import {
   CLUBHOUSE_FALLBACK_PORT_ENV,
   getBridgeScriptPath,
 } from './clubhouse-mcp/injection';
+import { canonical } from '../../shared/canonical';
 import { isRecord, onlyKeys } from '../../shared/records';
 
 /**
@@ -92,18 +93,6 @@ function git(args: string[], cwd: string): Promise<string> {
       else resolve(stdout);
     });
   });
-}
-
-/** JSON with sorted keys, so key order never reads as a change. */
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (value && typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`);
-    return `{${entries.join(',')}}`;
-  }
-  return JSON.stringify(value);
 }
 
 // ── Strict matchers ──────────────────────────────────────────────────────
