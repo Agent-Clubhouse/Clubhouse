@@ -43,6 +43,16 @@ export function bindingsToCleanUpOnRemove(view: CanvasView, views: readonly Canv
   return findBindingsForView(view, bindings);
 }
 
+/** Unbind the wires of a removed card. Cleanup, not a wire deletion: main keeps helper wires (#2225). */
+function cleanUpBindings(store: ReturnType<typeof createCanvasStore>, stale: McpBindingEntry[]): void {
+  const { unbind } = useMcpBindingStore.getState();
+  const { removeWireDefinition } = store.getState();
+  for (const b of stale) {
+    unbind(b.agentId, b.targetId, MCP_UNBIND_CANVAS_CLEANUP);
+    removeWireDefinition(b.agentId, b.targetId);
+  }
+}
+
 // App-mode canvas store: single instance shared across all projects
 export const useAppCanvasStore = createCanvasStore();
 
@@ -616,14 +626,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     const views = store.getState().activeCanvas().views;
     const view = views.find((v) => v.id === viewId);
     if (view) {
-      const stale = bindingsToCleanUpOnRemove(view, views, bindingsRef.current);
-      const unbind = useMcpBindingStore.getState().unbind;
-      const { removeWireDefinition } = store.getState();
-      for (const b of stale) {
-        // Cleanup, not a wire deletion: main keeps helper wires (#2225).
-        unbind(b.agentId, b.targetId, MCP_UNBIND_CANVAS_CLEANUP);
-        removeWireDefinition(b.agentId, b.targetId);
-      }
+      cleanUpBindings(store, bindingsToCleanUpOnRemove(view, views, bindingsRef.current));
     }
     store.getState().removeView(viewId);
   }, [store, remoteForward]);
@@ -715,23 +718,10 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     remoteForward({ type: 'removeZone', zoneId, removeContents });
     // Unbind any MCP wires and remove wire definitions for zone contents
     const zone = store.getState().activeCanvas().views.find((v) => v.id === zoneId && v.type === 'zone');
-    if (zone) {
-      const unbind = useMcpBindingStore.getState().unbind;
-      const { removeWireDefinition } = store.getState();
-      // Unbind wires for contained views if they're being removed
-      if (removeContents && 'containedViewIds' in zone) {
-        const contained = (zone as any).containedViewIds as string[];
-        for (const viewId of contained) {
-          const view = store.getState().activeCanvas().views.find((v) => v.id === viewId);
-          if (view) {
-            const stale = findBindingsForView(view, bindingsRef.current);
-            for (const b of stale) {
-              // Cleanup, not a wire deletion: main keeps helper wires (#2225).
-              unbind(b.agentId, b.targetId, MCP_UNBIND_CANVAS_CLEANUP);
-              removeWireDefinition(b.agentId, b.targetId);
-            }
-          }
-        }
+    if (zone && removeContents && 'containedViewIds' in zone) {
+      for (const viewId of (zone as any).containedViewIds as string[]) {
+        const view = store.getState().activeCanvas().views.find((v) => v.id === viewId);
+        if (view) cleanUpBindings(store, findBindingsForView(view, bindingsRef.current));
       }
     }
     store.getState().removeZone(zoneId, removeContents);
