@@ -312,13 +312,6 @@ describe('installPlugin (real filesystem)', () => {
         expect(await installPlugin(request(zip))).toEqual({ success: true });
       });
 
-      it('does not compare fields a listing leaves out', async () => {
-        const zip = makeZip({ 'manifest.json': JSON.stringify(manifest()) });
-        await list('custom', zip, {});
-        serve(zip);
-        expect(await installPlugin(request(zip))).toEqual({ success: true });
-      });
-
       const archive = () => makeZip({ 'manifest.json': JSON.stringify(manifest()) });
       /** Answers each address with its registry, and the archive's with the archive. Any other is a 404. */
       const serveRegistries = (zip: Buffer, registries: Record<string, unknown>) => mockFetch.mockImplementation(async (url: string) => {
@@ -329,6 +322,57 @@ describe('installPlugin (real filesystem)', () => {
       const listing = (zip: Buffer) => [{ id: 'my-plugin', latest: '2.0.0', releases: { '2.0.0': { api: 0.9, asset: 'https://example.com/p.zip', sha256: sha(zip), permissions: ['storage'], size: 1 } } }];
       const downloads = () => mockFetch.mock.calls.filter(([url]) => String(url).endsWith('.zip'));
       afterEach(() => { mockFetch.mockReset(); });
+
+      it.each([
+        ['no permissions', { permissions: undefined }],
+        ['permissions that are not a list', { permissions: 'storage' }],
+        ['no API version', { api: undefined }],
+        ['an API version that is not a number', { api: '0.9' }],
+      ])('refuses a release listed with %s, naming the marketplace and downloading nothing', async (_label, change) => {
+        const dir = seedExisting('my-plugin');
+        const zip = archive();
+        const [plugin] = listing(zip);
+        const incomplete = [{ ...plugin, releases: { '2.0.0': { ...plugin.releases['2.0.0'], ...change } } }];
+        for (const [url, name] of [[OFFICIAL, 'the official marketplace'], [STORE.url, 'the marketplace "Store"']]) {
+          _resetCache();
+          saveMarketplaces([STORE]);
+          serveRegistries(zip, { [OFFICIAL]: [], [STORE.url]: [], [url]: incomplete });
+          const result = await installPlugin(request(zip));
+          expect(result.success).toBe(false);
+          expect(result.error).toContain(`its listing in ${name} is incomplete`);
+        }
+        expect(downloads()).toEqual([]);
+        expect(readVersion(dir)).toBe('1.0.0');
+        expectStagingClean();
+      });
+
+      it('installs a release listed with no permissions only when its archive asks for none', async () => {
+        const asksForNone = makeZip({ 'manifest.json': JSON.stringify(manifest('my-plugin', '2.0.0', [])) });
+        serve(asksForNone);
+        expect(await installListed(request(asksForNone), { permissions: [] })).toEqual({ success: true });
+
+        const asksForStorage = archive();
+        serve(asksForStorage);
+        expect((await installListed(request(asksForStorage), { permissions: [] })).error).toContain('permissions do not match its listing');
+      });
+
+      it('fetches a registry again once its copy is old, and refuses a release no longer listed', async () => {
+        const zip = archive();
+        serveRegistries(zip, { [OFFICIAL]: listing(zip) });
+        await fetchRegistry();
+        const later = Date.now() + 6 * 60_000;
+        vi.spyOn(Date, 'now').mockReturnValue(later);
+
+        serveRegistries(zip, {});
+        expect((await installPlugin(request(zip))).error).toContain("couldn't be loaded");
+        serveRegistries(zip, { [OFFICIAL]: [] });
+        expect((await installPlugin(request(zip))).error).toContain('no plugin marketplace you use lists this exact release');
+        expect(downloads()).toEqual([]);
+
+        _resetCache();
+        serveRegistries(zip, { [OFFICIAL]: listing(zip) });
+        expect(await installPlugin(request(zip))).toEqual({ success: true });
+      });
 
       it.each([
         ['another id', { pluginId: 'other-plugin' }],

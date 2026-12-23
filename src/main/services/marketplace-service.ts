@@ -58,6 +58,11 @@ let registryCache: { data: MarketplaceFetchResult; fetchedAt: number } | null = 
 /** Per-custom-marketplace cache keyed by marketplace id */
 const customRegistryCache = new Map<string, { data: MarketplaceRegistry; fetchedAt: number }>();
 
+/** What a cache entry holds, or undefined once it is due to be fetched again. */
+function freshData<T>(entry: { data: T; fetchedAt: number } | null | undefined): T | undefined {
+  return entry && Date.now() - entry.fetchedAt < CACHE_TTL_MS ? entry.data : undefined;
+}
+
 /** @internal Reset cache — exported for tests only. */
 export function _resetCache(): void {
   registryCache = null;
@@ -75,9 +80,10 @@ export async function fetchRegistry(): Promise<MarketplaceFetchResult> {
 
 async function fetchOfficialRegistry(span: SpanHandle): Promise<MarketplaceFetchResult> {
   // Return cached if fresh
-  if (registryCache && Date.now() - registryCache.fetchedAt < CACHE_TTL_MS) {
+  const cached = freshData(registryCache);
+  if (cached) {
     span.set(ATTR.cacheHit(true));
-    return registryCache.data;
+    return cached;
   }
   span.set(ATTR.cacheHit(false));
 
@@ -144,10 +150,10 @@ async function fetchCustomRegistryNow(marketplace: CustomMarketplace, span: Span
   assertCustomMarketplaceUrl(marketplace.url);
 
   // Check cache
-  const cached = customRegistryCache.get(marketplace.id);
-  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+  const cached = freshData(customRegistryCache.get(marketplace.id));
+  if (cached) {
     span.set(ATTR.cacheHit(true));
-    return { registry: cached.data, featured: null };
+    return { registry: cached, featured: null };
   }
   span.set(ATTR.cacheHit(false));
 
@@ -309,38 +315,49 @@ async function installPluginMeasured(req: MarketplaceInstallRequest, execution?:
 interface ListedRelease {
   assetUrl: string;
   sha256: string;
-  api?: number;
-  permissions?: string[];
+  api: number;
+  permissions: string[];
 }
 
 /**
- * The release `req` names, from the registries fetched so far, or undefined when none of them lists that exact
- * artifact. A custom registry is unchecked JSON, so an API version or permissions it leaves out or mistypes are
- * not compared.
+ * The release `req` names, from the registries fetched in the last few minutes, or undefined when none of them
+ * lists that exact artifact. A custom marketplace may list a release under an official plugin's id: that is how it
+ * offers its own build of one, and the plugin id alone doesn't say which marketplace a release came from.
+ *
+ * Throws when the listing leaves out the API version or the permissions. A custom registry is unchecked JSON, and
+ * the archive can only be compared with what its listing says. An empty permissions list says it asks for none.
  */
 function findFetchedRelease(req: MarketplaceInstallRequest, marketplaces: CustomMarketplace[]): ListedRelease | undefined {
-  for (const registry of [registryCache?.data.registry, ...marketplaces.map((m) => customRegistryCache.get(m.id)?.data)]) {
+  const fetched = [
+    { source: 'the official marketplace', registry: freshData(registryCache)?.registry },
+    ...marketplaces.map((m) => ({ source: `the marketplace "${m.name}"`, registry: freshData(customRegistryCache.get(m.id)) })),
+  ];
+  for (const { source, registry } of fetched) {
     if (!Array.isArray(registry?.plugins)) continue;
     for (const plugin of registry.plugins) {
       if (plugin?.id !== req.pluginId) continue;
       const release = plugin.releases?.[req.version];
       if (typeof release?.asset !== 'string' || typeof release.sha256 !== 'string') continue;
       if (release.asset !== req.assetUrl || release.sha256 !== req.sha256) continue;
+      if (typeof release.api !== 'number' || !Array.isArray(release.permissions)) {
+        throw new Error(`${req.pluginId} ${req.version} wasn't installed, because its listing in ${source} is incomplete: it needs both a plugin API version and a list of permissions. Ask the people who run that marketplace to complete it, then try again.`);
+      }
       return {
         assetUrl: release.asset,
         sha256: release.sha256,
-        api: typeof release.api === 'number' ? release.api : undefined,
+        api: release.api,
         // Validation drops these from the manifest, so drop them here too.
-        permissions: Array.isArray(release.permissions)
-          ? release.permissions.filter((p) => !(REMOVED_PLUGIN_PERMISSIONS as readonly string[]).includes(p))
-          : undefined,
+        permissions: release.permissions.filter((p) => !(REMOVED_PLUGIN_PERMISSIONS as readonly string[]).includes(p)),
       };
     }
   }
   return undefined;
 }
 
-/** The listed release `req` names. When no registry fetched so far has it, they are fetched. Throws when none lists it. */
+/**
+ * The listed release `req` names. When no registry fetched in the last few minutes has it, they are
+ * fetched. Throws when none lists it.
+ */
 async function resolveListedRelease(req: MarketplaceInstallRequest): Promise<ListedRelease> {
   const marketplaces = (await additionalMarketplaces()).filter((m) => m.enabled);
   const known = findFetchedRelease(req, marketplaces);
@@ -370,10 +387,10 @@ function archiveManifestError(raw: unknown, req: MarketplaceInstallRequest, expe
   if (manifest.version !== req.version) {
     return `Downloaded plugin manifest has version "${manifest.version}", expected "${req.version}"`;
   }
-  if (expected.api !== undefined && manifest.engine.api !== expected.api) {
+  if (manifest.engine.api !== expected.api) {
     return `Downloaded plugin manifest uses plugin API ${manifest.engine.api}, but its listing says ${expected.api}`;
   }
-  if (expected.permissions && sortedList(manifest.permissions ?? []) !== sortedList(expected.permissions)) {
+  if (sortedList(manifest.permissions ?? []) !== sortedList(expected.permissions)) {
     return 'Downloaded plugin manifest permissions do not match its listing';
   }
   return null;

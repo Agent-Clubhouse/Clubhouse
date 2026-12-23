@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { PluginMarketplaceDialog } from './PluginMarketplaceDialog';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { DEPRECATED_PLUGIN_API_VERSIONS, type MarketplaceFetchResult } from '../../../shared/marketplace-types';
@@ -382,6 +382,22 @@ describe('PluginMarketplaceDialog', () => {
     } finally {
       delete DEPRECATED_PLUGIN_API_VERSIONS[0.9];
     }
+  });
+
+  it.each([['permissions', { permissions: undefined }], ['its API version', { api: undefined }]])('shows a plugin whose listing leaves out %s as not installable, beside the others', async (_label, change) => {
+    const plugins = sampleResult.registry.plugins.map((p) => (p.id === 'code-review'
+      ? { ...p, releases: { '1.0.0': { ...p.releases['1.0.0'], ...change } } } : p));
+    window.clubhouse.marketplace.fetchRegistry = vi.fn(async () => ({ ...sampleResult, registry: { ...sampleResult.registry, plugins } }) as MarketplaceFetchResult);
+    render(<PluginMarketplaceDialog onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText('Hello World')).toBeInTheDocument());
+
+    const row = screen.getByTestId('marketplace-plugin-code-review');
+    expect(row).toHaveTextContent("Can't be installed, because its marketplace listing is incomplete.");
+    expect(row).not.toHaveTextContent('Uses plugin API');
+    expect(within(row).getByRole('button', { name: 'Install' })).toBeDisabled();
+    const complete = screen.getByTestId('marketplace-plugin-community-tool');
+    expect(complete).not.toHaveTextContent('incomplete');
+    expect(within(complete).getByRole('button', { name: 'Install' })).toBeEnabled();
   });
 
   it('shows error when install fails', async () => {

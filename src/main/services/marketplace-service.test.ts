@@ -654,7 +654,7 @@ describe('marketplace-service', () => {
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
         sha256: hash,
-      });
+      }, { permissions: [] });
 
       expect(result.success).toBe(true);
       // Verify .marketplace marker was written
@@ -687,7 +687,7 @@ describe('marketplace-service', () => {
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
         sha256: hash,
-      });
+      }, { permissions: [] });
 
       expect(result.success).toBe(true);
       expect(AdmZip).toHaveBeenCalledWith(expect.stringContaining('test-plugin.tmp.zip'));

@@ -68,9 +68,12 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
   const release = plugin.releases[plugin.latest];
   if (!release) return null;
 
+  // A custom registry is unchecked JSON, so a listing can leave these out. An install refuses one that does.
+  const complete = typeof release.api === 'number' && Array.isArray(release.permissions);
+  const permissions = Array.isArray(release.permissions) ? release.permissions : [];
   const compatible = SUPPORTED_PLUGIN_API_VERSIONS.includes(release.api);
   const deprecatedRemoval = DEPRECATED_PLUGIN_API_VERSIONS[release.api];
-  const maxRisk = release.permissions.reduce<PermissionRiskLevel>((max, p) => {
+  const maxRisk = permissions.reduce<PermissionRiskLevel>((max, p) => {
     const r = PERMISSION_RISK_LEVELS[p as PluginPermission] ?? 'safe';
     return RISK_ORDER[r] > RISK_ORDER[max] ? r : max;
   }, 'safe');
@@ -98,12 +101,17 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
           {featured && (
             <p className="text-xs text-ctp-subtext1 mt-0.5">{featured.reason}</p>
           )}
-          {!compatible && (
+          {!complete && (
+            <p className="text-xs text-ctp-error mt-0.5">
+              Can&apos;t be installed, because its marketplace listing is incomplete. It needs both a plugin API version and a list of permissions.
+            </p>
+          )}
+          {complete && !compatible && (
             <p className="text-xs text-ctp-error mt-0.5">
               Uses plugin API {release.api}, which this version of Clubhouse can&apos;t load.
             </p>
           )}
-          {compatible && deprecatedRemoval && (
+          {complete && compatible && deprecatedRemoval && (
             <p className="text-xs text-ctp-warning mt-0.5">
               Uses plugin API {release.api}, which stops loading in {deprecatedRemoval}.
             </p>
@@ -112,25 +120,25 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
         <div className="flex flex-col items-end gap-1 shrink-0">
           <Button
             onClick={onInstall}
-            disabled={installed || installing || !compatible}
+            disabled={installed || installing || !complete || !compatible}
             kind={installed ? 'quiet' : 'primary'}
           >
             {installed ? 'Installed' : installing ? 'Installing…' : 'Install'}
           </Button>
-          {release.permissions.length > 0 && (
+          {permissions.length > 0 && (
             <button
               onClick={() => setShowPerms(!showPerms)}
               className={`text-xs cursor-pointer hover:text-ctp-text ${RISK_TEXT[maxRisk]}`}
               aria-expanded={showPerms}
             >
-              {maxRisk !== 'safe' ? `${RISK_WORDS[maxRisk]} · ` : ''}{showPerms ? 'Hide' : 'View'} permissions ({release.permissions.length})
+              {maxRisk !== 'safe' ? `${RISK_WORDS[maxRisk]} · ` : ''}{showPerms ? 'Hide' : 'View'} permissions ({permissions.length})
             </button>
           )}
         </div>
       </div>
-      {showPerms && release.permissions.length > 0 && (
+      {showPerms && permissions.length > 0 && (
         <div className="mt-2">
-          {sortPermissionsByRisk(release.permissions).map((perm) => {
+          {sortPermissionsByRisk(permissions).map((perm) => {
             const level = PERMISSION_RISK_LEVELS[perm as PluginPermission] ?? 'safe';
             return (
               <div key={perm} className="flex items-center gap-3 h-[30px] border-t border-surface-0">

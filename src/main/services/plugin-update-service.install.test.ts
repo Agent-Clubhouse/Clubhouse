@@ -70,6 +70,16 @@ describe('updatePlugin archive manifest checks', () => {
     expect(installedVersion()).toBe('2.0.0');
   });
 
+  it('refuses an update whose listing leaves out its permissions, keeping the installed version and the offer', async () => {
+    await offerUpdate(manifest({ permissions: ['storage', 'logging'] }), { permissions: undefined });
+    const result = await updatePlugin('my-plugin');
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('its listing in the official marketplace is incomplete');
+    expect(mockFetch).not.toHaveBeenCalledWith(ASSET_URL, expect.anything());
+    expect(installedVersion()).toBe('1.0.0');
+    expect(getPluginUpdatesStatus().updates.map((u) => u.pluginId)).toEqual(['my-plugin']);
+  });
+
   it.each([
     ['another id', manifest({ id: 'other-plugin' }), {}, 'has id "other-plugin", expected "my-plugin"'],
     ['another version', manifest({ version: '2.0.1' }), {}, 'has version "2.0.1", expected "2.0.0"'],
