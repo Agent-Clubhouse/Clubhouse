@@ -1525,26 +1525,10 @@ async function isTrackedFile(worktree: string, rel: string): Promise<boolean | n
  * never modifies disk or isolates untracked ambient files.
  */
 async function planAntigravityMcpMerge(worktree: string, servers: Record<string, McpServerDef>): Promise<void> {
-  const {
-    AntigravityMcpConfigError,
-    CLUBHOUSE_MCP_SERVER_NAME,
-    managedMemberText,
-  } = await import('../../orchestrators/antigravity/mcp-config');
-  const {
-    emptyOwnership,
-    fail,
-    insertLines,
-    keysOf,
-    memoryReceiptStore,
-    setAntigravityReceiptStore,
-    slotOf,
-    stripOwned,
-  } = await import('../../orchestrators/antigravity/workspace-json');
+  const { CLUBHOUSE_MCP_SERVER_NAME, planManagedServers } = await import('../../orchestrators/antigravity/mcp-config');
+  const { emptyOwnership, fail, memoryReceiptStore, setAntigravityReceiptStore } = await import('../../orchestrators/antigravity/workspace-json');
   const MCP = ANTIGRAVITY_PATHS.mcpConfig;
-  const SERVERS = 'mcpServers';
-  const BRIDGE_SLOT = slotOf(SERVERS, CLUBHOUSE_MCP_SERVER_NAME);
-  const isManagedSlot = (slot: string): boolean => slot !== BRIDGE_SLOT && (JSON.parse(slot) as [string | null, string])[0] === SERVERS;
-  try {
+  await refusingAntigravityMcp(async () => {
     if (CLUBHOUSE_MCP_SERVER_NAME in servers) return fail(MCP, 'collision', 'a managed server may not be named "clubhouse"');
     const realWorktree = await fsp.realpath(worktree);
     const parts = MCP.split('/');
@@ -1590,16 +1574,15 @@ async function planAntigravityMcpMerge(worktree: string, servers: Record<string,
     setAntigravityReceiptStore(store);
     const receipt = await store.get(file);
     const owned = receipt ? { ...emptyOwnership(), ...receipt.committed } : emptyOwnership();
-    const lines = Object.keys(servers).sort().map((name) => [name, managedMemberText(name, servers[name])] as const);
-    const stripped = stripOwned(current, owned, isManagedSlot);
-    if (stripped.ok === false) return fail(MCP, stripped.code, stripped.reason);
-    const names = keysOf(stripped.text, SERVERS);
-    const taken = lines.map(([n]) => n).filter((n) => names.includes(n));
-    if (taken.length) {
-      return fail(MCP, 'ambiguous_ownership', `MCP server ${taken.map((n) => JSON.stringify(n)).join(', ')} is already configured and Clubhouse has no record of writing it`);
-    }
-    const next = insertLines(stripped.text, SERVERS, lines.map(([, l]) => l));
-    if (next.ok === false) return fail(MCP, next.code, next.reason);
+    planManagedServers(current, owned, servers);
+  });
+}
+
+/** Run `work`, turning Antigravity's refusal of its MCP file into one that stops the start. */
+async function refusingAntigravityMcp(work: () => Promise<void>): Promise<void> {
+  const { AntigravityMcpConfigError } = await import('../../orchestrators/antigravity/mcp-config');
+  try {
+    await work();
   } catch (err) {
     if (!(err instanceof AntigravityMcpConfigError)) throw err;
     throw new ManagedStartRefused(`antigravity_mcp_${err.code}`, `${err.message} The agent did not start.`, { cause: err });
@@ -1611,13 +1594,8 @@ async function planAntigravityMcpMerge(worktree: string, servers: Record<string,
  * file). A refusal there stops the start, before anything else is written.
  */
 async function mergeAntigravityMcp(worktree: string, servers: Record<string, McpServerDef>): Promise<void> {
-  const { AntigravityMcpConfigError, mergeAntigravityMcpServers } = await import('../../orchestrators/antigravity/mcp-config');
-  try {
-    await mergeAntigravityMcpServers(worktree, servers);
-  } catch (err) {
-    if (!(err instanceof AntigravityMcpConfigError)) throw err;
-    throw new ManagedStartRefused(`antigravity_mcp_${err.code}`, `${err.message} The agent did not start.`, { cause: err });
-  }
+  const { mergeAntigravityMcpServers } = await import('../../orchestrators/antigravity/mcp-config');
+  await refusingAntigravityMcp(async () => { await mergeAntigravityMcpServers(worktree, servers); });
 }
 
 /** What a quick agent gets from a template (#2893, D25). */

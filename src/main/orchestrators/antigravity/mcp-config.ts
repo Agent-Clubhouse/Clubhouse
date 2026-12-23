@@ -131,6 +131,23 @@ export async function mergeAntigravityWorkspaceMcp(worktree: string, options: Fi
 }
 
 /**
+ * The managed servers' lines, and the file's text without the delivered ones a
+ * receipt shows and then with the new ones. Refuses a name an entry Clubhouse
+ * didn't write already uses, and text it can't edit. Pure.
+ */
+export function planManagedServers(current: string, owned: CommittedOwnership, servers: Record<string, McpServerDef>) {
+  const lines = Object.keys(servers).sort().map((name) => [name, managedMemberText(name, servers[name])] as const);
+  const stripped = stripOwned(current, owned, isManagedSlot);
+  if (stripped.ok === false) return fail(MCP, stripped.code, stripped.reason);
+  const names = keysOf(stripped.text, SERVERS);
+  const taken = lines.map(([n]) => n).filter((n) => names.includes(n));
+  if (taken.length) fail(MCP, 'ambiguous_ownership', `MCP server ${taken.map((n) => JSON.stringify(n)).join(', ')} is already configured and Clubhouse has no record of writing it`);
+  const next = insertLines(stripped.text, SERVERS, lines.map(([, l]) => l));
+  if (next.ok === false) return fail(MCP, next.code, next.reason);
+  return { lines, stripped, next };
+}
+
+/**
  * Managed delivery's servers (#3792) in the same file. Lines a committed
  * receipt shows Clubhouse delivered come out first, so servers dropped from
  * the setup go away, across app restarts too; an entry the person wrote or
@@ -143,16 +160,9 @@ export async function mergeAntigravityMcpServers(
   options: FileOptions = {},
 ): Promise<MergeOutcome> {
   if (CLUBHOUSE_MCP_SERVER_NAME in servers) fail(MCP, 'collision', 'a managed server may not be named "clubhouse"');
-  const lines = Object.keys(servers).sort().map((name) => [name, managedMemberText(name, servers[name])] as const);
   const { file, created } = await transact(worktree, MCP, options, (current, owned) => {
-    if (current === null && lines.length === 0) return 'unchanged';
-    const stripped = stripOwned(current ?? CREATED_SKELETON, owned, isManagedSlot);
-    if (stripped.ok === false) return fail(MCP, stripped.code, stripped.reason);
-    const names = keysOf(stripped.text, SERVERS);
-    const taken = lines.map(([n]) => n).filter((n) => names.includes(n));
-    if (taken.length) fail(MCP, 'ambiguous_ownership', `MCP server ${taken.map((n) => JSON.stringify(n)).join(', ')} is already configured and Clubhouse has no record of writing it`);
-    const next = insertLines(stripped.text, SERVERS, lines.map(([, l]) => l));
-    if (next.ok === false) return fail(MCP, next.code, next.reason);
+    if (current === null && Object.keys(servers).length === 0) return 'unchanged';
+    const { lines, stripped, next } = planManagedServers(current ?? CREATED_SKELETON, owned, servers);
     const members = Object.fromEntries(Object.entries(owned.members).filter(([slot]) => !isManagedSlot(slot)));
     for (const [n, l] of lines) members[slotOf(SERVERS, n)] = [sha256(l)];
     const nextOwned: CommittedOwnership = {
