@@ -45,7 +45,7 @@ export function attemptBucket(attempt: number): Parameters<typeof ATTR.attemptBu
  * `:id` (the git operation group `:op`) and query suffixes are dropped, so
  * `GET /api/v1/agents/abc/buffer` is `GET /api/v1/agents/:id/buffer`.
  */
-export function routeTemplate(method: string, pattern: RegExp): Parameters<typeof ATTR.annexRoute>[0] {
+export function routeTemplate(method: string, pattern: RegExp): string {
   const path = pattern.source
     .replace(/^\^|\$$/g, '')
     .replace(/\((?:\?:)?\\\?[^()]*\)\?$/, '')
@@ -63,7 +63,12 @@ export function routeTemplate(method: string, pattern: RegExp): Parameters<typeo
     // The phone's group hosts list names its 1:1 session in the query; the route is the path alone.
     .replace(/(\/voice\/group\/hosts)\\\?sessionId=\(\[A-Za-z0-9_\]\+\)$/, '$1')
     .replace(/\/git\/\([^)]*\)/g, '/git/:op');
-  return `${method} ${path}` as Parameters<typeof ATTR.annexRoute>[0];
+  return `${method} ${path}`;
+}
+
+/** Allows the route table's templates as attribute values. Once, before a request is recorded or old lines are sent again. */
+export function setAnnexRoutes(routes: ReadonlyArray<{ method: string; pattern: RegExp }>): void {
+  ATTR.annexRoute.setValues(routes.map(({ method, pattern }) => routeTemplate(method, pattern)));
 }
 
 function httpClass(status: number): Parameters<typeof ATTR.httpClass>[0] {

@@ -17,6 +17,8 @@ import {
   type TelAttr,
 } from './attributes';
 
+ATTR.annexRoute.setValues(['GET /api/v1/agents/:id/buffer']);
+
 // One sample per registry entry. Adding an ATTR key without a sample here
 // fails the "every key has a test" check below (spec §5.1 (a)).
 const SAMPLES: Record<keyof typeof ATTR, { good: TelAttr; key: string }> = {
@@ -989,16 +991,4 @@ it('registers and preserves every chat error code', () => {
     expect(ERROR_TYPES).toContain(code);
     expect(ATTR.errorType(code)).toEqual({ key: 'error.type', kind: 'enum', value: code });
   }
-});
-
-it('preserves only bounded artifact route templates, without target IDs or grouped alternatives', () => {
-  const routes = [
-    'POST /api/v1/agents/:id/agent-artifacts/:id/capabilities',
-    'POST /api/v1/agents/:id/agent-artifacts/:id/manifest',
-    'POST /api/v1/agents/:id/agent-artifacts/:id/chunk',
-    'POST /api/v1/agents/:id/agent-artifacts/:id/data',
-    'POST /api/v1/agents/:id/agent-artifacts/:id/subscribe',
-  ] as const;
-  for (const route of routes) expect(ATTR.annexRoute(route).value).toBe(route);
-  expect(getAttributeSpec('clubhouse.annex.route')?.values?.filter(value => value.includes('/agent-artifacts/'))).toEqual([...routes]);
 });
