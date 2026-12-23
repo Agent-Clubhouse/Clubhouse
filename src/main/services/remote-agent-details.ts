@@ -117,8 +117,8 @@ export async function readRemoteAgentDetails(agentId: string, authorized: () => 
       if (receipts.some((receipt) => !receipt.current())) return { status: 409, body: { error: 'inventory_evidence_changed' } };
       const now = agentRegistry.get(agentId);
       if (running && !registration && runtime?.kind !== 'chat' || now !== registration || now?.nonce !== registeredNonce || now?.runtime !== registeredRuntime || now?.orchestrator !== registeredProvider || now?.cwd !== registeredCwd
-        || isAgentRunning(agentId) !== running || getAgentRuntime(agentId) !== runtime
-        || runtime?.kind === 'chat' && (runtime.getSessionId?.() !== sessionId || (runtime.getNativeSessionId?.() ?? null) !== nativeSessionId || (runtime.getDisplayRunId?.() ?? null) !== displayRunId)) return { status: 409, body: { error: 'agent_run_changed' } };
+        || isAgentRunning(agentId) !== running
+        || runtime?.kind === 'chat' && (getAgentRuntime(agentId) !== runtime || runtime.getSessionId?.() !== sessionId || (runtime.getNativeSessionId?.() ?? null) !== nativeSessionId || (runtime.getDisplayRunId?.() ?? null) !== displayRunId)) return { status: 409, body: { error: 'agent_run_changed' } };
       result.inventoryPageOnly = true;
       delete result.connectionPages; delete result.connectionPageEnvelope; delete result.connectionPageSources;
       for (const c of cards) { c.rows = []; c.notes = []; c.omitted = 0; c.summary = c.id === query.card ? 'Selected recorded inventory page' : 'Not included in this selected inventory page'; if (c.id !== query.card) c.requested = false; }

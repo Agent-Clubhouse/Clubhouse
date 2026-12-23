@@ -718,6 +718,21 @@ describe('host selected-agent Details projections', () => {
     expect(resolver.getAgentRuntime('a1')).not.toBe(resolver.getAgentRuntime('a1'));
     expect((await read()).running).toBe(true);
   });
+  it.each(['same', 'replaced'] as const)('reads one card page for a running terminal agent, whose runtime object is new on every lookup: %s run', async (mode) => {
+    const registration = (nonce: string) => ({ cwd: '/host/selected', runtime: 'pty', orchestrator: 'codex-cli', nonce });
+    m.useRealRuntime = true; m.running.mockReturnValue(true); m.registration.mockReturnValue(registration('run-a'));
+    m.target.mockResolvedValue({ agent: { ...agent(), managed: { version: 1, blocks: [], skills: ['part'], mcps: [] } }, project });
+    m.entries.mockImplementation(async () => {
+      if (mode === 'replaced') m.registration.mockReturnValue(registration('run-b'));
+      return { part: { kind: 'skill', name: 'Safe part', revision: 1, builtin: false } };
+    });
+    const response = await readRemoteAgentDetails('a1', () => true, { card: 'skills-mcp', source: 'selected-managed-skills' });
+    if (mode === 'replaced') expect(response).toEqual({ status: 409, body: { error: 'agent_run_changed' } });
+    else {
+      expect(response.status).toBe(200);
+      expect((response.body as RemoteAgentDetails).inventoryPage).toMatchObject({ state: 'recorded', rows: [{ name: 'Safe part' }] });
+    }
+  });
   it.each(['pty', 'headless'] as const)('refuses a %s registration replacement across an awaited section', async (runtime) => {
     m.useRealRuntime = true; m.running.mockReturnValue(true);
     m.registration.mockReturnValue({ cwd: '/host/selected', runtime, orchestrator: 'codex-cli', nonce: 'run-a' });
