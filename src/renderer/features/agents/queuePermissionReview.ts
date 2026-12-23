@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { PendingPermissionInfo } from '../../../shared/permission-types';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { PendingPermissionInfo, PermissionResolveRejection } from '../../../shared/permission-types';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
 import { isRemoteAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
 import {
@@ -8,9 +8,7 @@ import {
   permissionLogicalId,
 } from '../../stores/permissionIdentity';
 
-export { isValidPermissionRoute, permissionContentVersion, permissionLogicalId };
-
-export interface ReviewedRemotePermission {
+interface ReviewedRemotePermission {
   logicalId: string;
   contentVersion: string;
   originalBytes: number;
@@ -18,22 +16,24 @@ export interface ReviewedRemotePermission {
   digest: string;
 }
 
-export type PermissionClickValidation =
+type PermissionClickValidation =
   | { status: 'ok'; live: PendingPermissionInfo; reviewedDigest?: string }
   | { status: 'rejected'; error: string };
 
 /**
  * Shared full-preview fetch and digest verification for truncated remote queue
- * permission requests, reused by DurablePermissionPrompt and QueuePermissionCard (#5261).
+ * permission requests (#5261).
  *
  * Keyed by stable logical identity and reviewed-content version (excluding
  * receiver-derived timing such as `createdAt`), so same-content snapshot
  * refreshes retain the verified preview while genuine changes invalidate it
  * and fence slow older preview responses from overwriting newer state.
  */
-export function useRemotePermissionReview(
+function useRemotePermissionReview(
   agentId: string,
   permission: PendingPermissionInfo | undefined,
+  logicalId: string | null,
+  contentVersion: string | null,
 ): {
   needsFullReview: boolean;
   reviewed: ReviewedRemotePermission | null;
@@ -46,14 +46,6 @@ export function useRemotePermissionReview(
   const [expanded, setExpanded] = useState(false);
   const fetchSeqRef = useRef(0);
 
-  const logicalId = useMemo(
-    () => (permission ? permissionLogicalId(permission) : null),
-    [permission?.agentId, permission?.requestId, permission?.chatRequestId],
-  );
-  const contentVersion = useMemo(
-    () => (permission ? permissionContentVersion(permission) : null),
-    [permission],
-  );
   const originalBytes = permission?.toolInputTruncated?.originalBytes;
   const needsFullReview = isRemoteAgentId(agentId) && !!permission?.toolInputTruncated;
   const permissionRequestId = permission?.requestId;
@@ -125,7 +117,7 @@ export function useRemotePermissionReview(
  * truncation and authoritative host digest against the live store entry at
  * click time before sending IPC (#5261).
  */
-export function revalidatePermissionAtClick(params: {
+function revalidatePermissionAtClick(params: {
   agentId: string;
   rendered: PendingPermissionInfo;
   renderedLogicalId: string;
@@ -173,4 +165,89 @@ export function revalidatePermissionAtClick(params: {
       ? { reviewedDigest: reviewed.digest }
       : {}),
   };
+}
+
+/** Human-readable explanation for a refused decision. */
+export function explainRejection(reason: PermissionResolveRejection): string {
+  switch (reason) {
+    case 'expired':
+      return 'That request timed out before the decision was sent — the agent will ask again.';
+    case 'not_found':
+      return 'That request was already answered.';
+    case 'agent_mismatch':
+      return 'That request belongs to a different agent and was not applied.';
+    case 'unknown_agent':
+      return 'This agent is no longer running.';
+    case 'invalid_decision':
+      return 'The decision could not be sent.';
+  }
+}
+
+/**
+ * Answering a queued permission request, for DurablePermissionPrompt and
+ * QueuePermissionCard: the full-preview review, the checks at click time, and
+ * what to show after a refusal. `requireUnlinked` refuses a request that chat answers.
+ */
+export function usePermissionDecision(
+  agentId: string,
+  permission: PendingPermissionInfo | undefined,
+  { requireUnlinked = false }: { requireUnlinked?: boolean } = {},
+) {
+  const resolve = usePendingPermissionStore((s) => s.resolve);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const inFlightRef = useRef<Set<string>>(new Set());
+  const renderedLogicalId = useMemo(
+    () => (permission ? permissionLogicalId(permission) : null),
+    [permission?.agentId, permission?.requestId, permission?.chatRequestId],
+  );
+  const renderedContentVersion = useMemo(
+    () => (permission ? permissionContentVersion(permission) : null),
+    [permission],
+  );
+  const { reviewError, ...review } = useRemotePermissionReview(agentId, permission, renderedLogicalId, renderedContentVersion);
+  const { reviewed } = review;
+
+  // A new or genuinely changed request gets a clean slate; clearing to empty keeps any refusal error visible.
+  useEffect(() => {
+    if (!renderedContentVersion) return;
+    setError(null);
+    setBusy(false);
+  }, [renderedLogicalId, renderedContentVersion]);
+
+  const decide = useCallback(async (decision: 'allow' | 'deny') => {
+    if (!permission || !renderedLogicalId || !renderedContentVersion || busy) return;
+    // Synchronous per-request in-flight guard surviving same-content snapshot refreshes (#5261).
+    if (inFlightRef.current.has(renderedContentVersion)) return;
+    // Revalidate live logical identity, reviewed content version, route, truncation and host digest at click time (#5261).
+    const check = revalidatePermissionAtClick({
+      agentId,
+      rendered: permission,
+      renderedLogicalId,
+      renderedContentVersion,
+      decision,
+      reviewed,
+      requireUnlinked,
+    });
+    if (check.status === 'rejected') {
+      setError(check.error);
+      return;
+    }
+    inFlightRef.current.add(renderedContentVersion);
+    setBusy(true);
+    setError(null);
+    try {
+      const outcome = check.reviewedDigest
+        ? await resolve(agentId, check.live.requestId, decision, check.reviewedDigest)
+        : await resolve(agentId, check.live.requestId, decision);
+      if (outcome.status === 'rejected') setError(explainRejection(outcome.reason));
+    } catch (err) {
+      setError(isRemoteAgentId(agentId) && err instanceof Error ? err.message : 'Could not reach the agent to send that decision.');
+    } finally {
+      inFlightRef.current.delete(renderedContentVersion);
+      setBusy(false);
+    }
+  }, [permission, renderedLogicalId, renderedContentVersion, busy, resolve, agentId, reviewed, requireUnlinked]);
+
+  return { busy, displayedError: error ?? reviewError, decide, ...review };
 }
