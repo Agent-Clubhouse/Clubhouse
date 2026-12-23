@@ -380,7 +380,7 @@ export async function importChatImage(agentId: string, src: string, commit?: Com
   while (importsRunning >= MAX_CONCURRENT_IMPORTS) await new Promise<void>((resolve) => importWaiters.push(resolve));
   importsRunning++;
   try {
-    return await (commit ? importOne(agentId, src, commit) : importOne(agentId, src));
+    return await importOne(agentId, src, commit);
   } finally {
     importsRunning--;
     importWaiters.shift()?.();
@@ -423,16 +423,12 @@ async function importOne(agentId: string, src: string, commit?: CommitFence): Pr
   let aborted = false;
   let image: Awaited<ReturnType<typeof storeMedia>>;
   try {
-    if (commit) {
-      image = await storeMedia(agentId, data, {
-        ...commit,
-        beforeCommit: () => {
-          try { commit.beforeCommit(); } catch (err) { aborted = true; throw err; }
-        },
-      });
-    } else {
-      image = await storeMedia(agentId, data);
-    }
+    image = await storeMedia(agentId, data, commit && {
+      ...commit,
+      beforeCommit: () => {
+        try { commit.beforeCommit(); } catch (err) { aborted = true; throw err; }
+      },
+    });
   } catch (err) {
     // telemetry-exempt: commit fence aborts propagate to the caller; filesystem errors return unavailable.
     if (aborted) throw err;
