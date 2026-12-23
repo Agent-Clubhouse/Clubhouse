@@ -86,6 +86,11 @@ export function readReadOnlyLaunchAgentPrimary(projectPath: string): { raw: unkn
   return { raw: read.value, rootNamespace: read.rootNamespace };
 }
 
+/** Whether `read` still gives `admitted`, by default what it gives now. A read that fails is a change. */
+function unchanged(read: () => string, admitted = read()): { current(): boolean } {
+  return { current: () => { try { return read() === admitted; } catch { return false; } } };
+}
+
 function absentAgentInventory(projectPath: string): string {
   const root = fs.realpathSync(projectPath);
   const project = fs.lstatSync(root, { bigint: true });
@@ -105,10 +110,7 @@ function absentAgentInventory(projectPath: string): string {
 }
 function primaryMetadataReceipt(root: string, relative: string, signature: string, maxBytes: number): { current(): boolean } {
   // Separate factory retains primitives only, never the decoded document.
-  return { current: () => { try { return inventory(root, relative, maxBytes).signature === signature; } catch { return false; } } };
-}
-function absentMetadataReceipt(root: string, signature: string): { current(): boolean } {
-  return { current: () => { try { return absentAgentInventory(root) === signature; } catch { return false; } } };
+  return unchanged(() => inventory(root, relative, maxBytes).signature, signature);
 }
 /**
  * INTERNAL raw metadata snapshot for scoped host projectors, never a wire DTO.
@@ -129,8 +131,7 @@ export function readReadOnlyPrimaryMetadata(root: string, relative: 'projects.js
     return { raw: value, missing: false, rootNamespace, receipt: primaryMetadataReceipt(root, relative, signature, Math.max(1, byteLength)) };
   } catch (error) {
     if (relative !== '.clubhouse/agents.json' || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    const signature = absentAgentInventory(root);
-    return { raw: [], missing: true, receipt: absentMetadataReceipt(root, signature) };
+    return { raw: [], missing: true, receipt: unchanged(() => absentAgentInventory(root)) };
   }
 }
 
@@ -148,8 +149,7 @@ export function captureReadOnlyAgentInventoryWitness(projectPath: string, expect
       return absentAgentInventory(projectPath);
     }
   };
-  const admitted = read();
-  return { current: () => { try { return read() === admitted; } catch { return false; } } };
+  return unchanged(read);
 }
 
 function registeredProject(project: AgentConfigTarget['project']): string {
@@ -163,8 +163,7 @@ function registeredProject(project: AgentConfigTarget['project']): string {
 
 /** Quick runs have a retained run identity, not a fabricated durable agents.json row. */
 export function captureReadOnlyProjectWitness(project: AgentConfigTarget['project']): { current(): boolean } {
-  const admitted = registeredProject(project);
-  return { current: () => { try { return registeredProject(project) === admitted; } catch { return false; } } };
+  return unchanged(() => registeredProject(project));
 }
 
 /** Validate the same selected raw record; a same-name replacement is never admitted. */
@@ -185,15 +184,12 @@ export function captureReadOnlyRoleTargetWitness(target: AgentConfigTarget, role
     if (!roleCurrent()) throw new Error('Selected role identity changed.');
     return signature;
   };
-  const admitted = read();
-  return { current: () => { try { return read() === admitted; } catch { return false; } } };
+  return unchanged(read);
 }
 
 /** The target was strictly resolved already; bind that exact snapshot, never a subsequent name match. */
 export function captureReadOnlyAgentTargetWitness(target: AgentConfigTarget): { current(): boolean } {
-  const read = () => registeredProject(target.project) + '\0' + selectedAgentInventory(target);
-  const admitted = read();
-  return { current: () => { try { return read() === admitted; } catch { return false; } } };
+  return unchanged(() => registeredProject(target.project) + '\0' + selectedAgentInventory(target));
 }
 
 /** Fixed saved connection sources only. Root admission/selection belongs to
@@ -239,9 +235,6 @@ function absentConnectionSourcePath(root: string, relative: string): string {
 function absentConnectionSource(root: string, relative: string): string {
   return absentConnectionSourcePath(root, relative) + '\0' + absentConnectionSourcePath(root, relative + '.bak');
 }
-function absentConnectionSourceReceipt(root: string, relative: string, signature: string): { current(): boolean } {
-  return { current: () => { try { return absentConnectionSource(root, relative) === signature; } catch { return false; } } };
-}
 /** Internal bounded primary-only source read; no generic settings/Canvas/group
  * loader, collection, migration, quarantine, cache warmup, timers or writes.
  * Missing is verified against the primary AND .bak. A separate Canvas recovery
@@ -258,7 +251,6 @@ export function readReadOnlyConnectionSourceMetadata(root: string, relative: Rea
     return { raw: value, missing: false, receipt: primaryMetadataReceipt(root, relative, signature, Math.max(1, byteLength)) };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    const signature = absentConnectionSource(root, relative);
-    return { raw: undefined, missing: true, receipt: absentConnectionSourceReceipt(root, relative, signature) };
+    return { raw: undefined, missing: true, receipt: unchanged(() => absentConnectionSource(root, relative)) };
   }
 }
