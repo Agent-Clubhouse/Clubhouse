@@ -3253,7 +3253,7 @@ class GroupProjectHostService {
 
   private async loadApplied(): Promise<AppliedWrite[]> {
     if (!this.appliedWrites) {
-      const stored = await readJsonFile(networkAppliedPath(), (): AppliedStore => ({ version: 1, items: [], watermarks: {} }), value => {
+      const stored = await readJsonFile(networkAppliedPath(), (): AppliedStore => ({ version: 1, items: [], watermarks: {} }), (value): AppliedStore => {
         const items = listFileRows<AppliedWrite>(value, NETWORK_STATE);
         const watermarks = (value as AppliedStore).watermarks ?? {};
         if (!watermarks || typeof watermarks !== 'object' || Array.isArray(watermarks)
