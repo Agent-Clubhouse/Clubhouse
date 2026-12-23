@@ -216,7 +216,7 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
   // Start, renegotiate, hang up and the ends: no export answers anything.
   [BROKER]: [
     'AnnexVoiceBroker', 'AnnexVoiceBrokerDeps', 'VOICE_BROKER_LIMITS', 'VoiceBrokerLimits',
-    'brokerBridgeOptions', 'brokerInstructions', 'createAnnexVoiceBroker', 'isBrokerOfferSdp',
+    'brokerInstructions', 'createAnnexVoiceBroker', 'isBrokerOfferSdp',
   ],
 };
 
@@ -533,13 +533,6 @@ describe('the voice ESLint block, through the real flat config', () => {
   ])('holds the phone broker to the same block: rejects %s', async (code) => {
     const messages = await lint(code, BROKER);
     expect(messages.length).toBeGreaterThan(0);
-  });
-
-  it('gives a paired device\'s call bridge no consent arbiter', async () => {
-    const { brokerBridgeOptions } = await import('../src/main/services/annex-voice-broker');
-    const options = brokerBridgeOptions({ info: { supportsAnnounce: true, supportsCancelSpeech: true } } as never);
-    expect(Object.keys(options).sort()).toEqual(['neutralHostLabel', 'supportsAnnounce', 'supportsCancelSpeech']);
-    expect(options).not.toHaveProperty('consent');
   });
 
   it('rejects the gate from the phone broker', async () => {

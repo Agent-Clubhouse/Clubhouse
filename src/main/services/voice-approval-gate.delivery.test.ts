@@ -48,7 +48,7 @@ function grant(agentId = 'requester', kind: 'call' | 'grant' = 'call') {
   });
 }
 
-function start(announce = false) {
+function start() {
   const session = new FakeVoiceSession();
   const consent = new ConsentArbiter(session);
   let dispatch: (event: ChatEvent) => void = () => {};
@@ -63,7 +63,7 @@ function start(announce = false) {
     onDispatcherEvent: (listener) => { dispatch = (event) => listener(event, 'controller'); return () => {}; },
   };
   const counts: number[] = [];
-  const bridge = new VoiceDispatcherBridge(session, port, { consent, consentDelivery: consent, supportsAnnounce: announce, onPendingUpdates: (n) => counts.push(n) });
+  const bridge = new VoiceDispatcherBridge(session, port, { consent, consentDelivery: consent, onPendingUpdates: (n) => counts.push(n) });
   stop = () => { consent.stop(); void bridge.stop(); };
   return { session, bridge, counts, dispatch };
 }
@@ -100,8 +100,9 @@ describe('approval speech and its independent gate', () => {
   });
 
   it('confirms a non-Latin report only after matching output in that script', () => {
-    const { session, bridge, dispatch } = start(true);
+    const { session, bridge, dispatch } = start();
     report(dispatch, '构建通过。');
+    session.hear('what is new'); session.delegate('d1');
     expect(bridge.pendingUpdates).toBe(1);
     session.say('Hello.');
     expect(bridge.pendingUpdates).toBe(1);
@@ -110,8 +111,9 @@ describe('approval speech and its independent gate', () => {
   });
 
   it('never confirms an empty normalized target from unrelated or punctuation-only output', () => {
-    const { session, bridge, dispatch } = start(true);
+    const { session, bridge, dispatch } = start();
     report(dispatch, '… !!!');
+    session.hear('what is new'); session.delegate('d1');
     expect(bridge.pendingUpdates).toBe(1);
     session.say('Hello.');
     expect(bridge.pendingUpdates).toBe(1);
@@ -119,21 +121,18 @@ describe('approval speech and its independent gate', () => {
     expect(bridge.pendingUpdates).toBe(1);
   });
 
-  it.each([true, false])('retries a tap notice held during person speech at the next voice-output boundary (announce=%s)', async (announce) => {
+  it('retries a tap notice held during person speech at the next voice-output boundary', async () => {
     const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
-    const { session } = start(announce);
+    const { session } = start();
     await flush();
-    if (!announce) {
-      session.hear('status'); session.delegate('d1');
-      await flush();
-    }
+    session.hear('status'); session.delegate('d1');
+    await flush();
     session.speechStarted();
     grant(); await flush();
-    const before = [...session.announced, ...session.linesFor('d1')];
-    expect(before.join(' ')).not.toContain('connect Piper');
+    expect(session.linesFor('d1').join(' ')).not.toContain('connect Piper');
     session.say('I am listening.');
     await flush();
-    const after = [...session.announced, ...session.linesFor('d1')];
+    const after = session.linesFor('d1');
     expect(after.filter((line) => line.includes('connect Piper'))).toHaveLength(1);
     expect(after.join(' ')).toContain('A spoken yes cannot approve it');
   });
@@ -154,9 +153,8 @@ describe('approval speech and its independent gate', () => {
     expect(counts.at(-1)).toBe(2);
   });
 
-  it('puts approvals ahead of queued reports and retains a refused announcement for the next turn', async () => {
-    const { session, bridge, dispatch } = start(true);
-    session.announce = () => { throw new Error('not attached'); };
+  it('puts approvals ahead of queued reports', async () => {
+    const { session, bridge, dispatch } = start();
     report(dispatch, 'The build passed.');
     grant(); await Promise.resolve();
     expect(bridge.pendingUpdates).toBeGreaterThan(0);
@@ -181,27 +179,24 @@ describe('approval speech and its independent gate', () => {
     expect(line).not.toMatch(/durable_|connect_agents|connection\.manage|say yes to allow/);
   });
 
-  it('never announces a report ahead of an approval added in the same tick', async () => {
-    const { session, dispatch } = start(true);
+  it('never speaks a report ahead of an approval added in the same tick', async () => {
+    const { session, dispatch } = start();
+    session.hear('status'); session.delegate('d1');
+    await Promise.resolve();
     grant();
     report(dispatch, 'The build passed.');
     await Promise.resolve();
-    expect(session.announced[0]).toContain('connect Piper');
-    expect(session.announced[0]).not.toContain('The build passed.');
+    expect(session.linesFor('d1').join(' ')).toContain('connect Piper');
+    expect(session.linesFor('d1').join(' ')).not.toContain('The build passed.');
   });
 
-  it('queues an approval with no open delegation, and a backend with announce speaks it immediately', async () => {
+  it('queues an approval with no open delegation', async () => {
     const { session, bridge } = start();
     grant(); await Promise.resolve();
-    expect(session.announced).toEqual([]); expect(session.answers).toEqual([]);
+    expect(session.answers).toEqual([]);
     expect(bridge.pendingUpdates).toBeGreaterThan(0);
     session.hear('what needs me'); session.delegate('d1');
     expect(session.linesFor('d1')[0]).toContain('A spoken yes cannot approve it');
-    stop?.();
-    _resetGrantRequestsForTesting({ keepListeners: true });
-    const next = start(true);
-    grant(); await Promise.resolve();
-    expect(next.session.announced.join(' ')).toContain('connect Piper');
   });
 
   it('uses an agent fallback when its record contains an id, and explains lasting grants', () => {
@@ -215,14 +210,16 @@ describe('approval speech and its independent gate', () => {
   });
 
   it('speaks helper start and disposal requests without reading their setup or task, and neither is voice-approvable', async () => {
-    const { session } = start(true);
+    const { session } = start();
+    session.hear('status'); session.delegate('d1');
+    await Promise.resolve();
     recordDisposeRequest('/projects/Workshop', 'target', 'requester', {
       projectPath: '/projects/Workshop', orchestratorId: 'requester', helperId: 'target', helperName: 'durable_untrusted_label',
       checks: { dirty: 0, unpushed: 0, unmerged: 0 }, forceRequested: false,
     });
     recordStartRequest('/projects/Workshop', 'requester', 'durable_untrusted_label', { name: 'Private setup name', task: 'private raw task /private/path' });
     await Promise.resolve();
-    const speech = session.announced.join(' ');
+    const speech = session.linesFor('d1').join(' ');
     expect(speech).toContain('remove voice test 1 in Workshop');
     expect(speech).toContain('creates and starts the helper');
     expect(speech).toContain('A spoken yes cannot approve it');

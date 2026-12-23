@@ -852,12 +852,11 @@ describe('news from turns nobody on the call started', () => {
   }
 
   it.each(['mcp', 'action', 'group_project', 'system'])(
-    'on a backend that cannot announce, a %s turn\'s reply waits and is said before the next checking line, once',
+    'a %s turn\'s reply waits and is said before the next checking line, once',
     async (source) => {
       startBridge();
       reportIn(source, REPORT);
       expect(live.answers).toEqual([]);
-      expect(live.announced).toEqual([]);
       await ask();
       expect(live.answers[0]).toEqual({ delegationId: 'item_1', text: `${NEWS_INTRO} ${SAID} ${CHECKING_LINE}`, kind: 'interim' });
       endTurn('Nothing else.');
@@ -889,30 +888,19 @@ describe('news from turns nobody on the call started', () => {
       expectNothingAnswered();
     });
 
-    it('ending while the Dispatcher waits, on a backend that can announce: the report and waiting notice are announced', () => {
-      startBridge({ supportsAnnounce: true });
-      otherTurn('action');
-      outside.mine = 1;
-      endTurn(GRANT_REPLY);
-      expect(live.announced.join(' ')).toContain(NEEDS_YOU_LINE);
-      expect(live.announced.join(' ')).not.toContain(GRANT_REPLY);
-    });
-
-    it.each<[string, (turn: string) => ChatEvent]>([
-      ['a question in that turn', (turn) => ({ ...questionEvent('dispatcher'), turnId: turn }) as ChatEvent],
-      ['a permission in that turn', (turn) => ({ ...permissionEvent('dispatcher'), turnId: turn }) as ChatEvent],
-      ['the chat agent asking while it ran', () => questionEvent('dispatcher-chat')],
-    ])('with %s, answered before the turn ends: the question is spoken first and the report follows', async (_name, askEvent) => {
-      startBridge({ supportsAnnounce: true });
+    it.each<[string, (turn: string) => ChatEvent, string]>([
+      ['a question in that turn', (turn) => ({ ...questionEvent('dispatcher'), turnId: turn }) as ChatEvent, QUESTION_WAITING_LINE],
+      ['a permission in that turn', (turn) => ({ ...permissionEvent('dispatcher'), turnId: turn }) as ChatEvent, REQUEST_REPLY_LINE],
+      ['the chat agent asking while it ran', () => questionEvent('dispatcher-chat'), QUESTION_WAITING_LINE],
+    ])('with %s, answered before the turn ends: a question is spoken first, and the reply itself never is', async (_name, askEvent, spoken) => {
+      startBridge();
       const turn = otherTurn('mcp');
       publish(askEvent(turn));
-      expect(live.announced.join(' ')).toContain(NEEDS_YOU_LINE);
       // Answered in Clubhouse; then the turn ends with a reply about it.
       endTurn(GRANT_REPLY);
-      expect(live.announced.join(' ')).toContain(REQUEST_REPLY_LINE);
-      expect(everythingVoiceWrote()).not.toContain(GRANT_REPLY);
       await ask();
-      expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+      expect(live.linesFor('item_1')).toHaveLength(1);
+      expect(live.linesFor('item_1')[0]).toContain(spoken);
       expect(everythingVoiceWrote()).not.toMatch(/secret|permission to push|approve it|Working on the push|Asked them about the push/);
       expectNothingAnswered();
       for (const text of [...QUESTION_TEXT, ...OPTION_LABELS]) expect(everythingVoiceWrote()).not.toContain(text);
@@ -974,17 +962,6 @@ describe('news from turns nobody on the call started', () => {
       // Many asks in other turns: more marks than are otherwise kept.
       for (let i = 0; i < 12; i++) publish({ ...questionEvent('dispatcher'), turnId: `elsewhere-${i}` } as ChatEvent);
       sim.turn = turn;
-      endTurn(GRANT_REPLY);
-      await ask();
-      expect(live.linesFor('item_1')[0]).toContain(QUESTION_WAITING_LINE);
-      expect(everythingVoiceWrote()).not.toMatch(/secret|permission to push|approve it|Working on the push|Asked them about the push/);
-      expectNothingAnswered();
-    });
-
-    it('with an ask in that turn, on a backend that cannot announce: the reply queues behind the question', async () => {
-      startBridge();
-      const turn = otherTurn('mcp');
-      publish({ ...questionEvent('dispatcher'), turnId: turn } as ChatEvent);
       endTurn(GRANT_REPLY);
       await ask();
       expect(live.linesFor('item_1')[0]).toContain(QUESTION_WAITING_LINE);
@@ -1090,33 +1067,8 @@ describe('news from turns nobody on the call started', () => {
     await bridge.stop();
     expect(count).toHaveBeenLastCalledWith(1);
     expect(live.answers).toEqual([]);
-    expect(live.announced).toEqual([]);
   });
 
-  describe('on a backend that can announce', () => {
-    it('says news at once, and the next checking line is plain', async () => {
-      startBridge({ supportsAnnounce: true });
-      reportIn('mcp', REPORT);
-      expect(live.announced).toEqual([SAID]);
-      await ask();
-      expect(live.linesFor('item_1')[0]).toBe(CHECKING_LINE);
-    });
-
-    it('says an ask nobody was told about at once, as NEEDS_YOU_LINE only', () => {
-      startBridge({ supportsAnnounce: true });
-      publish(questionEvent('dispatcher'));
-      expect(live.announced.join(' ')).toContain(QUESTION_WAITING_LINE);
-      for (const text of QUESTION_TEXT) expect(JSON.stringify(live.announced)).not.toContain(text);
-    });
-
-    it('when announcing fails, the news waits for the next answer instead', async () => {
-      live.announce = () => { throw new Error('not attached'); };
-      startBridge({ supportsAnnounce: true });
-      reportIn('mcp', REPORT);
-      await ask();
-      expect(live.answers[0].text).toBe(`${NEWS_INTRO} ${SAID} ${CHECKING_LINE}`);
-    });
-  });
 });
 
 describe('barge-in: the person talks over the voice', () => {
@@ -1138,20 +1090,16 @@ describe('barge-in: the person talks over the voice', () => {
     expect(live.linesFor('item_1')).toEqual([`${NEWS_INTRO} helper-3 finished the docs. ${CHECKING_LINE}`]);
   });
 
-  it('on a backend that can announce, news waits while the person speaks, and is said with the next answer', async () => {
-    startBridge({ supportsAnnounce: true });
+  it('news and a question that come while the person speaks are said with the next answer', async () => {
+    startBridge();
     live.speechStarted();
     reportIn('helper-3 finished the docs.');
     publish(questionEvent('dispatcher'));
-    expect(live.announced).toEqual([]);
+    expect(live.answers).toEqual([]);
     coordinator.pending.pendingQuestionIds = ['q-1'];
     await ask('item_1', 'what now', 1);
     expect(live.linesFor('item_1')[0]).toBe(`${NEWS_INTRO} ${QUESTION_WAITING_LINE} I've got 1 updates waiting for the next turn. They are also in Clubhouse. ${NEEDS_YOU_LINE} ${CHECKING_LINE}`);
     for (const text of QUESTION_TEXT) expect(everythingVoiceWrote()).not.toContain(text);
-    // Once the voice has spoken, news is announced at once again.
-    coordinator.pending.pendingQuestionIds = [];
-    reportIn('helper-4 is done.');
-    expect(live.announced).toEqual(['helper-4 is done.']);
   });
 
   it('forgets work waiting for a progress line and puts the next one a full gap away', async () => {
@@ -1235,7 +1183,7 @@ describe('barge-in: the person talks over the voice', () => {
   });
 
   it('never cancels the Dispatcher\'s work: the delegation stays open, nothing is sent, and its answer still comes', async () => {
-    const bridge = startBridge({ supportsCancelSpeech: true });
+    const bridge = startBridge();
     await ask('item_1', 'ship it', 1);
     live.speechStarted();
     expect(bridge.pending).toEqual(['item_1']);
@@ -1244,39 +1192,6 @@ describe('barge-in: the person talks over the voice', () => {
     expectNothingAnswered();
     endTurn('Shipped.');
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Shipped.']);
-  });
-
-  it('on a backend that can stop speech, stops a line the bridge gave since the person last spoke, once', async () => {
-    startBridge({ supportsCancelSpeech: true });
-    live.speechStarted();
-    expect(live.cancelled).toBe(0);
-    await ask('item_1', 'status', 1);
-    live.speechStarted();
-    live.speechStarted();
-    expect(live.cancelled).toBe(1);
-  });
-
-  it('on a backend that cannot (GPT-Live), stops nothing', async () => {
-    startBridge();
-    await ask('item_1', 'status', 1);
-    live.speechStarted();
-    expect(live.cancelled).toBe(0);
-  });
-
-  it('when stopping speech fails, it is logged and the call goes on', async () => {
-    live.cancelSpeech = () => { throw new Error('ended'); };
-    const bridge = startBridge({ supportsCancelSpeech: true });
-    await ask('item_1', 'status', 1);
-    expect(() => live.speechStarted()).not.toThrow();
-    expect(bridge.pending).toEqual(['item_1']);
-  });
-
-  it('does nothing after the call stops', async () => {
-    const bridge = startBridge({ supportsCancelSpeech: true });
-    await ask('item_1', 'status', 1);
-    await bridge.stop();
-    live.speechStarted();
-    expect(live.cancelled).toBe(0);
   });
 });
 
@@ -1582,20 +1497,18 @@ describe('ACP chunk-only reply capture (#5929)', () => {
   });
 
   it('accumulates agent_message_chunk events for async non-delegated turns without leaking across turns', async () => {
-    startBridge({ supportsAnnounce: true });
+    startBridge();
     const turn1 = otherTurn('mcp');
     publish(chatEvent('dispatcher', 'agent_message_chunk', { messageId: 'm1', text: 'Helper ' }, turn1));
     publish(chatEvent('dispatcher', 'agent_message_chunk', { messageId: 'm1', text: 'finished the lint pass.' }, turn1));
     endTurn();
-    expect(live.announced).toEqual(['Helper finished the lint pass.']);
 
-    // Next turn with no reply must never inherit text from turn1.
+    // Said as news; the next turn, with no reply, must never inherit text from turn1.
     live.hear('check again');
     live.delegate('item_1');
     await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
     endTurn();
-    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NO_ANSWER_LINE]);
-    expect(JSON.stringify(live.answers)).not.toContain('lint pass');
+    expect(live.linesFor('item_1')).toEqual([`${NEWS_INTRO} Helper finished the lint pass. ${CHECKING_LINE}`, NO_ANSWER_LINE]);
   });
 
   it('overwrites accumulated chunks cleanly when a finalized agent_message arrives for the same messageId without duplication', async () => {
@@ -1649,30 +1562,14 @@ describe('direct Controller -> Voice tell_user routing (#5929)', () => {
     // Controller finishes its turn with internal wrap-up text: must NOT be spoken again.
     endTurn('I reported the result to the user.');
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Release checks are green across all targets.']);
-    expect(live.announced).toEqual([]);
     await bridge.stop();
     // Spoken delivery is NOT flushed as unspoken on hang-up.
     expect(voiceChannel.unregistered).toEqual([[]]);
     expect(bridge.handoffContext).toEqual({ openRequestIds: [], unspokenTellUserUpdates: [] });
   });
 
-  it('routes async tell_user updates immediately when supportsAnnounce is true, or queues and flushes unspoken ones on hang-up', async () => {
-    // 1. Announcing backend speaks async tell_user immediately.
-    const announcing = startBridge({ supportsAnnounce: true });
-    voiceChannel.sink!({
-      deliveryId: 'vc_a1',
-      text: 'Finished the migration.',
-      fromName: 'db-lead',
-      kind: 'answer',
-      requestId: 'req_old',
-    });
-    expect(live.announced).toEqual(['db-lead: Finished the migration.']);
-    await announcing.stop();
-    expect(voiceChannel.unregistered.at(-1)).toEqual([]);
-
-    // 2. Non-announcing backend (GPT-Live / Azure Voice Live): queues async tell_user and preserves/flushes on hang-up.
-    live = new FakeVoiceSession();
-    const quiet = startBridge({ supportsAnnounce: false });
+  it('queues async tell_user updates and flushes unspoken ones on hang-up', async () => {
+    const quiet = startBridge();
     live.hear('Kick off the deploy');
     live.delegate('item_open');
     await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
@@ -1713,7 +1610,7 @@ describe('direct Controller -> Voice tell_user routing (#5929)', () => {
   });
 
   it('keeps an unmatched tell_user delivery in unspokenDeliveries when speaking the waiting placeholder, and flushes it on stop()', async () => {
-    const bridge = startBridge({ supportsAnnounce: false });
+    const bridge = startBridge();
     coordinator.pending.pendingPermissionIds = ['perm-1'];
     voiceChannel.sink!({
       deliveryId: 'vc_wait_unmatched',
@@ -1737,15 +1634,15 @@ describe('direct Controller -> Voice tell_user routing (#5929)', () => {
   });
 
   it('keeps unspeakable or code-block-only unmatched tell_user updates in unspokenDeliveries and flushes them to Chat on stop()', async () => {
-    const bridge = startBridge({ supportsAnnounce: true });
-    // Markdown image-only content: non-empty raw text, nothing speakable -> not announced, kept for Chat flush.
+    const bridge = startBridge();
+    // Markdown image-only content: non-empty raw text, nothing speakable -> not spoken, kept for Chat flush.
     voiceChannel.sink!({
       deliveryId: 'vc_unspeakable',
       text: '![build chart](https://example.com/build/42.png)',
       kind: 'update',
       requestId: 'req_img',
     });
-    // Code-block-only content: voice announces "(code in Clubhouse)" AND keeps deliveryId so the real code flushes to Chat.
+    // Code-block-only content: voice says "(code in Clubhouse)" AND keeps deliveryId so the real code flushes to Chat.
     voiceChannel.sink!({
       deliveryId: 'vc_code_only',
       text: '```ts\nconsole.log("result");\n```',
@@ -1759,8 +1656,10 @@ describe('direct Controller -> Voice tell_user routing (#5929)', () => {
       kind: 'update',
     });
 
-    expect(live.announced).toEqual(['(code in Clubhouse)']);
-    // 2 leftInChat (vc_unspeakable + vc_code_only) + 1 unconfirmed announced line until voice transcript confirms it.
+    live.hear('anything new');
+    live.delegate('item_1');
+    expect(live.linesFor('item_1')).toEqual([`${NEWS_INTRO} (code in Clubhouse) ${CHECKING_LINE}`]);
+    // 2 leftInChat (vc_unspeakable + vc_code_only) + 1 unconfirmed line until voice transcript confirms it.
     expect(bridge.pendingUpdates).toBe(3);
     live.say('(code in Clubhouse)');
     expect(bridge.pendingUpdates).toBe(2);

@@ -298,7 +298,6 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       throw err;
     }
     const callLog = followCall(session.id);
-    // The bridge learns what the backend can do from its descriptor, never by probing the session.
     // Hanging up by voice ends through stopVoiceSession, like the red button. It gets no port: it can't send or answer anything.
     const endCall: VoiceEndCall = new VoiceEndCall(session, {
       pendingRequests: (): number => bridge.pending.length,
@@ -314,8 +313,6 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     // Spoken approvals are fail-closed: an arbiter only when Spoken approvals is on and the backend supports them (never Azure).
     const consent = spokenApprovals ? new ConsentArbiter(session) : undefined;
     const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, {
-      supportsAnnounce: backend.info.supportsAnnounce,
-      supportsCancelSpeech: backend.info.supportsCancelSpeech,
       endCall: (id: string, request: string): boolean | string => endCall.delegated(id, request),
       call: { callId: session.id, startedAt: callLog.startedAt },
       ...(consent ? { consent, consentDelivery: consent } : {}),

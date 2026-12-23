@@ -157,8 +157,8 @@ export interface VoiceBackendInfo {
   delegationInstruction: string;
   /**
    * The backend can be made to speak with no delegation open (its sessions
-   * have announce()). Without it, news waits and is said before the next
-   * answer.
+   * have announce()). Only a group leg reads it; news always waits and is said
+   * before the next answer.
    */
   supportsAnnounce: boolean;
   /**
@@ -181,9 +181,8 @@ export interface VoiceBackendInfo {
    */
   supportsCue?: boolean;
   /**
-   * Main can stop the voice mid-sentence when the person talks over it (its
-   * sessions have cancelSpeech()). Without it, the bridge still holds back
-   * its own lines, but what the backend already took is spoken.
+   * Main can stop the voice mid-sentence (its sessions have cancelSpeech()).
+   * Only a group leg reads it.
    */
   supportsCancelSpeech: boolean;
   /**

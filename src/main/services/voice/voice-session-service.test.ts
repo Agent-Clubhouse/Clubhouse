@@ -62,7 +62,7 @@ import {
 import { voiceInstructions } from './voice-instructions';
 import { onVoiceCallLog, type VoiceCallLog } from './voice-call-log';
 import { END_CALL_INSTRUCTION, GOODBYE_CAP_MS, GOODBYE_GRACE_MS, GOODBYE_LINE } from './voice-end-call';
-import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_OPENING_PROMPT_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
+import { FAKE_OPENING_PROMPT_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 import { VOICE_CONTEXT_WAIT_MS, writeVoiceCallContext, voiceContextBlock } from './voice-call-context';
 import { handoverProviderId } from './voice-handover';
@@ -254,17 +254,11 @@ describe('startVoiceSession', () => {
     expect(gptLive.create).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['a backend that can do neither', FAKE_VOICE_INFO, false, false],
-    ['a backend that can announce', FAKE_ANNOUNCING_VOICE_INFO, true, false],
-    ['a backend that can stop speech', FAKE_CANCELLING_VOICE_INFO, false, true],
-  ] as const)('tells the bridge, from the descriptor, what it can do: %s', async (_name, info, supportsAnnounce, supportsCancelSpeech) => {
-    _setVoiceBackendForTesting({ info, create: live.create });
+  it('gives the bridge the call and its hang-up, and nothing that answers', async () => {
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
     // And the call as its log names it, so the transcript header can point at the call's memory page.
     expect(bridges[0].options).toEqual({
-      supportsAnnounce, supportsCancelSpeech,
       call: { callId: 'live_1', startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) },
       endCall: expect.any(Function),
       // Spoken approvals off (the default): no consent arbiter.
