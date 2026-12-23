@@ -30,7 +30,7 @@ import {
   type RemoteTelemetryStatus,
 } from '../../../shared/remote-telemetry-parity';
 import type { TelemetryAcknowledgements, TelemetryConfirmation } from '../../../shared/telemetry/settings-types';
-import { LOG_RETENTION_TIERS, type LogLevel, type LogRetention, type SpawnMode } from '../../../shared/types';
+import type { LogLevel, LogRetention, SpawnMode } from '../../../shared/types';
 import { PLAN_PROVIDERS, UsagePlanLimits } from './UsagePlanLimits';
 import { isQuotaAnswer, nextShownQuota, type ShownQuotas } from './usage-quota-cache';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays } from '../../../shared/usage-summary';
@@ -52,6 +52,7 @@ import { RemoteHelpersSettingsView } from './RemoteHelpersSettingsView';
 import { Recovery } from './RemotePairingRecoveryPanel';
 import { RemotePluginMarketplaceDialog } from './RemotePluginMarketplaceDialog';
 import { FeedbackHeldReports } from './FeedbackHeldReports';
+import { describeRetention, RETENTION_LABELS } from './LoggingSettingsView';
 import { TelemetryConfirmDialog } from './TelemetryConfirmDialog';
 import { connectFailedMessage, formatDate } from './FeedbackSettingsView';
 import {
@@ -737,19 +738,6 @@ export function RemotePluginsSettingsView({ fingerprint, hostName, connected }: 
   );
 }
 
-const LOG_RETENTION_LABELS: Record<LogRetention, string> = {
-  low: 'Low',
-  medium: 'Medium',
-  high: 'High',
-  unlimited: 'Unlimited',
-};
-
-function describeLogRetention(tier: LogRetention): string {
-  const { retentionDays, maxTotalBytes } = LOG_RETENTION_TIERS[tier];
-  if (retentionDays === 0 && maxTotalBytes === 0) return 'No limits on age or size';
-  return `${retentionDays} days, up to ${Math.round(maxTotalBytes / (1024 * 1024))} MB`;
-}
-
 type TelemetryPanel = 'azure' | 'otlp';
 type TelemetryChange = (...ack: [] | [RemoteTelemetrySaveAcknowledgements]) => Promise<RemoteTelemetryEnableResult>;
 
@@ -1021,12 +1009,12 @@ export function RemoteLoggingSettingsView(page: RemotePageProps) {
               onChange={(enabled) => apply({ enabled })}
             />
 
-            <SettingsSelectField label="Retention" help={describeLogRetention(settings.retention)}
+            <SettingsSelectField label="Retention" help={describeRetention(settings.retention)}
               value={settings.retention}
               disabled={locked || !settings.enabled}
               onChange={(value) => apply({ retention: value as LogRetention })}
               className="cursor-pointer"
-              options={VALID_LOG_RETENTIONS.map((tier) => ({ value: tier, label: LOG_RETENTION_LABELS[tier] }))}
+              options={VALID_LOG_RETENTIONS.map((tier) => ({ value: tier, label: RETENTION_LABELS[tier] }))}
             />
 
             <SettingsSelectField label="Minimum level" help="Diagnostic lines below this level are not written."

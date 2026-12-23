@@ -7,21 +7,22 @@ import { Spinner } from '../../components/Spinner';
 import { TelemetrySettingsSection } from './TelemetrySettingsSection';
 import { SettingsPage, SettingsSection, SettingsField, SettingsToggleField, settingsHelp } from './SettingsLayout';
 
-const RETENTION_LABELS: Record<LogRetention, string> = {
+export const RETENTION_LABELS: Record<LogRetention, string> = {
   low: 'Low',
   medium: 'Medium',
   high: 'High',
   unlimited: 'Unlimited',
 };
 
-/** Retention choices, described from the same tiers the cleanup applies. */
-const RETENTION_TIERS = (Object.keys(LOG_RETENTION_TIERS) as LogRetention[]).map((id) => {
+/** A retention choice, described from the same tiers the cleanup applies. */
+export function describeRetention(id: LogRetention): string {
   const { retentionDays, maxTotalBytes } = LOG_RETENTION_TIERS[id];
-  const desc = retentionDays === 0 && maxTotalBytes === 0
-    ? 'No limits on age or size'
-    : `${retentionDays} days, up to ${Math.round(maxTotalBytes / (1024 * 1024))} MB`;
-  return { id, label: RETENTION_LABELS[id], desc };
-});
+  if (retentionDays === 0 && maxTotalBytes === 0) return 'No limits on age or size';
+  return `${retentionDays} days, up to ${Math.round(maxTotalBytes / (1024 * 1024))} MB`;
+}
+
+const RETENTION_TIERS = (Object.keys(LOG_RETENTION_TIERS) as LogRetention[])
+  .map((id) => ({ id, label: RETENTION_LABELS[id], title: describeRetention(id) }));
 
 /** A 28px segmented control, one choice at a time. */
 function Segmented<T extends string>({ value, options, onChange, disabled, 'aria-label': ariaLabel, mono }: {
@@ -105,11 +106,11 @@ export function LoggingSettingsView() {
           onChange={(v) => saveSettings({ enabled: v })}
         />
 
-        <SettingsField label="Retention" help={retentionTier?.desc}>
+        <SettingsField label="Retention" help={retentionTier?.title}>
           <Segmented
             aria-label="Retention"
             value={settings.retention}
-            options={RETENTION_TIERS.map((t) => ({ id: t.id, label: t.label, title: t.desc }))}
+            options={RETENTION_TIERS}
             onChange={(v) => saveSettings({ retention: v })}
             disabled={!settings.enabled}
           />
