@@ -98,19 +98,7 @@ The token counts in **Settings > Usage** are also kept in their own folder, `~/.
 
 Ask the Dispatcher to read or change Application Insights or OTLP export with `get_telemetry_export` and `update_telemetry_export`. Reads show the destination host, detail level, on/off, health, and whether credentials are set. Credentials are write-only: no connection string, instrumentation key or header value is shown back, including masked fragments. Keep credentials out of chat and memory.
 
-Every change and connection test waits for your own tap in **Needs you**, even when **Change app settings** is set to Allow. Review the real recipient hosts and any telemetry consent or weak-storage warning before approving. HTTPS is required except for a loopback collector on this computer. Tests send a test event only to an enabled destination. These tools don't start a history send. Recorded history is sent only for events recorded as exportable. Each history send stays tied to its approved destination. Changing or turning off a destination stops any history send to it. Continuing requires a new **Send**. Turn off **See app settings** or **Change app settings** in Dispatcher abilities to stop the corresponding access.
-
-## Sending recorded history to a new destination
-
-When you turn on a telemetry destination under **Telemetry export** in **Settings > Logging**, Clubhouse can offer to send it the history this computer already recorded. It's never sent unless you choose **Send**.
-
-- **Choosing how much:** pick the last day, the last 7 or 30 days, or everything kept. The record's retention limits still apply.
-- **What goes:** the destination's detail level and filters apply. Diagnostic log lines never leave this computer.
-- **What doesn't:** history from before your telemetry ID was last reset isn't sent. Neither is history the destination already received, so turning it off and on again never sends anything twice.
-- **When it's offered:** right after you turn a destination on, until you choose **Not now** or close Clubhouse. It isn't offered at startup or when Feedback turns telemetry on for you.
-- **Stopping and resuming:** **Cancel** stops partway through. If sending stops, **Send the rest** picks up where it left off, in the same window you first chose, until you close Clubhouse.
-- **Where it's offered:** for the Application Insights and OTLP destinations, never for Feedback. Application Insights gets spans and events only, not metrics: it would stamp old metrics with today's time.
-- **Application Insights has to be reachable.** History is sent only while Application Insights is receiving live data, and sending stops if it stops receiving. Batches it can't take wait in its offline queue, which holds at most 20 MB for up to 48 hours, so history never pushes that queue past its limits.
+Every change and connection test waits for your own tap in **Needs you**, even when **Change app settings** is set to Allow. Review the real recipient hosts and any telemetry consent or weak-storage warning before approving. HTTPS is required except for a loopback collector on this computer. Tests send a test event only to an enabled destination. Turn off **See app settings** or **Change app settings** in Dispatcher abilities to stop the corresponding access.
 
 ## Feedback reports
 

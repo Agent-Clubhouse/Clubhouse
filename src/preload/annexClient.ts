@@ -63,9 +63,7 @@ import type {
   RemoteUpdateStatusResponse,
 } from '../shared/remote-app-parity';
 import type { FeedbackConnectResult, FeedbackDisconnectResult, FeedbackHeldClearResult, FeedbackHeldReleaseResult, FeedbackStatus } from '../shared/feedback-types';
-import type { BackfillOffer, BackfillRange, BackfillStatus, TelemetryDestinationKind } from '../shared/telemetry/settings-types';
 import type {
-  RemoteBackfillStartResponse,
   RemoteTelemetryActionResult,
   RemoteTelemetryEnableResult,
   RemoteTelemetryOtlpConfigInput,
@@ -299,20 +297,6 @@ export const annexClient = {
       : ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_OTLP, satelliteId, input),
   appClearTelemetryOtlp: (satelliteId: string): Promise<RemoteTelemetryActionResult> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_OTLP, satelliteId),
-  appGetTelemetryBackfillOffer: (satelliteId: string, destination: TelemetryDestinationKind): Promise<BackfillOffer | null> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_OFFER, satelliteId, destination),
-  appGetTelemetryBackfillStatus: (satelliteId: string, destination: TelemetryDestinationKind): Promise<BackfillStatus | null> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_STATUS, satelliteId, destination),
-  appStartTelemetryBackfill: (
-    satelliteId: string,
-    destination: TelemetryDestinationKind,
-    range: BackfillRange,
-  ): Promise<RemoteBackfillStartResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_START_TELEMETRY_BACKFILL, satelliteId, destination, range),
-  appCancelTelemetryBackfill: (satelliteId: string, destination: TelemetryDestinationKind): Promise<void> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_CANCEL_TELEMETRY_BACKFILL, satelliteId, destination),
-  appDismissTelemetryBackfill: (satelliteId: string, destination: TelemetryDestinationKind): Promise<void> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_DISMISS_TELEMETRY_BACKFILL, satelliteId, destination),
   annexGetSettings: (satelliteId: string): Promise<AnnexSettings> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.ANNEX_GET_SETTINGS, satelliteId),
   annexListNetworkMembers: (satelliteId: string): Promise<RemoteAnnexNetworkMembersResult> =>

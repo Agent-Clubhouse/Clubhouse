@@ -61,20 +61,10 @@ vi.mock('./secret-store', () => ({
 }));
 
 const localSalt = vi.hoisted(() => ({ deleted: 0 }));
-const backfillCalls = vi.hoisted(() => [] as string[]);
-vi.mock('./backfill', () => ({
-  captureDestinationDisabled: (_id: string, stopped: { destination?: { enabled: boolean } }) => stopped.destination?.enabled
-    ? { finish: async () => { backfillCalls.push(`disabled:${_id}`); } } : null,
-  noteDestinationEnabled: (id: string) => { backfillCalls.push(`enabled:${id}`); },
-  noteDestinationDisabled: async (id: string) => { backfillCalls.push(`disabled:${id}`); },
-  dismissBackfill: (id: string) => { backfillCalls.push(`dismissed:${id}`); },
-}));
 const localRecording = vi.hoisted(() => ({ restarts: 0 }));
 vi.mock('./local-control', async (importActual) => ({ ...await importActual<typeof import('./local-control')>(), restartLocalRecording: async () => { localRecording.restarts++; } }));
 vi.mock('./local-salt', () => ({ deleteLocalSalt: () => { localSalt.deleted++; } }));
 vi.mock('./bootstrap', () => ({
-  beginDestinationChange: () => () => {},
-  invalidateDestination: () => ({}),
   isRunning: () => state.running,
   getLastStartError: () => undefined,
   getDestinationStartError: (id: string) => state.startErrors[id],
@@ -106,7 +96,6 @@ vi.mock('./offline', () => ({
 }));
 
 import * as control from './control';
-import * as backfill from './backfill';
 import { migrateTelemetrySettings } from './settings';
 import {
   currentFramebriarExport, notifyFramebriarConnectionChanged, setBoundFramebriarSession, setFramebriarTelemetrySource,
@@ -127,50 +116,6 @@ beforeEach(() => {
 });
 
 describe('telemetry settings control', () => {
-  it('captures Off before its commit, and gives only the stopped ticket to an internal deferrer', async () => {
-    state.secrets.connectionString = CS;
-    await control.setEnabled('azure', true, { consent: true, host: HOST });
-    const stopped = entry('azure');
-    const capture = vi.spyOn(backfill, 'captureDestinationDisabled');
-    state.afterSettingsCommit = () => {
-      expect(capture).toHaveBeenCalledWith('azure', { destination: stopped, runtime: null });
-    };
-    const pending: Array<() => Promise<void>> = [];
-    const check = () => {};
-    const before = backfillCalls.length;
-    expect(await control.setEnabled('azure', false, {}, {
-      settings: { prepare: async () => {}, check }, optIn: { prepare: async () => {}, check }, afterOptIn: check,
-      deferDisabledBookkeeping: finish => { pending.push(finish); },
-    })).toMatchObject({ ok: true });
-    expect(pending).toHaveLength(1);
-    expect(backfillCalls.slice(before)).toEqual([]);
-    await pending[0]();
-    expect(backfillCalls.slice(before)).toEqual(['disabled:azure']);
-  });
-
-  it('normal Off callers still await the captured bookkeeping', async () => {
-    state.secrets.connectionString = CS;
-    await control.setEnabled('azure', true, { consent: true, host: HOST });
-    let release!: () => void;
-    let entered!: () => void;
-    const waiting = new Promise<void>(resolve => { entered = resolve; });
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    vi.spyOn(backfill, 'captureDestinationDisabled').mockReturnValue({ finish: async () => { entered(); await gate; } });
-    let settled = false;
-    const off = control.setEnabled('azure', false).then(result => { settled = true; return result; });
-    await waiting;
-    expect(settled).toBe(false); expect(entry('azure').enabled).toBe(false);
-    release(); expect(await off).toMatchObject({ ok: true });
-  });
-
-  it('queues no bookkeeping for an already Off destination', async () => {
-    const deferDisabledBookkeeping = vi.fn(); const check = () => {};
-    expect(await control.setEnabled('azure', false, {}, {
-      settings: { prepare: async () => {}, check }, optIn: { prepare: async () => {}, check }, afterOptIn: check,
-      deferDisabledBookkeeping,
-    })).toMatchObject({ ok: true });
-    expect(deferDisabledBookkeeping).not.toHaveBeenCalled();
-  });
   it.each([false, true])('applies telemetry enabled=%s after commit even when the request socket closes', async (enabled) => {
     await control.saveAzureConnectionString(CS);
     if (!enabled) await control.setEnabled('azure', true, { consent: true, host: HOST });
@@ -185,10 +130,7 @@ describe('telemetry settings control', () => {
     expect(entry('azure').enabled).toBe(enabled);
     expect(state.running).toBe(enabled);
     if (enabled) expect(state.calls.slice(before)).toContain('enable');
-    else {
-      expect(state.calls.slice(before)).toContain('disable');
-      expect(backfillCalls).toContain('disabled:azure');
-    }
+    else expect(state.calls.slice(before)).toContain('disable');
   });
 
   it('keeps the same consent gates when a revision-fenced remote choice is supplied', async () => {
@@ -402,44 +344,6 @@ describe('telemetry settings control', () => {
     expect(state.settings.hashSalt).toBeDefined();
     expect(state.calls).toEqual(['restart:keep', 'restart:keep', 'restart:clear']);
     expect(await control.setAdvanced({ sampleRate: 2 })).toMatchObject({ ok: false, reason: 'invalid_sample_rate' });
-  });
-
-  it('notes a destination the user turned on for a backfill offer, and marks what it was sent when turned off (#2920)', async () => {
-    backfillCalls.length = 0;
-    state.secrets.connectionString = CS;
-    expect(await control.setEnabled('azure', true, { consent: true, host: HOST })).toMatchObject({ ok: true });
-    expect(backfillCalls).toEqual(['enabled:azure']);
-    expect(await control.setEnabled('azure', false)).toMatchObject({ ok: true });
-    expect(backfillCalls).toEqual(['enabled:azure', 'disabled:azure']);
-  });
-
-  it('marks live-sent history on every path that turns a destination off: clearing it, or deleting local data (#2920)', async () => {
-    backfillCalls.length = 0;
-    setEntry('azure', { enabled: true });
-    setEntry('otlp', { enabled: true });
-    await control.clearAzureConnectionString();
-    await control.clearOtlpConfig();
-    expect(backfillCalls).toEqual(['disabled:azure', 'disabled:otlp']);
-    backfillCalls.length = 0;
-    setEntry('azure', { enabled: true });
-    await control.deleteLocalData();
-    expect(backfillCalls).toContain('disabled:azure');
-    expect(backfillCalls).not.toContain('disabled:otlp');
-  });
-
-  it('notes no offer when a destination already on is turned on again (#2920)', async () => {
-    state.secrets.connectionString = CS;
-    expect(await control.setEnabled('azure', true, { consent: true, host: HOST })).toMatchObject({ ok: true });
-    backfillCalls.length = 0;
-    expect(await control.setEnabled('azure', true, { consent: true, host: HOST })).toMatchObject({ ok: true });
-    expect(backfillCalls).toEqual([]);
-  });
-
-  it('never notes an offer when export comes on without the user turning a destination on: Feedback reconnecting or a resume (#2920)', async () => {
-    backfillCalls.length = 0;
-    await control.syncFramebriarDestination();
-    await control.resumeExport();
-    expect(backfillCalls.filter((c) => c.startsWith('enabled:'))).toEqual([]);
   });
 
   it('shows a Phase 1 file without recorded consent as off, and asks for consent to turn it on', async () => {

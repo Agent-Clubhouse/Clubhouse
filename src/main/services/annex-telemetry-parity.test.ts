@@ -1,7 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import type {
-  BackfillOffer,
-  BackfillStatus,
   TelemetryActionResult,
   TelemetryPreviewItem,
   TelemetryStatus,
@@ -92,26 +90,6 @@ const SAMPLE_STATUS: TelemetryStatus = {
   lastError: 'Export failed: connect EHOSTUNREACH 192.0.2.1:4318',
 };
 
-const SAMPLE_OFFER: BackfillOffer = {
-  destinationId: 'azure',
-  until: 1700005000000,
-  oldest: 1700000000000,
-  days: 1,
-  bytes: 4096,
-};
-
-const SAMPLE_BACKFILL_STATUS: BackfillStatus = {
-  destinationId: 'azure',
-  state: 'failed',
-  spans: 10,
-  logs: 3,
-  metricPoints: 2,
-  filtered: 1,
-  runsDone: 1,
-  runsTotal: 2,
-  reason: 'not_reachable',
-};
-
 const okAction = (status: TelemetryStatus = SAMPLE_STATUS): TelemetryActionResult => ({ ok: true, status });
 
 function makeDeps(overrides: Partial<AnnexTelemetryParityDeps> = {}): AnnexTelemetryParityDeps {
@@ -188,15 +166,6 @@ function makeDeps(overrides: Partial<AnnexTelemetryParityDeps> = {}): AnnexTelem
       preconditions?.onCommitted?.();
       return okAction({ ...SAMPLE_STATUS, exportPaused: false });
     }),
-    getBackfillOffer: vi.fn(async () => SAMPLE_OFFER),
-    startBackfill: vi.fn(async (_dest, _range, precondition) => {
-      precondition?.check();
-      precondition?.committed?.();
-      return { ok: true };
-    }),
-    getBackfillStatus: vi.fn(() => SAMPLE_BACKFILL_STATUS),
-    cancelBackfill: vi.fn(),
-    dismissBackfill: vi.fn(),
     broadcastSnapshotRefresh: vi.fn(),
     ...overrides,
   };
@@ -281,7 +250,7 @@ describe('annex-telemetry-parity host handlers (#4665)', () => {
     expect(Buffer.byteLength(JSON.stringify((cappedReply.body as { items: unknown[] }).items), 'utf8')).toBeLessThanOrEqual(MAX_TELEMETRY_PREVIEW_BYTES);
   });
 
-  it('enforces strict body keys and value validation across all write and backfill routes', async () => {
+  it('enforces strict body keys and value validation across all write routes', async () => {
     const deps = makeDeps();
     const host = createAnnexTelemetryParityHost(deps);
 
@@ -318,26 +287,9 @@ describe('annex-telemetry-parity host handlers (#4665)', () => {
       await host.clearOfflineQueue({ extra: true }, () => true),
       await host.deleteLocalData({ extra: true }, () => true),
       await host.resumeExport({ extra: true }, () => true),
-      await host.cancelBackfill('azure', { extra: true }, () => true),
-      await host.dismissBackfill('azure', { extra: true }, () => true),
     ]) {
       expect(badReply).toEqual({ status: 400, body: { error: 'invalid_body' } });
     }
-
-    expect(await host.readBackfillOffer('..%2Fbad', () => true)).toEqual({ status: 400, body: { error: 'invalid_id' } });
-    expect(await host.readBackfillStatus('unknown', () => true)).toEqual({ status: 400, body: { error: 'invalid_id' } });
-    expect(await host.cancelBackfill('unknown', {}, () => true)).toEqual({ status: 400, body: { error: 'invalid_id' } });
-    expect(await host.dismissBackfill('unknown', {}, () => true)).toEqual({ status: 400, body: { error: 'invalid_id' } });
-
-    // Backfill status sanitizes unsafe reason text to 'unknown' while preserving safe reason codes.
-    const unsafeStatusHost = createAnnexTelemetryParityHost(makeDeps({
-      getBackfillStatus: vi.fn(() => ({ ...SAMPLE_BACKFILL_STATUS, reason: 'Error: /Users/alice/secret.jsonl failed' })),
-    }));
-    const statusReply = await unsafeStatusHost.readBackfillStatus('azure', () => true);
-    expect(statusReply).toEqual({
-      status: 200,
-      body: { status: { ...SAMPLE_BACKFILL_STATUS, reason: 'unknown' } },
-    });
   });
 
   it('preserves consent-off refusals on sendTest and no-op behavior on resumeExport without widening export', async () => {
@@ -602,7 +554,7 @@ describe('annex-telemetry-parity host handlers (#4665)', () => {
     expect(await host.clearOtlp({ extra: true }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
   });
 
-  it('enforces pre-commit 403 and post-commit 409 revocation on credential saves, clears, and backfill start', async () => {
+  it('enforces pre-commit 403 and post-commit 409 revocation on credential saves and clears', async () => {
     const placeholderCs = 'InstrumentationKey=00000000-0000-4000-8000-000000000000;IngestionEndpoint=https://example.applicationinsights.azure.com/';
     const activeStatus: TelemetryStatus = {
       ...SAMPLE_STATUS,
@@ -623,12 +575,6 @@ describe('annex-telemetry-parity host handlers (#4665)', () => {
         preconditions?.secret.check();
         return okAction(activeStatus);
       }),
-      startBackfill: vi.fn(async (_dest, _range, precondition) => {
-        await Promise.resolve();
-        allowed = false;
-        precondition?.check();
-        return { ok: true };
-      }),
     });
     const preHost = createAnnexTelemetryParityHost(preDeps);
     expect(await preHost.saveAzure({ connectionString: placeholderCs }, () => allowed)).toEqual({
@@ -636,12 +582,6 @@ describe('annex-telemetry-parity host handlers (#4665)', () => {
       body: { error: 'authorization_revoked' },
     });
     expect(preDeps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
-
-    allowed = true;
-    expect(await preHost.startBackfill('azure', { range: 7 }, () => allowed)).toEqual({
-      status: 403,
-      body: { error: 'authorization_revoked' },
-    });
 
     // Post-commit revocation -> finishes follow-through and returns 409 { committed: true }.
     let postAllowed = true;
@@ -657,12 +597,6 @@ describe('annex-telemetry-parity host handlers (#4665)', () => {
         settingsFollowThroughRan = true;
         return okAction(activeStatus);
       }),
-      startBackfill: vi.fn(async (_dest, _range, precondition) => {
-        precondition?.check();
-        precondition?.committed?.();
-        postAllowed = false;
-        return { ok: true };
-      }),
     });
     const postHost = createAnnexTelemetryParityHost(postDeps);
     expect(await postHost.saveOtlp({ endpoint: 'https://collector.example.test', headers: [] }, () => postAllowed)).toEqual({
@@ -672,59 +606,12 @@ describe('annex-telemetry-parity host handlers (#4665)', () => {
     });
     expect(settingsFollowThroughRan).toBe(true);
     expect(postDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
-
-    postAllowed = true;
-    expect(await postHost.startBackfill('azure', { range: 'all' }, () => postAllowed)).toEqual({
-      status: 409,
-      body: { error: 'authorization_revoked_after_commit', committed: true },
-      committed: true,
-    });
-  });
-
-  it('enforces local consent, active destination, and strict range validation on backfill-start', async () => {
-    const startMock = vi.fn(async () => ({ ok: true }));
-    // Unconsented / paused / inactive -> returns { ok: false, reason: 'no_offer' } without invoking backfill.startBackfill.
-    const gatedHost = createAnnexTelemetryParityHost(makeDeps({ startBackfill: startMock }));
-    expect(await gatedHost.startBackfill('azure', { range: 7 }, () => true)).toEqual({
-      status: 200,
-      body: { ok: false, reason: 'no_offer' },
-    });
-    expect(startMock).not.toHaveBeenCalled();
-
-    // Framebriar is never offered.
-    expect(await gatedHost.startBackfill('framebriar', { range: 7 }, () => true)).toEqual({
-      status: 200,
-      body: { ok: false, reason: 'no_offer' },
-    });
-
-    // Invalid destination or range -> 400.
-    expect(await gatedHost.startBackfill('bad-dest', { range: 7 }, () => true)).toEqual({ status: 400, body: { error: 'invalid_id' } });
-    expect(await gatedHost.startBackfill('azure', { range: 99 }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
-    expect(await gatedHost.startBackfill('azure', { range: 7, extra: true }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
-
-    // Active consented destination -> delegates to startBackfill and preserves safe reason codes.
-    const activeStatus: TelemetryStatus = {
-      ...SAMPLE_STATUS,
-      exportPaused: false,
-      consentAccepted: true,
-      enabled: true,
-      running: true,
-      destinations: SAMPLE_STATUS.destinations.map((d) => (d.id === 'otlp' ? { ...d, enabled: true, active: true } : d)),
-    };
-    const activeHost = createAnnexTelemetryParityHost(makeDeps({
-      getStatus: vi.fn(async () => activeStatus),
-      startBackfill: vi.fn(async () => ({ ok: false, reason: 'not_reachable' })),
-    }));
-    expect(await activeHost.startBackfill('otlp', { range: 30 }, () => true)).toEqual({
-      status: 200,
-      body: { ok: false, reason: 'not_reachable' },
-    });
   });
 });
 
 describe('annex-telemetry-parity: every route', () => {
   type Host = ReturnType<typeof createAnnexTelemetryParityHost>;
-  type Ask = (host: Host, authorized: () => boolean, destination?: string) => Promise<{ status: number; body: unknown }>;
+  type Ask = (host: Host, authorized: () => boolean) => Promise<{ status: number; body: unknown }>;
   type Route = [string, keyof AnnexTelemetryParityDeps, Ask];
   const REVOKED = { status: 403, body: { error: 'authorization_revoked' } };
   const MADE = { status: 409, body: { error: 'authorization_revoked_after_commit', committed: true }, committed: true };
@@ -736,8 +623,6 @@ describe('annex-telemetry-parity: every route', () => {
   const READS: Route[] = [
     ['readStatus', 'getStatus', (h, ok) => h.readStatus(ok)],
     ['readPreview', 'getPreview', (h, ok) => h.readPreview(ok)],
-    ['readBackfillOffer', 'getBackfillOffer', (h, ok, to = 'azure') => h.readBackfillOffer(to, ok)],
-    ['readBackfillStatus', 'getBackfillStatus', (h, ok, to = 'azure') => h.readBackfillStatus(to, ok)],
   ];
   const SETTINGS: Route[] = [
     ['saveAzure', 'saveAzure', (h, ok) => h.saveAzure({ connectionString: 'c' }, ok)],
@@ -754,9 +639,6 @@ describe('annex-telemetry-parity: every route', () => {
   /** Changes no other computer has to be shown. */
   const QUIET: Route[] = [
     ['sendTest', 'sendTest', (h, ok) => h.sendTest({ destination: 'azure' }, ok)],
-    ['startBackfill', 'startBackfill', (h, ok, to = 'azure') => h.startBackfill(to, { range: 'all' }, ok)],
-    ['cancelBackfill', 'cancelBackfill', (h, ok, to = 'azure') => h.cancelBackfill(to, {}, ok)],
-    ['dismissBackfill', 'dismissBackfill', (h, ok, to = 'azure') => h.dismissBackfill(to, {}, ok)],
   ];
   const isSettings = (name: string) => SETTINGS.some(([route]) => route === name);
 
@@ -817,8 +699,8 @@ describe('annex-telemetry-parity: every route', () => {
         if (fails) throw new Error('/private/path');
         return { ok: true, status: READY };
       }) });
-      // These two hand over nothing to say it with: only their success tells.
-      const knows = !fails || !['clearOfflineQueue', 'cancelBackfill', 'dismissBackfill'].includes(name);
+      // This one hands over nothing to say it with: only its success tells.
+      const knows = !fails || name !== 'clearOfflineQueue';
       expect(await ask(createAnnexTelemetryParityHost(deps), () => still)).toEqual(knows ? MADE : REVOKED);
       expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(knows && isSettings(name) ? 1 : 0);
     }
@@ -875,12 +757,9 @@ describe('annex-telemetry-parity: every route', () => {
     expect(deps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
   });
 
-  it('refuses a destination it does not know, and a body it cannot read, before asking anything', async () => {
+  it('refuses a body it cannot read before asking anything', async () => {
     const deps = ready();
     const host = createAnnexTelemetryParityHost(deps);
-    for (const [name, , ask] of [...READS, ...QUIET]) {
-      if (name.includes('Backfill')) for (const to of ['..', '%E0%A4%A', '', 'toString']) expect(await ask(host, yes, to)).toEqual(refused('invalid_id'));
-    }
     const azure = { connectionString: 'c' };
     for (const body of [null, {}, { connectionString: ' ' }, { connectionString: 5 }, { ...azure, x: 1 }, { ...azure, ack: null }, { ...azure, ack: { host: '' } }, { ...azure, ack: { host: 5 } }, { ...azure, ack: { weakStorage: 'yes' } }, { ...azure, ack: { x: 1 } }, { connectionString: 'é'.repeat(MAX_AZURE_CONNECTION_STRING_BYTES / 2 + 1) }]) {
       expect(await host.saveAzure(body, yes)).toEqual(refused('invalid_body'));
@@ -893,9 +772,7 @@ describe('annex-telemetry-parity: every route', () => {
     for (const body of [{ ...filter, destination: 'x' }, { ...filter, level: 'x' }, { ...filter, preset: 5 }, { ...filter, x: 1 }, {}]) expect(await host.setFilter(body, yes)).toEqual(refused('invalid_body'));
     for (const body of [{}, { sampleRate: 0 }, { sampleRate: 1.01 }, { sampleRate: NaN }, { sampleRate: '1' }, { otlpTemporality: 'x' }, { otlpTemporality: null }, { sampleRate: 1, x: 1 }]) expect(await host.setAdvanced(body, yes)).toEqual(refused('invalid_body'));
     for (const body of [{}, { destination: 'x' }, { destination: 'azure', x: 1 }]) expect(await host.sendTest(body, yes)).toEqual(refused('invalid_body'));
-    for (const body of [{}, { range: 'x' }, { range: 'all', x: 1 }]) expect(await host.startBackfill('azure', body, yes)).toEqual(refused('invalid_body'));
     for (const route of ['clearAzure', 'clearOtlp', 'resetInstallId', 'clearOfflineQueue', 'deleteLocalData', 'resumeExport'] as const) expect(await host[route]({ x: 1 }, yes)).toEqual(refused('invalid_body'));
-    for (const route of ['cancelBackfill', 'dismissBackfill'] as const) expect(await host[route]('azure', { x: 1 }, yes)).toEqual(refused('invalid_body'));
     for (const service of Object.values(deps)) expect(service).not.toHaveBeenCalled();
   });
 
@@ -912,35 +789,9 @@ describe('annex-telemetry-parity: every route', () => {
     expect(vi.mocked(deps.setAdvanced).mock.calls[1][0]).toEqual({ otlpTemporality: 'cumulative' });
   });
 
-  it('starts no backfill where history was not offered, and names only reasons it knows', async () => {
-    const off = async (status: TelemetryStatus, to = 'azure') => {
-      const deps = makeDeps({ getStatus: vi.fn(async () => status) });
-      expect(await createAnnexTelemetryParityHost(deps).startBackfill(to, { range: 'all' }, yes)).toEqual({ status: 200, body: { ok: false, reason: 'no_offer' } });
-      expect(deps.startBackfill).not.toHaveBeenCalled();
-    };
-    const but = (part: object) => ({ ...READY, destinations: READY.destinations.map((d) => ({ ...d, ...part })) });
-    for (const status of [{ ...READY, consentAccepted: false }, { ...READY, exportPaused: true }, { ...READY, destinations: [] }, but({ enabled: false }), but({ active: false })]) await off(status);
-    await off(READY, 'framebriar');
-    for (const [reason, told] of [['already_running', 'already_running'], ['connect ETIMEDOUT 192.0.2.1', 'unknown'], [undefined, 'unknown']]) {
-      const host = createAnnexTelemetryParityHost(ready({ startBackfill: vi.fn(async () => ({ ok: false, reason })) }));
-      expect(await host.startBackfill('azure', { range: 'all' }, yes)).toEqual({ status: 200, body: { ok: false, reason: told } });
-    }
-  });
-
-  it('counts what a service only reports as done, or says is saved, as made', async () => {
-    const started = createAnnexTelemetryParityHost(ready({ startBackfill: vi.fn(async () => ({ ok: true })) }));
-    expect(await started.startBackfill('azure', { range: 'all' }, yes)).toEqual({ status: 200, body: { ok: true }, committed: true });
+  it('counts what a service says is saved as made', async () => {
     const resumed = createAnnexTelemetryParityHost(ready({ resumeExport: vi.fn(async (preconditions) => { preconditions?.onCommitted?.(); return { ok: true as const, status: READY }; }) }));
     expect(await resumed.resumeExport({}, yes)).toMatchObject({ status: 200, committed: true });
-  });
-
-  it('does not start a backfill when access ends while it looks at the status', async () => {
-    let still = true;
-    const deps = ready({ getStatus: vi.fn(async () => { still = false; return { ...READY, consentAccepted: false }; }) });
-    expect(await createAnnexTelemetryParityHost(deps).startBackfill('azure', { range: 'all' }, () => still)).toEqual(REVOKED);
-    still = true;
-    const failing = ready({ getStatus: vi.fn(async () => { still = false; throw new Error('EIO'); }) });
-    expect(await createAnnexTelemetryParityHost(failing).startBackfill('azure', { range: 'all' }, () => still)).toEqual(REVOKED);
   });
 
   it('says which confirmations a save still needs', async () => {

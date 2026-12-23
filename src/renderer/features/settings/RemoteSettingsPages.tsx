@@ -29,7 +29,7 @@ import {
   type RemoteTelemetrySaveAcknowledgements,
   type RemoteTelemetryStatus,
 } from '../../../shared/remote-telemetry-parity';
-import type { TelemetryAcknowledgements, TelemetryConfirmation, TelemetryDestinationKind } from '../../../shared/telemetry/settings-types';
+import type { TelemetryAcknowledgements, TelemetryConfirmation } from '../../../shared/telemetry/settings-types';
 import { LOG_RETENTION_TIERS, type LogLevel, type LogRetention, type SpawnMode } from '../../../shared/types';
 import { PLAN_PROVIDERS, UsagePlanLimits } from './UsagePlanLimits';
 import { isQuotaAnswer, nextShownQuota, type ShownQuotas } from './usage-quota-cache';
@@ -52,7 +52,6 @@ import { RemoteHelpersSettingsView } from './RemoteHelpersSettingsView';
 import { Recovery } from './RemotePairingRecoveryPanel';
 import { RemotePluginMarketplaceDialog } from './RemotePluginMarketplaceDialog';
 import { FeedbackHeldReports } from './FeedbackHeldReports';
-import { TelemetryBackfillOffer, type TelemetryBackfillApi } from './TelemetryBackfillOffer';
 import { TelemetryConfirmDialog } from './TelemetryConfirmDialog';
 import { connectFailedMessage, formatDate } from './FeedbackSettingsView';
 import {
@@ -779,7 +778,7 @@ function RemoteTelemetryExport({ page, controller, telemetry }: {
   controller: Controller;
   telemetry: RemoteRead<RemoteTelemetryStatus | null>;
 }) {
-  const { fingerprint, hostName, connected, generation } = page;
+  const { fingerprint, hostName, connected } = page;
   const status = connected ? telemetry.value : null;
   const [failure, setFailure] = useState<{ panel: TelemetryPanel; message: string } | null>(null);
   const [confirm, setConfirm] = useState<{ needs: TelemetryConfirmation[]; host?: string; retry: (ack: RemoteTelemetrySaveAcknowledgements) => void } | null>(null);
@@ -834,32 +833,14 @@ function RemoteTelemetryExport({ page, controller, telemetry }: {
     : window.clubhouse.annexClient.appClearTelemetryOtlp(fingerprint)));
   const setHeader = (index: number, part: Partial<{ name: string; value: string }>) => setHeaders(headers.map((h, i) => (i === index ? { ...h, ...part } : h)));
 
-  const backfillApi: TelemetryBackfillApi = {
-    backfillOffer: (dest) => window.clubhouse.annexClient.appGetTelemetryBackfillOffer(fingerprint, dest as TelemetryDestinationKind),
-    backfillStatus: (dest) => window.clubhouse.annexClient.appGetTelemetryBackfillStatus(fingerprint, dest as TelemetryDestinationKind),
-    backfillStart: (dest, range) => window.clubhouse.annexClient.appStartTelemetryBackfill(fingerprint, dest as TelemetryDestinationKind, range),
-    backfillCancel: (dest) => window.clubhouse.annexClient.appCancelTelemetryBackfill(fingerprint, dest as TelemetryDestinationKind),
-    backfillDismiss: (dest) => window.clubhouse.annexClient.appDismissTelemetryBackfill(fingerprint, dest as TelemetryDestinationKind),
-  };
-
-  /** One destination: its switch, old data to send, and what is saved or the form to save it. */
+  /** One destination: its switch, and what is saved or the form to save it. */
   const destination = (panel: TelemetryPanel, form: ReactNode) => {
     const key = `telemetry.${panel}.enabled` as const;
-    const known = status?.destinations.find((d) => d.id === panel);
-    const on = known?.enabled === true || controller.settings?.catalog.find((r) => r.key === key)?.effective === true;
     return (
       <>
         <CatalogFields page={page} controller={controller} keys={[key]} />
         {status && (
           <div className="mb-4 space-y-2" data-testid={`remote-telemetry-${panel}-controls`}>
-            <TelemetryBackfillOffer
-              destinationId={panel}
-              label={known?.label ?? TELEMETRY_PANELS[panel].label}
-              on={on}
-              backfillApi={backfillApi}
-              computerName={hostName}
-              scopeKey={`${fingerprint}:${generation}`}
-            />
             {panel === 'azure' && (
               <label className="block text-xs text-ctp-overlay1" htmlFor="remote-telemetry-azure-cs">
                 Azure connection string
@@ -1033,7 +1014,7 @@ export function RemoteLoggingSettingsView(page: RemotePageProps) {
       controller={controller}
       reads={[logging, telemetry]}
       title="Logging"
-      description="Telemetry export switches, destination credentials, backfill, and local logging settings."
+      description="Telemetry export switches, destination credentials, and local logging settings."
       testId="remote-logging-settings"
     >
       {/* What was typed belongs to the connection it was typed for. */}

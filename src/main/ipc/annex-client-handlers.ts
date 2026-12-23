@@ -52,7 +52,6 @@ import type { RemoteAddProjectTemplateInput, RemoteForkManagedPartInput, RemoteR
 import type { ProjectManagementOperation } from '../../shared/remote-project-management';
 import type { RemoteTelemetryOtlpConfigInput, RemoteTelemetrySaveAcknowledgements } from '../../shared/remote-telemetry-parity';
 import type { SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
-import type { BackfillRange, TelemetryDestinationKind } from '../../shared/telemetry/settings-types';
 import type { LaunchWrapperConfig } from '../../shared/types';
 import type { UsageSummaryOptions } from '../../shared/usage-summary';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
@@ -494,19 +493,7 @@ export function registerAnnexClientHandlers(): void {
   person.app(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK, [host, stringArg({ maxLength: 128 })], annexClient.requestReleaseHeldAppFeedback);
   person.app(IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK, [host, stringArg({ maxLength: 128 })], annexClient.requestClearHeldAppFeedback);
 
-  // Remote telemetry settings & backfill parity (#4665)
-  const telemetryDestinationArg = (value: unknown, argName: string): TelemetryDestinationKind => {
-    if (value !== 'azure' && value !== 'otlp' && value !== 'framebriar') {
-      throw new Error(`Invalid argument ${argName}: must be a telemetry destination`);
-    }
-    return value;
-  };
-  const telemetryBackfillRangeArg = (value: unknown, argName: string): BackfillRange => {
-    if (value !== 'all' && value !== 1 && value !== 7 && value !== 30) {
-      throw new Error(`Invalid argument ${argName}: must be 1, 7, 30 or all`);
-    }
-    return value;
-  };
+  // Remote telemetry settings parity (#4665)
   const telemetrySaveAckArg = objectArg<RemoteTelemetrySaveAcknowledgements>({
     optional: true,
     validate: (v, argName) => {
@@ -571,11 +558,6 @@ export function registerAnnexClientHandlers(): void {
         : annexClient.requestAppTelemetrySaveOtlp(satelliteId, input));
 
   person.app(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_OTLP, [host], annexClient.requestAppTelemetryClearOtlp);
-  handle(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_OFFER, [host, telemetryDestinationArg], annexClient.requestAppTelemetryBackfillOffer);
-  handle(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_STATUS, [host, telemetryDestinationArg], annexClient.requestAppTelemetryBackfillStatus);
-  person.app(IPC.ANNEX_CLIENT.APP_START_TELEMETRY_BACKFILL, [host, telemetryDestinationArg, telemetryBackfillRangeArg], annexClient.requestAppTelemetryBackfillStart);
-  person.app(IPC.ANNEX_CLIENT.APP_CANCEL_TELEMETRY_BACKFILL, [host, telemetryDestinationArg], annexClient.requestAppTelemetryBackfillCancel);
-  person.app(IPC.ANNEX_CLIENT.APP_DISMISS_TELEMETRY_BACKFILL, [host, telemetryDestinationArg], annexClient.requestAppTelemetryBackfillDismiss);
 
   // Remote Annex settings and network-member parity (#4676)
   handle(IPC.ANNEX_CLIENT.ANNEX_GET_SETTINGS, [host], annexClient.requestAnnexSettings);

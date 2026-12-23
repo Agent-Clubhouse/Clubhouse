@@ -7005,26 +7005,6 @@ const handleAppTelemetryResumeRoute = telemetryParityWriteRoute(
   (_ctx, _match, body, authorized) => getAnnexTelemetryParity().resumeExport(body, authorized),
   'telemetry_resume_failed',
 );
-const handleAppTelemetryBackfillOfferRoute = telemetryParityReadRoute(
-  (_ctx, match, authorized) => getAnnexTelemetryParity().readBackfillOffer(match[1], authorized),
-  'telemetry_backfill_offer_failed',
-);
-const handleAppTelemetryBackfillStartRoute = telemetryParityWriteRoute(
-  (_ctx, match, body, authorized) => getAnnexTelemetryParity().startBackfill(match[1], body, authorized),
-  'telemetry_backfill_start_failed',
-);
-const handleAppTelemetryBackfillStatusRoute = telemetryParityReadRoute(
-  (_ctx, match, authorized) => getAnnexTelemetryParity().readBackfillStatus(match[1], authorized),
-  'telemetry_backfill_status_failed',
-);
-const handleAppTelemetryBackfillCancelRoute = telemetryParityWriteRoute(
-  (_ctx, match, body, authorized) => getAnnexTelemetryParity().cancelBackfill(match[1], body, authorized),
-  'telemetry_backfill_cancel_failed',
-);
-const handleAppTelemetryBackfillDismissRoute = telemetryParityWriteRoute(
-  (_ctx, match, body, authorized) => getAnnexTelemetryParity().dismissBackfill(match[1], body, authorized),
-  'telemetry_backfill_dismiss_failed',
-);
 
 const MANAGED_READ_BODY_MAX_BYTES = 128 * 1024;
 let annexManagedReadsHost: ReturnType<typeof import('./annex-managed-reads').createDefaultAnnexManagedReadsHost> | null = null;
@@ -10506,11 +10486,6 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/clear-offline$/, handler: handleAppTelemetryClearOfflineRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/delete-local-data$/, handler: handleAppTelemetryDeleteLocalDataRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/resume$/, handler: handleAppTelemetryResumeRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/offer$/, handler: handleAppTelemetryBackfillOfferRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/start$/, handler: handleAppTelemetryBackfillStartRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/status$/, handler: handleAppTelemetryBackfillStatusRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/cancel$/, handler: handleAppTelemetryBackfillCancelRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/dismiss$/, handler: handleAppTelemetryBackfillDismissRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts(?:\?[^#]*)?$/, handler: handleManagedPartsListRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/managed-library\/parts$/, handler: handleManagedPartCreateRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)$/, handler: handleManagedPartGetRoute },

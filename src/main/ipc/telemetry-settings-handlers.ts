@@ -3,8 +3,6 @@
  * happens in main (here and in telemetry/control.ts); the renderer only ever
  * receives a masked TelemetryStatus, never a secret or the hash salt.
  */
-import * as backfill from '../telemetry/backfill';
-import { BACKFILL_DAY_CHOICES, type BackfillRange } from '../../shared/telemetry/settings-types';
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { TELEMETRY_LEVELS, type TelemetryLevel } from '../../shared/telemetry/attributes';
@@ -78,11 +76,6 @@ const advancedArg = objectArg<control.AdvancedInput>({
   },
 });
 
-const backfillRangeArg: ArgValidator<BackfillRange> = (value, argName) => {
-  if (value !== 'all' && !(BACKFILL_DAY_CHOICES as readonly unknown[]).includes(value)) invalid(argName, `must be ${BACKFILL_DAY_CHOICES.join(', ')} or all`);
-  return value as BackfillRange;
-};
-
 export function registerTelemetrySettingsHandlers(): void {
   ipcMain.handle(IPC.TELEMETRY_SETTINGS.GET_STATUS, withHostSender(() => control.getStatus(), IPC.TELEMETRY_SETTINGS.GET_STATUS));
   handle(IPC.TELEMETRY_SETTINGS.SAVE_AZURE, [stringArg({ minLength: 1, maxLength: 4096 }), ackArg], control.saveAzureConnectionString);
@@ -98,10 +91,4 @@ export function registerTelemetrySettingsHandlers(): void {
   ipcMain.handle(IPC.TELEMETRY_SETTINGS.CLEAR_OFFLINE, withHostSender(() => control.clearOfflineQueue(), IPC.TELEMETRY_SETTINGS.CLEAR_OFFLINE));
   ipcMain.handle(IPC.TELEMETRY_SETTINGS.DELETE_LOCAL_DATA, withHostSender(() => control.deleteLocalData(), IPC.TELEMETRY_SETTINGS.DELETE_LOCAL_DATA));
   ipcMain.handle(IPC.TELEMETRY_SETTINGS.RESUME, withHostSender(() => control.resumeExport(), IPC.TELEMETRY_SETTINGS.RESUME));
-  // Backfill on connect (#2920): nothing is sent until the user starts it.
-  handle(IPC.TELEMETRY_SETTINGS.BACKFILL_OFFER, [destinationArg], backfill.getBackfillOffer);
-  handle(IPC.TELEMETRY_SETTINGS.BACKFILL_START, [destinationArg, backfillRangeArg], backfill.startBackfill);
-  handle(IPC.TELEMETRY_SETTINGS.BACKFILL_CANCEL, [destinationArg], backfill.cancelBackfill);
-  handle(IPC.TELEMETRY_SETTINGS.BACKFILL_STATUS, [destinationArg], backfill.getBackfillStatus);
-  handle(IPC.TELEMETRY_SETTINGS.BACKFILL_DISMISS, [destinationArg], backfill.dismissBackfill);
 }

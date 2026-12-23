@@ -4001,8 +4001,6 @@ export const {
 } = appParityCalls(satelliteHttpsRequest);
 export const {
   requestAppTelemetryStatus, requestAppTelemetrySaveAzure, requestAppTelemetryClearAzure, requestAppTelemetrySaveOtlp, requestAppTelemetryClearOtlp,
-  requestAppTelemetryBackfillOffer, requestAppTelemetryBackfillStatus, requestAppTelemetryBackfillStart, requestAppTelemetryBackfillCancel,
-  requestAppTelemetryBackfillDismiss,
 } = telemetryParityCalls(satelliteHttpsRequest);
 export const {
   requestManagedLibraryParts, requestManagedLibraryPart, requestManagedLibraryPartConsumers, requestManagedModelEfforts,
