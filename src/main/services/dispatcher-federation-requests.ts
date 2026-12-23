@@ -3,16 +3,13 @@ import { randomUUID } from 'crypto';
 import type { AnnexCallContext, AnnexDeliveryEpoch, AuthenticatedAnnexOrigin, AnnexDeliveryStatus } from '../../shared/annex-delivery';
 import type { FederatedRequest, FederationOutcome, FederationRequestEnvelope, FederationTriage } from '../../shared/dispatcher-federation-requests';
 import { deliveryHash } from './annex-delivery-store';
-import { createSettingsStore } from './settings-store';
+import { createReplicaDisk } from './replica-store';
 import { appLog } from './log-service';
 import { bindCreatedRecords, recordActive } from './pairing-bindings';
 
 /** Requests and news are bound to the pairing they were admitted under; an ended pairing leaves them inactive, never erased. */
 export const federationRecordActive = (r: Pick<FederatedRequest, 'id' | 'machineId'>): boolean => recordActive('federation', `request:${r.id}`, [r.machineId.toLowerCase()]);
 const federationRecords = (file: FederationRequestFile | undefined): FederatedRequest[] => file ? [...file.requests, ...Object.values(file.news ?? {}), ...Object.values(file.pendingNews ?? {})] : [];
-
-const RATE_LIMITED = 'The controller link rate limit was reached.';
-const QUEUE_FULL = 'The controller link queue is full.';
 
 /** Repair only the tracing arithmetic overflow written by older builds. */
 function repairStoredDepths(file: FederationRequestFile): boolean {
@@ -52,9 +49,8 @@ export interface FederationRequestStore {
 }
 const empty = (): FederationRequestFile => ({ version: 1, requests: [], paused: {}, crossings: {} });
 export function createFederationRequestStore(filename = 'dispatcher-federation-requests.json'): FederationRequestStore {
-  let unreadable = false;
   let depthRepairPending = false;
-  const store = createSettingsStore<FederationRequestFile>(filename, empty(), (raw) => {
+  const disk = createReplicaDisk<FederationRequestFile>(filename, empty(), (raw) => {
     if (raw.version !== 1 || !Array.isArray(raw.requests) || !raw.paused || !raw.crossings) throw new Error('Invalid federated requests');
     // A pause an older build saved no longer applies.
     raw.paused = {}; delete raw.pauseEpochs; delete raw.pauseNotices;
@@ -68,21 +64,11 @@ export function createFederationRequestStore(filename = 'dispatcher-federation-r
       && ['accepted', 'delivered', 'refused', 'expired'].includes(r.delivery) && ['under_way', 'waiting_user', 'answered', 'declined', 'failed'].includes(r.outcome);
     if (!(raw.requests as FederatedRequest[]).every(valid) || (raw.news && !Object.values(raw.news).every((r) => valid(r as FederatedRequest))) || (raw.pendingNews && !Object.values(raw.pendingNews).every((r) => valid(r as FederatedRequest)))) throw new Error('Invalid federated request record');
     return raw as unknown as FederationRequestFile;
-  }, { atomic: true, mode: 0o600, rollBackFailedSaves: true, onLoad: (r) => {
-    if ('error' in r && (r.error as NodeJS.ErrnoException)?.code !== 'ENOENT') unreadable = true;
-    if ('raw' in r) {
-      try {
-        const value = JSON.parse(r.raw);
-        if (value?.version !== 1 || !Array.isArray(value.requests) || !value.paused || !value.crossings) unreadable = true;
-      } catch { unreadable = true; } // telemetry-exempt: get fails closed to the caller
-    }
-  } });
+  }, 'Federated request records are unreadable; no work was admitted.', 'Federation authorization changed.');
   let committed: FederationRequestFile | undefined;
   let serial: Promise<void> = Promise.resolve();
   const get = () => {
-    const value = committed ?? store.get();
-    if (unreadable) throw new Error('Federated request records are unreadable; no work was admitted.');
-    committed ??= structuredClone(value);
+    committed ??= structuredClone(disk.read());
     return structuredClone(committed);
   };
   return { get, async ready() { get(); if (depthRepairPending) await this.update(() => {}); }, update(change, current = () => true) {
@@ -94,7 +80,7 @@ export function createFederationRequestStore(filename = 'dispatcher-federation-r
       // Fails closed: a record that cannot be bound to the current pairing is not saved.
       bindCreatedRecords('federation', federationRecords(value).filter((r) => !known.has(`${r.id}\0${r.machineId.toLowerCase()}`))
         .map((r) => ({ key: `request:${r.id}`, peers: [r.machineId.toLowerCase()] })));
-      await store.save(value, { prepare: async () => {}, check: () => { if (!current()) throw new Error('Federation authorization changed.'); } });
+      await disk.save(value, current);
       committed = structuredClone(value);
       if (depthRepairPending) {
         depthRepairPending = false;
@@ -192,6 +178,14 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
       await replace(r.id, (saved) => { if (saved.receivedRevision === r.receivedRevision && saved.noticePending === r.noticePending) delete saved.noticePending; });
     } catch { d.fault?.(); } // telemetry-exempt: the pending notice remains durable for retry
   }
+  /** Counts one crossing on this link, or says why it must wait. A refusal counts nothing. */
+  function reserveCrossing(file: FederationRequestFile, machine: string, queueFull = () => false): FederationBackpressure | undefined {
+    const now = d.now();
+    const recent = (file.crossings[machine] ?? []).filter((at) => now - at < 60_000);
+    if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) return new FederationBackpressure('rate_limited', 'The controller link rate limit was reached.', Math.max(1, Math.min(...recent) + 60_000 - now));
+    if (queueFull()) return new FederationBackpressure('queue_full', 'The controller link queue is full.', 1000);
+    file.crossings[machine] = [...recent, now];
+  }
   async function admit(r: FederatedRequest) {
     let pressure: FederationBackpressure | undefined;
     await d.store.update((file) => {
@@ -213,11 +207,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
           || q.replyPrompts?.some((p) => p.state === 'pending' || !terminal(q.outcome) && p.state === 'claimed')
           || q.replies?.some((p) => !p.delivery || p.delivery === 'accepted')
           || !terminal(q.outcome) && q.delivery === 'delivered'));
-      const recent = (file.crossings[r.machineId] ?? []).filter((at) => now - at < 60_000);
-      if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) pressure = new FederationBackpressure('rate_limited', RATE_LIMITED, Math.max(1, Math.min(...recent) + 60_000 - d.now()));
-      else if (file.requests.filter((q) => q.machineId === r.machineId && now < q.expiresAt && current(q) && (q.delivery === 'accepted' || (q.direction === 'incoming' && !terminal(q.outcome)))).length >= FEDERATED_REQUEST_LIMITS.queued) pressure = new FederationBackpressure('queue_full', QUEUE_FULL, 1000);
+      pressure = reserveCrossing(file, r.machineId, () => file.requests.filter((q) => q.machineId === r.machineId && now < q.expiresAt && current(q) && (q.delivery === 'accepted' || (q.direction === 'incoming' && !terminal(q.outcome)))).length >= FEDERATED_REQUEST_LIMITS.queued);
       if (pressure) return;
-      file.crossings[r.machineId] = [...recent, now];
       if (r.retryOf) file.requests.find(q => q.id === r.retryOf)!.successorId = r.id;
       file.requests.push(r);
     }, () => current(r));
@@ -283,9 +274,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
         await replace(r.id, (q, file) => {
           const saved = q.replies!.find((x) => x.revision === reply.revision)!;
           if (saved.rateAdmitted) return;
-          const recent = (file.crossings[r.machineId] ?? []).filter((at) => d.now() - at < 60_000);
-          if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) { pressure = true; return; }
-          file.crossings[r.machineId] = [...recent, d.now()]; saved.rateAdmitted = true;
+          if (reserveCrossing(file, r.machineId)) { pressure = true; return; }
+          saved.rateAdmitted = true;
         }, () => current(r));
         if (pressure) continue;
       }
@@ -306,9 +296,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
       updated = await replace(id, (r, file) => {
         if (terminal(r.outcome)) throw new Error('This request already has a final outcome.');
         if ((r.replies?.length ?? 0) >= (expiry ? 65 : 64)) throw new Error('This request has reached its report limit.');
-        const recent = (file.crossings[r.machineId] ?? []).filter((at) => d.now() - at < 60_000);
-        if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) throw new FederationBackpressure('rate_limited', RATE_LIMITED, Math.max(1, Math.min(...recent) + 60_000 - d.now()));
-        file.crossings[r.machineId] = [...recent, d.now()];
+        const pressure = reserveCrossing(file, r.machineId);
+        if (pressure) throw pressure;
         if (triage) { r.triage = triage; if (triage === 'needs_user') r.noticePending = 'needs_user'; }
         r.outcome = outcome; r.reason = text; r.revision++;
         if (expiry) r.noticePending = 'failure';
@@ -327,11 +316,7 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
       if (cause) assertFederationDepth(cause.depth);
       if (tool === 'hand_off_request' && parseFederationEnvelope(args.envelope)) return; // Requests and replies reserve rate at durable admission.
       let pressure: FederationBackpressure | undefined;
-      await d.store.update((file) => {
-        const recent = (file.crossings[machine] ?? []).filter((at) => d.now() - at < 60_000);
-        if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) pressure = new FederationBackpressure('rate_limited', RATE_LIMITED, Math.max(1, Math.min(...recent) + 60_000 - d.now()));
-        else file.crossings[machine] = [...recent, d.now()];
-      });
+      await d.store.update((file) => { pressure = reserveCrossing(file, machine); });
       if (pressure) { d.recordLimit(); throw pressure; }
     },
     async duplicate(machine: string, agent: string, args: Record<string, unknown>) {
@@ -380,12 +365,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
             || deliveryHash(saved.cause) !== deliveryHash(cause)) throw new Error('News retry does not match its admitted origin and cause.');
           admitted = saved; duplicate = true; return;
         }
-        const recent = (file.crossings[origin.machineId] ?? []).filter((at) => d.now() - at < 60_000);
-        if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) {
-          pressure = new FederationBackpressure('rate_limited', RATE_LIMITED, Math.max(1, Math.min(...recent) + 60_000 - d.now()));
-          return;
-        }
-        file.crossings[origin.machineId] = [...recent, d.now()];
+        pressure = reserveCrossing(file, origin.machineId);
+        if (pressure) return;
         (file.news ??= {})[origin.machineId] = sample;
         // Only unresolved runtime admissions need a second dedup marker.
         // News saved under a pairing that has since ended is kept too; only current, expired markers go.

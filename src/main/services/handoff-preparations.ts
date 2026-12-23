@@ -5,7 +5,7 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { summarizeHandoffManifest } from '../../shared/handoff-manifest';
 import { isTerminalHandoff, type Handoff, type HandoffManifestSummary } from '../../shared/handoffs';
-import { createSettingsStore, type SettingsStore } from './settings-store';
+import { createGuardedDisk } from './replica-store';
 import { callerHandoffSource } from './handoff-preflight-host';
 import { prepareHandoffTransfer } from './handoff-transfer-preparation';
 import { readHandoffSnapshotManifest, type PrepareHandoffSnapshot } from './handoff-snapshot';
@@ -46,21 +46,11 @@ function parse(raw: unknown): Catalog {
   return structuredClone(raw) as unknown as Catalog;
 }
 class PreparationStore {
-  private readonly disk: SettingsStore<Catalog>;
+  private readonly disk = createGuardedDisk<Catalog>('handoff-preparations.json', { v: 1, entries: [] }, parse, 'Handoff preparations are unreadable.');
   private committed?: Catalog;
-  private unreadable = false;
   private readonly pending = serialQueue();
-  constructor() {
-    this.disk = createSettingsStore<Catalog>('handoff-preparations.json', { v: 1, entries: [] }, parse, {
-      atomic: true, mode: 0o600, rollBackFailedSaves: true,
-      onLoad: (result) => {
-        if ('error' in result) this.unreadable = (result.error as NodeJS.ErrnoException)?.code !== 'ENOENT';
-        else { try { parse(JSON.parse(result.raw)); } catch { this.unreadable = true; /* telemetry-exempt: corrupt preparation state fails closed */ } }
-      },
-    });
-  }
   list(): Preparation[] {
-    if (!this.committed) { const raw = this.disk.get(); if (this.unreadable) throw new Error('Handoff preparations are unreadable.'); this.committed = parse(raw); }
+    this.committed ??= parse(this.disk.read());
     return structuredClone(this.committed.entries);
   }
   change(update: (entries: Preparation[]) => void): Promise<void> {

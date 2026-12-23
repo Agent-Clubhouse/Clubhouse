@@ -54,6 +54,7 @@ import { publishFederationHandoff } from './dispatcher-federation-policy';
 import type { MobileHandoffChoice, MobileHandoffTargets, MobileHandoffTargetReason } from '../../shared/mobile-handoffs';
 import { inspectHandoffTransferBounds } from './handoff-transfer-settings';
 import { readAgentAccessForDisplay } from './free-agent-settings';
+import { CallWindow } from '../util/call-window';
 
 const MAX_REFERENCE = 256;
 function ownMachine(): string { return getOrCreateIdentity().fingerprint.toLowerCase(); }
@@ -1095,7 +1096,7 @@ export async function receiveHandoffTransfer(machine: string, body: unknown, bef
   return handoffHost().transfer.receive(machine, body, beforeRead);
 }
 
-const incomingRates = new Map<string, number[]>();
+const incomingRates = new CallWindow(60, 60_000, 200);
 
 function incomingOfferPolicy(record: Handoff) {
   const stamp = () => {
@@ -1121,11 +1122,7 @@ export async function receiveNetworkHandoff(machine: string, body: unknown, curr
   // The service gates new offers and acceptance. Retained status and sender
   // cancellation must still synchronize after the person disables incoming work.
   if (!isNetworkComputer(machine)) throw new Error('Handoff is unavailable.');
-  const now = Date.now();
-  for (const [peer, times] of incomingRates) if (times.every((at) => now < at || now - at >= 60_000)) incomingRates.delete(peer);
-  const times = (incomingRates.get(machine) ?? []).filter((at) => now >= at && now - at < 60_000);
-  if (times.length >= 60 || !incomingRates.has(machine) && incomingRates.size >= 200) throw new Error('Handoff rate limit reached.');
-  incomingRates.set(machine, [...times, now]);
+  if (!incomingRates.admit(machine, Date.now())) throw new Error('Handoff rate limit reached.');
   const active = handoffHost();
   if (!currentRequest) return active.coordinator.receive(machine, body);
   let policy: ReturnType<typeof incomingOfferPolicy> | undefined;

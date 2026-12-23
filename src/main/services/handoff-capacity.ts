@@ -5,6 +5,7 @@ import {
   type OnlineHandoffCapacity, type ProviderCapacity,
 } from '../../shared/handoff-capacity';
 import { isMachineFingerprint } from '../../shared/agent-address';
+import { CallWindow } from '../util/call-window';
 
 export const CAPACITY_CACHE_MS = 30_000;
 /** Total elapsed time, independent of socket activity or OS reads making progress. */
@@ -110,20 +111,12 @@ export interface CapacityProbeOptions {
 export class HandoffCapacityService {
   private readonly cache = new Map<string, { at: number; value: OnlineHandoffCapacity }>();
   private readonly inflight = new Map<string, Promise<OnlineHandoffCapacity>>();
-  private readonly rates = new Map<string, number[]>();
+  private readonly rates = new CallWindow(CAPACITY_RATE_LIMIT.calls, CAPACITY_RATE_LIMIT.windowMs, 1000);
   private readonly now: () => number;
 
   constructor(private readonly options: CapacityProbeOptions) {
     if (!isMachineFingerprint(options.machine) || options.machine !== options.machine.toLowerCase()) throw new Error('Invalid capacity machine.');
     this.now = options.now ?? Date.now;
-  }
-
-  private rate(callerId: string): void {
-    const now = this.now();
-    for (const [id, times] of this.rates) if (times.every((at) => now - at >= CAPACITY_RATE_LIMIT.windowMs || now < at)) this.rates.delete(id);
-    const times = (this.rates.get(callerId) ?? []).filter((at) => now >= at && now - at < CAPACITY_RATE_LIMIT.windowMs);
-    if (times.length >= CAPACITY_RATE_LIMIT.calls || !this.rates.has(callerId) && this.rates.size >= 1000) throw new Error('Capacity probe rate limit reached.');
-    this.rates.set(callerId, [...times, now]);
   }
 
   private computer(machine: string): CapacityComputer | undefined {
@@ -161,7 +154,7 @@ export class HandoffCapacityService {
 
   async probe(callerId: string, machine?: string): Promise<HandoffCapacity[]> {
     if (!callerId || callerId.length > 256 || !await this.options.authorize(callerId)) throw new Error('Capacity probe is not authorized.');
-    this.rate(callerId);
+    if (!this.rates.admit(callerId, this.now())) throw new Error('Capacity probe rate limit reached.');
     const machines = machine === undefined
       ? [...new Set([this.options.machine, ...this.options.computers().map((computer) => computer.machine)])] : [machine];
     if (machines.length > 200) throw new Error('Too many computers for a capacity probe.');
