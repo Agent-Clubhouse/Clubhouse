@@ -321,6 +321,16 @@ export function getBuiltinProjectPluginIds(): string[] {
     .map(({ manifest }) => manifest.id);
 }
 
+/** What `read` gives, or `fallback` when it fails. */
+async function readOr<T>(fallback: T, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch {
+    // telemetry-exempt: a setting that can't be read keeps its default.
+    return fallback;
+  }
+}
+
 export async function initializePluginSystem(): Promise<void> {
   initializeMarketplaceHostBridge();
   const store = usePluginStore.getState();
@@ -337,12 +347,7 @@ export async function initializePluginSystem(): Promise<void> {
 
   try {
     // Saved experimental flags, for the canvas migration and the cleanup of old ones below
-    let experimentalFlags: Record<string, boolean> = {};
-    try {
-      experimentalFlags = await window.clubhouse.app.getExperimentalSettings();
-    } catch {
-      // Default to empty — nothing to migrate
-    }
+    const experimentalFlags = await readOr<Record<string, boolean>>({}, () => window.clubhouse.app.getExperimentalSettings());
 
     // Register built-in plugins
     const builtins = getBuiltinPlugins();
@@ -358,24 +363,9 @@ export async function initializePluginSystem(): Promise<void> {
       }
     }
 
-    // Read persisted external-plugins-enabled flag
-    let externalEnabled = false;
-    try {
-      externalEnabled = await readSystemValue('external-plugins-enabled') === true;
-    } catch {
-      // Default to disabled
-    }
+    const externalEnabled = await readOr(false, async () => await readSystemValue('external-plugins-enabled') === true);
     store.setExternalPluginsEnabled(externalEnabled);
-
-    // Read persisted showBetaPlugins flag from marketplace settings
-    let betaPluginsEnabled = false;
-    try {
-      const marketplaceSettings = await window.clubhouse.marketplace.getMarketplaceSettings();
-      betaPluginsEnabled = marketplaceSettings?.showBetaPlugins === true;
-    } catch {
-      // Default to disabled
-    }
-    store.setShowBetaPlugins(betaPluginsEnabled);
+    store.setShowBetaPlugins(await readOr(false, async () => (await window.clubhouse.marketplace.getMarketplaceSettings())?.showBetaPlugins === true));
 
     // Discover community plugins (only when external plugins are enabled)
     if (externalEnabled) {
