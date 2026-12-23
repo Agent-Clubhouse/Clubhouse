@@ -41,10 +41,7 @@ export const gruvboxDark = completeTheme({
   terminal: {
     cursor: '#ebdbb2',
     selectionBackground: '#665c5466',
-    black: '#3c3836',
-    red: '#fb4934',
     magenta: '#d3869b',
-    cyan: '#8ec07c',
     white: '#d5c4a1',
     brightBlack: '#665c54',
     brightRed: '#fb4934',
