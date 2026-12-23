@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Agent, Project } from '../../shared/types';
+import type { Agent, AgentHookEvent, Project } from '../../shared/types';
 import type { ChatEvent } from '../../shared/chat';
 import { CHAT_CONTRACT_VERSION, MINIMAL_CHAT_CAPABILITIES } from '../../shared/chat';
 import { useAgentStore } from '../stores/agentStore';
@@ -36,7 +36,7 @@ vi.mock('./AgentPanelChangesSurface', () => ({ AgentPanelChangesSurface: () => <
 const scope: AgentPanelScope = { hostId: 'local', projectId: 'project', agentId: 'agent' };
 const agent = { id: 'agent', name: 'Agent', projectId: 'project', kind: 'durable', worktreePath: '/work/agent' } as Agent;
 let receive: (event: ChatEvent) => void;
-let hook: (id: string, event: { kind: string; toolName: string; toolInput: Record<string, unknown>; timestamp: number }) => void;
+let hook: (id: string, event: AgentHookEvent) => void;
 let satelliteEvent: (event: { satelliteId: string; type: string; payload: unknown }) => void;
 let offChat: () => void;
 let offHook: () => void;

@@ -11,6 +11,7 @@ import { handle, handleNoArgs, handleWithEvent } from './handle';
 import { newChromeEnabled, titleBarOptions } from '../window-chrome';
 import { NEW_CHROME_ARG } from '../../shared/chrome-flag';
 import { windowsPtyLaunchArgs } from '../util/windows-pty';
+import type { ElkLayoutInput } from '../../shared/canvas-layout-types';
 import type { CanvasPopoutReveal, CanvasPopoutRevealResult } from '../../shared/canvas-index-types';
 import type { AgentStateSnapshot, CanvasStateSnapshot, PopoutParams } from '../../shared/types';
 import { isCanvasTargetView } from '../../shared/canvas-persistence';
@@ -450,7 +451,7 @@ export function registerWindowHandlers(): void {
   }, IPC.WINDOW.REQUEST_DURABLE_RELOAD));
 
   // ELK layout — runs elkjs in the main process and returns positioned nodes + routed edges
-  handle(IPC.CANVAS_CMD.ELK_LAYOUT, [objectArg()], async (input) => {
+  handle(IPC.CANVAS_CMD.ELK_LAYOUT, [objectArg<ElkLayoutInput>()], async (input) => {
     const { layoutElk } = await import('../services/canvas-layout/elk-layout');
     return layoutElk(input);
   });
