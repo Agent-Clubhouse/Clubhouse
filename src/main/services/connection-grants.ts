@@ -716,6 +716,17 @@ export async function migrateAutomaticConnectionTools(sourceIds: readonly string
   return 'done';
 }
 
+/** The wire of one direction, named by what each end is called now. */
+const directionBinding = (d: ConnectionDirection, targetId: string, targetName: string | undefined, agentName: string | undefined): PersistedBinding => ({
+  agentId: d.from.agentId,
+  targetId,
+  targetKind: 'agent',
+  label: targetName ?? d.to.agentId,
+  ...(agentName && { agentName }),
+  ...(targetName && { targetName }),
+  ...(d.disabledTools.length > 0 && { disabledTools: d.disabledTools }),
+});
+
 /** The user's links: one binding per direction with a link. */
 const userConnectionSource: PersistedBindingSource = {
   id: USER_CONNECTION_SOURCE_ID,
@@ -725,15 +736,8 @@ const userConnectionSource: PersistedBindingSource = {
     if (linked.length === 0) return [];
     const names = await agentNames();
     // Only between agents that still exist: a deleted agent's link isn't bound again.
-    return linked.filter((d) => names.has(d.from.agentId) && names.has(d.to.agentId)).map((d): PersistedBinding => ({
-      agentId: d.from.agentId,
-      targetId: d.to.agentId,
-      targetKind: 'agent',
-      label: names.get(d.to.agentId) ?? d.to.agentId,
-      ...(names.get(d.from.agentId) && { agentName: names.get(d.from.agentId) }),
-      ...(names.get(d.to.agentId) && { targetName: names.get(d.to.agentId) }),
-      ...(d.disabledTools.length > 0 && { disabledTools: d.disabledTools }),
-    }));
+    return linked.filter((d) => names.has(d.from.agentId) && names.has(d.to.agentId))
+      .map((d) => directionBinding(d, d.to.agentId, names.get(d.to.agentId), names.get(d.from.agentId)));
   },
 };
 
@@ -757,18 +761,9 @@ function networkConnectionSource(id: string, agentSource: boolean): PersistedBin
         names.set(end.agentId, end.agentId);
       }
     }
-    return linked.filter((d) => names.has(d.from.agentId) && (!!d.to.machineId || names.has(d.to.agentId))).map((d): PersistedBinding => {
+    return linked.filter((d) => names.has(d.from.agentId) && (!!d.to.machineId || names.has(d.to.agentId))).map((d) => {
       const targetId = bindingTargetOf(d.to);
-      const targetName = d.to.machineId ? remoteAgentName(targetId) ?? d.to.agentId : names.get(d.to.agentId) ?? d.to.agentId;
-      return {
-        agentId: d.from.agentId,
-        targetId,
-        targetKind: 'agent',
-        label: targetName,
-        targetName,
-        ...(names.get(d.from.agentId) && { agentName: names.get(d.from.agentId) }),
-        ...(d.disabledTools.length > 0 && { disabledTools: d.disabledTools }),
-      };
+      return directionBinding(d, targetId, (d.to.machineId ? remoteAgentName(targetId) : names.get(d.to.agentId)) ?? d.to.agentId, names.get(d.from.agentId));
     });
     },
   };
