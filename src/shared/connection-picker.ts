@@ -18,13 +18,3 @@ export interface ConnectionPickerDirectory {
   machines: Array<{ id: string; name: string; network: boolean }>;
   selfMachineId?: string;
 }
-
-export interface AddCardConnection {
-  agentId: string;
-  targetId: string;
-  targetKind: ConnectionPickerTarget['kind'];
-  machineId?: string;
-  twoWay: boolean;
-  allow: string[];
-  allowBack: string[];
-}

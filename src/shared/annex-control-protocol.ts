@@ -217,69 +217,65 @@ function parseRequest(raw: Record<string, unknown>): ControlParse {
   };
 }
 
+const misshapen = (detail: string): ControlParse => ({ ok: false, reason: 'shape', detail });
+/** The messages about one request or subscription, whose id is checked before anything else in them. */
+const NAMED_BY_ID = ['request', 'cancel', 'response', 'error', 'subscribe', 'unsubscribe', 'event', 'client', 'ended'] as const;
+
 /** Parses one text frame strictly. Anything that isn't exactly a control message is refused. */
 export function parseControlMessage(text: string): ControlParse {
   let raw: unknown;
   try { raw = JSON.parse(text); } catch { return { ok: false, reason: 'json', detail: 'not JSON' }; }
-  if (!isRecord(raw)) return { ok: false, reason: 'shape', detail: 'not an object' };
+  if (!isRecord(raw)) return misshapen('not an object');
   if (raw.v !== CONTROL_PROTOCOL_VERSION) return { ok: false, reason: 'version', detail: String(raw.v) };
+  if ((NAMED_BY_ID as readonly unknown[]).includes(raw.type) && !validId(raw.id)) return misshapen('id');
+  const id = raw.id as string;
   switch (raw.type) {
     case 'bulk':
-      if (!validId(raw.id) || typeof raw.transfer !== 'string' || !/^[0-9a-f-]{36}$/.test(raw.transfer)) return { ok: false, reason: 'shape', detail: 'bulk id' };
-      if (!['start', 'credit', 'finish', 'cancel'].includes(raw.op as string)) return { ok: false, reason: 'shape', detail: 'bulk op' };
-      if (raw.op === 'start' && (!['request', 'response', 'client'].includes(raw.kind as string) || !Number.isSafeInteger(raw.size) || (raw.size as number) < 0 || !isRecord(raw.meta))) return { ok: false, reason: 'shape', detail: 'bulk start' };
-      if (raw.op === 'finish' && (typeof raw.digest !== 'string' || !/^[0-9a-f]{64}$/.test(raw.digest))) return { ok: false, reason: 'shape', detail: 'bulk digest' };
+      if (!validId(raw.id) || typeof raw.transfer !== 'string' || !/^[0-9a-f-]{36}$/.test(raw.transfer)) return misshapen('bulk id');
+      if (!['start', 'credit', 'finish', 'cancel'].includes(raw.op as string)) return misshapen('bulk op');
+      if (raw.op === 'start' && (!['request', 'response', 'client'].includes(raw.kind as string) || !Number.isSafeInteger(raw.size) || (raw.size as number) < 0 || !isRecord(raw.meta))) return misshapen('bulk start');
+      if (raw.op === 'finish' && (typeof raw.digest !== 'string' || !/^[0-9a-f]{64}$/.test(raw.digest))) return misshapen('bulk digest');
       return { ok: true, message: { v: 1, type: 'bulk', op: raw.op as 'start', transfer: raw.transfer, id: raw.id, kind: raw.kind as 'request', size: raw.size as number, meta: raw.meta as Record<string, unknown>, digest: raw.digest as string } };
     case 'hello': {
       const contractRange = raw.contractRange === undefined ? undefined : parseAnnexContractRange(raw.contractRange);
-      if (contractRange === null) return { ok: false, reason: 'shape', detail: 'hello' };
+      if (contractRange === null) return misshapen('hello');
       if (!Array.isArray(raw.features) || raw.features.length > 64 || !raw.features.every((f) => typeof f === 'string' && f.length <= 64)) {
-        return { ok: false, reason: 'shape', detail: 'hello' };
+        return misshapen('hello');
       }
       return { ok: true, message: { v: 1, type: 'hello', features: raw.features as string[], ...(contractRange && { contractRange }), ...(raw.client !== undefined && { client: parseAnnexClientInfo(raw.client) }) } };
     }
     case 'request':
-      if (!validId(raw.id)) return { ok: false, reason: 'shape', detail: 'id' };
       return parseRequest(raw);
-    case 'cancel':
-      if (!validId(raw.id)) return { ok: false, reason: 'shape', detail: 'id' };
-      return { ok: true, message: { v: 1, type: 'cancel', id: raw.id } };
     case 'response': {
-      if (!validId(raw.id)) return { ok: false, reason: 'shape', detail: 'id' };
       const status = raw.status;
-      if (typeof status !== 'number' || !Number.isInteger(status) || status < 100 || status > 599) return { ok: false, reason: 'shape', detail: 'status' };
-      if (!isRecord(raw.headers) || !Object.values(raw.headers).every((v) => typeof v === 'string')) return { ok: false, reason: 'shape', detail: 'headers' };
-      if (typeof raw.body !== 'string' || (raw.encoding !== 'utf8' && raw.encoding !== 'base64')) return { ok: false, reason: 'shape', detail: 'body' };
-      return { ok: true, message: { v: 1, type: 'response', id: raw.id, status, headers: raw.headers as Record<string, string>, body: raw.body, encoding: raw.encoding } };
+      if (typeof status !== 'number' || !Number.isInteger(status) || status < 100 || status > 599) return misshapen('status');
+      if (!isRecord(raw.headers) || !Object.values(raw.headers).every((v) => typeof v === 'string')) return misshapen('headers');
+      if (typeof raw.body !== 'string' || (raw.encoding !== 'utf8' && raw.encoding !== 'base64')) return misshapen('body');
+      return { ok: true, message: { v: 1, type: 'response', id, status, headers: raw.headers as Record<string, string>, body: raw.body, encoding: raw.encoding } };
     }
     case 'error':
-      if (!validId(raw.id)) return { ok: false, reason: 'shape', detail: 'id' };
-      if (!CONTROL_WIRE_ERRORS.includes(raw.code as ControlErrorCode)) return { ok: false, reason: 'shape', detail: 'code' };
-      return { ok: true, message: { v: 1, type: 'error', id: raw.id, code: raw.code as ControlErrorCode } };
+      if (!CONTROL_WIRE_ERRORS.includes(raw.code as ControlErrorCode)) return misshapen('code');
+      return { ok: true, message: { v: 1, type: 'error', id, code: raw.code as ControlErrorCode } };
     case 'subscribe': {
-      if (!validId(raw.id)) return { ok: false, reason: 'shape', detail: 'id' };
-      if (raw.snapshotVersions === undefined) return { ok: true, message: { v: 1, type: 'subscribe', id: raw.id } };
+      if (raw.snapshotVersions === undefined) return { ok: true, message: { v: 1, type: 'subscribe', id } };
       const snapshotVersions = parseSnapshotVersions(raw.snapshotVersions);
-      if (!snapshotVersions) return { ok: false, reason: 'shape', detail: 'snapshotVersions' };
-      return { ok: true, message: { v: 1, type: 'subscribe', id: raw.id, snapshotVersions } };
+      if (!snapshotVersions) return misshapen('snapshotVersions');
+      return { ok: true, message: { v: 1, type: 'subscribe', id, snapshotVersions } };
     }
+    case 'cancel':
     case 'unsubscribe':
-      if (!validId(raw.id)) return { ok: false, reason: 'shape', detail: 'id' };
-      return { ok: true, message: { v: 1, type: raw.type, id: raw.id } };
+      return { ok: true, message: { v: 1, type: raw.type, id } };
     case 'event':
-      if (!validId(raw.id)) return { ok: false, reason: 'shape', detail: 'id' };
-      if (!isRecord(raw.frame) || typeof raw.frame.type !== 'string') return { ok: false, reason: 'shape', detail: 'frame' };
-      return { ok: true, message: { v: 1, type: 'event', id: raw.id, frame: raw.frame } };
+      if (!isRecord(raw.frame) || typeof raw.frame.type !== 'string') return misshapen('frame');
+      return { ok: true, message: { v: 1, type: 'event', id, frame: raw.frame } };
     case 'client':
-      if (!validId(raw.id)) return { ok: false, reason: 'shape', detail: 'id' };
-      if (!isRecord(raw.frame) || typeof raw.frame.type !== 'string' || raw.frame.type.length > 64) return { ok: false, reason: 'shape', detail: 'frame' };
-      return { ok: true, message: { v: 1, type: 'client', id: raw.id, frame: raw.frame } };
+      if (!isRecord(raw.frame) || typeof raw.frame.type !== 'string' || raw.frame.type.length > 64) return misshapen('frame');
+      return { ok: true, message: { v: 1, type: 'client', id, frame: raw.frame } };
     case 'ended':
-      if (!validId(raw.id)) return { ok: false, reason: 'shape', detail: 'id' };
-      if (!CONTROL_END_CODES.includes(raw.code as ControlEndCode)) return { ok: false, reason: 'shape', detail: 'code' };
-      return { ok: true, message: { v: 1, type: 'ended', id: raw.id, code: raw.code as ControlEndCode } };
+      if (!CONTROL_END_CODES.includes(raw.code as ControlEndCode)) return misshapen('code');
+      return { ok: true, message: { v: 1, type: 'ended', id, code: raw.code as ControlEndCode } };
     default:
-      return { ok: false, reason: 'shape', detail: 'type' };
+      return misshapen('type');
   }
 }
 

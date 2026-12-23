@@ -1,7 +1,8 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import { subscription } from './subscription';
-import type { AddCardConnection, ConnectionPickerDirectory } from '../shared/connection-picker';
+import type { ConnectionPickerDirectory } from '../shared/connection-picker';
+import type { AddCardConnection } from '../shared/remote-connections-parity';
 import type { AgentMcpConnection, DispatcherLink } from '../shared/types';
 import type { McpBindCause, McpBindResult, McpUnbindCause, McpUnbindResult } from '../shared/mcp-unbind';
 import type { AgentConnectionSources, ConnectionSourceKind, RemoveConnectionSourceResult } from '../shared/connection-sources';
