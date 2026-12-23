@@ -6,10 +6,10 @@
  * It starts the way other controller helpers do (#4749): Smart routing
  * (`cli: "auto"`) at the minimum Auto level, under the controller's own
  * `agent.create` grant on its helpers, its running Access ceiling and launch
- * cap, and the controller-helper cap. The transcript is untrusted text, so,
- * like the Scribe judge, the helper runs only on a CLI verified to enforce a
- * read-only sandbox with approvals pinned to never, at Access `plan`; when
- * Auto has no such CLI it is refused before anything is created. The cap
+ * cap, and the controller-helper cap. The transcript is untrusted text, so the
+ * helper runs only on a CLI verified to enforce a read-only sandbox with
+ * approvals pinned to never (read-only-helper-policy.ts), at Access `plan`;
+ * when Auto has no such CLI it is refused before anything is created. The cap
  * check, Auto's choice and the creation run under the helper start lock, so
  * concurrent starts see each other. It is disposed of when its turn ends,
  * and on a timeout only after its spawn has settled and the process is
@@ -19,14 +19,12 @@
 import * as fsp from 'fs/promises';
 import type { ChatEvent } from '../../../shared/chat';
 import { errorKind } from '../../../shared/error-text';
-import { assertExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
 import type { OrchestratorId } from '../../orchestrators';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { currentHelperLoad } from '../clubhouse-mcp/tools/helper-tools';
 import { commitAutoDecision, settleAutoDecision } from '../helper-auto-state';
 import { AUTO_CLI, decideAutoPlan, planControllerHelperStart, startDecisionRecord, type StartPlan } from '../helper-routing';
 import { appLog } from '../log-service';
-import { defaultCheckJudgeExecutionPolicy, VERIFIED_READ_ONLY_SANDBOX_PROVIDERS } from '../scribe/scribe-judge';
 import { recordHelperDecision, recordHelperSpawnResult } from '../../telemetry/helper-usage';
 import type { HelperDecisionRecord, HelperSpawnResult } from '../../../shared/telemetry/helper-usage-contract';
 import { getControllerHelperDir, getDispatcherHelpersPath, getDispatcherPath } from './dispatcher-paths';
@@ -39,6 +37,7 @@ import {
   disposeOneShotControllerHelper,
   runOneShotControllerHelper,
 } from './one-shot-controller-helper';
+import { checkReadOnlyHelperPolicy, enforcesReadOnly, READ_ONLY_POLICY } from './read-only-helper-policy';
 
 const NS = 'core:dispatcher';
 /** A summary is one short turn; a helper still going after this is stopped. */
@@ -47,8 +46,6 @@ export const CALL_SUMMARY_TIMEOUT_MS = 3 * 60_000;
 export const CALL_SUMMARY_SPAWN_SETTLE_MS = 60_000;
 /** The most reply text kept from the helper. */
 const MAX_REPLY_CHARS = 8_000;
-/** Read-only, never asking: the only way the summary helper runs. */
-const SUMMARY_POLICY: ExecutionPolicy = { sandbox: 'read-only', approvalPolicy: 'never' };
 
 /** The helper's reply text, from its streamed and final messages. */
 class ReplyCollector {
@@ -80,18 +77,6 @@ class ReplyCollector {
 
 function refused(reason: string): CallSummaryOutcome {
   return { ok: false, reason, ran: false };
-}
-
-/** Whether this CLI is verified to enforce the read-only, never-asking policy here. */
-function enforcesReadOnly(provider: string | undefined): provider is string {
-  if (!provider || !VERIFIED_READ_ONLY_SANDBOX_PROVIDERS.has(provider)) return false;
-  try {
-    assertExecutionPolicy(provider, 'chat', SUMMARY_POLICY);
-    return true;
-  } catch {
-    // telemetry-exempt: the CLI can't take the policy; the caller refuses with sandbox_required
-    return false;
-  }
 }
 
 /** The plan with Auto's candidates cut to read-only CLIs, or null when none is left. */
@@ -144,7 +129,7 @@ async function createUnderLock(dispatcherId: string, candidate: StartPlan, name:
         ...(plan.effort && { effort: plan.effort }),
         routing: plan.routing,
         access: 'plan',
-        ...SUMMARY_POLICY,
+        ...READ_ONLY_POLICY,
         parentAgentId: dispatcherId,
         parentProjectPath: getDispatcherPath(),
         disposable: true,
@@ -165,7 +150,7 @@ export async function runCallSummaryHelper(request: { callId: string; prompt: st
   if (!dispatcherId) return refused('dispatcher_off');
   if (decideControllerHelperCreateGrant(dispatcherId, () => true) !== 'allow') return refused('not_allowed');
   // The controller's running Access ceiling and launch cap must allow a read-only, never-asking helper.
-  if (defaultCheckJudgeExecutionPolicy(dispatcherId).ok === false) return refused('execution_policy');
+  if (checkReadOnlyHelperPolicy(dispatcherId).ok === false) return refused('execution_policy');
 
   // Smart routing at the smallest level the controller-helper path has. Planning reads quotas, so it runs outside the lock.
   const planned = await planControllerHelperStart({ cli: AUTO_CLI, autoLevel: 'minimum' });
@@ -217,7 +202,7 @@ export async function runCallSummaryHelper(request: { callId: string; prompt: st
         ...(plan.effort && { effort: plan.effort }),
         access: 'plan',
         freeAgentMode: false,
-        ...SUMMARY_POLICY,
+        ...READ_ONLY_POLICY,
         mission: request.prompt,
       },
       onSpawnSettled: (cancelled, failed) => { settle(cancelled ? 'cancelled' : failed ? 'spawn_failed' : 'started'); },

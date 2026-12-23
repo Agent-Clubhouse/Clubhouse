@@ -6,7 +6,7 @@ import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexD
 import type { McpToolResult } from './clubhouse-mcp/types';
 import { validHeldMessageApprovalFields, type HeldMessageApprovalFields } from './held-message-approval';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
-import { emitAnnexDeliveryTransition } from './scribe/queue-telemetry';
+import { emitAnnexDeliveryTransition } from './message-queue-events';
 
 export const DELIVERY_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 export const DELIVERY_RETENTION_MS = DELIVERY_MAX_AGE_MS + 24 * 60 * 60_000;

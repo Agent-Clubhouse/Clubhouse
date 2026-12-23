@@ -39,16 +39,13 @@ import * as os from 'os';
 import * as path from 'path';
 import type { ChatEvent, TokenUsage } from '../../../shared/chat';
 import type { BlindedHelperEvalRollupBucket, HelperEvalRollupSummary } from '../../../shared/helper-evals';
-import { helperExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
 import type { UsageSample } from '../../telemetry/helper-usage-accounting';
 import { blindHelperEvalRollup, getHelperEvalRollup } from '../helper-evals-rollup';
 import type { HelperEvalsStore } from '../helper-evals-store';
 import * as agentConfig from '../agent-config';
-import { agentRegistry } from '../agent-registry';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { subscribeRunUsage, type RunUsageEvent } from '../agent-runtime/run-usage-meter';
 import { knownAgent, knownAgents } from '../app-event-sources';
-import { callerRunningAccess } from '../clubhouse-mcp/access-ceiling';
 import { isDispatcherAgent } from '../clubhouse-mcp/dispatcher-gate';
 import {
   checkControllerHelperAllowed,
@@ -58,6 +55,7 @@ import {
 } from '../dispatcher/one-shot-controller-helper';
 import { getDispatcherHelpersPath, getDispatcherPath } from '../dispatcher/dispatcher-paths';
 import { getDispatcherAgentId } from '../dispatcher/dispatcher-service';
+import { checkReadOnlyHelperPolicy, VERIFIED_READ_ONLY_SANDBOX_PROVIDERS } from '../dispatcher/read-only-helper-policy';
 import { resolveAutoLevel } from '../helper-routing';
 import { appLog } from '../log-service';
 import * as orchestratorSettings from '../orchestrator-settings';
@@ -109,9 +107,6 @@ import {
 const NS = 'core:scribe';
 
 // ── Constants & Caps ─────────────────────────────────────────────────────────
-
-/** Providers verified in Clubhouse to enforce independent `sandbox: 'read-only'` + `approvalPolicy: 'never'`. */
-export const VERIFIED_READ_ONLY_SANDBOX_PROVIDERS: ReadonlySet<string> = new Set(['codex-cli']);
 
 /** Durable helper name prefix identifying Scribe Tier 2 judge helpers alongside `scribeJudge: true`. */
 export const SCRIBE_JUDGE_HELPER_NAME_PREFIX = 'scribe-judge-';
@@ -1961,35 +1956,6 @@ export async function defaultCheckJudgeHelperAllowed(
   });
 }
 
-/**
- * Check whether the caller's running access ceiling and explicit execution policy
- * permit launching a read-only judge with `approvalPolicy: 'never'`. Fails closed
- * without widening anything.
- */
-export function defaultCheckJudgeExecutionPolicy(
-  callerAgentId: string,
-): { ok: true } | { ok: false; message: string } {
-  const ceiling = callerRunningAccess(callerAgentId);
-  const launchCap = agentRegistry.get(callerAgentId)?.launchCap;
-  const parentPolicy: ExecutionPolicy | undefined = launchCap
-    ? {
-        ...(launchCap.sandbox ? { sandbox: launchCap.sandbox } : {}),
-        ...(launchCap.approvalPolicy ? { approvalPolicy: launchCap.approvalPolicy } : {}),
-      }
-    : undefined;
-  try {
-    helperExecutionPolicy({ sandbox: 'read-only', approvalPolicy: 'never' }, parentPolicy, ceiling);
-    return { ok: true };
-  } catch (err) {
-    // telemetry-exempt: execution policy refusal is returned to the caller as a structured refusal result
-    const detail = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      message: `Cannot launch read-only Scribe judge with approvalPolicy "never" under the caller's current access ceiling (${ceiling}) or execution policy: ${detail}`,
-    };
-  }
-}
-
 export async function defaultVerifyScribeJudgeHelperInStore(
   helperAgentId: string,
 ): Promise<ScribeHelperVerificationState> {
@@ -2190,7 +2156,7 @@ export function createDefaultScribeJudgeDeps(): ScribeJudgeDeps {
     supportsReadOnlySandbox: (provider) => VERIFIED_READ_ONLY_SANDBOX_PROVIDERS.has(provider),
     resolveJudgeModel: defaultResolveJudgeModel,
     checkHelperCreationAllowed: defaultCheckJudgeHelperAllowed,
-    checkExecutionPolicyAllowed: defaultCheckJudgeExecutionPolicy,
+    checkExecutionPolicyAllowed: checkReadOnlyHelperPolicy,
     verifyScribeHelper: defaultVerifyScribeJudgeHelperInStore,
     launchJudgeHelper: defaultLaunchJudgeHelper,
     disposeJudgeHelper: (helperId) => defaultDisposeJudgeHelper(helperId, { clock }),

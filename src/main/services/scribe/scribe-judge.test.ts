@@ -4,7 +4,6 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatEvent } from '../../../shared/chat';
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
-import { agentRegistry } from '../agent-registry';
 import type { ScribeCollectedEvent } from './event-collector';
 import { isTrackedScribePassHelper } from './scribe-helper-tracker';
 import {
@@ -18,10 +17,8 @@ import {
   ScribeSynthesisDisabledError,
   ScribeSynthesisInvalidInputError,
   ScribeSynthesisNotAllowedError,
-  VERIFIED_READ_ONLY_SANDBOX_PROVIDERS,
   buildJudgeSynthesisPrompt,
   buildShadowRunPrompt,
-  defaultCheckJudgeExecutionPolicy,
   defaultCleanupJudgeWorkDir,
   defaultEnsureJudgeWorkDir,
   normalizeRunBudget,
@@ -35,6 +32,7 @@ import {
   type ScribeJudgeLaunchRequest,
   type ScribeJudgeLaunchResult,
 } from './scribe-judge';
+import { VERIFIED_READ_ONLY_SANDBOX_PROVIDERS } from '../dispatcher/read-only-helper-policy';
 import { publishChatEvent } from '../agent-runtime/chat-event-bus';
 import { subscribeRunUsage } from '../agent-runtime/run-usage-meter';
 import { getScribeRootPath, isPathContainedIn } from './scribe-paths';
@@ -267,46 +265,6 @@ describe('Scribe Tier 2 structured return channel, prompt template rejection & b
     expect(tokenTotalFromUsage({})).toBeNull();
     expect(tokenTotalFromUsage({ input: 500, cachedInput: 200, output: 100, reasoning: 40 })).toBe(600);
     expect(tokenTotalFromUsage({ total: 1234, input: 500, output: 100 })).toBe(1234);
-  });
-
-  it('checks helperExecutionPolicy against approvalPolicy never and fails closed for callers below auto or with on-request (#4897 review #8)', () => {
-    const testIds = ['disp-ask', 'disp-plan', 'disp-onreq', 'disp-auto', 'disp-full'];
-    try {
-      agentRegistry.register('disp-ask', { projectPath: '/tmp/disp', orchestrator: 'codex-cli', runtime: 'chat' });
-      agentRegistry.setLaunchCap('disp-ask', { freeAgentMode: false, permissionMode: 'auto', access: 'ask' });
-      const askCheck = defaultCheckJudgeExecutionPolicy('disp-ask');
-      expect(askCheck.ok).toBe(false);
-
-      agentRegistry.register('disp-plan', { projectPath: '/tmp/disp', orchestrator: 'codex-cli', runtime: 'chat' });
-      agentRegistry.setLaunchCap('disp-plan', { freeAgentMode: false, permissionMode: 'auto', access: 'plan' });
-      const planCheck = defaultCheckJudgeExecutionPolicy('disp-plan');
-      expect(planCheck.ok).toBe(false);
-
-      agentRegistry.register('disp-onreq', { projectPath: '/tmp/disp', orchestrator: 'codex-cli', runtime: 'chat' });
-      agentRegistry.setLaunchCap('disp-onreq', {
-        freeAgentMode: true,
-        permissionMode: 'auto',
-        access: 'full_access',
-        approvalPolicy: 'on-request',
-      });
-      const onReqCheck = defaultCheckJudgeExecutionPolicy('disp-onreq');
-      expect(onReqCheck.ok).toBe(false);
-
-      agentRegistry.register('disp-auto', { projectPath: '/tmp/disp', orchestrator: 'codex-cli', runtime: 'chat' });
-      agentRegistry.setLaunchCap('disp-auto', { freeAgentMode: false, permissionMode: 'auto', access: 'auto' });
-      expect(defaultCheckJudgeExecutionPolicy('disp-auto')).toEqual({ ok: true });
-
-      agentRegistry.register('disp-full', { projectPath: '/tmp/disp', orchestrator: 'codex-cli', runtime: 'chat' });
-      agentRegistry.setLaunchCap('disp-full', {
-        freeAgentMode: true,
-        permissionMode: 'auto',
-        access: 'full_access',
-        approvalPolicy: 'never',
-      });
-      expect(defaultCheckJudgeExecutionPolicy('disp-full')).toEqual({ ok: true });
-    } finally {
-      for (const id of testIds) agentRegistry.untrack(id);
-    }
   });
 });
 
