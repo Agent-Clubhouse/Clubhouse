@@ -276,7 +276,7 @@ async function updateDirection(from: AgentAddress, to: AgentAddress, fn: (curren
   let next: ConnectionDirection | null = null;
   let changed = true;
   await update((file) => {
-    const list = (Array.isArray(file.directions) ? file.directions : []).map(normalizeConnectionDirection).filter((d): d is ConnectionDirection => !!d);
+    const list = rawDirections(file);
     const key = directionKey(from, to);
     const current = list.find((d) => directionKey(d.from, d.to) === key);
     precondition?.direction?.(from, to, current);
@@ -341,7 +341,7 @@ export async function setConnectionDirections(
   if (!writable()) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
   let written: ConnectionDirection[] = [];
   await update((file) => {
-    const list = (Array.isArray(file.directions) ? file.directions : []).map(normalizeConnectionDirection).filter((d): d is ConnectionDirection => !!d);
+    const list = rawDirections(file);
     const now = new Date().toISOString();
     const next = changes.flatMap((c): ConnectionDirection[] => {
       const current = list.find((d) => directionKey(d.from, d.to) === directionKey(c.from, c.to));
@@ -626,7 +626,7 @@ export async function removeConnectionDirections(agentId: string | readonly stri
   if (!writable()) return;
   const gone = new Set(typeof agentId === 'string' ? [agentId] : agentId);
   await update((file) => {
-    const list = (Array.isArray(file.directions) ? file.directions : []).map(normalizeConnectionDirection).filter((d): d is ConnectionDirection => !!d);
+    const list = rawDirections(file);
     return {
       ...file,
       version: CONNECTION_GRANTS_VERSION,
@@ -657,7 +657,7 @@ export async function runConnectionMigration(
   await update((file) => {
     const done = Array.isArray(file.migrations) ? file.migrations.filter((m): m is string => typeof m === 'string') : [];
     if (done.includes(name)) return file;
-    const list = (Array.isArray(file.directions) ? file.directions : []).map(normalizeConnectionDirection).filter((d): d is ConnectionDirection => !!d);
+    const list = rawDirections(file);
     const current = new Map(list.map((d) => [directionKey(d.from, d.to), d]));
     written = directions.filter((d) => {
       const there = current.get(directionKey(d.from, d.to));

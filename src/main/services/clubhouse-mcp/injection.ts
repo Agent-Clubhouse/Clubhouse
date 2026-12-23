@@ -150,6 +150,18 @@ async function injectClubhouseMcpImpl(
   }
 }
 
+async function writeMcpConfig(mcpConfigPath: string, content: string): Promise<void> {
+  const dir = path.dirname(mcpConfigPath);
+  if (!(await pathExists(dir))) {
+    assertRemoteManagementAuthority();
+    await fsp.mkdir(dir, { recursive: true });
+  }
+  await replaceFile(mcpConfigPath, content, undefined, {
+    prepare: async (): Promise<void> => { assertRemoteManagementAuthority(); },
+    check: assertRemoteManagementAuthority,
+  });
+}
+
 async function injectTomlMcp(
   mcpConfigPath: string,
   agentId: string,
@@ -167,16 +179,7 @@ async function injectTomlMcp(
   // included), and drop nonces an older Clubhouse left elsewhere in the file.
   const updated = injectMcpServerSection(scrubClubhouseNonceToml(existing), 'clubhouse', serverDef);
 
-  // Write atomically
-  const dir = path.dirname(mcpConfigPath);
-  if (!(await pathExists(dir))) {
-    assertRemoteManagementAuthority();
-    await fsp.mkdir(dir, { recursive: true });
-  }
-  await replaceFile(mcpConfigPath, updated, undefined, {
-    prepare: async (): Promise<void> => { assertRemoteManagementAuthority(); },
-    check: assertRemoteManagementAuthority,
-  });
+  await writeMcpConfig(mcpConfigPath, updated);
 
   appLog('core:mcp', 'info', 'Injected Clubhouse MCP into TOML config', {
     meta: { agentId, configPath: mcpConfigPath },
@@ -208,16 +211,7 @@ async function injectJsonMcp(
   const mcpServers = config.mcpServers as Record<string, McpServerDef>;
   mcpServers['clubhouse'] = serverDef;
 
-  // Write config atomically (write to temp, then rename)
-  const dir = path.dirname(mcpConfigPath);
-  if (!(await pathExists(dir))) {
-    assertRemoteManagementAuthority();
-    await fsp.mkdir(dir, { recursive: true });
-  }
-  await replaceFile(mcpConfigPath, JSON.stringify(config, null, 2), undefined, {
-    prepare: async (): Promise<void> => { assertRemoteManagementAuthority(); },
-    check: assertRemoteManagementAuthority,
-  });
+  await writeMcpConfig(mcpConfigPath, JSON.stringify(config, null, 2));
 
   appLog('core:mcp', 'info', 'Injected Clubhouse MCP into config', {
     meta: { agentId, configPath: mcpConfigPath },
