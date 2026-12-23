@@ -45,25 +45,15 @@ import {
   type RemoteThemeSummary,
   type RemoteUpdateStatusResponse,
 } from '../../shared/remote-app-parity';
-import type {
-  FeedbackConnectResult,
-  FeedbackDisconnectResult,
-  FeedbackHeldClearResult,
-  FeedbackHeldReleaseResult,
-  FeedbackStatus,
-} from '../../shared/feedback-types';
+import type { FeedbackStatus } from '../../shared/feedback-types';
 import { REMOTE_APP_SETTING_DEFINITIONS } from '../../shared/remote-app-settings';
 import {
   COPILOT_ACP_REMOVED_NOTICE_KEY,
   PREVIEW_ONLY_EXPERIMENTAL_FLAGS,
   STRUCTURED_MODE_REMOVED_NOTICE_KEY,
-  type ExperimentalSettings,
   type LoggingSettings,
-  type Project,
   type SpawnMode,
   type ThemeId,
-  type UpdateSettings,
-  type UpdateStatus,
 } from '../../shared/types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
 import { BUILTIN_THEMES } from '../../renderer/themes';
@@ -83,7 +73,7 @@ import { onOrchestratorHookServerChanged } from './hook-server-toggle';
 import * as logSettings from './log-settings';
 import * as orchestrationSettings from './orchestration-settings';
 import * as orchestratorSettings from './orchestrator-settings';
-import { getPluginThemes, type PluginThemeSummary } from './plugin-theme-store';
+import { getPluginThemes } from './plugin-theme-store';
 import * as projectStore from './project-store';
 import { isPreviewEligible } from './preview-eligible';
 import { maskSyntheticQuotaView } from './provider-quota';
@@ -98,117 +88,46 @@ import type { ParityReply } from './annex-parity-routes';
 
 export type AppParityReply = ParityReply;
 
-export interface AnnexAppParityDeps {
-  peekSettings: (filename: string) => PeekedSettings;
-  getLoggingSettings: () => LoggingSettings;
-  updateLoggingSettings: (
-    fn: (current: LoggingSettings) => LoggingSettings,
-    precondition?: SettingsCommitPrecondition,
-  ) => Promise<LoggingSettings>;
-  syncLocalRecording: () => Promise<void>;
-  getLogNamespaces: () => string[];
-  getThemeSettings: () => { themeId: ThemeId };
-  updateThemeSettings: (
-    fn: (current: { themeId: ThemeId }) => { themeId: ThemeId },
-    precondition?: SettingsCommitPrecondition,
-  ) => Promise<{ themeId: ThemeId }>;
-  recordThemeChanged: (themeId: ThemeId) => void;
-  broadcastThemeChangedToWindows: () => void;
-  broadcastThemeChangedToAnnex: () => void;
-  getBuiltinThemes: () => ReadonlyArray<{ id: string; name: string; type: 'dark' | 'light' }>;
-  getPluginThemes: () => PluginThemeSummary[];
-  getOrchestratorSettings: () => orchestratorSettings.OrchestratorSettings;
-  getRegisteredProviders: () => ReadonlyArray<{ id: string; displayName: string }>;
-  updateOrchestratorSettingsChecked: (
-    partial: Partial<orchestratorSettings.OrchestratorSettings>,
-    isAvailable: (id: string) => Promise<boolean>,
-    precondition?: SettingsCommitPrecondition,
-  ) => Promise<orchestratorSettings.OrchestratorSettings>;
-  isOrchestratorAvailable: (id: string) => Promise<boolean>;
-  setOrchestratorHookServerEnabled: (
-    orchestratorId: string,
-    enabled: boolean,
-    precondition?: SettingsCommitPrecondition,
-  ) => Promise<orchestratorSettings.OrchestratorSettings>;
-  onOrchestratorHookServerChanged: (orchestratorId: string, enabled: boolean) => Promise<void>;
-  getHeadlessSettings: () => headlessSettings.HeadlessSettings;
-  updateHeadlessSettings: (
-    fn: (current: headlessSettings.HeadlessSettings) => headlessSettings.HeadlessSettings,
-    precondition?: SettingsCommitPrecondition,
-  ) => Promise<headlessSettings.HeadlessSettings>;
-  getDefaultAccess: () => AccessLevel;
-  setDefaultAccess: (level: AccessLevel, precondition?: SettingsCommitPrecondition) => Promise<void>;
-  getOrchestrationSettings: () => orchestrationSettings.OrchestrationSettings;
-  saveOrchestrationSettings: (
-    settings: orchestrationSettings.OrchestrationSettings,
-    options?: { expectedCap?: number; precondition?: SettingsCommitPrecondition },
-  ) => Promise<void>;
-  broadcastOrchestrationSettingsChanged: (settings: orchestrationSettings.OrchestrationSettings) => void;
-  getSessionSettings: () => sessionSettings.SessionSettings;
-  updateSessionSettings: (
-    fn: (current: sessionSettings.SessionSettings) => sessionSettings.SessionSettings,
-    precondition?: SettingsCommitPrecondition,
-  ) => Promise<sessionSettings.SessionSettings>;
-  getExperimentalSettingsForRenderer: () => ExperimentalSettings;
-  isExperimentalSettingsUnreadable: () => boolean;
-  isPreviewEligible: () => boolean;
-  listProjects: () => Promise<Project[]>;
-  readUsageSummary: (days: UsageSummaryDays, options?: UsageSummaryOptions) => Promise<UsageSummary>;
-  maskSyntheticQuotaView: typeof maskSyntheticQuotaView;
-  providerQuotaProjections: typeof providerQuotaProjections;
-  getUpdateStatus: () => UpdateStatus;
-  getUpdateSettings: () => UpdateSettings;
-  getAppVersion: () => string;
-  getSelfUpdateUnsupportedReason: () => string | null;
-  isFeedbackEnabled: () => boolean;
-  getStoppedFeedbackStatus: () => FeedbackStatus;
-  getFeedbackStatus: () => Promise<FeedbackStatus>;
-  connectFeedback: (invitation: string, assertAuthorized?: () => void) => Promise<FeedbackConnectResult>;
-  disconnectFeedback: (assertAuthorized?: () => void) => Promise<FeedbackDisconnectResult>;
-  releaseHeldFeedback: (releaseToken: string, assertAuthorized?: () => void) => Promise<FeedbackHeldReleaseResult>;
-  clearHeldFeedback: (clearToken: string, assertAuthorized?: () => void) => Promise<FeedbackHeldClearResult>;
-  recordSettingsChanged: (section: Parameters<typeof settingsChanged>[0]) => void;
-  broadcastSnapshotRefresh: () => void;
-}
-
-function getDefaultDeps(): AnnexAppParityDeps {
+function getDefaultDeps() {
   return {
-    peekSettings: (filename) => peekStoredSettingsSync(filename, { maxBytes: 64 * 1024 }),
+    peekSettings: (filename: string) => peekStoredSettingsSync(filename, { maxBytes: 64 * 1024 }),
     getLoggingSettings: () => logSettings.getSettings(),
-    updateLoggingSettings: (fn, precondition) => logSettings.updateSettings(fn, precondition),
+    updateLoggingSettings: (fn: (current: LoggingSettings) => LoggingSettings, precondition?: SettingsCommitPrecondition) => logSettings.updateSettings(fn, precondition),
     syncLocalRecording: () => syncLocalRecording(),
     getLogNamespaces: () => listLogNamespaces(getDiagNamespaces()),
     getThemeSettings: () => themeService.getSettings(),
-    updateThemeSettings: (fn, precondition) => themeService.updateSettings(fn, precondition),
-    recordThemeChanged: (themeId) => themeChanged(themeId),
+    updateThemeSettings: (fn: (current: { themeId: ThemeId }) => { themeId: ThemeId }, precondition?: SettingsCommitPrecondition) => themeService.updateSettings(fn, precondition),
+    recordThemeChanged: (themeId: ThemeId) => themeChanged(themeId),
     broadcastThemeChangedToWindows: () => broadcastToAllWindows(IPC.APP.THEME_CHANGED),
     broadcastThemeChangedToAnnex: () => {},
     getBuiltinThemes: () => Object.values(BUILTIN_THEMES).map((t) => ({ id: t.id, name: t.name, type: t.type })),
     getPluginThemes: () => getPluginThemes(),
     getOrchestratorSettings: () => orchestratorSettings.getSettings(),
     getRegisteredProviders: () => getAllProviders().map((p) => ({ id: p.id, displayName: p.displayName })),
-    updateOrchestratorSettingsChecked: (partial, isAvailable, precondition) =>
+    updateOrchestratorSettingsChecked: (partial: Partial<orchestratorSettings.OrchestratorSettings>, isAvailable: (id: string) => Promise<boolean>, precondition?: SettingsCommitPrecondition) =>
       orchestratorSettings.updateSettingsChecked(partial, isAvailable, precondition),
-    isOrchestratorAvailable: async (id) => (await getProvider(id)?.checkAvailability())?.available === true,
-    setOrchestratorHookServerEnabled: (orchestratorId, enabled, precondition) =>
+    isOrchestratorAvailable: async (id: string) => (await getProvider(id)?.checkAvailability())?.available === true,
+    setOrchestratorHookServerEnabled: (orchestratorId: string, enabled: boolean, precondition?: SettingsCommitPrecondition) =>
       orchestratorSettings.setHookServerEnabled(orchestratorId, enabled, precondition),
-    onOrchestratorHookServerChanged: (orchestratorId, enabled) => onOrchestratorHookServerChanged(orchestratorId, enabled),
+    onOrchestratorHookServerChanged: (orchestratorId: string, enabled: boolean) => onOrchestratorHookServerChanged(orchestratorId, enabled),
     getHeadlessSettings: () => headlessSettings.getSettings(),
-    updateHeadlessSettings: (fn, precondition) => headlessSettings.updateSettings(fn, precondition),
+    updateHeadlessSettings: (fn: (current: headlessSettings.HeadlessSettings) => headlessSettings.HeadlessSettings, precondition?: SettingsCommitPrecondition) => headlessSettings.updateSettings(fn, precondition),
     getDefaultAccess: () => freeAgentSettings.getDefaultAccess(),
-    setDefaultAccess: (level, precondition) => freeAgentSettings.setDefaultAccess(level, precondition),
+    setDefaultAccess: (level: AccessLevel, precondition?: SettingsCommitPrecondition) => freeAgentSettings.setDefaultAccess(level, precondition),
     getOrchestrationSettings: () => orchestrationSettings.getSettings(),
-    saveOrchestrationSettings: (settings, options) => orchestrationSettings.saveSettings(settings, options),
-    broadcastOrchestrationSettingsChanged: (settings) => broadcastToAllWindows(IPC.APP.ORCHESTRATION_SETTINGS_CHANGED, settings),
+    saveOrchestrationSettings: (settings: orchestrationSettings.OrchestrationSettings, options?: { expectedCap?: number; precondition?: SettingsCommitPrecondition }) =>
+      orchestrationSettings.saveSettings(settings, options),
+    broadcastOrchestrationSettingsChanged: (settings: orchestrationSettings.OrchestrationSettings) =>
+      broadcastToAllWindows(IPC.APP.ORCHESTRATION_SETTINGS_CHANGED, settings),
     getSessionSettings: () => sessionSettings.getSettings(),
-    updateSessionSettings: (fn, precondition) => sessionSettings.updateSettings(fn, precondition),
+    updateSessionSettings: (fn: (current: sessionSettings.SessionSettings) => sessionSettings.SessionSettings, precondition?: SettingsCommitPrecondition) => sessionSettings.updateSettings(fn, precondition),
     getExperimentalSettingsForRenderer: () => experimentalSettings.getSettingsForRenderer(),
     isExperimentalSettingsUnreadable: () => experimentalSettings.savedSettingsUnreadable(),
     isPreviewEligible: () => isPreviewEligible(),
     listProjects: () => projectStore.list(),
-    readUsageSummary: (days, options) => readUsageSummary(days, options),
-    maskSyntheticQuotaView: (...args) => maskSyntheticQuotaView(...args),
-    providerQuotaProjections: (...args) => providerQuotaProjections(...args),
+    readUsageSummary: (days: UsageSummaryDays, options?: UsageSummaryOptions) => readUsageSummary(days, options),
+    maskSyntheticQuotaView: (...args: Parameters<typeof maskSyntheticQuotaView>) => maskSyntheticQuotaView(...args),
+    providerQuotaProjections: (...args: Parameters<typeof providerQuotaProjections>) => providerQuotaProjections(...args),
     getUpdateStatus: () => autoUpdateService.getStatus(),
     getUpdateSettings: () => autoUpdateService.getSettings(),
     getAppVersion: () => app.getVersion(),
@@ -216,28 +135,29 @@ function getDefaultDeps(): AnnexAppParityDeps {
     isFeedbackEnabled: () => framebriar.isFeedbackEnabled(),
     getStoppedFeedbackStatus: () => stoppedFeedbackStatus(),
     getFeedbackStatus: () => framebriar.getFeedbackService().currentStatus(),
-    connectFeedback: async (invitation, assertAuthorized) => {
+    connectFeedback: async (invitation: string, assertAuthorized?: () => void) => {
       const fb = await import('./framebriar');
       const svc = fb.getFeedbackService();
       return assertAuthorized ? svc.connect(invitation, assertAuthorized) : svc.connect(invitation);
     },
-    disconnectFeedback: async (assertAuthorized) => {
+    disconnectFeedback: async (assertAuthorized?: () => void) => {
       const fb = await import('./framebriar');
       const svc = fb.getFeedbackService();
       return assertAuthorized ? svc.disconnect(assertAuthorized) : svc.disconnect();
     },
-    releaseHeldFeedback: (releaseToken, assertAuthorized) =>
+    releaseHeldFeedback: (releaseToken: string, assertAuthorized?: () => void) =>
       assertAuthorized
         ? framebriar.getFeedbackService().releaseHeldReports(releaseToken, assertAuthorized)
         : framebriar.getFeedbackService().releaseHeldReports(releaseToken),
-    clearHeldFeedback: (clearToken, assertAuthorized) =>
+    clearHeldFeedback: (clearToken: string, assertAuthorized?: () => void) =>
       assertAuthorized
         ? framebriar.getFeedbackService().clearHeldReports(clearToken, assertAuthorized)
         : framebriar.getFeedbackService().clearHeldReports(clearToken),
-    recordSettingsChanged: (section) => settingsChanged(section),
+    recordSettingsChanged: (section: Parameters<typeof settingsChanged>[0]) => settingsChanged(section),
     broadcastSnapshotRefresh: () => {},
   };
 }
+export type AnnexAppParityDeps = ReturnType<typeof getDefaultDeps>;
 
 const KNOWN_EXPERIMENTAL_KEYS = new Set<string>([
   ...REMOTE_APP_SETTING_DEFINITIONS

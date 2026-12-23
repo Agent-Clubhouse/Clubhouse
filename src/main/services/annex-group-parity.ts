@@ -8,20 +8,16 @@
  */
 import { deliverWithRuntime } from './deliver-with-runtime';
 import { sanitizeEmbeddedPaths as sanitizeText } from './annex-config-format';
-import type { GroupProjectRosterView } from '../../shared/group-project-roster';
 import {
   GROUP_CREATE_REQUEST_MISSING_MESSAGE,
   type AutoJoinPreview,
   type GroupProject,
-  type GroupProjectCoverage,
   type GroupProjectCreateHost,
   type GroupProjectCreateOptions,
   type GroupProjectMembershipOptions,
   type GroupProjectMembershipView,
   type GroupProjectOperations,
-  type GroupProjectRolesView,
   type GroupProjectScope,
-  type GroupProjectScopeOptions,
   type RemoteCreateOutcome,
 } from '../../shared/group-project-types';
 import type { PasteSubmitTiming } from '../orchestrators';
@@ -65,112 +61,79 @@ const DEFAULT_PASTE_SUBMIT_TIMING: PasteSubmitTiming = {
   chunkDelayMs: 30,
 };
 
-export interface AnnexGroupParityDeps {
-  listGroups: () => Promise<GroupProject[]>;
-  getGroup: (id: string) => Promise<GroupProject | null>;
-  getRegistryGroup: (id: string) => Promise<GroupProject | null>;
-  touchRegistry: () => Promise<void>;
-  scopeOptions: () => Promise<GroupProjectScopeOptions>;
-  operations: (id: string) => Promise<GroupProjectOperations>;
-  estimateTrim: (id: string, maxPerTopic: number, maxTotal: number) => Promise<number>;
-  describeMembership: (id: string) => Promise<GroupProjectMembershipView>;
-  previewAutoJoin: (scope: GroupProjectScope, options?: GroupProjectMembershipOptions) => Promise<AutoJoinPreview>;
-  listCoverage: (groupProjectId?: string) => Promise<GroupProjectCoverage[]>;
-  describeRoster: (id: string) => Promise<GroupProjectRosterView>;
-  dismissRefusals: (id: string) => Promise<void>;
-  setRetention: (id: string, maxPerTopic: number, maxTotal: number, options?: { withinExclusive?: boolean }) => Promise<number>;
-  answerAutoJoinOffer: (id: string, accept: boolean, options?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
-  addMember: (id: string, agentId: string, options?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
-  excludeMember: (id: string, agentId: string, options?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
-  confirmUnlinkedMembers: (id: string, confirmLeaving: string[], options?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
-  setAutomaticMembership: (id: string, options: GroupProjectMembershipOptions, runOptions?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
-  listCreateHosts: () => Promise<GroupProjectCreateHost[]>;
-  createOnHost: (
-    host: string,
-    name: string,
-    options: GroupProjectCreateOptions | undefined,
-    retryOf: string | undefined,
-    commitGuard: RemoteCreateCommitGuard,
-  ) => Promise<RemoteCreateOutcome>;
-  reconcileMembership: () => Promise<void>;
-  setOwnGrant: (id: string, grant: GroupParityOwnGrant, mode: GroupParityOwnGrantMode, options: { author: WriteAuthor; withinExclusive?: boolean }) => Promise<void>;
-  describeRoles: (id: string) => Promise<GroupProjectRolesView>;
-  getAgentRegistration: (agentId: string) => Promise<{ orchestrator: string; runtime: string } | null>;
-  getAgentRuntime: (agentId: string) => Promise<GroupParityRuntimeHandle | null>;
-  getPasteSubmitTiming: (orchestrator: string) => Promise<PasteSubmitTiming | undefined>;
-  injectPtyText: (agentId: string, message: string, timing: PasteSubmitTiming, beforeInput?: () => void) => Promise<void>;
-  exclusive: <T>(id: string, fn: () => Promise<T>) => Promise<T>;
-  withGroupWriteScope: <T>(scope: GroupWriteScope, run: () => Promise<T>) => Promise<T>;
-  maxResponseBytes?: number;
-}
+/** For a change made while its group project is already held, or whose caller reconciles the members itself. */
+type RunOptions = { withinExclusive?: boolean; skipReconcile?: boolean };
 
-function getDefaultDeps(): AnnexGroupParityDeps {
+function getDefaultDeps() {
   return {
     listGroups: async () => (await import('./group-project-host')).groupProjectHost.list(),
-    getGroup: async (id) => (await import('./group-project-host')).groupProjectHost.get(id),
-    getRegistryGroup: async (id) => (await import('./group-project-registry')).groupProjectRegistry.get(id),
+    getGroup: async (id: string) => (await import('./group-project-host')).groupProjectHost.get(id),
+    getRegistryGroup: async (id: string) => (await import('./group-project-registry')).groupProjectRegistry.get(id),
     touchRegistry: async () => { (await import('./group-project-registry')).groupProjectRegistry.touch(); },
     scopeOptions: async () => (await import('./group-project-host')).groupProjectHost.scopeOptions(),
-    operations: async (id) => (await import('./group-project-host')).groupProjectHost.operations(id),
-    estimateTrim: async (id, maxPerTopic, maxTotal) => (await import('./group-project-host')).groupProjectHost.estimateTrim(id, maxPerTopic, maxTotal),
-    describeMembership: async (id) => (await import('./group-project-membership')).describeMembership(id),
-    previewAutoJoin: async (scope, options) => {
+    operations: async (id: string) => (await import('./group-project-host')).groupProjectHost.operations(id),
+    estimateTrim: async (id: string, maxPerTopic: number, maxTotal: number) => (await import('./group-project-host')).groupProjectHost.estimateTrim(id, maxPerTopic, maxTotal),
+    describeMembership: async (id: string) => (await import('./group-project-membership')).describeMembership(id),
+    previewAutoJoin: async (scope: GroupProjectScope, options?: GroupProjectMembershipOptions) => {
       const mod = await import('./group-project-membership');
       return options !== undefined ? mod.previewAutoJoin(scope, options) : mod.previewAutoJoin(scope);
     },
-    listCoverage: async (groupProjectId) => {
+    listCoverage: async (groupProjectId?: string) => {
       const mod = await import('./group-project-coverage');
       return groupProjectId !== undefined ? mod.listCoverage(groupProjectId) : mod.listCoverage();
     },
-    describeRoster: async (id) => (await import('./group-project-roster')).groupProjectRoster.describe(id),
-    dismissRefusals: async (id) => (await import('./group-project-host')).groupProjectHost.dismissRefusals(id),
-    setRetention: async (id, maxPerTopic, maxTotal, options) => {
+    describeRoster: async (id: string) => (await import('./group-project-roster')).groupProjectRoster.describe(id),
+    dismissRefusals: async (id: string) => (await import('./group-project-host')).groupProjectHost.dismissRefusals(id),
+    setRetention: async (id: string, maxPerTopic: number, maxTotal: number, options?: { withinExclusive?: boolean }) => {
       const host = (await import('./group-project-host')).groupProjectHost;
       return options !== undefined ? host.setRetention(id, maxPerTopic, maxTotal, options) : host.setRetention(id, maxPerTopic, maxTotal);
     },
-    answerAutoJoinOffer: async (id, accept, options) => {
+    answerAutoJoinOffer: async (id: string, accept: boolean, options?: RunOptions) => {
       const mod = await import('./group-project-membership');
       return options !== undefined ? mod.answerAutoJoinOffer(id, accept, options) : mod.answerAutoJoinOffer(id, accept);
     },
-    addMember: async (id, agentId, options) => {
+    addMember: async (id: string, agentId: string, options?: RunOptions) => {
       const mod = await import('./group-project-membership');
       return options !== undefined ? mod.addMember(id, agentId, options) : mod.addMember(id, agentId);
     },
-    excludeMember: async (id, agentId, options) => {
+    excludeMember: async (id: string, agentId: string, options?: RunOptions) => {
       const mod = await import('./group-project-membership');
       return options !== undefined ? mod.excludeMember(id, agentId, options) : mod.excludeMember(id, agentId);
     },
-    confirmUnlinkedMembers: async (id, confirmLeaving, options) => {
+    confirmUnlinkedMembers: async (id: string, confirmLeaving: string[], options?: RunOptions) => {
       const mod = await import('./group-project-membership');
       return options !== undefined ? mod.confirmUnlinkedMembers(id, confirmLeaving, options) : mod.confirmUnlinkedMembers(id, confirmLeaving);
     },
-    setAutomaticMembership: async (id, options, runOptions) => {
+    setAutomaticMembership: async (id: string, options: GroupProjectMembershipOptions, runOptions?: RunOptions) => {
       const mod = await import('./group-project-membership');
       return runOptions !== undefined ? mod.setAutomaticMembership(id, options, runOptions) : mod.setAutomaticMembership(id, options);
     },
     listCreateHosts: async () => (await import('./group-project-remote-create')).groupProjectRemoteCreate.listHosts(),
-    createOnHost: async (host, name, options, retryOf, commitGuard) => (
+    createOnHost: async (
+      host: string, name: string, options: GroupProjectCreateOptions | undefined, retryOf: string | undefined, commitGuard: RemoteCreateCommitGuard,
+    ) => (
       await import('./group-project-remote-create')
     ).groupProjectRemoteCreate.createOn(host, name, options, retryOf, { kind: 'person' }, commitGuard),
     reconcileMembership: async () => (await import('./group-project-membership')).reconcileAutoJoinMembership(),
-    setOwnGrant: async (id, grant, mode, options) => {
+    setOwnGrant: async (id: string, grant: GroupParityOwnGrant, mode: GroupParityOwnGrantMode, options: { author: WriteAuthor; withinExclusive?: boolean }) => {
       await (await import('./group-project-roles')).setOwnGrant(id, grant, mode, options);
     },
-    describeRoles: async (id) => (await import('./group-project-roles')).describeGroupProjectRoles(id),
-    getAgentRegistration: async (agentId) => {
+    describeRoles: async (id: string) => (await import('./group-project-roles')).describeGroupProjectRoles(id),
+    getAgentRegistration: async (agentId: string): Promise<{ orchestrator: string; runtime: string } | null> => {
       const reg = (await import('./agent-registry')).agentRegistry.get(agentId);
       return reg ? { orchestrator: reg.orchestrator, runtime: reg.runtime } : null;
     },
-    getAgentRuntime: async (agentId) => (await import('./agent-runtime')).getAgentRuntime(agentId) ?? null,
-    getPasteSubmitTiming: async (orchestrator) => (await import('../orchestrators')).getProvider(orchestrator)?.getPasteSubmitTiming(),
-    injectPtyText: async (agentId, message, timing, beforeInput) => {
+    getAgentRuntime: async (agentId: string): Promise<GroupParityRuntimeHandle | null> => (await import('./agent-runtime')).getAgentRuntime(agentId) ?? null,
+    getPasteSubmitTiming: async (orchestrator: string) => (await import('../orchestrators')).getProvider(orchestrator)?.getPasteSubmitTiming(),
+    injectPtyText: async (agentId: string, message: string, timing: PasteSubmitTiming, beforeInput?: () => void) => {
       const mod = await import('./agent-runtime/pty-input');
       return beforeInput ? mod.injectPtyText(agentId, message, timing, beforeInput) : mod.injectPtyText(agentId, message, timing);
     },
-    exclusive: async (id, fn) => (await import('./group-project-host')).groupProjectHost.exclusive(id, () => fn()),
-    withGroupWriteScope: async (scope, run) => (await import('./group-project-write-authority')).withGroupWriteScope(scope, run),
+    exclusive: async <T>(id: string, fn: () => Promise<T>): Promise<T> => (await import('./group-project-host')).groupProjectHost.exclusive(id, () => fn()),
+    withGroupWriteScope: async <T>(scope: GroupWriteScope, run: () => Promise<T>): Promise<T> => (await import('./group-project-write-authority')).withGroupWriteScope(scope, run),
   };
 }
+export type AnnexGroupParityDeps = ReturnType<typeof getDefaultDeps> & { maxResponseBytes?: number };
 
 const OUTCOME_UNKNOWN: ParityReply = { status: 409, body: { error: 'group_write_outcome_unknown', committed: true }, committed: true };
 
