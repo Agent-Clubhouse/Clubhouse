@@ -235,23 +235,30 @@ export class ChatInputOutcomeUnknownError extends Error {
   }
 }
 
+/** One message of a held item. `checks` are what its sender asks to be checked again right before it goes out. */
+interface QueuedPart {
+  messageId: string;
+  source: MessageSource;
+  content: ContentBlock[];
+  checks: Array<() => void>;
+  inputs: FederatedRequest[];
+  taskId?: string;
+  actionQueue?: RuntimeActionQueue;
+}
+
 /**
  * A message held for the next turn (client-side queue). Consecutive MCP
- * messages share one item (#2414): `messageId` is the first one's, and
- * `parts` holds each message's content, in order.
+ * messages share one item (#2414): `messageId` and `actionQueue` are the first
+ * one's, and `parts` holds each message, in order.
  */
 interface QueuedMessage {
   restartQueue?: true;
   releaseChecks?: true;
-  admissionChecks?: Array<() => void>;
-  partAdmissions?: Array<{ messageId: string; source: MessageSource; checks: Array<() => void>; inputs: FederatedRequest[]; taskId?: string; actionQueue?: RuntimeActionQueue }>;
-  taskIds?: string[];
-  federationInputs?: FederatedRequest[];
   trace?: ChatTraceContext;
   messageId: string;
   source: MessageSource;
   queuedAt: number;
-  parts: ContentBlock[][];
+  parts: QueuedPart[];
   /** The system prompt, for a driver that can't pass it natively, sent ahead of the first message. */
   preamble: ContentBlock[];
   /** Voice call transcript lines sent as context ahead of this message (voice-call-transcript.ts). Never displayed. */
@@ -275,26 +282,12 @@ interface PendingPermission {
 }
 
 /** A pending permission request as the CLI asked it, for read-only callers (voice approvals). */
-export interface PendingPermissionRequest {
+export interface PendingPermissionRequest extends Omit<ChatEventDataMap['permission_request'], 'options'> {
   /** The CLI that asked (the runtime's provider id, e.g. 'claude-code', 'codex-cli'). */
   provider: string;
   /** The runtime's working directory, for resolving relative paths. */
   cwd?: string;
-  requestId: string;
-  title: string;
-  description?: string;
-  content?: ChatEventDataMap['permission_request']['content'];
-  contentUnavailable?: boolean;
-  toolKind?: ChatEventDataMap['permission_request']['toolKind'];
-  toolCallReported?: boolean | 'update';
-  locations?: ChatEventDataMap['permission_request']['locations'];
-  toolName?: string;
-  rawInput?: unknown;
   options: readonly PermissionOption[];
-  subagentId?: string;
-  reason?: PermissionReason;
-  /** The tool call the request is for, when the CLI says (to see whether it then ran). */
-  toolCallId?: string;
   /** When the runtime took the request (runtime clock, ms). */
   createdAt: number;
 }
@@ -1008,7 +1001,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       return;
     }
     this.logQueueChange('dropped', item, this.ended || this.stopping ? 'session_close' : 'replace');
-    this.settleQueued(item, 'dropped');
+    this.settleParts(item.parts, 'dropped');
   }
 
   /** The send's outcome, or nothing once the session is retired with the send still out. */
@@ -1110,6 +1103,13 @@ export class ChatAgentRuntime implements AgentRuntime {
     return false;
   }
 
+  private forgetQuestion(id: string): void {
+    this.questions.delete(id);
+    this.questionRequests.delete(id);
+    this.routedQuestions.delete(id);
+    this.questionTurns.delete(id);
+  }
+
   /** Whether the runtime is still attached to the exact live `session`. */
   private isSameLiveSession(session: ChatDriverSession | undefined): session is ChatDriverSession {
     return !!session && !this.ended && !this.stopping && !this.swapping && this.session === session;
@@ -1127,32 +1127,34 @@ export class ChatAgentRuntime implements AgentRuntime {
       : this.receiptlessStarts.size + this.receiptlessQueuedStarts.size > 0;
   }
 
-  /** Whether the runtime may dequeue and dispatch the next held message on `session` (#5261). */
-  private canDrainQueue(session: ChatDriverSession | undefined = this.session): session is ChatDriverSession {
+  /** Idle, with no open turn and nobody asked anything. */
+  private isQuiet(): boolean {
+    return this.state === 'idle' && this.currentActivity() === 'idle';
+  }
+
+  /** Whether a prompt sent to `session` now would start the next turn. */
+  private isReadyForPrompt(session: ChatDriverSession | undefined): session is ChatDriverSession {
     return this.isSameLiveSession(session)
       && !session.isClosed?.()
-      && this.state === 'idle'
       && this.queueFreezeCount === 0
-      && !this.draining
-      && this.turnId === undefined
-      && !this.awaitingTurnStart(session)
-      && this.pendingDispatch === undefined
-      && !this.hasUnsettledPermissions()
-      && !this.hasUnroutedQuestions();
+      && this.isQuiet()
+      && !this.awaitingTurnStart(session);
+  }
+
+  /** Whether the runtime may dequeue and dispatch the next held message on `session` (#5261). */
+  private canDrainQueue(session: ChatDriverSession | undefined): session is ChatDriverSession {
+    return this.isReadyForPrompt(session) && !this.draining && this.pendingDispatch === undefined;
   }
 
   /** Whether `session` is currently idle with no open turn, reservation, held queue, or pending prompt (#5261). */
-  private isEligibleForIdleTimer(session: ChatDriverSession | undefined = this.session): boolean {
+  private isEligibleForIdleTimer(session: ChatDriverSession | undefined): boolean {
     return this.isSameLiveSession(session)
-      && this.state === 'idle'
       && this.queueFreezeCount === 0
-      && this.turnId === undefined
+      && this.isQuiet()
       && !this.draining
       && this.pendingTurns.size === 0
       && this.pendingDispatch === undefined
-      && this.queued.length === 0
-      && !this.hasUnsettledPermissions()
-      && !this.hasUnroutedQuestions();
+      && this.queued.length === 0;
   }
 
   /**
@@ -1172,17 +1174,22 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (this.isEligibleForIdleTimer(session)) this.armIdleTimer();
   }
 
+  /** What the session does now, going by what still waits and whether a turn is open. */
+  private currentActivity(): ChatSessionState {
+    if (this.hasUnsettledPermissions()) return 'waiting_permission';
+    if (this.hasUnroutedQuestions()) return 'waiting_input';
+    return this.turnId !== undefined ? 'running' : 'idle';
+  }
+
+  private async resumeAfterWait(session: ChatDriverSession | undefined): Promise<void> {
+    const next = this.currentActivity();
+    await this.setState(next);
+    // Refuses a session replaced meanwhile.
+    if (next === 'idle' && session) await this.resumeIdleQueueOnce(session);
+  }
+
   private async resumeAfterQuestionClosed(session: ChatDriverSession | undefined): Promise<void> {
-    if (this.state !== 'waiting_input' || this.hasUnroutedQuestions()) return;
-    if (this.hasUnsettledPermissions()) {
-      await this.setState('waiting_permission');
-    } else if (this.turnId !== undefined) {
-      await this.setState('running');
-    } else {
-      await this.setState('idle');
-      // Refuses a session replaced meanwhile.
-      if (session) await this.resumeIdleQueueOnce(session);
-    }
+    if (this.state === 'waiting_input' && !this.hasUnroutedQuestions()) await this.resumeAfterWait(session);
   }
 
   /**
@@ -1190,18 +1197,7 @@ export class ChatAgentRuntime implements AgentRuntime {
    * queue/Annex resolution, and provider closure (#5261).
    */
   private async resumeAfterPermissionCleared(session: ChatDriverSession | undefined): Promise<void> {
-    if (!this.isSameLiveSession(session)) return;
-    if (this.state !== 'waiting_permission' || this.hasUnsettledPermissions()) return;
-    if (this.hasUnroutedQuestions()) {
-      await this.setState('waiting_input');
-      return;
-    }
-    if (this.turnId !== undefined) {
-      await this.setState('running');
-      return;
-    }
-    await this.setState('idle');
-    await this.resumeIdleQueueOnce(session);
+    if (this.isSameLiveSession(session) && this.state === 'waiting_permission' && !this.hasUnsettledPermissions()) await this.resumeAfterWait(session);
   }
 
   /** A request the provider closed itself: nothing in Clubhouse waits on it any more. */
@@ -1324,19 +1320,11 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (!draft.turnId && this.turnId) draft.turnId = this.turnId;
         // Only retire permissions and questions explicitly proven to belong to this ended turn; preserve all other active prompts (#5261).
         if (draft.turnId !== undefined) {
-          for (const [id, pending] of [...this.permissions.entries()]) {
-            if (pending.turnId !== undefined && pending.turnId === draft.turnId) {
-              this.settlePermission(id, 'ask', 'turn ended');
-            }
+          for (const [id, pending] of [...this.permissions]) {
+            if (pending.turnId === draft.turnId) this.settlePermission(id, 'ask', 'turn ended');
           }
           for (const id of new Set([...this.questions, ...this.questionRequests.keys()])) {
-            const qTurn = this.questionTurns.get(id);
-            if (qTurn !== undefined && qTurn === draft.turnId) {
-              this.questions.delete(id);
-              this.questionRequests.delete(id);
-              this.routedQuestions.delete(id);
-              this.questionTurns.delete(id);
-            }
+            if (this.questionTurns.get(id) === draft.turnId) this.forgetQuestion(id);
           }
         }
         // A native start ends only with its own turn: an end naming another turn ends none.
@@ -1477,11 +1465,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.turnStartedAt = null;
         this.inFlightTools.clear();
         this.armHeldWarning();
-        const nextState: ChatSessionState = this.hasUnsettledPermissions()
-          ? 'waiting_permission'
-          : this.hasUnroutedQuestions()
-            ? 'waiting_input'
-            : 'idle';
+        const nextState = this.currentActivity();
         await this.setState(nextState);
         // Lifecycle publication is complete. Drain may reenter sendMessage;
         // it must never wait for the drain operation that invoked it.
@@ -1504,10 +1488,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         break;
       case 'question_resolved': {
         const session = this.session;
-        this.questions.delete(draft.data.requestId);
-        this.questionRequests.delete(draft.data.requestId);
-        this.routedQuestions.delete(draft.data.requestId);
-        this.questionTurns.delete(draft.data.requestId);
+        this.forgetQuestion(draft.data.requestId);
         await this.resumeAfterQuestionClosed(session);
         break;
       }
@@ -1570,9 +1551,6 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.forgetTurns();
     this.clearIdleTimer();
     this.settleAllPermissions();
-    // Drivers that never echo leave their keys behind; nothing can echo after the end.
-    this.answeredHere.clear();
-    this.closedInFlight.clear();
     // An uncertain item's settlement is durable, and its warning written, before the end is.
     await this.uncertainSettled();
     await this.emit({ type: 'session_ended', data: { reason, ...(processExitConfirmed && { processExitConfirmed: true as const }), ...(exitCode !== undefined && { exitCode }), ...(message ? { message } : {}) } });
@@ -1800,7 +1778,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       source: item.source,
       queuedAt: item.queuedAt,
       text: item.parts
-        .flatMap((blocks) => blocks.map((b) => (b.type === 'text' ? b.contextOnly ? '' : b.text : b.type === 'file' ? `[file: ${b.name || b.path}]` : '')))
+        .flatMap((part) => part.content.map((b) => (b.type === 'text' ? b.contextOnly ? '' : b.text : b.type === 'file' ? `[file: ${b.name || b.path}]` : '')))
         .filter(Boolean)
         .join('\n')
         .slice(0, 1000),
@@ -2132,17 +2110,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.receivedInput = true;
     const blocks: ContentBlock[] = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
     const messageId = this.newId();
-    const queuedAt = this.now();
-    const item: QueuedMessage = { messageId, source: opts.source, queuedAt, parts: [blocks], preamble: [], restartQueue: true,
-      ...((opts.beforeInput || opts.stillAllowed) && { admissionChecks: admissionChecks(opts) }),
-      ...(opts.taskId && { taskIds: [opts.taskId] }),
-      federationInputs: [...structuredClone(captureFederationInputs())],
-      ...(opts.actionQueue && { actionQueue: { ...opts.actionQueue } }),
-      ...(opts.actionQueue?.maxWaitMs !== undefined && { expiresAt: queuedAt + opts.actionQueue.maxWaitMs }),
-      ...(opts.attemptId && { attemptId: opts.attemptId }),
-    };
-    item.partAdmissions = [this.queuedPart(messageId, opts, item.federationInputs ?? [], item.actionQueue)];
-    this.queued.push(item);
+    this.queued.push(this.queuedMessage(messageId, blocks, opts, captureFederationInputs()));
     await this.emit({ type: 'user_message', data: { messageId, content: blocks, source: opts.source, delivery: 'queued', ...(opts.routed && { routed: opts.routed }) } });
     await this.emitQueueState([messageId], 'queued');
     return { delivery: 'queued', messageId };
@@ -2231,12 +2199,8 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (opts.source === 'mcp' && tail?.source === 'mcp') {
         opts.beforeInput?.();
         if (prebuiltPreamble?.length) tail.preamble = [...prebuiltPreamble, ...tail.preamble];
-        tail.parts.push(blocks);
-        tail.partAdmissions?.push(this.queuedPart(messageId, opts, federationInputs, opts.actionQueue && { ...opts.actionQueue }));
+        tail.parts.push(queuedPart(messageId, blocks, opts, federationInputs));
         if (opts.restartQueue) tail.restartQueue = true;
-        if (opts.beforeInput || opts.stillAllowed) (tail.admissionChecks ??= []).push(...admissionChecks(opts));
-        if (opts.taskId) (tail.taskIds ??= []).push(opts.taskId);
-        if (federationInputs.length) (tail.federationInputs ??= []).push(...structuredClone(federationInputs));
         this.logQueueChange('queued', tail);
         this.armHeldWarning();
         await this.emit({
@@ -2247,17 +2211,12 @@ export class ChatAgentRuntime implements AgentRuntime {
       }
       const preamble = prebuiltPreamble ?? this.withSystemPrompt([], caps);
       const item: QueuedMessage = {
-        ...(federationInputs.length && { federationInputs: [...structuredClone(federationInputs)] }),
-        ...(opts.taskId && { taskIds: [opts.taskId] }),
-        ...(opts.restartQueue && { restartQueue: true as const }),
-        ...((opts.beforeInput || opts.stillAllowed) && { admissionChecks: admissionChecks(opts) }),
-        messageId, source: opts.source, queuedAt: this.now(), parts: [blocks], preamble, trace: traceContext,
+        ...this.queuedMessage(messageId, blocks, opts, federationInputs),
+        preamble,
+        trace: traceContext,
         ...(voiceContext.length > 0 && { voiceContext }),
-        ...(opts.actionQueue && { actionQueue: { ...opts.actionQueue } }),
-        ...(opts.actionQueue?.maxWaitMs !== undefined && { expiresAt: this.now() + opts.actionQueue.maxWaitMs }),
-        ...((opts.actionQueue?.attemptId ?? opts.attemptId) !== undefined && { attemptId: opts.actionQueue?.attemptId ?? opts.attemptId }),
+        attemptId: opts.actionQueue?.attemptId ?? opts.attemptId,
       };
-      item.partAdmissions = [this.queuedPart(messageId, opts, federationInputs, item.actionQueue)];
       opts.beforeInput?.();
       this.queued.push(item);
       this.logQueueChange('queued', item);
@@ -2314,15 +2273,12 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.resumeSubmissionQueue(session);
         throw error;
       }
-      const canPromoteStaleSteer = () => !this.turnId
-        && this.state === 'idle'
+      const canPromoteStaleSteer = () => this.isQuiet()
         && !this.draining
         && this.queued.length === 0
         && !this.awaitingTurnStart(session)
         && !this.retiredSessions.has(session)
-        && !this.isHeld(session)
-        && !this.hasUnsettledPermissions()
-        && !this.hasUnroutedQuestions();
+        && !this.isHeld(session);
       if (wanted === 'steer' && !pending && !this.turnId && (canPromoteStaleSteer() || caps.queue === 'client')) {
         // The turn this steer targeted ended during preparation awaits (#5940).
         // Roll back the steer-mode activation before either promoting cleanly to
@@ -2469,28 +2425,37 @@ export class ChatAgentRuntime implements AgentRuntime {
     return this.dropQueued((item) => !wanted || wanted.has(item.messageId), 'removed');
   }
 
-  private queuedPart(messageId: string, opts: RuntimeSendOptions, inputs: readonly FederatedRequest[], actionQueue?: RuntimeActionQueue): NonNullable<QueuedMessage['partAdmissions']>[number] {
-    return { messageId, source: opts.source, checks: admissionChecks(opts), inputs: [...structuredClone(inputs)], taskId: opts.taskId, actionQueue };
+  /** The item a message waits in, with that message as its first part. */
+  private queuedMessage(messageId: string, content: ContentBlock[], opts: RuntimeSendOptions, inputs: readonly FederatedRequest[]): QueuedMessage {
+    const part = queuedPart(messageId, content, opts, inputs);
+    const { source, actionQueue } = part;
+    const queuedAt = this.now();
+    return {
+      messageId, source, queuedAt, parts: [part], preamble: [],
+      ...(opts.restartQueue && { restartQueue: true as const }),
+      ...(actionQueue && { actionQueue }),
+      ...(actionQueue?.maxWaitMs !== undefined && { expiresAt: queuedAt + actionQueue.maxWaitMs }),
+      ...(opts.attemptId && { attemptId: opts.attemptId }),
+    };
   }
 
   private refuseRestartParts(item: QueuedMessage): Promise<void> | undefined {
-    if ((!item.restartQueue && !item.releaseChecks) || !item.partAdmissions) return;
-    const refused: NonNullable<QueuedMessage['partAdmissions']> = [];
-    const kept: NonNullable<QueuedMessage['partAdmissions']> = []; const content: ContentBlock[][] = [];
-    item.partAdmissions.forEach((part, index) => {
+    if (!item.restartQueue && !item.releaseChecks) return;
+    const refused: QueuedPart[] = [];
+    const kept = item.parts.filter((part) => {
       try {
         if (item.restartQueue && !part.checks.length && !['user', 'system'].includes(part.source)) throw new Error('A current release check is required.');
-        for (const check of part.checks) check(); kept.push(part); content.push(item.parts[index]);
+        for (const check of part.checks) check();
+        return true;
+      } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */
+        refused.push(part);
+        return false;
       }
-      catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ refused.push(part); }
     });
     if (!refused.length) return;
-    item.parts = content; item.partAdmissions = kept;
-    item.taskIds = kept.flatMap(part => part.taskId ? [part.taskId] : []);
-    item.federationInputs = kept.flatMap(part => part.inputs);
-    item.admissionChecks = kept.flatMap(part => part.checks);
+    item.parts = kept;
     if (kept[0]) { item.messageId = kept[0].messageId; item.actionQueue = kept[0].actionQueue; }
-    for (const part of refused) this.settleQueued({ ...item, actionQueue: part.actionQueue, partAdmissions: [part] }, part.source === 'group_project' ? 'expired' : 'dropped');
+    this.settleUnsent(refused);
     return (async () => {
       try { await this.emitQueueState(refused.map(part => part.messageId), 'failed'); }
       catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ appLog('core:chat', 'warn', 'Could not record a held input refusal'); }
@@ -2518,24 +2483,17 @@ export class ChatAgentRuntime implements AgentRuntime {
     } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ appLog('core:chat', 'warn', 'Could not route a held input notice'); }
   }
 
-  private settleQueued(item: QueuedMessage, delivery: ActionQueueSettlement): void {
-    if (item.partAdmissions) {
-      for (const part of item.partAdmissions) {
-        const callback = part.actionQueue?.onSettled;
-        if (part.actionQueue) delete part.actionQueue.onSettled;
-        try { callback?.(delivery); } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ appLog('core:chat', 'warn', 'Could not settle a queued message part'); }
-      }
-      if (item.actionQueue) delete item.actionQueue.onSettled;
-      return;
+  private settleParts(parts: readonly QueuedPart[], delivery: ActionQueueSettlement): void {
+    for (const part of parts) {
+      const callback = part.actionQueue?.onSettled;
+      if (part.actionQueue) delete part.actionQueue.onSettled;
+      try { callback?.(delivery); } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ appLog('core:chat', 'warn', 'Could not settle a queued message part'); }
     }
-    const callback = item.actionQueue?.onSettled;
-    if (item.actionQueue) delete item.actionQueue.onSettled;
-    if (!callback) return;
-    try { callback(delivery); }
-    catch (err) {
-      // telemetry-exempt: receipt failures are logged locally and must not interrupt delivery
-      appLog('core:chat', 'error', 'Could not record an Action queue receipt', { meta: { agentId: this.agentId, messageId: item.messageId, error: errorText(err) } });
-    }
+  }
+
+  /** Settle messages that were held and will not be sent. */
+  private settleUnsent(parts: readonly QueuedPart[]): void {
+    for (const part of parts) this.settleParts([part], part.source === 'group_project' ? 'expired' : 'dropped');
   }
 
   private async dropQueued(wanted: (item: QueuedMessage) => boolean, reason: QueueDropReason, includePending = false): Promise<string[]> {
@@ -2557,7 +2515,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     for (const item of dropped) {
       if (!removed.includes(item.messageId)) removed.unshift(item.messageId);
       this.logQueueChange('dropped', item, reason);
-      this.settleQueued(item, reason === 'expired' ? 'expired' : reason === 'latest_only' ? 'replaced' : 'dropped');
+      this.settleParts(item.parts, reason === 'expired' ? 'expired' : reason === 'latest_only' ? 'replaced' : 'dropped');
     }
     // A message taken out never sent its voice call transcript: it waits for the next one, oldest first.
     for (const item of [...dropped].sort((a, b) => b.queuedAt - a.queuedAt)) {
@@ -2676,7 +2634,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.pendingDispatch = undefined;
     for (const item of items) {
       this.logQueueChange('dropped', item, reason);
-      this.settleQueued(item, 'dropped');
+      this.settleParts(item.parts, 'dropped');
     }
     // A send still out was already made uncertain when its session was retired.
     this.armHeldWarning();
@@ -2840,18 +2798,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.returnUnsent(next);
         return;
       }
-      if (
-        this.queueFreezeCount > 0
-        || this.ended
-        || this.stopping
-        || this.swapping
-        || session.isClosed?.()
-        || this.state !== 'idle'
-        || this.turnId !== undefined
-        || this.awaitingTurnStart(session)
-        || this.hasUnsettledPermissions()
-        || this.hasUnroutedQuestions()
-      ) {
+      if (!this.isReadyForPrompt(session)) {
         if (this.pendingDispatch === next) {
           this.queued.unshift(next);
           this.pendingDispatch = undefined;
@@ -2867,7 +2814,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.claimPendingTrace(pending, next.trace);
         this.reserveTurn(session, owner, pending);
         this.reservedInputs.set(pending, [{ messageId: next.messageId, source: next.source }]);
-        rollbackAssignment = await activateLocalCausalInput(this.agentId, next.federationInputs ?? []);
+        rollbackAssignment = await activateLocalCausalInput(this.agentId, next.parts.flatMap(part => part.inputs));
         while ((publication = this.pendingTurnPublication(session, owner))) await publication;
         if (this.queueFreezeCount > 0 || this.pendingDispatch !== next || (next.expiresAt !== undefined && next.expiresAt <= this.now())) {
           preparationDeferred = true;
@@ -2887,7 +2834,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           this.receiptlessOwnershipUnknown = true;
           markFederationInputOwnershipUnknown(this.agentId);
         }
-        federation = prepareFederationInputs(this.agentId, next.federationInputs ?? [], 'prompt', submissionSessionId);
+        federation = prepareFederationInputs(this.agentId, next.parts.flatMap(part => part.inputs), 'prompt', submissionSessionId);
         const voiceContext = next.voiceContext?.length ? voiceCallBlocks(next.voiceContext) : [];
         this.pendingDispatch = undefined;
         this.dispatchInFlight = { item: next, session };
@@ -2901,7 +2848,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           if (refused) { partRefusalPublication = refused; throw new ChatNonAdmissionError('The connection or permission changed before delivery.', { stage: 'before_write', code: 'before_input_refused', attemptId }); }
           for (const context of federation) context?.beforeDispatch();
         } : undefined;
-        const sending = this.submit(session, [...next.preamble, ...voiceContext, ...coalesceUpdateContent(next.parts)], 'prompt', owner, pending, beforeInput,
+        const sending = this.submit(session, [...next.preamble, ...voiceContext, ...coalesceUpdateContent(next.parts.map(part => part.content))], 'prompt', owner, pending, beforeInput,
           () => { dispatchAttempted = true; this.registerInputReceipt(session, inputId, pending, { messageId: next.messageId, source: next.source }, federation); }, (seen) => { receipt = seen; }, { attemptId, inputId, onHandoffEntered: () => { handoffEntered = true; } });
         // submit reaches the transport synchronously or refuses: unattempted, it has already failed.
         if (!dispatchAttempted) await sending;
@@ -2931,8 +2878,8 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.confirmQueuedStart(session, owner, pending, delivered);
         while (this.turnPublication?.session === session && this.turnPublication.owner === owner) await this.turnPublication.done;
         for (const context of federation) context?.accepted(delivered);
-        this.recordAcceptedInput(session, next.messageId, next.taskIds ?? [], delivered, pending);
-        this.settleQueued(next, 'delivered');
+        this.recordAcceptedInput(session, next.messageId, taskIdsOf(next), delivered, pending);
+        this.settleParts(next.parts, 'delivered');
         this.recordQueueTransition('delivered', next, this.now());
         accepted = true;
         if (this.session === session) await this.emitQueueState([next.messageId], 'delivered');
@@ -2973,7 +2920,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         // Like a failed plain send, this one message fails and the session stays (#3103).
         // telemetry-exempt: the user sees the notice; logged locally with the reason.
         this.logQueueChange('dropped', next, 'send_failed');
-        this.settleQueued(next, 'dropped');
+        this.settleParts(next.parts, 'dropped');
       }
       if (consumptionInputId) this.consumption.get(session)?.inputs.delete(consumptionInputId);
       for (const context of federation) context?.notSubmitted();
@@ -3027,8 +2974,6 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.toolCallTurns.clear();
     this.clearIdleTimer();
     this.settleAllPermissions();
-    this.answeredHere.clear();
-    this.closedInFlight.clear();
     this.session = undefined;
     if (session) {
       await this.uncertainSettled();
@@ -3181,7 +3126,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       const inFlight = this.dispatchInFlight;
       if (inFlight && inFlight.session === old) {
         unknownMessageIds.add(inFlight.item.messageId);
-        for (const id of inFlight.item.taskIds ?? []) unknownTaskIds.add(id);
+        for (const id of taskIdsOf(inFlight.item)) unknownTaskIds.add(id);
       }
       const entry: RestartQueueEntry = { agentId: this.agentId, source: this, items, exitConfirmed: this.getRestartSourceFacts().exitProven, withdrawnApprovalCount: 0, markedForRestart, hadOriginInput: this.sessionHadOriginInput };
       const custody = this.holdRestartQueue(entry, {
@@ -3256,17 +3201,14 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (held.target && held.target !== this) return held.target.endHeldQueueForRestart(custody);
     if (held.target === this && !this.ownsRestartQueue(custody)) throw new Error('Only never-dispatched held input can be ended.');
     const items = held.target ? this.heldItems() : [...held.items];
-    const result = Object.freeze({ notSentMessageIds: Object.freeze(items.flatMap(item => item.partAdmissions?.map(part => part.messageId) ?? [item.messageId])),
-      notSentTaskIds: Object.freeze([...new Set(items.flatMap(item => item.taskIds ?? []))]) });
+    const result = Object.freeze({ notSentMessageIds: Object.freeze(items.flatMap(item => item.parts.map(part => part.messageId))),
+      notSentTaskIds: Object.freeze([...new Set(items.flatMap(taskIdsOf))]) });
     held.hadOriginInput ||= this.sessionHadOriginInput;
     held.ended = result;
     held.endedBy = this;
     held.items.length = 0;
     if (held.target === this) { this.pendingDispatch = undefined; this.queued.length = 0; this.restoredRestartCustody = undefined; this.returnedRestartCustody = custody; held.target = undefined; }
-    for (const item of items) {
-      if (item.partAdmissions) for (const part of item.partAdmissions) this.settleQueued({ ...item, actionQueue: part.actionQueue, partAdmissions: [part] }, part.source === 'group_project' ? 'expired' : 'dropped');
-      else this.settleQueued(item, item.source === 'group_project' ? 'expired' : 'dropped');
-    }
+    for (const item of items) this.settleUnsent(item.parts);
     try { await this.emitQueueState([...result.notSentMessageIds], 'failed'); }
     catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ appLog('core:chat', 'warn', 'Could not record an ended held queue'); }
     return result;
@@ -3334,7 +3276,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     const custody: ChatRestartCustody = Object.freeze({
       get hadOriginInput() { return restartHadOriginInput(entry); },
       get restoredMessageIds() { return Object.freeze(currentItems().map(item => item.messageId)); },
-      get restoredTaskIds() { return once(currentItems().flatMap(item => item.taskIds ?? [])); },
+      get restoredTaskIds() { return once(currentItems().flatMap(taskIdsOf)); },
       unknownMessageIds: once(ids.unknownMessageIds),
       unknownTaskIds: once(ids.unknownTaskIds),
       provenUnsentMessageIds: once(ids.provenUnsentMessageIds),
@@ -3485,8 +3427,6 @@ export class ChatAgentRuntime implements AgentRuntime {
       // The old session is gone for good: waiters on its boundary now fail as a changed session.
       this.turnPublication?.release();
       this.settleAllPermissions();
-      this.answeredHere.clear();
-      this.closedInFlight.clear();
       this.discardQueue('clearContext');
       // A new conversation starts without the old call's talk, including any a dropped queued message gave back.
       this.voiceTranscript.clear();
@@ -3535,7 +3475,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       throw err;
     } finally {
       this.swapping = false;
-      if (!oldClosed && this.isEligibleForIdleTimer()) this.armIdleTimer();
+      if (!oldClosed && this.isEligibleForIdleTimer(this.session)) this.armIdleTimer();
     }
   }
 
@@ -3673,9 +3613,8 @@ export class ChatAgentRuntime implements AgentRuntime {
       cwd: this.opts.cwd,
       requestId,
       title,
-      ...definedFields({ description, content, contentUnavailable, toolKind, toolCallReported, locations, toolName, rawInput }),
+      ...definedFields({ description, content, contentUnavailable, toolKind, toolCallReported, locations, toolName, rawInput, subagentId, reason, toolCallId }),
       options: data.options.map((o) => ({ ...o })),
-      ...definedFields({ subagentId, reason, toolCallId }),
       createdAt: this.now(),
     });
   }
@@ -4260,6 +4199,9 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.questionRequests.clear();
     this.questionTurns.clear();
     this.routedQuestions.clear();
+    // Drivers that never echo leave their keys behind; nothing can echo once the session is gone.
+    this.answeredHere.clear();
+    this.closedInFlight.clear();
   }
 }
 
@@ -4285,9 +4227,18 @@ interface UncertainAttempt {
   turnId?: string;
 }
 
-/** What a sender asks to be checked again right before its message goes out. */
-function admissionChecks({ beforeInput, stillAllowed }: RuntimeSendOptions): Array<() => void> {
-  return [...(beforeInput ? [beforeInput] : []), ...(stillAllowed ? [stillAllowed] : [])];
+function queuedPart(messageId: string, content: ContentBlock[], opts: RuntimeSendOptions, inputs: readonly FederatedRequest[]): QueuedPart {
+  const { source, beforeInput, stillAllowed, taskId, actionQueue } = opts;
+  return {
+    messageId, source, content, taskId,
+    checks: [...(beforeInput ? [beforeInput] : []), ...(stillAllowed ? [stillAllowed] : [])],
+    inputs: [...structuredClone(inputs)],
+    actionQueue: actionQueue && { ...actionQueue },
+  };
+}
+
+function taskIdsOf(item: QueuedMessage): string[] {
+  return item.parts.flatMap(part => part.taskId ? [part.taskId] : []);
 }
 
 /** `obj` without its undefined-valued keys. */

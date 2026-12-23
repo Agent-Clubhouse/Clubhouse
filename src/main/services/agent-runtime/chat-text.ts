@@ -54,11 +54,7 @@ export function chatEventsToText(events: ChatEvent[], maxLines: number): string 
         questionsByRequest.set(e.data.requestId, e.data.questions);
         const routeNote = e.data.routedTo?.name ? ` (routed to ${formatRoutedToName(e.data.routedTo.name)})` : '';
         lines.push(`[question]${routeNote}`);
-        pushLines(lines, formatQuestionLines(e.data.questions, {
-          scrub: true,
-          bounded: true,
-          showFreeTextWithoutOptions: true,
-        }));
+        pushLines(lines, formatQuestionLines(e.data.questions, true));
         break;
       }
       case 'question_resolved':

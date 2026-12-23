@@ -44,7 +44,7 @@ import { createHash, randomUUID } from 'crypto';
 import { app } from 'electron';
 import { ANTIGRAVITY_GLOBAL_PATHS } from '../../../shared/providers/antigravity';
 import { keyedSerialQueue } from '../../util/serial-queue';
-import { memberOf, parseJsonc, type JsoncNode } from './profile-reads';
+import { cutRanges, memberOf, parseJsonc, type JsoncNode } from './profile-reads';
 
 /** Why an edit refused; every code means "do not launch with this config". */
 export type AntigravityWorkspaceErrorCode =
@@ -245,12 +245,6 @@ function memberRemoval(text: string, obj: ObjectNode, i: number): Array<[number,
   return [[a, b]];
 }
 
-function cut(text: string, ranges: Array<[number, number]>): string {
-  let out = text;
-  for (const [a, b] of [...ranges].sort((x, y) => y[0] - x[0])) out = out.slice(0, a) + out.slice(b);
-  return out;
-}
-
 export type OwnedStrip =
   | { ok: true; text: string; removed: string[]; removedContainers: string[] }
   | { ok: false; code: AntigravityWorkspaceErrorCode; reason: string };
@@ -279,14 +273,14 @@ export function stripOwned(text: string, owned: CommittedOwnership, which: (slot
     }
     if (!hit) break;
     removed.push(hit.slot);
-    current = cut(current, memberRemoval(current, hit.obj, hit.i));
+    current = cutRanges(current, memberRemoval(current, hit.obj, hit.i));
   }
   for (const container of owned.containers) {
     const t = targetOf(current, null);
     if (t.ok === false) return { ok: false, code: 'unparsable', reason: t.reason };
     const idx = t.root.members.findIndex((m) => m.key === container);
     if (idx >= 0 && memberSource(current, t.root, idx) === `${JSON.stringify(container)}: {}`) {
-      current = cut(current, memberRemoval(current, t.root, idx));
+      current = cutRanges(current, memberRemoval(current, t.root, idx));
       removedContainers.push(container);
     }
   }

@@ -18,11 +18,12 @@
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { createHash, randomUUID } from 'crypto';
+import { createHash } from 'crypto';
 import { promises as dns } from 'dns';
 import type { ChatEventDraft, ChatImage, ContentBlock } from '../../../shared/chat';
 import { CHAT_MEDIA_MAX_BYTES, CHAT_MEDIA_MAX_PIXELS, CHAT_MEDIA_TYPES, isMediaRef, mediaDimensions, sniffMediaType } from '../../../shared/chat';
 import { agentMediaDir } from './chat-transcript';
+import { readAt, writeFenced, type CommitFence } from '../../util/open-file';
 import { appLog } from '../log-service';
 import { logFailure } from '../log-failure';
 import { scheduleChatMediaPrune, touchChatMedia } from './chat-media-retention';
@@ -98,13 +99,8 @@ export function isNetworkOrDevicePath(p: string): boolean {
   return /^[\\/]{2}/.test(p) || (process.platform !== 'win32' && /^\/net(\/|$)/.test(p));
 }
 
-export interface StoreMediaCommitFence {
-  beforeCommit: () => void;
-  onCommitted?: () => void;
-}
-
 /** Store image bytes for an agent; undefined unless they sniff as a supported image under the cap. */
-export async function storeMedia(agentId: string, bytes: Uint8Array, commit?: StoreMediaCommitFence): Promise<ChatImage | undefined> {
+export async function storeMedia(agentId: string, bytes: Uint8Array, commit?: CommitFence): Promise<ChatImage | undefined> {
   if (!bytes.byteLength || bytes.byteLength > CHAT_MEDIA_MAX_BYTES) return undefined;
   const mimeType = sniffMediaType(bytes);
   if (!mimeType) return undefined;
@@ -127,18 +123,7 @@ export async function storeMedia(agentId: string, bytes: Uint8Array, commit?: St
   if (!reused) {
     commit?.beforeCommit();
     await fsp.mkdir(dir, { recursive: true });
-    const temp = `${file}.${randomUUID()}.tmp`;
-    let renamed = false;
-    try {
-      commit?.beforeCommit();
-      await fsp.writeFile(temp, bytes);
-      commit?.beforeCommit();
-      await fsp.rename(temp, file);
-      renamed = true;
-      commit?.onCommitted?.();
-    } finally {
-      if (!renamed) await fsp.rm(temp, { force: true });
-    }
+    await writeFenced(file, bytes, commit);
     scheduleChatMediaPrune();
   }
   return { type: 'image', mimeType, mediaRef, ...(size && { width: size.width, height: size.height }) };
@@ -178,9 +163,7 @@ async function readImageFile(real: string): Promise<Uint8Array | undefined> {
     const st = await handle.stat();
     if (!st.isFile() || st.size === 0 || st.size > CHAT_MEDIA_MAX_BYTES) return undefined;
     // Read at most the cap: a file still growing stops there.
-    const buf = Buffer.alloc(Math.min(st.size, CHAT_MEDIA_MAX_BYTES));
-    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
-    return new Uint8Array(buf.subarray(0, bytesRead));
+    return new Uint8Array(await readAt(handle, 0, Math.min(st.size, CHAT_MEDIA_MAX_BYTES)));
   } finally {
     await handle.close();
   }

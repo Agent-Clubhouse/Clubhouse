@@ -37,6 +37,7 @@ import {
   type ThreadStartResponse,
   type TurnStartParams,
 } from './codex-protocol';
+import { sendAttempt } from './send-attempt';
 import { resolveStructuredSpawn } from './structured-spawn';
 import { throwIfStartAborted, untilStartAborted } from './start-abort';
 import { RpcError } from './rpc-error';
@@ -499,40 +500,16 @@ class CodexChatSession implements ChatDriverSession {
     }
 
     const makeRpcControls = () => {
-      let beforeWriteThrew = false;
-      let handoffEntered = false;
-      const beforeWrite = beforeInput
-        ? () => {
-          try {
-            beforeInput();
-          } catch (err) {
-            beforeWriteThrew = true;
-            throw err;
-          }
-        }
-        : undefined;
+      const attempt = sendAttempt(options, beforeInput);
       const rpcOptions: RpcRequestOptions = {
-        ...(beforeWrite && { beforeWrite }),
-        onHandoffEntered: () => {
-          handoffEntered = true;
-          options?.onHandoffEntered?.();
-        },
+        ...(beforeInput && { beforeWrite: attempt.beforeInput }),
+        onHandoffEntered: attempt.handOff,
       };
       return {
         rpcOptions,
         classify(err: unknown, steer = false): unknown {
-          if (!handoffEntered) {
-            if (beforeWriteThrew) return toPreWriteError(err, 'before_input_refused', attemptId);
-            if (steer && err instanceof NoActiveCodexTurnError) {
-              return toPreWriteError(err, 'no_active_turn', attemptId);
-            }
-            return toPreWriteError(err, 'transport_not_writable', attemptId);
-          }
-          if (err instanceof RpcError) {
-            const nonAdmission = classifyCodexRpcNonAdmission(err, attemptId, steer);
-            if (nonAdmission) return nonAdmission;
-          }
-          return err;
+          if (attempt.isHandedOff() && err instanceof RpcError) return classifyCodexRpcNonAdmission(err, attemptId, steer) ?? err;
+          return attempt.failure(err, steer && err instanceof NoActiveCodexTurnError ? 'no_active_turn' : 'transport_not_writable');
         },
       };
     };

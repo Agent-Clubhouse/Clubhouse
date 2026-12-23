@@ -204,7 +204,6 @@ export abstract class ClaudeTransportBase {
       return false;
     }
     this.pendingPermissions.delete(requestId);
-    this.forgetRequest(requestId);
     this.log('info', 'Permission decision', { requestId, behavior: decision.behavior });
     pending.resolve(toWirePermissionResult(decision, pending.input, pending.toolUseId));
     return true;
@@ -241,14 +240,8 @@ export abstract class ClaudeTransportBase {
 
   /** The chat's id for a CLI request. Replies to the CLI carry its own id. */
   private requestCounter = 0;
-  private readonly nativeRequests = new Map<string, string>();
-  protected chatRequestId(id: string): string {
-    const requestId = `claude-${this.requestTag}-${++this.requestCounter}`;
-    this.nativeRequests.set(id, requestId);
-    return requestId;
-  }
-  private forgetRequest(requestId: string): void {
-    for (const [native, chat] of this.nativeRequests) if (chat === requestId) this.nativeRequests.delete(native);
+  protected chatRequestId(): string {
+    return `claude-${this.requestTag}-${++this.requestCounter}`;
   }
 
   /**
@@ -263,7 +256,6 @@ export abstract class ClaudeTransportBase {
   ): Promise<Record<string, unknown> | null> {
     return new Promise((resolve) => {
       if (signal?.aborted) {
-        this.forgetRequest(body.requestId);
         resolve(null);
         return;
       }
@@ -279,7 +271,6 @@ export abstract class ClaudeTransportBase {
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) return;
     this.pendingPermissions.delete(requestId);
-    this.forgetRequest(requestId);
     pending.resolve(null);
     this.pushEvent({ kind: 'permission_cancelled', requestId });
   }

@@ -22,7 +22,7 @@ import {
   TranscriptReadOptions,
 } from './types';
 import type { McpServerDef } from '../../shared/types';
-import { BaseProvider, runForStdout } from './base-provider';
+import { BaseProvider, knownHookEvent, packageManagerPaths, runForStdout } from './base-provider';
 import { QUIESCENT_PASTE_TIMING } from './paste-timing';
 import { probeCopilotModels, type ModelProbeContext } from './model-probes';
 import { cliStateDir, homePath, parseModelChoicesFromHelp, validateHookUrl, buildHookCurlCommand, mergeHookEntries, parseJsonlFile, firstSessionId } from './shared';
@@ -91,20 +91,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
   protected readonly binaryNames = ['copilot'];
 
   protected getExtraBinaryPaths(): string[] {
-    const paths = [
-      homePath('.local', 'bin', 'copilot'),
-    ];
-    if (process.platform === 'win32') {
-      // Windows apps inherit the full persistent user/system environment, so
-      // unlike packaged macOS apps they do not need version-manager paths here.
-      paths.push(
-        homePath('AppData', 'Roaming', 'npm', 'copilot.cmd'),
-        homePath('AppData', 'Roaming', 'npm', 'copilot'),
-      );
-    } else {
-      paths.push('/usr/local/bin/copilot', '/opt/homebrew/bin/copilot');
-    }
-    return paths;
+    return [homePath('.local', 'bin', 'copilot'), ...packageManagerPaths('copilot')];
   }
 
   protected getInstructionsPath(worktreePath: string): string {
@@ -260,18 +247,14 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
 
   async writeHooksConfig(cwd: string, hookUrl: string): Promise<void> {
     const safeUrl = validateHookUrl(hookUrl);
-    const makeCurl = (event: string) => buildHookCurlCommand(safeUrl, `/${event}`);
+    const handler = (event: string, timeoutSec = 5) => ({ type: 'command', bash: buildHookCurlCommand(safeUrl, `/${event}`), timeoutSec });
+    const quickHooks = (events: string[]) => Object.fromEntries(events.map((event) => [event, [handler(event)]]));
 
     const ourHooks: Record<string, unknown[]> = {
-      preToolUse: [{ type: 'command', bash: makeCurl('preToolUse'), timeoutSec: 5 }],
-      postToolUse: [{ type: 'command', bash: makeCurl('postToolUse'), timeoutSec: 5 }],
-      errorOccurred: [{ type: 'command', bash: makeCurl('errorOccurred'), timeoutSec: 5 }],
-      agentStop: [{ type: 'command', bash: makeCurl('agentStop'), timeoutSec: 5 }],
+      ...quickHooks(['preToolUse', 'postToolUse', 'errorOccurred', 'agentStop']),
       // PermissionRequest uses a long timeout to allow for remote approval via Annex
-      permissionRequest: protectedMandatoryHandlers(this.id, 'permissionRequest', [{ type: 'command', bash: makeCurl('permissionRequest'), timeoutSec: PERMISSION_HOOK_TIMEOUT_SEC }]),
-      sessionStart: [{ type: 'command', bash: makeCurl('sessionStart'), timeoutSec: 5 }],
-      sessionEnd: [{ type: 'command', bash: makeCurl('sessionEnd'), timeoutSec: 5 }],
-      userPromptSubmitted: [{ type: 'command', bash: makeCurl('userPromptSubmitted'), timeoutSec: 5 }],
+      permissionRequest: protectedMandatoryHandlers(this.id, 'permissionRequest', [handler('permissionRequest', PERMISSION_HOOK_TIMEOUT_SEC)]),
+      ...quickHooks(['sessionStart', 'sessionEnd', 'userPromptSubmitted']),
     };
 
     const githubDir = path.join(cwd, '.github');
@@ -292,11 +275,9 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
   }
 
   parseHookEvent(raw: unknown): NormalizedHookEvent | null {
-    if (!raw || typeof raw !== 'object') return null;
-    const obj = raw as Record<string, unknown>;
-    const eventName = (obj.hook_event_name as string) || '';
-    const kind = EVENT_NAME_MAP[eventName];
-    if (!kind) return null;
+    const event = knownHookEvent(raw, EVENT_NAME_MAP);
+    if (!event) return null;
+    const { fields: obj, kind } = event;
 
     // Copilot sends camelCase (toolName, toolArgs) in hook stdin
     const toolName = (obj.tool_name ?? obj.toolName) as string | undefined;
@@ -411,7 +392,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
     const lookupStart = performance.now();
     const counter = { probes: 0 };
     const stateDir = this.sessionStateDir();
-    const filePath = await (opts.passiveLookup ? findCopilotTranscript(stateDir, sessionId, cwd, counter, opts) : findCopilotTranscript(stateDir, sessionId, cwd, counter));
+    const filePath = await findCopilotTranscript(stateDir, sessionId, cwd, counter, opts);
     if (stats) {
       stats.lookupMs = performance.now() - lookupStart;
       stats.probes = counter.probes;

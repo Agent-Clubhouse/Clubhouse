@@ -16,7 +16,7 @@ import type { ClaudePermissionMode } from './events';
 import { initializedFromWire, type ClaudeWireMessage } from './normalizer';
 import { loadClaudeAgentSdk } from './sdk-loader';
 import { stopStructuredChild } from '../../orchestrators/adapters/stop-structured-child';
-import { killStructuredChild } from '../../orchestrators/adapters/structured-spawn';
+import { hasExited, killStructuredChild } from '../../orchestrators/adapters/structured-spawn';
 import { throwIfStartAborted, untilStartAborted } from '../../orchestrators/adapters/start-abort';
 import { buildClaudeEnv, spawnClaude } from './spawn';
 import {
@@ -103,7 +103,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
       disallowedTools: opts.disallowedTools,
       ...(opts.persistSession === false && { persistSession: false }),
       canUseTool: async (toolName, input, o) => {
-        const requestId = this.chatRequestId((o as { requestId?: string }).requestId ?? o.toolUseID);
+        const requestId = this.chatRequestId();
         // The SDK passes these at run time but leaves them out of its public types.
         const extra = o as { decisionReasonType?: unknown; decisionReasonCode?: unknown };
         const result = await this.awaitPermission({
@@ -220,12 +220,8 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
   private async childExit(): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
     const child = this.child;
     if (!child) return { code: null, signal: null };
-    if (child.exitCode === null && child.signalCode === null) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, CLOSE_GRACE_MS);
-        timer.unref?.();
-        child.once('exit', () => { clearTimeout(timer); resolve(); });
-      });
+    if (!hasExited(child)) {
+      await settleWithin(new Promise<void>((resolve) => { child.once('exit', () => resolve()); }), CLOSE_GRACE_MS, undefined, { unref: true });
     }
     return { code: child.exitCode, signal: child.signalCode };
   }
@@ -280,7 +276,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
   }
 
   hasExited(): boolean {
-    return this.processExitObserved || !!this.child && (this.child.exitCode != null || this.child.signalCode != null);
+    return this.processExitObserved || (!!this.child && hasExited(this.child));
   }
 
   async stopForRestart(): Promise<{ exitConfirmed: boolean }> {
@@ -296,7 +292,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
       const exited = await settleWithin(this.pump?.then(() => true), CLOSE_GRACE_MS, false, { unref: true });
       // The stream can end while the process lives on, so ask the process too (#4412).
       const child = this.child;
-      if (!exited || (child && child.exitCode === null && child.signalCode === null)) {
+      if (!exited || (child && !hasExited(child))) {
         this.log('warn', 'Claude did not exit after stdin closed; closing query');
         // query.close() kills only its direct child, which on Windows is a .cmd shim's cmd.exe.
         const stopped = child && stopStructuredChild(child, { endStdin: false });

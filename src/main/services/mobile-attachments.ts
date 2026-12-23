@@ -24,9 +24,9 @@ import {
   stageAttachmentData,
   stageAttachmentFileData,
   STAGED_TTL_MS,
-  type StagedFileCommitFence,
 } from './agent-runtime/chat-attachments';
 import { MobileControlError } from './mobile-control';
+import type { CommitFence } from '../util/open-file';
 
 export const MOBILE_UPLOAD_RATE = { max: 20, windowMs: 60 * 1000 };
 export const MOBILE_UPLOAD_QUOTA = { maxUploads: 200, maxBytes: 256 * 1024 * 1024, windowMs: STAGED_TTL_MS };
@@ -148,7 +148,7 @@ export class MobileAttachmentService {
     principal: string,
     agentId: string,
     data: Uint8Array,
-    opts?: { name?: string; commit?: StagedFileCommitFence },
+    opts?: { name?: string; commit?: CommitFence },
   ): Promise<MobileFileUploadResult> {
     this.checkLimits(principal, data.byteLength);
     if (data.byteLength > CHAT_FILE_MAX_BYTES) throw new MobileUploadError('too_large', 413);

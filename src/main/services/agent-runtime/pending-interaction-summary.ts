@@ -182,32 +182,22 @@ function quote(text: string): string {
   return JSON.stringify(text);
 }
 
-export interface FormatQuestionLinesOptions {
-  scrub?: boolean;
-  bounded?: boolean;
-  showFreeTextWithoutOptions?: boolean;
-}
-
 /**
- * Format a list of ChatQuestion entries into plain-text lines.
- * Shared by helper-question-tools.ts (parent routing) and chatEventsToText().
+ * Format a list of ChatQuestion entries into plain-text lines. Whole and as
+ * written for a helper's parent (helper-question-tools.ts); `forTranscript`
+ * (chatEventsToText()) scrubs secrets, cuts long texts and lists, and says
+ * when a question without options takes free text.
  */
-export function formatQuestionLines(questions: readonly ChatQuestion[], opts: FormatQuestionLinesOptions = {}): string[] {
-  const { scrub = false, bounded = false, showFreeTextWithoutOptions = false } = opts;
-  const clean = (value: string, maxChars: number): string => {
-    if (bounded) return scrub ? scrubAndBound(value, maxChars).text : boundText(value, maxChars).text;
-    return scrub ? scrubInteractionText(value) : value;
-  };
-  const limit = bounded ? MAX_QUESTIONS_PER_EVENT : questions.length;
-  const kept = questions.slice(0, limit);
+export function formatQuestionLines(questions: readonly ChatQuestion[], forTranscript = false): string[] {
+  const clean = (value: string, maxChars: number): string => (forTranscript ? scrubAndBound(value, maxChars).text : value);
+  const kept = forTranscript ? questions.slice(0, MAX_QUESTIONS_PER_EVENT) : questions;
   const lines: string[] = [];
   kept.forEach((q, i) => {
     const header = q.header ? `${clean(q.header, MAX_HEADER_CHARS)}. ` : '';
     const prompt = clean(q.prompt, MAX_PROMPT_CHARS);
     lines.push(`${i + 1}. ${header}${prompt}`);
     if (q.options?.length) {
-      const optLimit = bounded ? MAX_OPTIONS_PER_QUESTION : q.options.length;
-      const keptOptions = q.options.slice(0, optLimit);
+      const keptOptions = forTranscript ? q.options.slice(0, MAX_OPTIONS_PER_QUESTION) : q.options;
       const options = keptOptions.map((o) => {
         const label = clean(o.label, MAX_OPTION_LABEL_CHARS);
         const desc = o.description ? ` (${clean(o.description, MAX_OPTION_DESC_CHARS)})` : '';
@@ -217,7 +207,7 @@ export function formatQuestionLines(questions: readonly ChatQuestion[], opts: Fo
       lines.push(`   Options: ${options.join('; ')}${more}`);
       const rule = q.multiSelect ? 'Pick one or more.' : 'Pick one.';
       lines.push(`   ${rule}${q.allowFreeText ? ' Your own text is fine too.' : ''}`);
-    } else if (showFreeTextWithoutOptions && q.allowFreeText) {
+    } else if (forTranscript && q.allowFreeText) {
       lines.push('   Free-text answer allowed.');
     }
   });

@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import * as fsp from 'fs/promises';
 
 /** Opens a file, hands it to `work`, and closes it whatever happens. */
@@ -11,6 +12,30 @@ export async function readAt(handle: fsp.FileHandle, start: number, end: number)
   const buf = Buffer.alloc(Math.max(0, end - start));
   const { bytesRead } = await handle.read(buf, 0, buf.length, start);
   return buf.subarray(0, bytesRead);
+}
+
+/** Run around a write another computer asked for: `beforeCommit` throws once the request may no longer write. */
+export interface CommitFence {
+  beforeCommit: () => void;
+  onCommitted?: () => void;
+}
+
+/** Writes a file under a temporary name and moves it into place, checking the fence before each step. */
+export async function writeFenced(file: string, data: Uint8Array, commit?: CommitFence, mode?: number): Promise<void> {
+  const temp = `${file}.${randomUUID()}.tmp`;
+  let renamed = false;
+  try {
+    commit?.beforeCommit();
+    await fsp.writeFile(temp, data, { mode });
+    if (mode !== undefined) await fsp.chmod(temp, mode).catch((): void => undefined);
+    commit?.beforeCommit();
+    await fsp.rename(temp, file);
+    renamed = true;
+    commit?.onCommitted?.();
+  } finally {
+    // The first failure is the one to report.
+    if (!renamed) await fsp.rm(temp, { force: true }).catch((): void => undefined);
+  }
 }
 
 /**

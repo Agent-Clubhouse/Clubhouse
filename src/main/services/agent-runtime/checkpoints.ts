@@ -243,15 +243,11 @@ async function sanitizeTree(root: string, commitOrTree: string): Promise<string>
   }
   if (!ops.length) return commitOrTree;
 
-  const indexFile = tempIndexPath();
-  const env = { GIT_INDEX_FILE: indexFile };
-  try {
+  return withTempIndex(async (env) => {
     await git(root, ['read-tree', commitOrTree], { env });
     await applySanitizedIndexOps(root, env, ops);
     return (await git(root, ['write-tree'], { env })).trim();
-  } finally {
-    await fsp.rm(indexFile, { force: true });
-  }
+  });
 }
 
 async function isWhollyAppManagedOnDisk(root: string, rel: string): Promise<boolean> {
@@ -282,8 +278,14 @@ function splitZ(raw: string): string[] {
   return raw.split('\0').filter(Boolean);
 }
 
-function tempIndexPath(): string {
-  return path.join(os.tmpdir(), `clubhouse-checkpoint-${randomUUID()}.index`);
+/** Run `work` against a temporary index of its own, so the user's is never touched. */
+async function withTempIndex<T>(work: (env: { GIT_INDEX_FILE: string }) => Promise<T>): Promise<T> {
+  const indexFile = path.join(os.tmpdir(), `clubhouse-checkpoint-${randomUUID()}.index`);
+  try {
+    return await work({ GIT_INDEX_FILE: indexFile });
+  } finally {
+    await fsp.rm(indexFile, { force: true });
+  }
 }
 
 /** Serialize git work per repository so checkpoints and reverts never interleave. */
@@ -400,27 +402,24 @@ export interface CheckpointTreeWitness {
 }
 
 /** Tree of the current working tree (tracked + untracked, minus ignored, large untracked files and app-managed session config). */
-async function snapshotTree(root: string): Promise<CheckpointTreeWitness> {
-  const indexFile = tempIndexPath();
-  const env = { GIT_INDEX_FILE: indexFile };
-  try {
-    await seedIndex(root, indexFile);
-    let skipped: string[];
-    let repos: string[];
+function snapshotTree(root: string): Promise<CheckpointTreeWitness> {
+  return withTempIndex(async (env) => {
+    const add = async () => {
+      const skipped = await largeUntracked(root, env);
+      return { skipped, repos: await addAll(root, env, skipped) };
+    };
+    await seedIndex(root, env.GIT_INDEX_FILE);
+    let left: Awaited<ReturnType<typeof add>>;
     try {
-      skipped = await largeUntracked(root, env);
-      repos = await addAll(root, env, skipped);
+      left = await add();
     } catch {
       // A copied index git can't use here (unusual extensions): start over from HEAD.
-      await seedFromHead(root, indexFile);
-      skipped = await largeUntracked(root, env);
-      repos = await addAll(root, env, skipped);
+      await seedFromHead(root, env.GIT_INDEX_FILE);
+      left = await add();
     }
     await stageSessionConfigPaths(root, env);
-    return { tree: (await git(root, ['write-tree'], { env })).trim(), skipped, repos };
-  } finally {
-    await fsp.rm(indexFile, { force: true });
-  }
+    return { tree: (await git(root, ['write-tree'], { env })).trim(), ...left };
+  });
 }
 
 /** Inspect a tree and associated refs in the same queue used by restore operations. */
@@ -435,10 +434,7 @@ export function inspectCheckpointTree<T>(root: string, inspect: (tree: Checkpoin
   }));
 }
 
-async function commitSnapshot(root: string, message: string, inspect?: (snapshot: CheckpointTreeWitness) => void): Promise<string> {
-  const snapshot = await snapshotTree(root);
-  inspect?.(snapshot);
-  const { tree, skipped, repos } = snapshot;
+async function commitSnapshot(root: string, message: string, { tree, skipped, repos }: CheckpointTreeWitness): Promise<string> {
   let parentArgs: string[] = [];
   try {
     parentArgs = ['-p', (await git(root, ['rev-parse', '--verify', 'HEAD'])).trim()];
@@ -456,7 +452,7 @@ async function commitSnapshot(root: string, message: string, inspect?: (snapshot
 /** Create a checkpoint commit of the working tree and point `ref` at it. Returns the commit sha. */
 export function createCheckpoint(root: string, ref: string, message: string): Promise<string> {
   return inRepo(root, async () => {
-    const commit = await commitSnapshot(root, message);
+    const commit = await commitSnapshot(root, message, await snapshotTree(root));
     await git(root, ['update-ref', ref, commit]);
     return commit;
   });
@@ -672,15 +668,11 @@ async function restorePaths(root: string, commit: string, paths: string[], prese
   for (const p of paths) if (!present.has(p)) await removePath(root, p, beforeEffect);
   const write = paths.filter((p) => present.has(p));
   if (!write.length) return;
-  const indexFile = tempIndexPath();
-  const env = { GIT_INDEX_FILE: indexFile };
-  try {
+  await withTempIndex(async (env) => {
     await git(root, ['read-tree', commit], { env });
     (await beforeEffect())();
     await git(root, ['checkout-index', '-f', '-z', '--stdin'], { env, input: write.join('\0') });
-  } finally {
-    await fsp.rm(indexFile, { force: true });
-  }
+  });
 }
 
 export interface RevertOptions {
@@ -737,9 +729,9 @@ export function revertChanges(root: string, start: string, end: string, opts: Re
     // A local empty diff with beforeApply therefore creates an unreferenced
     // snapshot object so the queued quiet check sees the same admission point.
     // Object writes and the private temporary index do not mutate refs or user files.
-    const captured: { tree?: CheckpointTreeWitness } = {};
-    const before = await commitSnapshot(root, 'Clubhouse checkpoint: before revert', (tree) => { captured.tree = tree; });
-    await opts.beforeApply?.(captured.tree!);
+    const snapshot = await snapshotTree(root);
+    const before = await commitSnapshot(root, 'Clubhouse checkpoint: before revert', snapshot);
+    await opts.beforeApply?.(snapshot);
     if (!paths.length && !opts.deleteRefsOnSuccess?.length) return { reverted: [], conflicts: [], skipped: [] };
     const changedSince = new Set(await changedPaths(root, cleanEnd, before));
     const changedSinceDirs = parentDirs(changedSince);
@@ -784,7 +776,7 @@ export function revertChanges(root: string, start: string, end: string, opts: Re
       }
       throw new Error(`Revert failed and nothing was changed: ${reason}`);
     }
-    const after = await commitSnapshot(root, 'Clubhouse checkpoint: after revert');
+    const after = await commitSnapshot(root, 'Clubhouse checkpoint: after revert', await snapshotTree(root));
     if (opts.backupRefs) { (await beforeEffect())(); await git(root, ['update-ref', opts.backupRefs.after, after]); }
     if (!conflicts.length && !skipped.length) for (const ref of opts.deleteRefsOnSuccess ?? []) { (await beforeEffect())(); await git(root, ['update-ref', '-d', ref]); }
     return { reverted: apply, conflicts, skipped, before, after };

@@ -18,6 +18,7 @@
  *   `$/cancel_request`; that is reported as cancelled by the agent.
  */
 
+import { withTimeout } from '../../services/timing';
 import { tel } from '../../telemetry/facade';
 import { randomUUID } from 'node:crypto';
 import { PERMISSION_LEVEL_LABELS, type ChatCapabilities, type ChatDriverId, type PermissionLevel } from '../../../shared/chat/capabilities';
@@ -34,6 +35,7 @@ import {
 } from '../../../shared/chat/runtime';
 import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
 import { RpcError } from '../../orchestrators/adapters/rpc-error';
+import { sendAttempt } from '../../orchestrators/adapters/send-attempt';
 import { throwIfStartAborted, untilStartAborted } from '../../orchestrators/adapters/start-abort';
 import { resolveStructuredSpawn, type StructuredSpawnCommand } from '../../orchestrators/adapters/structured-spawn';
 import {
@@ -605,20 +607,9 @@ class AcpDriverSession implements ChatDriverSession {
     } catch (err) {
       throw toPreWriteError(err, 'invalid_prompt', attemptId);
     }
-    let beforeWriteThrew = false;
-    let handoffEntered = false;
-    const markHandoff = () => {
-      if (handoffEntered) return;
-      handoffEntered = true;
-      options?.onHandoffEntered?.();
-    };
+    const attempt = sendAttempt(options, beforeInput);
     const beforeWrite = () => {
-      try {
-        beforeInput?.();
-      } catch (err) {
-        beforeWriteThrew = true;
-        throw err;
-      }
+      attempt.beforeInput();
       if (this.conn.ended || this.closing) {
         throw refusedBeforeWrite('The ACP session is not open', 'session_not_open', attemptId);
       }
@@ -628,35 +619,27 @@ class AcpDriverSession implements ChatDriverSession {
       answer = this.conn.request<PromptResponse>(
         ACP_AGENT_METHODS.sessionPrompt,
         { sessionId: this.sessionId, prompt },
-        { timeoutMs: null, beforeWrite, onHandoffEntered: markHandoff },
+        { timeoutMs: null, beforeWrite, onHandoffEntered: attempt.handOff },
       );
     } catch (err) {
-      if (!handoffEntered) {
-        throw toPreWriteError(err, beforeWriteThrew ? 'before_input_refused' : 'transport_not_writable', attemptId);
-      }
-      throw err;
+      throw attempt.failure(err, 'transport_not_writable');
     }
-    markHandoff();
-    if (running) {
-      // Documented to join the running turn: no new turn starts, and the turn
-      // ends only once this prompt has been answered too.
-      running.outstanding++;
-      const steered = steerText(content);
-      answer.then(
-        (response) => this.endTurn(running, response),
-        (err: unknown) => this.failTurn(running, err, steered),
-      );
-      return 'steer';
+    attempt.handOff();
+    // A steer is documented to join the running turn: no new turn starts, and
+    // the turn ends only once this prompt has been answered too.
+    const turn: OpenTurn = running ?? { id: `acp-turn-${randomUUID()}`, startedAt: Date.now(), outstanding: 0 };
+    const steered = running && steerText(content);
+    turn.outstanding++;
+    if (!running) {
+      this.turn = turn;
+      this.mapper.breakRun();
+      this.push({ type: 'turn_started', turnId: turn.id, data: { trigger: 'prompt' } });
     }
-    const turn: OpenTurn = { id: `acp-turn-${randomUUID()}`, startedAt: Date.now(), outstanding: 1 };
-    this.turn = turn;
-    this.mapper.breakRun();
-    this.push({ type: 'turn_started', turnId: turn.id, data: { trigger: 'prompt' } });
     answer.then(
       (response) => this.endTurn(turn, response),
-      (err: unknown) => this.failTurn(turn, err),
+      (err: unknown) => this.failTurn(turn, err, steered),
     );
-    return 'prompt';
+    return running ? 'steer' : 'prompt';
   }
 
   private endTurn(turn: OpenTurn, response: PromptResponse | null | undefined): void {
@@ -1120,17 +1103,15 @@ class AcpDriverSession implements ChatDriverSession {
     this.planLimitsAt = Date.now();
     const controller = new AbortController();
     this.planLimitsAbort = controller;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const limits = await Promise.race([
+      const limits = await withTimeout(
         read({ binaryPath: this.binaryPath, cwd: this.cwd, signal: controller.signal, log: this.log }),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            controller.abort();
-            reject(new Error('Plan limits read timed out'));
-          }, PLAN_LIMITS_TIMEOUT_MS);
-        }),
-      ]);
+        PLAN_LIMITS_TIMEOUT_MS,
+        () => {
+          controller.abort();
+          return new Error('Plan limits read timed out');
+        },
+      );
       this.planLimitsFailures = 0;
       if (limits?.length && !this.isClosed()) {
         this.push({ type: 'usage', data: { scope: 'session', limits } });
@@ -1141,7 +1122,6 @@ class AcpDriverSession implements ChatDriverSession {
       if (++this.planLimitsFailures >= PLAN_LIMITS_MAX_FAILURES) this.planLimitsAvailable = false;
       this.log('debug', 'Could not read plan limits', { error: err instanceof Error ? err.name : 'unknown' });
     } finally {
-      clearTimeout(timer);
       if (this.planLimitsAbort === controller) this.planLimitsAbort = undefined;
       this.planLimitsInFlight = false;
     }

@@ -19,8 +19,8 @@ class PermissionProbe extends ClaudeTransportBase {
   finish(): void {
     this.end(0, null);
   }
-  idFor(native: string): string {
-    return this.chatRequestId(native);
+  nextId(): string {
+    return this.chatRequestId();
   }
 }
 
@@ -47,10 +47,9 @@ describe('ClaudeTransportBase permissions', () => {
     expect(t.respondToPermission('r1', { behavior: 'allow' })).toBe(false);
   });
 
-  it('keeps long native ids out of cards, and never repeats an id', () => {
+  it('gives every request an id of its own, never the CLI\'s', () => {
     const t = new PermissionProbe({ binary: 'claude', cwd: '.', permissionMode: 'default' });
-    const nativeId = 'native:/?'.repeat(300);
-    const ids = [t.idFor(nativeId), t.idFor(nativeId)];
+    const ids = [t.nextId(), t.nextId()];
     expect(ids[0]).toMatch(/^claude-[a-f0-9-]+-1$/);
     expect(ids[1]).toMatch(/^claude-[a-f0-9-]+-2$/);
   });
