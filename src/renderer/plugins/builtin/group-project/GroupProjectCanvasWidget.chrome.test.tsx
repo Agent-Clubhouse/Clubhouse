@@ -46,7 +46,6 @@ vi.mock('./useGroupProjectContext', () => ({
     deleteTopic,
     setTopicProtection: vi.fn(async () => true),
     clearAllMessages: vi.fn(async () => ({ removed: 0 })),
-    estimateTrim: vi.fn(async () => ({ wouldRemove: 0 })),
   }),
 }));
 

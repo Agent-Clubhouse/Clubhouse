@@ -77,11 +77,8 @@ export interface GroupProjectContextValue {
   /** Set topic protection (never expire). */
   setTopicProtection: (groupProjectId: string, topic: string, isProtected: boolean) => Promise<boolean>;
 
-  /** Clear ALL messages from the board (preserves project config). */
+  /** Clear ALL messages from a board on this computer (preserves project config). A paired computer's goes through `remoteBoard`. */
   clearAllMessages: (groupProjectId: string) => Promise<{ removed: number }>;
-
-  /** Estimate how many messages would be removed by new retention limits. */
-  estimateTrim: (groupProjectId: string, maxPerTopic: number, maxTotal: number) => Promise<{ wouldRemove: number }>;
 
   /** On a paired computer's board: its reviewed trim and clear. Null for a board on this computer. */
   remoteBoard: RemoteBoardRetention | null;
@@ -105,6 +102,61 @@ function dedupeMembers(members: GroupProjectMember[]): GroupProjectMember[] {
  */
 function stripRemotePrefix(gpId: string): string {
   return gpId.startsWith('remote||') ? gpId.split('||').pop()! : gpId;
+}
+
+type GroupProjectBoardMethods = Pick<GroupProjectContextValue,
+  'update' | 'fetchDigest' | 'fetchTopicMessages' | 'fetchAllMessages' | 'postBulletinMessage' | 'deleteMessage' | 'deleteTopic' | 'setTopicProtection'>;
+
+const clearAllMessages: GroupProjectContextValue['clearAllMessages'] = async (gpId) => window.clubhouse.groupProject.clearAllMessages(gpId);
+
+function localBoardMethods(update: GroupProjectContextValue['update']): GroupProjectBoardMethods {
+  return {
+    update,
+    fetchDigest: async (gpId, since) => await window.clubhouse.groupProject.getBulletinDigest(gpId, since) as TopicDigest[],
+    fetchTopicMessages: async (gpId, topic, since, limit) => await window.clubhouse.groupProject.getTopicMessages(gpId, topic, since, limit) as BulletinMessage[],
+    fetchAllMessages: async (gpId, since, limit) => await window.clubhouse.groupProject.getAllMessages(gpId, since, limit) as BulletinMessage[],
+    postBulletinMessage: async (gpId, topic, body) => { await window.clubhouse.groupProject.postBulletinMessage(gpId, topic, body); },
+    deleteMessage: async (gpId, topic, messageId) => window.clubhouse.groupProject.deleteMessage(gpId, topic, messageId),
+    deleteTopic: async (gpId, topic) => window.clubhouse.groupProject.deleteTopic(gpId, topic),
+    setTopicProtection: async (gpId, topic, isProtected) => window.clubhouse.groupProject.setTopicProtection(gpId, topic, isProtected),
+  };
+}
+
+/** The same methods on a paired computer's group project. */
+function pairedBoardMethods(satelliteId: string, annex: AnnexAPI): GroupProjectBoardMethods {
+  const deleted = (result: unknown) => (result as { deleted: boolean })?.deleted ?? false;
+  return {
+    update: async (gpId, fields) => {
+      const bareId = stripRemotePrefix(gpId);
+      const saved = await annex.gpUpdate(satelliteId, bareId, fields) as { metadata?: Record<string, unknown> } | undefined;
+      // Optimistically update local remote GP state so the UI reflects the change
+      // immediately rather than waiting for the next snapshot sync.
+      const satProjects = useRemoteProjectStore.getState().remoteGroupProjects[satelliteId] as GroupProject[] | undefined;
+      const existing = satProjects?.find((p) => p.id === bareId || p.id === gpId);
+      if (!existing) return;
+      const merged = {
+        ...existing,
+        ...(fields.name !== undefined ? { name: fields.name } : {}),
+        ...(fields.description !== undefined ? { description: fields.description } : {}),
+        ...(fields.instructions !== undefined ? { instructions: fields.instructions } : {}),
+        // What the other computer saved, when it says: it may keep off more than was sent.
+        ...(fields.metadata ? { metadata: saved?.metadata ?? { ...((existing as any).metadata || {}), ...fields.metadata } } : {}),
+      };
+      useRemoteProjectStore.getState().updateRemoteGroupProject(satelliteId, 'updated', merged);
+    },
+    // Carries the per-channel map too; a satellite that predates it ignores
+    // the param and answers with no cutoff rather than erroring.
+    fetchDigest: async (gpId, since) => await annex.gpBulletinDigest(satelliteId, stripRemotePrefix(gpId), since) as TopicDigest[],
+    fetchTopicMessages: async (gpId, topic, since, limit) => await annex.gpBulletinTopic(satelliteId, stripRemotePrefix(gpId), topic, since, limit) as BulletinMessage[],
+    fetchAllMessages: async (gpId, since, limit) => await annex.gpBulletinAll(satelliteId, stripRemotePrefix(gpId), since, limit) as BulletinMessage[],
+    postBulletinMessage: async (gpId, topic, body) => { await annex.gpBulletinPost(satelliteId, stripRemotePrefix(gpId), 'user', topic, body); },
+    deleteMessage: async (gpId, topic, messageId) => deleted(await annex.gpDeleteMessage(satelliteId, stripRemotePrefix(gpId), topic, messageId)),
+    deleteTopic: async (gpId, topic) => deleted(await annex.gpDeleteTopic(satelliteId, stripRemotePrefix(gpId), topic)),
+    setTopicProtection: async (gpId, topic, isProtected) => {
+      await annex.gpSetTopicProtection(satelliteId, stripRemotePrefix(gpId), topic, isProtected);
+      return true;
+    },
+  };
 }
 
 /**
@@ -136,9 +188,7 @@ export function useGroupProjectContext(
       const satProjects = remoteGroupProjects[satelliteId] as GroupProject[] | undefined;
       // The groupProjectId may be namespaced (remote||satId||originalId) from canvas metadata.
       // Strip the prefix to compare against the satellite's original IDs.
-      const bareId = groupProjectId.startsWith('remote||')
-        ? groupProjectId.split('||').pop()!
-        : groupProjectId;
+      const bareId = stripRemotePrefix(groupProjectId);
       return satProjects?.find((p) => p.id === bareId || p.id === groupProjectId) ?? null;
     }
     return localProjects.find((p) => p.id === groupProjectId) ?? null;
@@ -149,9 +199,7 @@ export function useGroupProjectContext(
     if (!groupProjectId) return [];
     if (isRemote && satelliteId) {
       // Strip namespace prefix if present (same as project resolution above)
-      const bareId = groupProjectId.startsWith('remote||')
-        ? groupProjectId.split('||').pop()!
-        : groupProjectId;
+      const bareId = stripRemotePrefix(groupProjectId);
       const key = `${satelliteId}::${bareId}`;
       return dedupeMembers(remoteMembers[key] || []);
     }
@@ -180,97 +228,10 @@ export function useGroupProjectContext(
       : window.clubhouse.groupProject.setRole(gpId, agentId, role, mode, revision)
   ), [isRemote, satelliteId]);
 
-  // --- Mutations ---
-  const update = useCallback(async (gpId: string, fields: { name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown>; defaultToolsOn?: string[] }) => {
-    if (isRemote && satelliteId && annex) {
-      const bareId = stripRemotePrefix(gpId);
-      const saved = await annex.gpUpdate(satelliteId, bareId, fields) as { metadata?: Record<string, unknown> } | undefined;
-      // Optimistically update local remote GP state so the UI reflects the change
-      // immediately rather than waiting for the next snapshot sync.
-      const satProjects = useRemoteProjectStore.getState().remoteGroupProjects[satelliteId] as GroupProject[] | undefined;
-      const existing = satProjects?.find((p) => p.id === bareId || p.id === gpId);
-      if (existing) {
-        const merged = {
-          ...existing,
-          ...(fields.name !== undefined ? { name: fields.name } : {}),
-          ...(fields.description !== undefined ? { description: fields.description } : {}),
-          ...(fields.instructions !== undefined ? { instructions: fields.instructions } : {}),
-          // What the other computer saved, when it says: it may keep off more than was sent.
-          ...(fields.metadata ? { metadata: saved?.metadata ?? { ...((existing as any).metadata || {}), ...fields.metadata } } : {}),
-        };
-        useRemoteProjectStore.getState().updateRemoteGroupProject(satelliteId, 'updated', merged);
-      }
-    } else {
-      await localUpdate(gpId, fields as any);
-    }
-  }, [isRemote, satelliteId, localUpdate, annex]);
-
-  // --- Bulletin reads ---
-  const fetchDigest = useCallback(async (gpId: string, since?: DigestSince): Promise<TopicDigest[]> => {
-    if (isRemote && satelliteId && annex) {
-      // Carries the per-channel map too; a satellite that predates it ignores
-      // the param and answers with no cutoff rather than erroring.
-      return await annex.gpBulletinDigest(satelliteId, stripRemotePrefix(gpId), since) as TopicDigest[];
-    }
-    return await window.clubhouse.groupProject.getBulletinDigest(gpId, since) as TopicDigest[];
-  }, [isRemote, satelliteId, annex]);
-
-  const fetchTopicMessages = useCallback(async (gpId: string, topic: string, since?: string, limit?: number): Promise<BulletinMessage[]> => {
-    if (isRemote && satelliteId && annex) {
-      return await annex.gpBulletinTopic(satelliteId, stripRemotePrefix(gpId), topic, since, limit) as BulletinMessage[];
-    }
-    return await window.clubhouse.groupProject.getTopicMessages(gpId, topic, since, limit) as BulletinMessage[];
-  }, [isRemote, satelliteId, annex]);
-
-  const fetchAllMessages = useCallback(async (gpId: string, since?: string, limit?: number): Promise<BulletinMessage[]> => {
-    if (isRemote && satelliteId && annex) {
-      return await annex.gpBulletinAll(satelliteId, stripRemotePrefix(gpId), since, limit) as BulletinMessage[];
-    }
-    return await window.clubhouse.groupProject.getAllMessages(gpId, since, limit) as BulletinMessage[];
-  }, [isRemote, satelliteId, annex]);
-
-  const postBulletinMessage = useCallback(async (gpId: string, topic: string, body: string): Promise<void> => {
-    if (isRemote && satelliteId && annex) {
-      await annex.gpBulletinPost(satelliteId, stripRemotePrefix(gpId), 'user', topic, body);
-    } else {
-      await window.clubhouse.groupProject.postBulletinMessage(gpId, topic, body);
-    }
-  }, [isRemote, satelliteId, annex]);
-
-  // --- Delete operations ---
-  const deleteMessage = useCallback(async (gpId: string, topic: string, messageId: string): Promise<boolean> => {
-    if (isRemote && satelliteId && annex) {
-      const result = await annex.gpDeleteMessage(satelliteId, stripRemotePrefix(gpId), topic, messageId) as unknown;
-      return (result as { deleted: boolean })?.deleted ?? false;
-    }
-    return window.clubhouse.groupProject.deleteMessage(gpId, topic, messageId);
-  }, [isRemote, satelliteId, annex]);
-
-  const deleteTopic = useCallback(async (gpId: string, topic: string): Promise<boolean> => {
-    if (isRemote && satelliteId && annex) {
-      const result = await annex.gpDeleteTopic(satelliteId, stripRemotePrefix(gpId), topic) as unknown;
-      return (result as { deleted: boolean })?.deleted ?? false;
-    }
-    return window.clubhouse.groupProject.deleteTopic(gpId, topic);
-  }, [isRemote, satelliteId, annex]);
-
-  const setTopicProtection = useCallback(async (gpId: string, topic: string, isProtected: boolean): Promise<boolean> => {
-    if (isRemote && satelliteId && annex) {
-      await annex.gpSetTopicProtection(satelliteId, stripRemotePrefix(gpId), topic, isProtected);
-      return true;
-    }
-    return window.clubhouse.groupProject.setTopicProtection(gpId, topic, isProtected);
-  }, [isRemote, satelliteId, annex]);
-
-  // --- Clear & trim operations ---
-  const clearAllMessages = useCallback(async (gpId: string): Promise<{ removed: number }> => {
-    // Remote not yet supported for clear-all — local only for now
-    return window.clubhouse.groupProject.clearAllMessages(gpId);
-  }, []);
-
-  const estimateTrim = useCallback(async (gpId: string, maxPerTopic: number, maxTotal: number): Promise<{ wouldRemove: number }> => {
-    return window.clubhouse.groupProject.estimateTrim(gpId, maxPerTopic, maxTotal);
-  }, []);
+  const boardMethods = useMemo(
+    () => (isRemote && satelliteId && annex ? pairedBoardMethods(satelliteId, annex) : localBoardMethods(localUpdate)),
+    [isRemote, satelliteId, annex, localUpdate],
+  );
 
   const remoteBoard = useMemo<RemoteBoardRetention | null>(() => {
     if (!isRemote || !satelliteId || !groupProjectId) return null;
@@ -291,18 +252,10 @@ export function useGroupProjectContext(
     members,
     loaded,
     loadProjects,
-    update,
     getRoles,
     setRole,
-    fetchDigest,
-    fetchTopicMessages,
-    fetchAllMessages,
-    postBulletinMessage,
-    deleteMessage,
-    deleteTopic,
-    setTopicProtection,
+    ...boardMethods,
     clearAllMessages,
-    estimateTrim,
     remoteBoard,
   };
 }
