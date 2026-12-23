@@ -172,26 +172,20 @@ export function MonacoEditor({
   value, language, onSave, onDirtyChange, filePath,
   scrollTo, onCursorChange, onLineSelection, onUserEdit, changedLines, canFocusEditor,
 }: MonacoEditorProps) {
-  const onSaveRef = useRef(onSave);
-  const onDirtyChangeRef = useRef(onDirtyChange);
-  const onCursorChangeRef = useRef(onCursorChange);
+  /** File the editor's current model holds. */
   const filePathRef = useRef(filePath);
-  // Latest props for the async editor creation — props can change while Monaco is loading
-  const latestPropsRef = useRef({ filePath, value, language });
-  latestPropsRef.current = { filePath, value, language };
-  const scrollToRef = useRef(scrollTo);
-  scrollToRef.current = scrollTo;
+  // Latest props, for the async editor creation and the editor's own commands and
+  // events: props can change while Monaco is loading, and these outlive the render.
+  const props = {
+    value, language, onSave, onDirtyChange, filePath, scrollTo,
+    onCursorChange, onLineSelection, onUserEdit, canFocusEditor,
+  };
+  const latestPropsRef = useRef(props);
+  latestPropsRef.current = props;
   const wordWrapRef = useRef<'off' | 'on'>('off');
-  const hostCallbacks = useRef({ onLineSelection, onUserEdit, canFocusEditor });
-  hostCallbacks.current = { onLineSelection, onUserEdit, canFocusEditor };
-
-  onSaveRef.current = onSave;
-  onDirtyChangeRef.current = onDirtyChange;
-  onCursorChangeRef.current = onCursorChange;
 
   const checkDirty = useCallback(() => {
-    const dirty = isModelDirty(filePathRef.current);
-    onDirtyChangeRef.current(dirty);
+    latestPropsRef.current.onDirtyChange(isModelDirty(filePathRef.current));
   }, []);
 
   // One editor for the component's life; the effect below swaps models on filePath change.
@@ -226,7 +220,7 @@ export function MonacoEditor({
         const snapshot = getSaveContent(path);
         if (!snapshot) return;
         const { content, normalizeTo } = snapshot;
-        const save = onSaveRef.current;
+        const save = latestPropsRef.current.onSave;
         Promise.resolve()
           .then(() => normalizeTo ? save(content, normalizeTo) : save(content))
           .then((result) => {
@@ -263,12 +257,12 @@ export function MonacoEditor({
       // The editor's own events, so they follow it from model to model.
       const contentListener = editor.onDidChangeModelContent((event: { isFlush?: boolean }) => {
         checkDirty();
-        if (!event?.isFlush) hostCallbacks.current.onUserEdit?.();
+        if (!event?.isFlush) latestPropsRef.current.onUserEdit?.();
       });
       const selectionListener = editor.onDidChangeCursorSelection?.((event: { source: string; selection: { startLineNumber: number; endLineNumber: number; isEmpty(): boolean } }) => {
         if (event.source !== 'mouse' && event.source !== 'keyboard') return;
         const selection = event.selection;
-        hostCallbacks.current.onLineSelection?.(selection.isEmpty() ? null : {
+        latestPropsRef.current.onLineSelection?.(selection.isEmpty() ? null : {
           startLine: selection.startLineNumber, endLine: selection.endLineNumber,
         });
       });
@@ -276,14 +270,12 @@ export function MonacoEditor({
       // Track the cursor for the status bar
       const cursorListener = editor.onDidChangeCursorPosition(() => {
         const pos = editor.getPosition();
-        if (pos && onCursorChangeRef.current) {
-          onCursorChangeRef.current(pos.lineNumber, pos.column);
-        }
+        if (pos) latestPropsRef.current.onCursorChange?.(pos.lineNumber, pos.column);
       });
 
-      if (scrollToRef.current) {
-        revealLocation(editor, scrollToRef.current);
-        if (hostCallbacks.current.canFocusEditor?.() !== false) editor.focus();
+      if (latestPropsRef.current.scrollTo) {
+        revealLocation(editor, latestPropsRef.current.scrollTo);
+        if (latestPropsRef.current.canFocusEditor?.() !== false) editor.focus();
       }
       checkDirty();
       return () => {
@@ -323,7 +315,7 @@ export function MonacoEditor({
       // they are gone. Edits differ from both, since savedContent may be ahead.
       if (differs(cached, cached.syncedValue) && differs(cached, cached.savedContent)) {
         cached.savedContent = value;
-        onDirtyChangeRef.current(differs(cached, value));
+        latestPropsRef.current.onDirtyChange(differs(cached, value));
         return;
       }
       // setValue resets the cursor. Restore all selections on the showing
@@ -333,7 +325,7 @@ export function MonacoEditor({
       cached.model.setValue(value);
       if (selections?.length) editor.setSelections(selections);
       cached.savedContent = value;
-      onDirtyChangeRef.current(false);
+      latestPropsRef.current.onDirtyChange(false);
     }
     cached.syncedValue = value;
   }, [value, filePath]);
@@ -342,7 +334,7 @@ export function MonacoEditor({
   useEffect(() => {
     if (!scrollTo || !editorRef.current) return;
     revealLocation(editorRef.current, scrollTo);
-    if (hostCallbacks.current.canFocusEditor?.() !== false) editorRef.current.focus();
+    if (latestPropsRef.current.canFocusEditor?.() !== false) editorRef.current.focus();
   }, [scrollTo]);
 
   useEffect(() => {
