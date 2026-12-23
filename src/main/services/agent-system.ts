@@ -304,6 +304,14 @@ export async function whenSpawnsSettled(): Promise<void> {
   while (inflightSpawns.size) await Promise.allSettled(inflightSpawns.keys());
 }
 
+const UNVERIFIED_POLICY = 'Cannot verify the saved execution policy. Open this agent’s Settings and choose Restore saved backup, or repair .clubhouse/agents.json before starting it.';
+
+/** Logs why the saved execution settings couldn't be trusted, and returns the refusal to throw. */
+function unverifiedPolicyError(agentId: string, what: string, err: unknown): Error {
+  appLog('core:agent', 'error', what, { meta: { agentId, error: err instanceof Error ? err.message : String(err) } });
+  return tagError(new Error(UNVERIFIED_POLICY), 'preflight_failed');
+}
+
 /** Why a helper didn't start: without the bridge it couldn't report to its parent (#2610). */
 function helperMcpError(err: unknown): Error {
   const detail = err instanceof Error ? err.message : String(err);
@@ -441,7 +449,7 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
       let config: DurableAgentConfig | null;
       try { config = await getDurableConfig(params.projectPath, params.agentId, { forLaunch: true }); }
       catch { // telemetry-exempt: preserve the existing fail-closed launch error before activation effects.
-        throw tagError(new Error('Cannot verify the saved execution policy. Open this agent’s Settings and choose Restore saved backup, or repair .clubhouse/agents.json before starting it.'), 'preflight_failed');
+        throw tagError(new Error(UNVERIFIED_POLICY), 'preflight_failed');
       }
       if (config?.providerTransition || (params.strictManagedDelivery && config?.managed)) assertManagedProviderPlatform();
     }
@@ -631,10 +639,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       if (firstConfig) validateStoredExecutionPolicy(firstConfig);
       creation = firstConfig?.creation;
     } catch (err) {
-      appLog('core:agent', 'error', 'Could not verify the saved execution settings; refusing to start the agent', {
-        meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-      });
-      throw tagError(new Error('Cannot verify the saved execution policy. Open this agent’s Settings and choose Restore saved backup, or repair .clubhouse/agents.json before starting it.'), 'preflight_failed');
+      throw unverifiedPolicyError(params.agentId, 'Could not verify the saved execution settings; refusing to start the agent', err);
     }
     if (creation) {
       throw tagError(new Error(creation.state === 'creating'
@@ -697,8 +702,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       if (!initialized) throw new Error('The saved agent identity changed during initialization. Reload it before starting.');
       firstConfig = initialized;
     } catch (err) {
-      appLog('core:agent', 'error', 'Could not initialize verified agent settings', { meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) } });
-      throw tagError(new Error('Cannot verify the saved execution policy. Open this agent’s Settings and choose Restore saved backup, or repair .clubhouse/agents.json before starting it.'), 'preflight_failed');
+      throw unverifiedPolicyError(params.agentId, 'Could not initialize verified agent settings', err);
     }
   }
   if (params.kind === 'durable' && isDispatcherPath(params.projectPath)) {
@@ -722,6 +726,20 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
   let durableAutoSwitched = params.autoFailoverSwitch === true;
   let freshAutoDecision: Extract<DurableAgentAutoSelectionResult, { action: 'switch' }> | undefined;
   let freshAutoFromProvider: OrchestratorId | null = null;
+  const noteAutoSwitch = () => {
+    if (durableAutoSwitched && !params.autoFailoverSwitch) noteDurableAgentAutoSwitch(params.agentId);
+    if (freshAutoDecision) {
+      durableAgentAutoSwitched({
+        fromProvider: freshAutoFromProvider,
+        toProvider: freshAutoDecision.provider,
+        reason: freshAutoDecision.reason,
+        safePoint: 'fresh_wake',
+        level: freshAutoDecision.level,
+        outcome: 'switched',
+        policyVersion: freshAutoDecision.policyVersion,
+      });
+    }
+  };
   const isFreshDurableAutoWake = params.kind === 'durable'
     && !params.autoFailoverSwitch
     && !!firstConfig
@@ -1008,23 +1026,11 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     if (installation && wrapperConfig) installation.refuse();
     if ((assertReadOnlyManaged || strictManagedAtWake) && wrapperConfig) throw new MobileControlError('managed_delivery_unsupported');
     let resolvedMcpIds: string[] = [];
-    if (wrapperConfig) {
-      if (params.kind === 'durable') {
-        const config = await getDurableConfig(params.projectPath, params.agentId, { forLaunch: true });
-        resolvedMcpIds = config?.mcpIds || await readDefaultMcps(params.projectPath);
-      } else {
-        resolvedMcpIds = await readDefaultMcps(params.projectPath);
-      }
-    }
-
     let resolvedMcpConfigs: Record<string, Record<string, string>> = {};
     if (wrapperConfig) {
-      if (params.kind === 'durable') {
-        const config = await getDurableConfig(params.projectPath, params.agentId, { forLaunch: true });
-        resolvedMcpConfigs = config?.mcpConfigs || await readMcpConfigs(params.projectPath);
-      } else {
-        resolvedMcpConfigs = await readMcpConfigs(params.projectPath);
-      }
+      const config = params.kind === 'durable' ? await getDurableConfig(params.projectPath, params.agentId, { forLaunch: true }) : null;
+      resolvedMcpIds = config?.mcpIds || await readDefaultMcps(params.projectPath);
+      resolvedMcpConfigs = config?.mcpConfigs || await readMcpConfigs(params.projectPath);
     }
 
     // The old free agent permission mode, frozen since #2761: it turns a legacy
@@ -1052,10 +1058,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
           if (params.agentSource === undefined && durableConfig.agentSource) params = { ...params, agentSource: durableConfig.agentSource };
         }
       } catch (err) {
-        appLog('core:agent', 'error', 'Could not verify the saved execution settings; refusing to start the agent', {
-          meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-        });
-        throw tagError(new Error('Cannot verify the saved execution policy. Open this agent’s Settings and choose Restore saved backup, or repair .clubhouse/agents.json before starting it.'), 'preflight_failed');
+        throw unverifiedPolicyError(params.agentId, 'Could not verify the saved execution settings; refusing to start the agent', err);
       }
     }
     assertExecutionPolicy(provider.id, 'chat', params);
@@ -1302,18 +1305,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     }
     if (chatStart === 'chat') {
       await settleHelperWake('started');
-      if (durableAutoSwitched && !params.autoFailoverSwitch) noteDurableAgentAutoSwitch(params.agentId);
-      if (freshAutoDecision) {
-        durableAgentAutoSwitched({
-          fromProvider: freshAutoFromProvider,
-          toProvider: freshAutoDecision.provider,
-          reason: freshAutoDecision.reason,
-          safePoint: 'fresh_wake',
-          level: freshAutoDecision.level,
-          outcome: 'switched',
-          policyVersion: freshAutoDecision.policyVersion,
-        });
-      }
+      noteAutoSwitch();
       facts.runtime = 'chat';
       announceAwake(params.agentId);
       // A driver that opened a new session although a resume was asked for didn't resume.
@@ -1357,9 +1349,6 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       if (headlessResult) {
         agentRegistry.setRuntime(params.agentId, 'headless');
         facts.runtime = 'headless';
-        // Apply launch wrapper transform if configured and validation passes.
-        // Plugin-enabled lookup is treated as always-true: plugins live renderer-side,
-        // main has no real-time view. Binary-on-PATH check still catches the common case.
         let { binary: headlessBin, args: headlessArgs } = headlessResult;
         // Providers with confirmed headless MCP get the bridge as a terminal
         // quick agent does: in the folder's MCP config (snapshot
@@ -1396,34 +1385,15 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
             })];
           }
         }
-        let wrapperApplied = false;
-        if (wrapperConfig) {
-          const v = validateWrapperConfig(wrapperConfig, provider.id, { isPluginEnabled: () => true });
-          if (v.ok === false) {
-            appLog('core:agent', 'warn', `Skipping wrapper: ${v.reason}`, { meta: { agentId: params.agentId } });
-          } else {
-            const wrapped = applyLaunchWrapper(wrapperConfig, provider.id, headlessBin, headlessArgs, resolvedMcpIds, resolvedMcpConfigs);
-            headlessBin = wrapped.binary;
-            headlessArgs = wrapped.args;
-            wrapperApplied = true;
-          }
-        }
-        facts.wrapperApplied = wrapperApplied;
+        const wrapped = wrapLaunch(wrapperConfig, provider, params.agentId, headlessBin, headlessArgs, resolvedMcpIds, resolvedMcpConfigs);
+        ({ binary: headlessBin, args: headlessArgs } = wrapped);
+        facts.wrapperApplied = wrapped.applied;
         // Its own nonce and identity, as a terminal quick agent gets: headless
         // Claude reads the worktree's MCP config (the parent's, for a quick
         // agent), and the bridge there takes both from this env (#2222).
         const nonce = randomUUID();
         agentRegistry.setNonce(params.agentId, nonce);
-        const spawnEnv: Record<string, string> = {
-          ...headlessResult.env,
-          ...(wrapperApplied ? wrapperConfig?.env : undefined),
-          CLUBHOUSE_AGENT_ID: params.agentId,
-          CLUBHOUSE_HOOK_NONCE: nonce,
-          ...hookPortEnv(),
-          ...(mcpPort > 0 ? { CLUBHOUSE_MCP_PORT: String(mcpPort) } : {}),
-        };
-        // No bridge here: never point the agent at a port from its base env (#2620).
-        if (mcpPort <= 0) delete spawnEnv.CLUBHOUSE_MCP_PORT;
+        const spawnEnv = agentSpawnEnv({ ...headlessResult.env, ...wrapped.env }, params.agentId, nonce, mcpPort);
         noteSpawnKind(params.agentId, params.kind);
         assertLaunchesOpen();
         await tel.step('clubhouse.headless.spawn', () => outsideRemoteManagementCall(() => headlessManager.spawnHeadless(
@@ -1482,18 +1452,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     }
     await spawnPtyAgent(nativeSubagentsOff ? { ...params, nativeSubagentsOff } : params, provider, allowedTools, commandPrefix, wrapperConfig, resolvedMcpIds, resolvedMcpConfigs, facts, quickManaged,
       quickRun ? (identity) => observeQuickRuntime(() => !!identity && ptyManager.processIdentity(params.agentId) === identity) : undefined, recoveryAttempt);
-    if (durableAutoSwitched && !params.autoFailoverSwitch) noteDurableAgentAutoSwitch(params.agentId);
-    if (freshAutoDecision) {
-      durableAgentAutoSwitched({
-        fromProvider: freshAutoFromProvider,
-        toProvider: freshAutoDecision.provider,
-        reason: freshAutoDecision.reason,
-        safePoint: 'fresh_wake',
-        level: freshAutoDecision.level,
-        outcome: 'switched',
-        policyVersion: freshAutoDecision.policyVersion,
-      });
-    }
+    noteAutoSwitch();
     await settleHelperWake('started');
     announceAwake(params.agentId);
     reportOutcome('terminal', { ...(terminalFallback && { terminalFallback }) });
@@ -1567,6 +1526,42 @@ async function enforceAntigravityBridgeIdentity(agentId: string, nonce: string, 
   ptyManager.kill(agentId);
 }
 
+/** The command as the project's launch wrapper runs it, or unchanged when none is configured or it isn't valid. */
+function wrapLaunch(
+  wrapperConfig: LaunchWrapperConfig | undefined,
+  provider: OrchestratorProvider,
+  agentId: string,
+  binary: string,
+  args: string[],
+  mcpIds: string[],
+  mcpConfigs?: Record<string, Record<string, string>>,
+): { binary: string; args: string[]; env?: Record<string, string>; applied: boolean } {
+  if (!wrapperConfig) return { binary, args, applied: false };
+  // Plugin-enabled lookup is treated as always-true: plugins live renderer-side,
+  // main has no real-time view. Binary-on-PATH check still catches the common case.
+  const v = validateWrapperConfig(wrapperConfig, provider.id, { isPluginEnabled: () => true });
+  if (v.ok === false) {
+    appLog('core:agent', 'warn', `Skipping wrapper: ${v.reason}`, { meta: { agentId } });
+    return { binary, args, applied: false };
+  }
+  const wrapped = applyLaunchWrapper(wrapperConfig, provider.id, binary, args, mcpIds, mcpConfigs);
+  return { binary: wrapped.binary, args: wrapped.args, env: wrapperConfig.env, applied: true };
+}
+
+/** `base` with what hooks and the MCP bridge read. The nonce goes only here, never into the worktree's config files (#2222). */
+function agentSpawnEnv(base: Record<string, string>, agentId: string, nonce: string, mcpPort: number): Record<string, string> {
+  const env: Record<string, string> = {
+    ...base,
+    CLUBHOUSE_AGENT_ID: agentId,
+    CLUBHOUSE_HOOK_NONCE: nonce,
+    ...hookPortEnv(),
+    ...(mcpPort > 0 ? { CLUBHOUSE_MCP_PORT: String(mcpPort) } : {}),
+  };
+  // No bridge here: never point the agent at a port from its base env (#2620).
+  if (mcpPort <= 0) delete env.CLUBHOUSE_MCP_PORT;
+  return env;
+}
+
 async function spawnPtyAgent(
   params: SpawnAgentParams,
   provider: OrchestratorProvider,
@@ -1605,10 +1600,7 @@ async function spawnPtyAgent(
     try {
       durableConfig = await getDurableConfig(params.projectPath, params.agentId, { forLaunch: true });
     } catch (err) {
-      appLog('core:agent', 'error', 'Could not verify saved execution settings during terminal preparation', {
-        meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-      });
-      throw tagError(new Error('Cannot verify the saved execution policy. Open this agent’s Settings and choose Restore saved backup, or repair .clubhouse/agents.json before starting it.'), 'preflight_failed');
+      throw unverifiedPolicyError(params.agentId, 'Could not verify saved execution settings during terminal preparation', err);
     }
   }
   // A TOML CLI (Codex) takes the bridge only as launch flags (buildMcpArgs),
@@ -1730,22 +1722,9 @@ async function spawnPtyAgent(
     args = [...args, ...spawnCmd.trailingArgs];
   }
 
-  // Apply launch wrapper transform if configured and validation passes.
-  // Plugin-enabled lookup is treated as always-true: plugins live renderer-side,
-  // main has no real-time view. Binary-on-PATH check still catches the common case.
-  let wrapperApplied = false;
-  if (wrapperConfig) {
-    const v = validateWrapperConfig(wrapperConfig, provider.id, { isPluginEnabled: () => true });
-    if (v.ok === false) {
-      appLog('core:agent', 'warn', `Skipping wrapper: ${v.reason}`, { meta: { agentId: params.agentId } });
-    } else {
-      const wrapped = applyLaunchWrapper(wrapperConfig, provider.id, binary, args, mcpIds || [], mcpConfigs);
-      binary = wrapped.binary;
-      args = wrapped.args;
-      wrapperApplied = true;
-    }
-  }
-  facts.wrapperApplied = wrapperApplied;
+  const wrapped = wrapLaunch(wrapperConfig, provider, params.agentId, binary, args, mcpIds || [], mcpConfigs);
+  ({ binary, args } = wrapped);
+  facts.wrapperApplied = wrapped.applied;
 
   appLog('core:agent', 'info', `Spawning ${params.kind} agent`, {
     meta: {
@@ -1766,18 +1745,7 @@ async function spawnPtyAgent(
   // Notices a chat start would have written into its session, such as a blocked resume (#3240).
   for (const notice of takeNextStartNotices(params.agentId)) broadcastToAllWindows(IPC.CHAT.RUNTIME_NOTICE, params.agentId, notice);
 
-  const spawnEnv: Record<string, string> = {
-    ...env,
-    ...(wrapperApplied ? wrapperConfig?.env : undefined),
-    CLUBHOUSE_AGENT_ID: params.agentId,
-    // The only place the nonce goes: hooks and the MCP bridge read it from
-    // this env, never from the worktree's config files (#2222).
-    CLUBHOUSE_HOOK_NONCE: nonce,
-    ...hookPortEnv(),
-    ...(mcpPort > 0 ? { CLUBHOUSE_MCP_PORT: String(mcpPort) } : {}),
-  };
-  // No bridge here: never point the agent at a port from its base env (#2620).
-  if (mcpPort <= 0) delete spawnEnv.CLUBHOUSE_MCP_PORT;
+  const spawnEnv = agentSpawnEnv({ ...env, ...wrapped.env }, params.agentId, nonce, mcpPort);
 
   // A managed agent's MCP server whose variables aren't set won't start: say which, by name (D95).
   if (params.kind === 'durable' && durableConfig?.managed) await noteTerminalMcpProblems(params.projectPath, params.agentId, durableConfig, spawnEnv, commandPrefix);
@@ -1813,7 +1781,7 @@ async function spawnPtyAgent(
         appLog('core:agent', 'warn', 'The CLI exited before it started', { meta: { agentId: exitAgentId, exitCode, startFailure, runMs: Date.now() - spawnedAt } });
       }
       if (!replaced && (kill || !killed)) trackSessionCapture(exitAgentId, recordSleep(params.projectPath, exitAgentId, sleepInfoForExit(kill, exitCode, undefined, startFailure)));
-      const capture = captureSessionOnExit(params, provider, exitAgentId, {
+      const capture = captureSession(params, provider, exitAgentId, {
         exitCode, buffer, killed: killed === true, runMs: Date.now() - spawnedAt, assignedId: spawnCmd.sessionId,
       });
       if (capture) trackSessionCapture(exitAgentId, capture);
@@ -1878,16 +1846,6 @@ const RESUME_ERROR_TAIL = 2_000;
  * away on its own) clears the resume id instead, so the next wake starts fresh.
  * Resolves once the config write, if any, is done.
  */
-function captureSessionOnExit(
-  params: SpawnAgentParams,
-  provider: OrchestratorProvider,
-  agentId: string,
-  exit: { exitCode: number; buffer?: string; killed: boolean; runMs: number; assignedId?: string },
-): Promise<void> {
-  // Async: the id may come from the CLI's own session files (it never rejects; failures are logged).
-  return captureSession(params, provider, agentId, exit);
-}
-
 async function captureSession(
   params: SpawnAgentParams,
   provider: OrchestratorProvider,
