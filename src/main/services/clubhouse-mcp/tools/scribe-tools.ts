@@ -844,7 +844,7 @@ export function registerScribeTools(): void {
       inputSchema: {
         type: 'object',
         properties: {
-          ...evidenceFilterProperties('deterministic zero-token local helper-eval rollup metrics'),
+          ...evidenceFilterProperties('deterministic zero-token local helper-eval rollup metrics, with later changes that may have fixed merged work (candidates from local git history, not confirmed defects: roughly 4 to 5 in 10 ordinary merged pull requests have one)'),
         },
       },
     },

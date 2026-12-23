@@ -2,7 +2,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { HelperEvalTokenTotals, HelperLifecycleEvalRecord } from '../../shared/helper-evals';
+import type { HelperEvalTokenTotals, HelperLaterFixes, HelperLifecycleEvalRecord } from '../../shared/helper-evals';
 import type { HelperDecisionRecord } from '../../shared/telemetry/helper-usage-contract';
 import {
   blindHelperEvalRollup,
@@ -260,6 +260,44 @@ describe('usage gaps, verdicts and mixed models', () => {
   });
 });
 
+describe('later fix candidates', () => {
+  const candidate = { commit: 'c'.repeat(40), pullRequest: 12, mergedAtMs: NOW, follows: 'a'.repeat(40), reasons: ['same_files_and_fix_title' as const], titleWord: 'fix', sharedFiles: 1 };
+  const found = (over: Partial<HelperLaterFixes>): HelperLaterFixes => ({ status: 'checked', changes: [], candidates: [], candidatesOmitted: 0, candidateCount: 0, revertCount: 0, busyFiles: 0, ...over });
+  const laterFixes = new Map<string, HelperLaterFixes>([
+    ['clear', found({})],
+    ['candidate', found({ candidates: [candidate], candidateCount: 1, busyFiles: 2 })],
+    ['reverted', found({ candidates: [{ ...candidate, reasons: ['reverts_it'] }], candidateCount: 1, revertCount: 1 })],
+    ['own', found({ candidates: [{ ...candidate, sameHelper: true }] })],
+    ['pending', found({ status: 'pending', candidates: [candidate], candidateCount: 1 })],
+    ['unknown', found({ status: 'unknown', unknownReason: 'merge_not_found' })],
+    ['review', found({ status: 'not_applicable' })],
+  ]);
+  const records = [...laterFixes.keys()].map((evalId) => makeRecord({ helperId: evalId, evalId }));
+
+  it('counts them by status and never touches the clean landing rate', () => {
+    const plain = buildHelperEvalRollup(records, { now: NOW });
+    const rollup = buildHelperEvalRollup(records, { now: NOW, laterFixes });
+    const { laterFixCandidates, ...bucket } = rollup.buckets[0];
+    expect(laterFixCandidates).toEqual({ checked: 4, checkedWithCandidates: 2, checkedWithReverts: 1, checkedWithBusyFiles: 1, pending: 1, unknown: 1, notApplicable: 1 });
+    expect(bucket).toEqual(plain.buckets[0]);
+    expect(bucket.cleanLandingRate).toBe(1);
+    expect(rollup.laterFixes?.note).toMatch(/not confirmed defects.*4 to 5 in 10/);
+    expect(rollup.laterFixes).toMatchObject({ windowDays: 7, unknownReasons: { merge_not_found: 1 }, recordsOmitted: 0 });
+    expect(rollup.laterFixes?.records.map((record) => record.evalId)).toEqual(['candidate', 'reverted', 'own', 'pending']);
+  });
+
+  it('says nothing when they were not looked for', () => {
+    const rollup = buildHelperEvalRollup(records, { now: NOW });
+    expect(rollup).not.toHaveProperty('laterFixes');
+    expect(rollup.buckets[0]).not.toHaveProperty('laterFixCandidates');
+  });
+
+  it('keeps them out of the blinded buckets', () => {
+    const blinded = blindHelperEvalRollup(buildHelperEvalRollup(records, { now: NOW, laterFixes }), new ScribeBlindingSession());
+    expect(JSON.stringify(blinded)).not.toMatch(/laterFix|pullRequest|cccccc/);
+  });
+});
+
 describe('blinded token figures', () => {
   const NONE: HelperEvalTokenTotals = { input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null };
   const shapeOf = (value: unknown): unknown => {
@@ -402,5 +440,7 @@ describe('ScribeBlindingSession adapter, calibration bridge & zero-auto-burn inv
     expect(withBridge.helperEvals?.autoApplied).toBe(false);
     expect(withBridge.helperEvals?.memoryMutated).toBe(false);
     expect(withBridge.helperEvals?.buckets[0].provider).toBe('claude-code');
+    expect(withBridge.helperEvals?.buckets[0].laterFixCandidates).toMatchObject({ checked: 0, unknown: 1 });
+    expect(withBridge.helperEvals?.laterFixes?.unknownReasons).toEqual({ no_pull_request: 1 });
   });
 });

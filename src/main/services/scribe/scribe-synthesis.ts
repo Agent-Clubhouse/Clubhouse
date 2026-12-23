@@ -1365,7 +1365,7 @@ export async function getScribeCalibrationSummary(
         ...(filters.fromTs !== undefined ? { fromTs: filters.fromTs } : {}),
         ...(filters.toTs !== undefined ? { toTs: filters.toTs } : {}),
       },
-      { ...(options.helperEvalsStore ? { store: options.helperEvalsStore } : {}), now },
+      { ...(options.helperEvalsStore ? { store: options.helperEvalsStore } : {}), now, laterFixes: true },
     );
   }
   return {

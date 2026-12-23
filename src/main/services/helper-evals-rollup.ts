@@ -22,17 +22,21 @@ import type {
   HelperEvalRollupSummary,
   HelperEvalTokenCoverage,
   HelperEvalTokenTotals,
+  HelperLaterFixCounts,
+  HelperLaterFixes,
   HelperLifecycleEvalRecord,
   HelperRoutingSnapshot,
   HelperUsageGap,
   HelperVerdict,
 } from '../../shared/helper-evals';
 import { getHelperEvalsStore, type HelperEvalsStore } from './helper-evals-store';
+import { findLaterFixes, LATER_FIX_NOTE, LATER_FIX_WINDOW_DAYS } from './helper-later-fixes';
 import type { ScribeBlindingSession } from './scribe/scribe-synthesis';
 
 export const DEFAULT_BLINDED_PACKET_LIMIT = 20;
 export const MAX_BLINDED_PACKET_LIMIT = 100;
 export const MAX_CLOSEOUT_EXCERPT_CHARS = 1_000;
+const MAX_LATER_FIX_RECORDS = 50;
 
 function effectiveRouting(record: HelperLifecycleEvalRecord): HelperRoutingSnapshot | undefined {
   if (!Array.isArray(record.routing) || record.routing.length === 0) return undefined;
@@ -133,6 +137,35 @@ interface BucketAccumulator {
   multiModelRecordCount: number;
   usageGapCounts: Partial<Record<HelperUsageGap, number>>;
   verdictCounts: Record<HelperVerdict, number>;
+  laterFixCandidates: HelperLaterFixCounts;
+}
+
+function countLaterFixes(counts: HelperLaterFixCounts, found: HelperLaterFixes): void {
+  if (found.status === 'not_applicable') counts.notApplicable++;
+  else counts[found.status]++;
+  if (found.status !== 'checked') return;
+  if (found.candidateCount > 0) counts.checkedWithCandidates++;
+  if (found.revertCount > 0) counts.checkedWithReverts++;
+  if (found.busyFiles > 0) counts.checkedWithBusyFiles++;
+}
+
+function summarizeLaterFixes(
+  records: readonly HelperLifecycleEvalRecord[], laterFixes: ReadonlyMap<string, HelperLaterFixes>,
+): NonNullable<HelperEvalRollupSummary['laterFixes']> {
+  const unknownReasons: NonNullable<HelperEvalRollupSummary['laterFixes']>['unknownReasons'] = {};
+  const withCandidates: (HelperLaterFixes & { evalId: string })[] = [];
+  for (const { evalId } of [...records].sort((a, b) => b.execution.createdAtMs - a.execution.createdAtMs)) {
+    const found = laterFixes.get(evalId);
+    if (found?.unknownReason) unknownReasons[found.unknownReason] = (unknownReasons[found.unknownReason] ?? 0) + 1;
+    if (found && found.candidates.length > 0) withCandidates.push({ evalId, ...found });
+  }
+  return {
+    note: LATER_FIX_NOTE,
+    windowDays: LATER_FIX_WINDOW_DAYS,
+    unknownReasons,
+    records: withCandidates.slice(0, MAX_LATER_FIX_RECORDS),
+    recordsOmitted: Math.max(0, withCandidates.length - MAX_LATER_FIX_RECORDS),
+  };
 }
 
 /**
@@ -141,7 +174,7 @@ interface BucketAccumulator {
  */
 export function buildHelperEvalRollup(
   records: readonly HelperLifecycleEvalRecord[],
-  options: { now?: number } = {},
+  options: { now?: number; laterFixes?: ReadonlyMap<string, HelperLaterFixes> } = {},
 ): HelperEvalRollupSummary {
   const generatedAt = options.now ?? Date.now();
   const groups = new Map<string, BucketAccumulator>();
@@ -200,6 +233,7 @@ export function buildHelperEvalRollup(
         multiModelRecordCount: 0,
         usageGapCounts: {},
         verdictCounts: { accepted: 0, accepted_with_changes: 0, rejected: 0 },
+        laterFixCandidates: { checked: 0, checkedWithCandidates: 0, checkedWithReverts: 0, checkedWithBusyFiles: 0, pending: 0, unknown: 0, notApplicable: 0 },
       };
       groups.set(key, acc);
     }
@@ -240,6 +274,8 @@ export function buildHelperEvalRollup(
     if ((usage?.byModel?.length ?? 0) > 1) acc.multiModelRecordCount++;
     for (const gap of usage?.gaps ?? []) acc.usageGapCounts[gap] = (acc.usageGapCounts[gap] ?? 0) + 1;
     if (record.outcome.verdict) acc.verdictCounts[record.outcome.verdict]++;
+    const laterFixes = options.laterFixes?.get(record.evalId);
+    if (laterFixes) countLaterFixes(acc.laterFixCandidates, laterFixes);
 
     const cov = record.execution.tokenCoverage;
     if (Object.prototype.hasOwnProperty.call(acc.tokenCoverageCounts, cov)) {
@@ -280,6 +316,7 @@ export function buildHelperEvalRollup(
       multiModelRecordCount: acc.multiModelRecordCount,
       usageGapCounts: { ...acc.usageGapCounts },
       verdictCounts: { ...acc.verdictCounts },
+      ...(options.laterFixes ? { laterFixCandidates: { ...acc.laterFixCandidates } } : {}),
     }))
     .sort((a, b) => b.sampleCount - a.sampleCount || a.key.localeCompare(b.key));
 
@@ -287,6 +324,7 @@ export function buildHelperEvalRollup(
     generatedAt,
     totalRecords: records.length,
     buckets,
+    ...(options.laterFixes ? { laterFixes: summarizeLaterFixes(records, options.laterFixes) } : {}),
     applyMode: 'proposal_only',
     requiresUserApproval: true,
     autoApplied: false,
@@ -294,16 +332,22 @@ export function buildHelperEvalRollup(
   };
 }
 
-/** Zero-token read-only helper eval rollup directly from device-local storage. */
+/**
+ * Zero-token read-only helper eval rollup directly from device-local storage.
+ * `laterFixes` also reads each project's local git history, for a person or agent
+ * who asked for the roll-up itself. The judge doesn't use it, so it doesn't ask.
+ */
 export async function getHelperEvalRollup(
   filters: HelperEvalRollupFilters = {},
-  options: { store?: HelperEvalsStore; now?: () => number } = {},
+  options: { store?: HelperEvalsStore; now?: () => number; laterFixes?: boolean } = {},
 ): Promise<HelperEvalRollupSummary> {
   const store = options.store ?? getHelperEvalsStore();
   const now = options.now ?? Date.now;
   const all = await store.listAll();
   const filtered = filterHelperEvalRecords(all, filters);
-  return buildHelperEvalRollup(filtered, { now: now() });
+  const at = now();
+  const laterFixes = options.laterFixes ? await findLaterFixes(filtered, { now: at }) : undefined;
+  return buildHelperEvalRollup(filtered, { now: at, ...(laterFixes ? { laterFixes } : {}) });
 }
 
 /** Input and output come from every CLI that reports anything; a lone one, a null pattern or `complete` would hint at which it is. */
@@ -356,7 +400,7 @@ export function blindHelperEvalRollup(
       tokens,
       tokenCoverage,
       tokenCoverageCounts: { known, unknown: bucket.sampleCount - known },
-      // usageGapCounts and verdictCounts stay out: a gap can name the CLI (only one driver leaves subagents out).
+      // usageGapCounts, verdictCounts and laterFixCandidates stay out: a gap can name the CLI (only one driver leaves subagents out).
       multiModelRecordCount: bucket.multiModelRecordCount,
     };
   });
