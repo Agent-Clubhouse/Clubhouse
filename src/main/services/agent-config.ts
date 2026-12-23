@@ -4630,17 +4630,10 @@ async function setHelperStartFieldsInner(projectPath: string, agentId: string, f
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const existing = agentsById.get(agentId);
   if (!existing) return false;
-  if (fields.guard) {
-    if (fields.guard.parentAgentId !== undefined && (existing.parentAgentId !== fields.guard.parentAgentId || isDisposedAgent(existing))) {
-      return false;
-    }
-    if (fields.guard.expectedPendingTask !== undefined && (existing.pendingTask ?? null) !== fields.guard.expectedPendingTask) {
-      return false;
-    }
-    if (fields.guard.match && !fields.guard.match(existing)) {
-      return false;
-    }
-  }
+  const { guard } = fields;
+  if (guard?.parentAgentId !== undefined && (existing.parentAgentId !== guard.parentAgentId || isDisposedAgent(existing))) return false;
+  if (guard?.expectedPendingTask !== undefined && (existing.pendingTask ?? null) !== guard.expectedPendingTask) return false;
+  if (guard?.match && !guard.match(existing)) return false;
   const agent = fields.reroute ? cloneAgent(existing) : existing;
   const nextAgents = fields.reroute ? agents.map((entry) => (entry === existing ? agent : entry)) : agents;
   const before = `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}`;
@@ -4649,10 +4642,8 @@ async function setHelperStartFieldsInner(projectPath: string, agentId: string, f
   let reroutedCli: OrchestratorId | undefined;
   if (fields.reroute) {
     const { orchestrator, model, effort, routing } = fields.reroute;
-    const previous = agent.orchestrator;
-    const cliChanged = orchestrator !== previous;
-    if (cliChanged) {
-      forgetCliState(agent, previous);
+    if (orchestrator !== agent.orchestrator) {
+      forgetCliState(agent, agent.orchestrator);
       agent.orchestrator = orchestrator;
       reroutedCli = orchestrator;
     }
