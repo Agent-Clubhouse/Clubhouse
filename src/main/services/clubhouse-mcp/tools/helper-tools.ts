@@ -519,11 +519,10 @@ async function finishHelperStart(
   // What became of an Auto decision. Anything that ends this without a spawn is a failure to start.
   let result: HelperSpawnResult = 'spawn_failed';
   let cooldownKind: ReturnType<typeof classifyStartFailure> | undefined;
-  const leaveAsleep = async (reason: string, restoreOnDisk: boolean): Promise<void> => {
+  const leaveAsleep = (reason: string): void => {
     appLog('core:mcp', 'info', 'start_helper: helper left asleep', {
       meta: { orchestratorId: orchestrator.id, helperId, reason },
     });
-    if (restoreOnDisk) await restoreTask(helperPath, helperId, orchestrator.id, task);
     taskTaken = false;
     result = 'left_asleep';
     notifyOrchestrator(orchestrator.id,
@@ -547,7 +546,7 @@ async function finishHelperStart(
     const settled = await settleLaunch({ projectPath: homePath, config: orchestrator }, { path: helperPath, id: helperId, requestedAccess },
       (row) => spawnBlocker(homePath, orchestrator.id, row), 'its settings changed while it was starting');
     if ('refused' in settled) {
-      await leaveAsleep(settled.refused, false);
+      leaveAsleep(settled.refused);
       return;
     }
     const { config: finalConfig, provider: finalProvider, launch: finalLaunch, fingerprint: finalFp } = settled;
@@ -565,7 +564,7 @@ async function finishHelperStart(
       },
     });
     if (cleared === false) {
-      await leaveAsleep('its ownership, pending task, or settings changed while it was starting', false);
+      leaveAsleep('its ownership, pending task, or settings changed while it was starting');
       return;
     }
     taskTaken = true;
