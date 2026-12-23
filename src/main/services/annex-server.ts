@@ -248,7 +248,7 @@ import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { spawnAgent, killAgent, getAvailableOrchestrators, isHeadlessAgent, resolveOrchestrator } from './agent-system';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
-import { every, socketLiveness } from './timing';
+import { every, pendingCall, socketLiveness } from './timing';
 import { trackOperation } from './main-stall-monitor';
 import { buildChatPage } from './annex-chat-pages';
 import { annexChatTail, configureAnnexChatTailProjection } from './annex-chat-tail';
@@ -477,7 +477,7 @@ let bonjour: InstanceType<typeof Bonjour> | null = null;
 let bonjourService: Service | null = null;
 /** Publishes the advertisement again (after a dead mDNS socket, or on wake); set while the server runs. */
 let republishBonjour: (() => void) | null = null;
-let republishTimer: ReturnType<typeof setTimeout> | null = null;
+const republishLater = pendingCall(() => republishBonjour?.());
 /** Stops pushing network changes to phones. */
 let unsubMembership: (() => void) | null = null;
 /** How long to wait before replacing an mDNS socket that couldn't start. */
@@ -490,7 +490,9 @@ let serverGeneration = 0;
 const pendingListens = new Set<() => void>();
 let currentPin = '';
 let currentPinIssuedAt = 0;
-let pinRotationTimer: ReturnType<typeof setTimeout> | null = null;
+const pinRotation = pendingCall(() => {
+  if (pairingServer || tlsServer) rotatePin('expired');
+});
 /** How long a PIN can be used, and how long after it was used or replaced it is still recognised. */
 const PIN_TTL_MS = 10 * 60 * 1000;
 /** How long a peer paired by PIN has to connect for the first time, counted from when it paired (#4410). */
@@ -1409,17 +1411,9 @@ function rotatePin(reason: 'start' | 'used' | 'expired' | 'regenerated' | 'expos
   if (currentPin && (reason === 'expired' || reason === 'regenerated')) expiredPins.push({ pin: currentPin, until: now + PIN_TTL_MS });
   currentPin = generatePin();
   currentPinIssuedAt = now;
-  if (pinRotationTimer) clearTimeout(pinRotationTimer);
-  pinRotationTimer = null;
+  pinRotation.clear();
   // The harness switch keeps one printed PIN usable for its whole run.
-  if (!pinReusable) {
-    pinRotationTimer = setTimeout(() => {
-      pinRotationTimer = null;
-      if (!pairingServer && !tlsServer) return;
-      rotatePin('expired');
-    }, PIN_TTL_MS);
-    pinRotationTimer.unref?.();
-  }
+  if (!pinReusable) pinRotation.start(PIN_TTL_MS);
   if (reason === 'exposed') appLog('core:annex', 'warn', 'Pairing PIN replaced after it was sent without TLS');
   if (broadcast) broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
 }
@@ -2517,8 +2511,13 @@ const SNAPSHOT_OVERSIZE_RECHECK_MS = 30_000;
  */
 let snapshotBlock: { kind: 'failed' | 'oversize'; until: number; startedAt: number } | null = null;
 let snapshotFailures = 0;
-let snapshotOversizeRecheck: ReturnType<typeof setTimeout> | null = null;
-let snapshotBlockTimer: ReturnType<typeof setTimeout> | null = null;
+const snapshotOversizeRecheck = pendingCall(refreshSnapshotNow);
+const snapshotBlockEnd = pendingCall(() => {
+  // A timer can fire just before the clock reaches `until`, and this retry must not hit its own gate.
+  if (snapshotBlock) snapshotBlock.until = 0;
+  // With no one connected there's no one to build for. The next to connect tries.
+  if (firstSnapshotWaiters.size > 0 || (wss && wss.clients.size > 0)) refreshSnapshotNow();
+});
 
 /**
  * A snapshot built while an icon couldn't be read for a reason that can pass has no
@@ -2529,20 +2528,18 @@ let snapshotBlockTimer: ReturnType<typeof setTimeout> | null = null;
 const ICON_RETRY_REFRESH_MAX = 3;
 /** Past the icon's retry time, so the refresh reads the file again rather than its cached failure. */
 const ICON_RETRY_REFRESH_DELAY_MS = ICON_RETRY_MS + 1_000;
-let iconRetryRefresh: ReturnType<typeof setTimeout> | null = null;
 let iconRetryRefreshes = 0;
+const iconRetryRefresh = pendingCall(() => {
+  // No one to tell: the next socket's own build reads the icons again.
+  if (!wss || wss.clients.size === 0) { iconRetryRefreshes = 0; return; }
+  broadcastSnapshotRefresh();
+});
 
 function noteSnapshotIconsUnknown(unknown: boolean): void {
   if (!unknown) { iconRetryRefreshes = 0; return; }
-  if (iconRetryRefresh || iconRetryRefreshes >= ICON_RETRY_REFRESH_MAX) return;
+  if (iconRetryRefresh.isPending() || iconRetryRefreshes >= ICON_RETRY_REFRESH_MAX) return;
   iconRetryRefreshes++;
-  iconRetryRefresh = setTimeout(() => {
-    iconRetryRefresh = null;
-    // No one to tell: the next socket's own build reads the icons again.
-    if (!wss || wss.clients.size === 0) { iconRetryRefreshes = 0; return; }
-    broadcastSnapshotRefresh();
-  }, ICON_RETRY_REFRESH_DELAY_MS);
-  iconRetryRefresh.unref?.();
+  iconRetryRefresh.start(ICON_RETRY_REFRESH_DELAY_MS);
 }
 
 function setSnapshotBlock(kind: 'failed' | 'oversize'): void {
@@ -2552,15 +2549,8 @@ function setSnapshotBlock(kind: 'failed' | 'oversize'): void {
     ? SNAPSHOT_OVERSIZE_RETRY_MS
     : SNAPSHOT_RETRY_DELAYS_MS[Math.min(snapshotFailures++, SNAPSHOT_RETRY_DELAYS_MS.length - 1)];
   snapshotBlock = { kind, until: Date.now() + delay, startedAt: Date.now() };
-  if (snapshotBlockTimer) clearTimeout(snapshotBlockTimer);
-  snapshotBlockTimer = setTimeout(() => {
-    snapshotBlockTimer = null;
-    // A timer can fire just before the clock reaches `until`, and this retry must not hit its own gate.
-    if (snapshotBlock) snapshotBlock.until = 0;
-    // With no one connected there's no one to build for. The next to connect tries.
-    if (firstSnapshotWaiters.size > 0 || (wss && wss.clients.size > 0)) refreshSnapshotNow();
-  }, delay);
-  snapshotBlockTimer.unref?.();
+  snapshotBlockEnd.clear();
+  snapshotBlockEnd.start(delay);
 }
 
 function snapshotTooLargeForNow(): boolean {
@@ -2570,8 +2560,7 @@ function snapshotTooLargeForNow(): boolean {
 function clearSnapshotBlock(): void {
   snapshotBlock = null;
   snapshotFailures = 0;
-  if (snapshotBlockTimer) clearTimeout(snapshotBlockTimer);
-  snapshotBlockTimer = null;
+  snapshotBlockEnd.clear();
 }
 
 /** Tell the phone once, and keep the socket and its commands. Events stay back until a snapshot goes out. */
@@ -2808,7 +2797,7 @@ function sendFirstSnapshot(ws: WebSocket): void {
   // The window is over but nothing has worked since, so connected phones are owed one too.
   else if (!refreshInFlight && (snapshotBlock || snapshotDirtyRevision !== snapshotPublishedRevision)) refreshSnapshotNow();
   // A change already counting down goes with this build, rather than causing a second one just after it.
-  else if (refreshDebounce) refreshSnapshotNow();
+  else if (refreshDebounce.isPending()) refreshSnapshotNow();
   else startSnapshotBuild();
 }
 
@@ -4366,12 +4355,7 @@ async function handlePermissionResponse(
   });
 
   // Clear the needs_permission detailed status
-  if (decision === 'allow' || decision === 'deny') {
-    const current = detailedStatusCache.get(agentId);
-    if (current?.state === 'needs_permission') {
-      detailedStatusCache.delete(agentId);
-    }
-  }
+  if (detailedStatusCache.get(agentId)?.state === 'needs_permission') detailedStatusCache.delete(agentId);
 
   sendJson(res, 200, { ok: true, requestId, decision });
 }
@@ -7027,22 +7011,17 @@ function tellPhoneNow(fingerprint: string): void {
   }
 }
 
-let networkPushTimer: ReturnType<typeof setTimeout> | null = null;
-
 /** Tells each member phone connected here that the network changed, with its new view. */
-function pushNetworkToPhones(): void {
-  if (networkPushTimer) return;
-  networkPushTimer = setTimeout(() => {
-    networkPushTimer = null;
-    for (const client of wss?.clients ?? []) {
-      const fp = wsPeerFingerprints.get(client);
-      if (client.readyState !== WebSocket.OPEN || !socketStillPaired(client) || !isPhoneMember(fp)) continue;
-      safeSend(client, JSON.stringify({ type: 'network:changed', payload: networkForPhone(fp) }));
-    }
-    if (wss) bufferNetworkChange();
-  }, 100);
-  networkPushTimer.unref?.();
-}
+const networkPush = pendingCall(() => {
+  for (const client of wss?.clients ?? []) {
+    const fp = wsPeerFingerprints.get(client);
+    if (client.readyState !== WebSocket.OPEN || !socketStillPaired(client) || !isPhoneMember(fp)) continue;
+    safeSend(client, JSON.stringify({ type: 'network:changed', payload: networkForPhone(fp) }));
+  }
+  if (wss) bufferNetworkChange();
+});
+
+function pushNetworkToPhones(): void { networkPush.start(100); }
 
 const DEFAULT_LEASE_MS = 180_000;
 const MAX_LEASE_MS = 300_000;
@@ -10027,7 +10006,6 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
   }
 
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
-  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
   const type = msg.type;
   if (typeof type === 'string') frame.type = type.slice(0, 64);
   // Optional, authenticated capability handshake. One identity per socket; no resource mutation.
@@ -10942,20 +10920,12 @@ function startServer(strict = false): Promise<void> {
   }));
   eventSubscriptions.push(onDisposeRequestsChanged(() => broadcastSnapshotRefresh()));
   // A project's name, color or image, wherever it changed, or one added or removed. A burst is one snapshot.
-  let projectsChangedTimer: ReturnType<typeof setTimeout> | null = null;
+  const projectsChanged = pendingCall(() => { if (refreshHasReader()) scheduleSnapshotRefresh(); });
   eventSubscriptions.push(projectStore.onProjectsChanged(() => {
     noteProjectChange(true);
-    if (projectsChangedTimer) return;
-    projectsChangedTimer = setTimeout(() => {
-      projectsChangedTimer = null;
-      if (refreshHasReader()) scheduleSnapshotRefresh();
-    }, PROJECTS_CHANGED_DEBOUNCE_MS);
-    projectsChangedTimer.unref?.();
+    projectsChanged.start(PROJECTS_CHANGED_DEBOUNCE_MS);
   }));
-  eventSubscriptions.push(() => {
-    if (projectsChangedTimer) clearTimeout(projectsChangedTimer);
-    projectsChangedTimer = null;
-  });
+  eventSubscriptions.push(projectsChanged.clear);
 
   // Presets or a cell's state changed (#2671): a phone refetches. Never for a quota sample, and no snapshot is built.
   eventSubscriptions.push(onHelperRoutingChanged((revision) => broadcastAndBuffer(HELPER_ROUTING_CHANGED_EVENT, { revision })));
@@ -11033,9 +11003,7 @@ function startServer(strict = false): Promise<void> {
       unpublishBonjour();
       // Socket errors are logged, never thrown (#1921). One that can't start is replaced after a pause.
       bonjour = createBonjour('advertise', ({ fatal }) => {
-        if (!fatal || republishTimer || !republishBonjour) return;
-        republishTimer = setTimeout(() => { republishTimer = null; republishBonjour?.(); }, MDNS_RESTART_DELAY_MS);
-        republishTimer.unref?.();
+        if (fatal && republishBonjour) republishLater.start(MDNS_RESTART_DELAY_MS);
       });
       const settings = annexSettings.getSettings();
       const serviceConfig = {
@@ -11148,8 +11116,7 @@ function unpublishBonjour(): void {
  * changes network. Does nothing while the server isn't running or advertising.
  */
 export function republishAdvertisement(): void {
-  if (republishTimer) clearTimeout(republishTimer);
-  republishTimer = null;
+  republishLater.clear();
   republishBonjour?.();
 }
 
@@ -11232,7 +11199,7 @@ export function stop(): void {
   unsubscribeEventBus();
   if (refreshFollowUp) clearTimeout(refreshFollowUp);
   refreshFollowUp = null;
-  clearRefreshDebounce();
+  refreshDebounce.clear();
   clearMobileSettingsCaches();
   refreshAgain = false;
   refreshWanted = false;
@@ -11257,10 +11224,8 @@ export function stop(): void {
   networkTold = null;
   abandonedSnapshotReads.clear();
   clearSnapshotBlock();
-  if (snapshotOversizeRecheck) clearTimeout(snapshotOversizeRecheck);
-  snapshotOversizeRecheck = null;
-  if (iconRetryRefresh) clearTimeout(iconRetryRefresh);
-  iconRetryRefresh = null;
+  snapshotOversizeRecheck.clear();
+  iconRetryRefresh.clear();
   iconRetryRefreshes = 0;
   lastLargeFrameLog.clear();
   lastFrameLimitLog.clear();
@@ -11310,8 +11275,7 @@ export function stop(): void {
 
   // Un-publish mDNS
   republishBonjour = null;
-  if (republishTimer) clearTimeout(republishTimer);
-  republishTimer = null;
+  republishLater.clear();
   unpublishBonjour();
 
   // Close servers
@@ -11351,8 +11315,7 @@ export function stop(): void {
   // Turning Annex off and on in Settings also reopens pairing.
   pinFailures = 0;
   pairingPaused = false;
-  if (pinRotationTimer) clearTimeout(pinRotationTimer);
-  pinRotationTimer = null;
+  pinRotation.clear();
   spentPins.length = 0;
   expiredPins.length = 0;
   awaitingFirstConnection.clear();
@@ -11428,7 +11391,7 @@ let refreshAgain = false;
 let refreshWanted = false;
 let refreshFollowUp: ReturnType<typeof setTimeout> | null = null;
 /** Counting down to one build for every change asked for since it was set. */
-let refreshDebounce: ReturnType<typeof setTimeout> | null = null;
+const refreshDebounce = pendingCall(refreshSnapshotNow);
 /** Bumped by stop(), so a build still running then can't start another afterwards. */
 let refreshGeneration = 0;
 /** Snapshot-only changes have no wire seq. Until a fresh broadcast, a later
@@ -11448,11 +11411,6 @@ const RACED_REFRESH_DELAY_MS = 250;
  * of a burst, not the last, so steady changes can't put a snapshot off for good.
  */
 const SNAPSHOT_REFRESH_DEBOUNCE_MS = 200;
-
-function clearRefreshDebounce(): void {
-  if (refreshDebounce) clearTimeout(refreshDebounce);
-  refreshDebounce = null;
-}
 
 /** Frames that never change a snapshot's fields. They can come many times a build, so they can't count as a race. */
 const OUTPUT_EVENT_TYPES = new Set(['pty:data', 'chat:event', 'frame:omitted']);
@@ -11661,16 +11619,12 @@ function scheduleSnapshotRefresh(): void {
   // A socket still without its first snapshot is waiting on this build, so it isn't put off.
   // One already running takes the change as its follow-up.
   if (firstSnapshotWaiters.size > 0 || tier2Waiters.size > 0 || refreshInFlight) { refreshSnapshotNow(); return; }
-  refreshDebounce ??= setTimeout(() => {
-    refreshDebounce = null;
-    refreshSnapshotNow();
-  }, SNAPSHOT_REFRESH_DEBOUNCE_MS);
-  refreshDebounce.unref?.();
+  refreshDebounce.start(SNAPSHOT_REFRESH_DEBOUNCE_MS);
 }
 
 /** The refresh itself, with nothing to wait for: a retry or a follow-up that has already had its delay. */
 function refreshSnapshotNow(): void {
-  clearRefreshDebounce();
+  refreshDebounce.clear();
   // An explicit refresh covers the state a raced build scheduled for later.
   // Leaving that timer armed can request a redundant build during these reads.
   if (refreshFollowUp) clearTimeout(refreshFollowUp);
@@ -11682,11 +11636,7 @@ function refreshSnapshotNow(): void {
     if (wait > 0) {
       if (refreshInFlight) refreshAgain ||= tier2Waiters.size > 0;
       else if (tier2Waiters.size > 0) startSnapshotBuild();
-      snapshotOversizeRecheck ??= setTimeout(() => {
-        snapshotOversizeRecheck = null;
-        refreshSnapshotNow();
-      }, wait);
-      snapshotOversizeRecheck.unref?.();
+      snapshotOversizeRecheck.start(wait);
       return;
     }
   }
@@ -12267,7 +12217,7 @@ export const _testing = {
   PROJECTS_CHANGED_DEBOUNCE_MS,
   SNAPSHOT_REFRESH_DEBOUNCE_MS,
   /** Runs a refresh that's waiting out its debounce, as if the wait were over. */
-  flushSnapshotRefresh() { if (refreshDebounce) refreshSnapshotNow(); },
+  flushSnapshotRefresh() { if (refreshDebounce.isPending()) refreshSnapshotNow(); },
   clearSettingsCaches: clearMobileSettingsCaches,
   get tlsServer() { return tlsServer; },
   HELD_FRAMES_MAX,
@@ -12276,7 +12226,6 @@ export const _testing = {
   snapshotFrame,
   deliverFirstSnapshot,
   wsSnapshotVersions,
-  wsApprovalFeatures,
   SNAPSHOT_RETRY_DELAYS_MS,
   SNAPSHOT_BUILD_TIMEOUT_MS,
   SNAPSHOT_OVERSIZE_RETRY_MS,
