@@ -31,14 +31,11 @@ vi.mock('../../panels/PluginContentView', () => ({
   PluginErrorBoundary: ({ children }: any) => <div>{children}</div>,
 }));
 
-const mockClosePluginSettings = vi.fn();
-
 function resetStores() {
   useUIStore.setState({
     pluginSettingsId: null,
     settingsContext: 'app',
     setSettingsSubPage: vi.fn(),
-    closePluginSettings: mockClosePluginSettings,
   });
 
   usePluginStore.setState({

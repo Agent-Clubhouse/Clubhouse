@@ -80,7 +80,6 @@ Status as of 2026-10-16:
 |---|---|
 | `ChromeBody.tsx` | The grid: sidebar, resize divider, pane. Applies `sidebarWidth` and `sidebarCollapsed`. |
 | `ChromeTitleBar.tsx` | Drag region, sidebar toggle, title-bar tabs, More menu, breadcrumb, and padding for the platform window controls. Replaces the classic `TitleBar` in the new layout. |
-| `titlebar/overflow.ts` | Pure function `(tabs, widths, budget, activeId, mru) => { shown, overflow }`. Fills from the left. The active tab is always shown. The overflow list is ordered by most recent use. |
 | `titlebar/platform.ts`, `titlebar/PopoutTitleBar.tsx` | Platform window-control padding and bare title bar for popout windows. |
 | `ChromeSidebar.tsx` | Composes the sidebar sections. Switches the body between the agent tree, a plugin list, Help, and Settings. |
 | `sidebar/ShowMenu.tsx` | The Annex Network host filter pill and its menu (All computers, This computer, or one computer). |

@@ -34,7 +34,6 @@ function resetStores(overrides: Partial<ReturnType<typeof useLoggingStore.getSta
     logPath: '/tmp/logs/clubhouse.log',
     loadSettings: mockLoadSettings,
     saveSettings: mockSaveSettings,
-    loadNamespaces: vi.fn(),
     ...overrides,
   });
 }

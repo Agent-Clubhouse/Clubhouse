@@ -18,7 +18,7 @@ import { isInsideGitRepo } from '../services/git-service';
 import { tel } from '../telemetry/facade';
 import { arrayArg, numberArg, objectArg, stringArg, withHostSender } from './validation';
 import { handle } from './handle';
-import { pickImageDataUrl, pickImageFile } from './pick-image';
+import { pickImageDataUrl } from './pick-image';
 import { assertAllowedPath } from '../services/path-sandbox';
 import type { IpcResponse } from '../../shared/ipc-types';
 import { applyProjectStateChange, hydrateProjectState, onProjectStateChange } from '../services/project-state-store';
@@ -105,11 +105,6 @@ export function registerProjectHandlers(): void {
     }, { classify: (ok) => (ok ? 'ok' : { error: 'git_init_failed' }) }));
 
   handle(IPC.PROJECT.UPDATE, [stringArg(), objectArg()], projectStore.update);
-
-  handle(IPC.PROJECT.PICK_ICON, [stringArg()], async (projectId) => {
-    const file = await pickImageFile('Choose Project Icon', ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico']);
-    return file && projectStore.setIcon(projectId, file);
-  });
 
   handle(IPC.PROJECT.REORDER, [arrayArg(stringArg())], projectStore.reorder);
   handle(IPC.PROJECT.READ_ICON, [stringArg()], projectStore.readIconData);

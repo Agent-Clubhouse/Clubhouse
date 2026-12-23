@@ -8,7 +8,6 @@ import {
   removeView,
   updateViewPosition,
   updateViewSize,
-  updateViewTitle,
   bringToFront,
   clampZoom,
   clampPosition,
@@ -163,16 +162,6 @@ describe('canvas-operations', () => {
       ];
       const result = updateViewSize(views, 'cv_1', { width: 600, height: 500 });
       expect(result[0].size).toEqual({ width: 600, height: 500 });
-    });
-  });
-
-  describe('updateViewTitle', () => {
-    it('updates view title', () => {
-      const views: CanvasView[] = [
-        { id: 'cv_1', type: 'agent', position: { x: 0, y: 0 }, size: { width: 200, height: 200 }, title: 'Old', zIndex: 0, agentId: null },
-      ];
-      const result = updateViewTitle(views, 'cv_1', 'New');
-      expect(result[0].title).toBe('New');
     });
   });
 

@@ -180,7 +180,6 @@ interface KeyboardShortcutsState {
   resetAll: () => void;
   startEditing: (id: string) => void;
   stopEditing: () => void;
-  getBindingForAction: (actionId: string) => string;
 }
 
 export const useKeyboardShortcutsStore = create<KeyboardShortcutsState>((set, get) => {
@@ -216,11 +215,6 @@ export const useKeyboardShortcutsStore = create<KeyboardShortcutsState>((set, ge
 
     startEditing: (id) => set({ editingId: id }),
     stopEditing: () => set({ editingId: null }),
-
-    getBindingForAction: (actionId) => {
-      const shortcut = get().shortcuts[actionId];
-      return shortcut?.currentBinding || '';
-    },
   };
 });
 

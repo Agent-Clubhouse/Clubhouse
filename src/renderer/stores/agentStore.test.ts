@@ -1589,29 +1589,6 @@ describe('agentStore', () => {
 
   // ── TC-C04: Agent deletion modes ──────────────────────────────────
 
-  describe('deleteDurableAgent', () => {
-    beforeEach(() => {
-      vi.mocked(window.clubhouse.agent.killAgent).mockResolvedValue(undefined);
-      vi.mocked(window.clubhouse.agent.deleteDurable).mockResolvedValue(undefined);
-    });
-
-    it('kills running agent before deletion', async () => {
-      seedAgent({ id: 'del_1', projectId: 'proj_1', status: 'running', kind: 'durable' });
-      await getState().deleteDurableAgent('del_1', '/tmp/project');
-      expect(window.clubhouse.agent.killAgent).toHaveBeenCalledWith('del_1', '/tmp/project');
-      expect(window.clubhouse.agent.deleteDurable).toHaveBeenCalledWith('/tmp/project', 'del_1');
-      expect(getState().agents['del_1']).toBeUndefined();
-    });
-
-    it('skips kill for sleeping agent', async () => {
-      seedAgent({ id: 'del_2', projectId: 'proj_1', status: 'sleeping', kind: 'durable' });
-      await getState().deleteDurableAgent('del_2', '/tmp/project');
-      expect(window.clubhouse.agent.killAgent).not.toHaveBeenCalled();
-      expect(window.clubhouse.agent.deleteDurable).toHaveBeenCalledWith('/tmp/project', 'del_2');
-      expect(getState().agents['del_2']).toBeUndefined();
-    });
-  });
-
   describe('killAgent (#3246)', () => {
     it('does not bring back as sleeping an agent removed while main stopped it', async () => {
       seedAgent({ id: 'ghost', projectId: 'proj_1', status: 'creating', kind: 'durable' });

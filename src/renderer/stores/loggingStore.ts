@@ -7,7 +7,6 @@ interface LoggingState {
   logPath: string;
   loadSettings: () => Promise<void>;
   saveSettings: (partial: Partial<LoggingSettings>) => Promise<void>;
-  loadNamespaces: () => Promise<void>;
 }
 
 export const useLoggingStore = create<LoggingState>((set, get) => ({
@@ -30,10 +29,5 @@ export const useLoggingStore = create<LoggingState>((set, get) => ({
     const merged = { ...current, ...partial };
     set({ settings: merged });
     await window.clubhouse.log.saveSettings(merged);
-  },
-
-  loadNamespaces: async () => {
-    const namespaces = await window.clubhouse.log.getNamespaces();
-    set({ namespaces });
   },
 }));

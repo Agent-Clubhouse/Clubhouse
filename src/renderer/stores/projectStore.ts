@@ -23,7 +23,6 @@ interface ProjectState {
   checkGit: (projectId: string, dirPath: string) => Promise<boolean>;
   gitInit: (projectId: string, dirPath: string) => Promise<boolean>;
   updateProject: (id: string, updates: Partial<Pick<Project, 'color' | 'icon' | 'emoji' | 'name' | 'displayName' | 'orchestrator'>>) => Promise<void>;
-  pickProjectIcon: (projectId: string) => Promise<void>;
   pickProjectImage: () => Promise<string | null>;
   saveCroppedProjectIcon: (projectId: string, dataUrl: string) => Promise<void>;
   reorderProjects: (orderedIds: string[]) => Promise<void>;
@@ -190,19 +189,6 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         const { [id]: _, ...projectIcons } = s.projectIcons;
         return { projectIcons };
       });
-    }
-  },
-
-  pickProjectIcon: async (projectId) => {
-    const filename = await window.clubhouse.project.pickIcon(projectId);
-    if (!filename) return;
-    // Reload projects to get updated icon field
-    const projects = await window.clubhouse.project.list();
-    set({ projects });
-    // Load the new icon into cache
-    const project = projects.find((p: Project) => p.id === projectId);
-    if (project?.icon) {
-      get().loadProjectIcon(project);
     }
   },
 

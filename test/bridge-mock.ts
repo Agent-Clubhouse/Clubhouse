@@ -79,7 +79,6 @@ export function createBridgeMock() {
       previewHandoffArtifact: async () => ({ ok: false, error: { code: 'refused', findingClasses: [], indeterminate: false, cleanupFailed: false } }),
       gitInit: asyncNoop,
       update: asyncNoop,
-      pickIcon: asyncNoop,
       reorder: asyncNoop,
       readIcon: async () => null,
       pickImage: asyncNoop,

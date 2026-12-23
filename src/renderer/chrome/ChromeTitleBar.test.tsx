@@ -38,7 +38,7 @@ beforeEach(() => {
   useUIStore.setState({ explorerTab: 'agents', dispatcherOpen: false });
   useProjectStore.setState({ projects: [{ id: 'p1', name: 'Clubhouse', path: '/tmp/ch' }] as never, activeProjectId: 'p1' });
   usePluginStore.setState({ plugins: {}, pluginTitles: {}, projectEnabled: {}, appEnabled: [] });
-  useChromeStore.setState({ sidebarWidth: SIDEBAR_DEFAULT, sidebarCollapsed: false, tabMru: {} });
+  useChromeStore.setState({ sidebarWidth: SIDEBAR_DEFAULT, sidebarCollapsed: false });
 });
 
 afterEach(() => {

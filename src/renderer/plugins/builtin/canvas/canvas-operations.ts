@@ -278,12 +278,6 @@ export function updateViewSize(views: CanvasView[], viewId: string, size: Size):
   });
 }
 
-export function updateViewTitle(views: CanvasView[], viewId: string, title: string): CanvasView[] {
-  return views.map((v) =>
-    v.id === viewId ? { ...v, title } : v
-  );
-}
-
 // ── Z-index / focus ──────────────────────────────────────────────────
 
 export function bringToFront(views: CanvasView[], viewId: string, nextZIndex: number): { views: CanvasView[]; nextZIndex: number } {

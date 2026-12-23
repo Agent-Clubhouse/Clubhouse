@@ -31,7 +31,6 @@ import {
   findAgentCard,
   updateViewPosition as updateViewPosOp,
   updateViewSize as updateViewSizeOp,
-  updateViewTitle as updateViewTitleOp,
   bringToFront as bringToFrontOp,
   clampViewport,
   clampPosition,
@@ -126,9 +125,6 @@ export interface CanvasState {
 
   // Canvas tab management
   addCanvas: () => string;
-  insertCanvas: (canvas: CanvasInstance) => void;
-  /** Load existing canvases from storage (if not loaded), insert a new canvas, and persist immediately. */
-  loadAndInsertCanvas: (canvas: CanvasInstance, storage: ScopedStorage) => Promise<void>;
   removeCanvas: (canvasId: string) => void;
   /**
    * Delete a canvas with everything on it: unbind the live connections of its
@@ -158,10 +154,8 @@ export interface CanvasState {
   removeView: (viewId: string) => void;
   moveView: (viewId: string, position: Position) => void;
   resizeView: (viewId: string, size: Size) => void;
-  renameView: (viewId: string, title: string) => void;
   focusView: (viewId: string) => void;
   updateView: (viewId: string, updates: Partial<CanvasView>) => void;
-  updateViewMetadata: (viewId: string, metadataUpdates: CanvasWidgetMetadata) => void;
   queryViews: (filter?: CanvasWidgetFilter) => CanvasWidgetHandle[];
 
   // Zone operations
@@ -1121,26 +1115,6 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       return canvas.id;
     },
 
-    insertCanvas: (canvas) => {
-      const canvases = [...get().canvases, canvas];
-      set({ canvases, activeCanvasId: canvas.id, ...syncDerivedState(canvases, canvas.id) });
-    },
-
-    loadAndInsertCanvas: async (canvas, storage) => {
-      // Ensure existing canvases are loaded from disk first
-      if (!get().loaded) {
-        await get().loadCanvas(storage);
-        // Inserting into an unhydrated placeholder and saving it would
-        // overwrite the canvases we failed to read.
-        if (!get().loaded) throw new Error(get().loadError ?? 'Canvas data could not be loaded');
-      }
-      // Insert the new canvas
-      const canvases = [...get().canvases, canvas];
-      set({ canvases, activeCanvasId: canvas.id, loaded: true, ...syncDerivedState(canvases, canvas.id) });
-      // Persist immediately so the canvas survives re-mounts
-      await get().saveCanvas(storage);
-    },
-
     removeCanvas: (canvasId) => {
       const { canvases, activeCanvasId } = get();
       const removedCanvas = canvases.find((canvas) => canvas.id === canvasId);
@@ -1335,12 +1309,6 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       })));
     },
 
-    renameView: (viewId, title) => {
-      set(updateActiveCanvas(get(), (canvas) => ({
-        views: updateViewTitleOp(canvas.views, viewId, title),
-      })));
-    },
-
     focusView: (viewId) => {
       set(updateActiveCanvas(get(), (canvas) => {
         const result = bringToFrontOp(canvas.views, viewId, canvas.nextZIndex);
@@ -1355,16 +1323,6 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       set(updateActiveCanvas(get(), (canvas) => ({
         views: canvas.views.map((v) =>
           v.id === viewId ? { ...v, ...updates } as CanvasView : v
-        ),
-      })));
-    },
-
-    updateViewMetadata: (viewId, metadataUpdates) => {
-      set(updateActiveCanvas(get(), (canvas) => ({
-        views: canvas.views.map((v) =>
-          v.id === viewId
-            ? { ...v, metadata: { ...v.metadata, ...metadataUpdates } } as CanvasView
-            : v
         ),
       })));
     },

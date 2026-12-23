@@ -3,7 +3,6 @@ import { reportChromeActionFailed } from './telemetry';
 import { CHROME_STORAGE_KEY } from './storageKey';
 import { useAgentStore } from '../stores/agentStore';
 import { guarded } from '../stores/navigationGuard';
-import { touchMru } from './titlebar/overflow';
 import { ACTIVITY_WRITE_INTERVAL_MS, DEFAULT_IDLE_DAYS } from './projectActivity';
 import { applyProjectStateOp, sanitizeProjectState, type ProjectState, type ProjectStateOp } from '../../shared/project-state';
 import { startProjectStateSync, type ProjectStateSync } from './projectStateSync';
@@ -72,8 +71,6 @@ interface PersistedChromeState {
   expandedFolds?: string[];
   /** Projects whose sleeping fold is pinned: it doesn't close itself (#2580). */
   pinnedSleepingFolds?: string[];
-  /** Per project, title-bar tab ids by most recent use: the More menu's order. */
-  tabMru?: Record<string, string[]>;
   /** Last activity per project, for the idle rule (§5.4). */
   projectActivity?: Record<string, number>;
   idleDays?: number;
@@ -167,12 +164,6 @@ export interface ChromeState {
    */
   closeNewAgent: (createdAgentId?: string | null) => void;
   setNewAgentBusy: (busy: boolean, known?: { projectIds: string[]; agentIds: string[] }) => void;
-  /**
-   * Close the page without ending it: the opener's callbacks move on with the
-   * returned request (From a template… hands them to the template dialogs).
-   * Refuses (null) while the page is creating, whose own settle owns them.
-   */
-  handOffNewAgent: () => NewAgentRequest | null;
   sidebarWidth: number;
   sidebarCollapsed: boolean;
   lastProjectId: string | null;
@@ -188,7 +179,6 @@ export interface ChromeState {
    * hand never lands here, so it stays closed. Not persisted.
    */
   sleepingFoldsClosedAway: string[];
-  tabMru: Record<string, string[]>;
   projectActivity: Record<string, number>;
   /** Days without activity before an unpinned project folds into "N idle projects"; 0 is never. */
   idleDays: number;
@@ -201,8 +191,6 @@ export interface ChromeState {
   collapsedAgentIds: string[];
   /** Fold or unfold the helpers nested under an agent (#2231). Shared by both sidebar layouts. */
   toggleAgentCollapsed: (agentId: string) => void;
-  /** Unfold these agents' helpers, e.g. to reveal a selected helper. */
-  expandAgents: (agentIds: string[]) => void;
   /** Drop per-agent state for agents that no longer exist. */
   forgetAgents: (agentIds: string[]) => void;
   setProjectSort: (sort: SidebarSort) => void;
@@ -213,16 +201,13 @@ export interface ChromeState {
   markProjectActive: (projectId: string, at?: number) => void;
   /** Record activity for an agent (a wake, or a turn starting), for the Recent agent order. */
   markAgentActivity: (agentId: string, at?: number) => void;
-  /** Record activity in a project: an agent ran or woke, a quick agent started, a tab opened. */
+  /** Record activity in a project: an agent ran or woke, or a quick agent started. */
   markActivity: (projectId: string, at?: number) => void;
   /** Record a time only for projects with none yet, so existing projects don't start out idle. */
   seedActivity: (projectIds: string[], at?: number) => void;
   setIdleDays: (days: number) => void;
   toggleIdleOpen: () => void;
-  /** Record a tab opened in a project, for the More menu's order. */
-  touchTab: (projectId: string, tabId: string) => void;
   resizeSidebar: (delta: number) => void;
-  setSidebarWidth: (width: number) => void;
   toggleSidebar: () => void;
   setLastProjectId: (projectId: string) => void;
   togglePinned: (projectId: string) => void;
@@ -245,7 +230,7 @@ export interface ChromeState {
 }
 
 type PersistedFields = Pick<ChromeState,
-  'localDispatcherOpen' | 'sidebarWidth' | 'sidebarCollapsed' | 'lastProjectId' | 'pinnedProjectIds' | 'collapsedProjectIds' | 'expandedFolds' | 'pinnedSleepingFolds' | 'tabMru'
+  'localDispatcherOpen' | 'sidebarWidth' | 'sidebarCollapsed' | 'lastProjectId' | 'pinnedProjectIds' | 'collapsedProjectIds' | 'expandedFolds' | 'pinnedSleepingFolds'
   | 'projectActivity' | 'idleDays' | 'idleOpen' | 'projectSort' | 'agentSort' | 'inactiveProjectIds' | 'agentActivity' | 'collapsedAgentIds'>;
 
 const DEFAULTS: PersistedFields = {
@@ -257,7 +242,6 @@ const DEFAULTS: PersistedFields = {
   collapsedProjectIds: [],
   expandedFolds: [],
   pinnedSleepingFolds: [],
-  tabMru: {},
   projectActivity: {},
   idleDays: DEFAULT_IDLE_DAYS,
   idleOpen: false,
@@ -280,11 +264,6 @@ export const foldKey = (projectId: string, fold: ProjectFold) => `${projectId}:$
 const stringArray = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
 
-const stringArrayRecord = (value: unknown): Record<string, string[]> => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, stringArray(v)]));
-};
-
 export function clampSidebarWidth(width: number): number {
   if (!Number.isFinite(width)) return SIDEBAR_DEFAULT;
   return Math.max(SIDEBAR_MIN, Math.min(Math.round(width), SIDEBAR_MAX));
@@ -305,7 +284,6 @@ export function loadChromeState(): PersistedFields {
       collapsedProjectIds: stringArray(parsed.collapsedProjectIds),
       expandedFolds: stringArray(parsed.expandedFolds),
       pinnedSleepingFolds: stringArray(parsed.pinnedSleepingFolds),
-      tabMru: stringArrayRecord(parsed.tabMru),
       projectActivity: numberRecord(parsed.projectActivity),
       idleDays: typeof parsed.idleDays === 'number' && parsed.idleDays >= 0 ? parsed.idleDays : DEFAULT_IDLE_DAYS,
       idleOpen: parsed.idleOpen === true,
@@ -342,7 +320,6 @@ function persistChromeState(state: PersistedFields): void {
     collapsedProjectIds: state.collapsedProjectIds,
     expandedFolds: state.expandedFolds,
     pinnedSleepingFolds: state.pinnedSleepingFolds,
-    tabMru: state.tabMru,
     projectActivity: state.projectActivity,
     idleDays: state.idleDays,
     idleOpen: state.idleOpen,
@@ -415,12 +392,6 @@ export const useChromeStore = create<ChromeState>((set, get) => {
       set({ newAgent: null, newAgentBusy: false, newAgentKnownIds: null });
       endNewAgent(request, busy && createdAgentId === null, createdAgentId);
     }, () => !get().newAgent),
-    handOffNewAgent: () => {
-      const request = get().newAgent;
-      if (!request || get().newAgentBusy) return null;
-      set({ newAgent: null, newAgentBusy: false, newAgentKnownIds: null });
-      return request;
-    },
     setNewAgentBusy: (busy, known) => {
       if (busy && known) set({ newAgentBusy: true, newAgentKnownIds: known });
       else if (get().newAgentBusy !== busy) set({ newAgentBusy: busy });
@@ -432,15 +403,6 @@ export const useChromeStore = create<ChromeState>((set, get) => {
       const next = clampSidebarWidth(sidebarWidth + delta);
       if (next === sidebarWidth) return;
       set({ sidebarWidth: next });
-      schedulePersist();
-    },
-
-    touchTab: (projectId, tabId) => {
-      // Opening one of a project's tabs is activity (§2 idle rule).
-      get().markActivity(projectId);
-      const current = get().tabMru[projectId] ?? [];
-      if (current[0] === tabId) return;
-      set({ tabMru: { ...get().tabMru, [projectId]: touchMru(current, tabId) } });
       schedulePersist();
     },
 
@@ -489,11 +451,6 @@ export const useChromeStore = create<ChromeState>((set, get) => {
       schedulePersist();
     },
 
-    setSidebarWidth: (width) => {
-      set({ sidebarWidth: clampSidebarWidth(width) });
-      schedulePersist();
-    },
-
     toggleSidebar: () => {
       set({ sidebarCollapsed: !get().sidebarCollapsed });
       schedulePersist();
@@ -528,14 +485,6 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     toggleAgentCollapsed: (agentId) => {
       const current = get().collapsedAgentIds;
       set({ collapsedAgentIds: current.includes(agentId) ? current.filter((id) => id !== agentId) : [...current, agentId] });
-      schedulePersist();
-    },
-
-    expandAgents: (agentIds) => {
-      const open = new Set(agentIds);
-      const current = get().collapsedAgentIds;
-      if (!current.some((id) => open.has(id))) return;
-      set({ collapsedAgentIds: current.filter((id) => !open.has(id)) });
       schedulePersist();
     },
 
@@ -595,7 +544,6 @@ export const useChromeStore = create<ChromeState>((set, get) => {
         ...s.expandedFolds.map((key) => key.slice(0, key.lastIndexOf(':'))),
         ...s.pinnedSleepingFolds,
         ...(s.lastProjectId ? [s.lastProjectId] : []),
-        ...Object.keys(s.tabMru),
         ...Object.keys(s.projectActivity),
         ...s.inactiveProjectIds,
       ];
@@ -613,7 +561,6 @@ export const useChromeStore = create<ChromeState>((set, get) => {
         pinnedSleepingFolds: s.pinnedSleepingFolds.filter((id) => !gone.has(id)),
         sleepingFoldsClosedAway: s.sleepingFoldsClosedAway.filter((id) => !gone.has(id)),
         lastProjectId: s.lastProjectId && gone.has(s.lastProjectId) ? null : s.lastProjectId,
-        tabMru: Object.fromEntries(Object.entries(s.tabMru).filter(([id]) => !gone.has(id))),
       });
       schedulePersist();
     },

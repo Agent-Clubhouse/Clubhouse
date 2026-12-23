@@ -44,8 +44,7 @@ it('registers read and remove grants for the project', () => {
 });
 it('preview and close preserve folder bytes, agents and settings through re-add', async () => {
   const project = await fixture();
-  const iconSource = path.join(tmp.root, 'icon.png'); fs.writeFileSync(iconSource, Buffer.from('fixture-icon'));
-  await store.setIcon(project.id, iconSource);
+  await store.saveCroppedIcon(project.id, `data:image/png;base64,${Buffer.from('fixture-icon').toString('base64')}`);
   await store.update(project.id, { displayName: 'Keep me', color: '#123456' });
   const before = snapshot(project.path);
   expect((await previewCloseProject(project.id)).agents[0].state).toBe('sleeping');
