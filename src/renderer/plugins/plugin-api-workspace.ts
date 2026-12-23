@@ -8,7 +8,7 @@ import type {
   Disposable,
 } from '../../shared/plugin-types';
 import type { FileNode } from '../../shared/types';
-import { hasPermission, handlePermissionViolation } from './plugin-api-shared';
+import { hasPermission, requireEnabledInProject, requirePermission } from './plugin-api-shared';
 import { resolvePath, computeWorkspaceRoot, filesUnder } from './plugin-api-files';
 import { rendererLog } from './renderer-logger';
 import { pluginDiagNamespace } from '../../shared/telemetry/diag';
@@ -80,9 +80,7 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
   const workspaceRoot = computeWorkspaceRoot(ctx.pluginId);
   const files = workspaceFiles(workspaceRoot);
   const watchUnder = (root: string, apiName: string): WorkspaceAPI['watch'] => (glob, cb) => {
-    if (!hasPermission(manifest, 'workspace.watch')) {
-      throw new Error(`Plugin '${ctx.pluginId}' requires 'workspace.watch' permission to use ${apiName}`);
-    }
+    requirePermission(ctx.pluginId, manifest, 'workspace.watch', ` to use ${apiName}`);
     return createWorkspaceWatch(ctx, root, glob, cb);
   };
 
@@ -107,10 +105,7 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
     watch: watchUnder(workspaceRoot, 'api.workspace.watch()'),
 
     forPlugin(targetPluginId: string): WorkspaceReadonlyAPI {
-      if (!hasPermission(manifest, 'workspace.cross-plugin')) {
-        handlePermissionViolation(ctx.pluginId, 'workspace.cross-plugin', 'workspace.forPlugin()');
-        throw new Error(`Plugin '${ctx.pluginId}' requires 'workspace.cross-plugin' permission to use api.workspace.forPlugin()`);
-      }
+      requirePermission(ctx.pluginId, manifest, 'workspace.cross-plugin', ' to use api.workspace.forPlugin()', 'workspace.forPlugin()');
 
       // Validate target plugin has workspace.shared permission (bilateral consent)
       const targetEntry = usePluginStore.getState().plugins[targetPluginId];
@@ -139,10 +134,7 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
     },
 
     forProject(projectId: string): WorkspaceProjectAPI {
-      if (!hasPermission(manifest, 'workspace.cross-project')) {
-        handlePermissionViolation(ctx.pluginId, 'workspace.cross-project', 'workspace.forProject()');
-        throw new Error(`Plugin '${ctx.pluginId}' requires 'workspace.cross-project' permission to use api.workspace.forProject()`);
-      }
+      requirePermission(ctx.pluginId, manifest, 'workspace.cross-project', ' to use api.workspace.forProject()', 'workspace.forProject()');
 
       // Validate target project exists
       const project = useProjectStore.getState().projects.find((p) => p.id === projectId);
@@ -151,17 +143,7 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
       }
 
       // Bilateral consent: target project must have this plugin enabled
-      // App-scoped plugins are implicitly enabled in all projects
-      const { projectEnabled, appEnabled } = usePluginStore.getState();
-      if (!appEnabled.includes(ctx.pluginId)) {
-        const enabledInTarget = projectEnabled[projectId] || [];
-        if (!enabledInTarget.includes(ctx.pluginId)) {
-          throw new Error(
-            `Plugin '${ctx.pluginId}' is not enabled in target project '${project.name}'. ` +
-            'Cross-project workspace access requires the plugin to be enabled in both projects.',
-          );
-        }
-      }
+      requireEnabledInProject(ctx.pluginId, project, 'workspace access');
 
       const projectRoot = `${project.path}/.clubhouse/plugin-data/${ctx.pluginId}`;
       const projectFiles = workspaceFiles(projectRoot);

@@ -11,7 +11,7 @@ import type {
 } from '../../shared/plugin-types';
 import type { SessionSummary, SessionTranscriptPage } from '../../shared/session-types';
 import { ACCESS_LEVELS, isAccessLevel, type AccessLevel } from '../../shared/agent-access';
-import { hasPermission } from './plugin-api-shared';
+import { hasPermission, requirePermission } from './plugin-api-shared';
 import { rejectRemovedPluginFeature } from './plugin-api-removed';
 import { useAgentStore } from '../stores/agentStore';
 import { getAgentStatus, onChatStatusChange } from '../features/agents/agent-status-store';
@@ -67,6 +67,8 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
     throw new Error(`${method} requires a project context`);
   }
 
+  const requireFreeAgent = (purpose: string) => requirePermission(ctx.pluginId, manifest, 'agents.free-agent-mode', purpose);
+
   /** Every agent, here and on paired computers. */
   const allAgents = () => ({ ...useAgentStore.getState().agents, ...useRemoteProjectStore.getState().remoteAgents });
 
@@ -113,12 +115,10 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
       if (options.access !== undefined && !isAccessLevel(options.access)) {
         throw new Error(`agents.createDurable: access must be one of ${ACCESS_LEVELS.join(', ')}`);
       }
-      if (options.freeAgentMode && !hasPermission(manifest, 'agents.free-agent-mode')) {
-        throw new Error(`Plugin '${ctx.pluginId}' requires 'agents.free-agent-mode' permission to use freeAgentMode`);
-      }
+      if (options.freeAgentMode) requireFreeAgent(' to use freeAgentMode');
       const elevated = hasPermission(manifest, 'agents.free-agent-mode');
-      if (options.access !== undefined && ACCESS_LEVELS.indexOf(options.access) > ACCESS_LEVELS.indexOf('ask') && !elevated) {
-        throw new Error(`Plugin '${ctx.pluginId}' requires 'agents.free-agent-mode' permission to start an agent at ${options.access}`);
+      if (options.access !== undefined && ACCESS_LEVELS.indexOf(options.access) > ACCESS_LEVELS.indexOf('ask')) {
+        requireFreeAgent(` to start an agent at ${options.access}`);
       }
       if (options.structuredMode !== undefined) {
         console.warn(`[plugin:${ctx.pluginId}] agents.createDurable: 'structuredMode' is deprecated and ignored (structured mode was removed).`);
@@ -146,10 +146,7 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
     },
 
     async runQuick(mission: string, options?: { model?: string; systemPrompt?: string; projectId?: string; orchestrator?: string; freeAgentMode?: boolean; metadata?: Record<string, string> }): Promise<string> {
-      if (options?.freeAgentMode && !hasPermission(manifest, 'agents.free-agent-mode')) {
-        throw new Error(`Plugin '${ctx.pluginId}' requires 'agents.free-agent-mode' permission to use freeAgentMode`);
-      }
-
+      if (options?.freeAgentMode) requireFreeAgent(' to use freeAgentMode');
       const { projectId, projectPath } = startProject('runQuick', options?.projectId);
       return useAgentStore.getState().spawnQuickAgent(
         projectId,

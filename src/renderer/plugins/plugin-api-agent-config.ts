@@ -6,8 +6,7 @@ import type {
   PluginPermission,
 } from '../../shared/plugin-types';
 import type { LaunchWrapperConfig, McpCatalogEntry, ProjectConfigBreakdown } from '../../shared/types';
-import { hasPermission, handlePermissionViolation } from './plugin-api-shared';
-import { usePluginStore } from './plugin-store';
+import { hasPermission, requireEnabledInProject, requirePermission } from './plugin-api-shared';
 import { useProjectStore } from '../stores/projectStore';
 import { isRemoteProjectId, parseNamespacedId, useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { rendererLog } from './renderer-logger';
@@ -38,12 +37,7 @@ export function resolveAgentConfigTarget(
   }
 
   // 1. Permission check
-  if (!hasPermission(manifest, 'agent-config.cross-project')) {
-    handlePermissionViolation(pluginId, 'agent-config.cross-project', 'agentConfig (cross-project)');
-    throw new Error(
-      `Plugin '${pluginId}' requires 'agent-config.cross-project' permission to target other projects`,
-    );
-  }
+  requirePermission(pluginId, manifest, 'agent-config.cross-project', ' to target other projects', 'agentConfig (cross-project)');
 
   // 2. Resolve target project (local or remote paired host)
   const isRemote = isRemoteProjectId(opts.projectId);
@@ -55,17 +49,7 @@ export function resolveAgentConfigTarget(
   }
 
   // 3. Bilateral consent: target project must have this plugin enabled
-  // App-scoped plugins are implicitly enabled in all projects
-  const { projectEnabled, appEnabled } = usePluginStore.getState();
-  if (!appEnabled.includes(pluginId)) {
-    const enabledInTarget = projectEnabled[opts.projectId] || [];
-    if (!enabledInTarget.includes(pluginId)) {
-      throw new Error(
-        `Plugin '${pluginId}' is not enabled in target project '${project.name}'. ` +
-        'Cross-project agent config requires the plugin to be enabled in both projects.',
-      );
-    }
-  }
+  requireEnabledInProject(pluginId, project, 'agent config');
 
   return isRemote ? opts.projectId : project.path;
 }
@@ -223,12 +207,8 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
   }
 
   /** Check if plugin has elevated permission for sub-scope */
-  function requirePermission(perm: PluginPermission): void {
-    if (!hasPermission(manifest, perm)) {
-      handlePermissionViolation(pluginId, perm, `agentConfig (requires '${perm}')`);
-      throw new Error(`Plugin '${pluginId}' requires '${perm}' permission`);
-    }
-  }
+  const requireSubScope = (perm: PluginPermission) =>
+    requirePermission(pluginId, manifest, perm, '', `agentConfig (requires '${perm}')`);
 
   return {
     injectSkill: skills.inject,
@@ -271,25 +251,25 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
     // project hands every agent. Adding them does nothing and says so; removing and
     // reading still work on rules saved before.
     async addPermissionAllowRules(rules: string[], opts?: AgentConfigTargetOptions): Promise<void> {
-      requirePermission('agent-config.permissions');
+      requireSubScope('agent-config.permissions');
       resolveTarget(opts);
       warnPermissionRulesIgnored('addPermissionAllowRules', rules.length);
     },
 
     async addPermissionDenyRules(rules: string[], opts?: AgentConfigTargetOptions): Promise<void> {
-      requirePermission('agent-config.permissions');
+      requireSubScope('agent-config.permissions');
       resolveTarget(opts);
       warnPermissionRulesIgnored('addPermissionDenyRules', rules.length);
     },
 
     async removePermissionRules(opts?: AgentConfigTargetOptions): Promise<void> {
-      requirePermission('agent-config.permissions');
+      requireSubScope('agent-config.permissions');
       const projectPath = resolveTarget(opts);
       await window.clubhouse.agentSettings.updatePluginAgentDefaults(projectPath, pluginId, { allow: null, deny: null });
     },
 
     async getPermissionRules(opts?: AgentConfigTargetOptions): Promise<{ allow: string[]; deny: string[] }> {
-      requirePermission('agent-config.permissions');
+      requireSubScope('agent-config.permissions');
       const projectPath = resolveTarget(opts);
       if (isRemoteProjectId(projectPath)) {
         const breakdown = await readBreakdown(projectPath);
@@ -304,7 +284,7 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
 
     // ── MCP (elevated) ────────────────────────────────────────────────
     async injectMcpServers(servers: Record<string, unknown>, opts?: AgentConfigTargetOptions): Promise<void> {
-      requirePermission('agent-config.mcp');
+      requireSubScope('agent-config.mcp');
       const projectPath = resolveTarget(opts);
       const storage = storageFor(projectPath);
       // Apply on host/project first so bookkeeping never diverges when the write is refused.
@@ -314,7 +294,7 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
     },
 
     async removeMcpServers(opts?: AgentConfigTargetOptions): Promise<void> {
-      requirePermission('agent-config.mcp');
+      requireSubScope('agent-config.mcp');
       const projectPath = resolveTarget(opts);
       const storage = storageFor(projectPath);
       await window.clubhouse.agentSettings.setPluginManagedParts(projectPath, pluginId, { mcpServers: null });
@@ -322,7 +302,7 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
     },
 
     async getInjectedMcpServers(opts?: AgentConfigTargetOptions): Promise<Record<string, unknown>> {
-      requirePermission('agent-config.mcp');
+      requireSubScope('agent-config.mcp');
       const projectPath = resolveTarget(opts);
       return (await storageFor(projectPath).read('injected-mcp') as Record<string, unknown>) || {};
     },

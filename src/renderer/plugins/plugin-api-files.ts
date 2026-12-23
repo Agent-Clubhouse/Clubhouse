@@ -1,7 +1,7 @@
 import { remoteFiles } from './remote-files';
 import type { PluginContext, PluginManifest, FilesAPI, Disposable } from '../../shared/plugin-types';
 import type { FileSearchOptions } from '../../shared/types';
-import { hasPermission } from './plugin-api-shared';
+import { hasPermission, requirePermission } from './plugin-api-shared';
 import { rendererLog } from './renderer-logger';
 import { pluginDiagNamespace } from '../../shared/telemetry/diag';
 import { usePluginStore } from './plugin-store';
@@ -179,9 +179,7 @@ export function createFilesAPI(ctx: PluginContext, manifest?: PluginManifest): F
     dataDir: computeDataDir(ctx.pluginId, ctx.projectId),
     ...filesUnder(projectPath),
     forRoot(rootName: string): FilesAPI {
-      if (!hasPermission(manifest, 'files.external')) {
-        throw new Error(`Plugin '${ctx.pluginId}' requires 'files.external' permission to use api.files.forRoot()`);
-      }
+      requirePermission(ctx.pluginId, manifest, 'files.external', ' to use api.files.forRoot()');
       if (!manifest?.externalRoots) {
         throw new Error(`Plugin '${ctx.pluginId}' has no externalRoots declared`);
       }
@@ -212,9 +210,7 @@ export function createFilesAPI(ctx: PluginContext, manifest?: PluginManifest): F
       return createFilesAPIForRoot(basePath);
     },
     watch(glob: string, callback: (events: import('../../shared/plugin-types').FileEvent[]) => void): Disposable {
-      if (!hasPermission(manifest, 'files.watch')) {
-        throw new Error(`Plugin '${ctx.pluginId}' requires 'files.watch' permission to use api.files.watch()`);
-      }
+      requirePermission(ctx.pluginId, manifest, 'files.watch', ' to use api.files.watch()');
       const key = getProjectWatchKey(projectPath, glob);
       let registration = projectWatchRegistry.get(key);
 
