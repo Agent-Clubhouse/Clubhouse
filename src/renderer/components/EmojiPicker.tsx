@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useMemo } from 'react';
+import { useClickOutside } from '../chrome/sidebar/useClickOutside';
 import { EmptyState } from './EmptyState';
 
 // ── Emoji data ────────────────────────────────────────────────────────────────
@@ -128,29 +129,7 @@ export function EmojiPicker({ onSelect, onClose }: EmojiPickerProps) {
     searchRef.current?.focus();
   }, []);
 
-  // Close on outside click
-  useEffect(() => {
-    const handleClick = (e: MouseEvent) => {
-      if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-    // Delay listener to avoid closing immediately from the click that opened us
-    const timer = setTimeout(() => document.addEventListener('mousedown', handleClick), 0);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener('mousedown', handleClick);
-    };
-  }, [onClose]);
-
-  // Close on Escape
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', handleKey);
-    return () => document.removeEventListener('keydown', handleKey);
-  }, [onClose]);
+  useClickOutside(panelRef, true, onClose);
 
   // Filter emojis by search
   const filtered = useMemo(() => {

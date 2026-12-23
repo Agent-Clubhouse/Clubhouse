@@ -13,6 +13,7 @@ import { RemoteProjectMaintenance } from '../projects/RemoteProjectMaintenance';
 import { RemoteHandoffProjectSettings } from './RemoteHandoffProjectSettings';
 import { ProjectColorField } from './ProjectColorField';
 import { ResetProjectDialog } from './ResetProjectDialog';
+import { RemoteReadOnlySettingsPage } from './RemoteSettingsPages';
 import {
   SettingsBlock,
   SettingsField,
@@ -70,21 +71,15 @@ export function RemoteProjectSettingsView({
 
   if (subPage === 'notifications') {
     return (
-      <SettingsPage title="Notifications & alerts" description={`Project overrides for ${projectLabel}.`} testId="remote-project-notifications-settings">
-        <div className="mt-[22px]">
-          <SettingsField label="Project notification overrides" help={remoteSurfaceReason('project.notifications', hostName)} disabled />
-        </div>
-      </SettingsPage>
+      <RemoteReadOnlySettingsPage title="Notifications & alerts" description={`Project overrides for ${projectLabel}.`} testId="remote-project-notifications-settings"
+        fieldLabel="Project notification overrides" reason={remoteSurfaceReason('project.notifications', hostName)} />
     );
   }
 
   if (subPage === 'plugins') {
     return (
-      <SettingsPage title="Plugins" description={`Project plugins for ${projectLabel}.`} testId="remote-project-plugins-settings">
-        <div className="mt-[22px]">
-          <SettingsField label="Project plugin settings" help={remoteSurfaceReason('project.plugins', hostName)} disabled />
-        </div>
-      </SettingsPage>
+      <RemoteReadOnlySettingsPage title="Plugins" description={`Project plugins for ${projectLabel}.`} testId="remote-project-plugins-settings"
+        fieldLabel="Project plugin settings" reason={remoteSurfaceReason('project.plugins', hostName)} />
     );
   }
 

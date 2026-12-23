@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { FolderSettingsPanel, clearFolderSettingIntentsForTesting, type FolderSettingsPort } from './RemoteFolderSettings';
+import { FolderSettingsPanel, clearFolderSettingIntentsForTesting } from './RemoteFolderSettings';
 import type { FolderSettingRow } from '../../../shared/remote-folder-setting';
 
 // Every wait here crosses several async hops and a full render. Testing Library's default 1 s
@@ -9,9 +9,10 @@ import type { FolderSettingRow } from '../../../shared/remote-folder-setting';
 const WAIT = { timeout: 8000 };
 vi.setConfig({ testTimeout: 20_000 });
 
-let api: FolderSettingsPort, rows: FolderSettingRow[], next: number;
+type Client = typeof window.clubhouse.annexClient;
+let api: { read: Client['folderSettingsRead']; review: Client['folderSettingReview']; submit: Client['folderSettingSubmit']; status: Client['folderSettingOutcome'] }, rows: FolderSettingRow[], next: number;
 const appRow: FolderSettingRow = { target: { kind: 'plugin.directory', pluginId: 'dirs', scope: 'app', key: 'dir' }, label: 'Dirs: Output', scope: 'App', value: '', revision: 'a'.repeat(64) };
-const props = (over = {}) => ({ host: 'host', label: 'Studio Mac', generation: 'one', connected: true, api, ...over });
+const props = (over = {}) => ({ host: 'host', label: 'Studio Mac', generation: 'one', connected: true, ...over });
 const receipt = (operation: string, over = {}) => ({ operation, subject: appRow.target, state: 'settled' as const, applied: true as boolean | null, ...over });
 const input = () => screen.findByLabelText('Dirs: Output on Studio Mac', undefined, WAIT);
 beforeEach(() => {
@@ -22,6 +23,7 @@ beforeEach(() => {
     submit: vi.fn(async (_h, _t, a) => { rows = [{ ...appRow, value: '/host/instance', revision: 'd'.repeat(64) }]; return receipt(a.operation); }),
     status: vi.fn(async (_h, _t, op) => receipt(op)),
   };
+  Object.assign(window.clubhouse.annexClient, { folderSettingsRead: api.read, folderSettingReview: api.review, folderSettingSubmit: api.submit, folderSettingOutcome: api.status });
 });
 
 it('types a path for the host, reviews it against the read revision and shows the host-saved value', async () => {

@@ -35,7 +35,6 @@ import { PLAN_PROVIDERS, UsagePlanLimits } from './UsagePlanLimits';
 import { isQuotaAnswer, nextShownQuota, type ShownQuotas } from './usage-quota-cache';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays } from '../../../shared/usage-summary';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { FEEDBACK_NOTICE_TEXT, savedReportsNeedSend } from '../../stores/feedbackStore';
 import { useUIStore } from '../../stores/uiStore';
 import { answerOf, useRemoteRead, type RemoteConnection, type RemoteRead } from '../../hooks/useRemoteRead';
 import { useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
@@ -54,7 +53,7 @@ import { RemotePluginMarketplaceDialog } from './RemotePluginMarketplaceDialog';
 import { FeedbackHeldReports } from './FeedbackHeldReports';
 import { describeRetention, RETENTION_LABELS } from './LoggingSettingsView';
 import { TelemetryConfirmDialog } from './TelemetryConfirmDialog';
-import { connectFailedMessage, formatDate } from './FeedbackSettingsView';
+import { connectFailedMessage, FeedbackConnection, feedbackFacts, formatDate } from './FeedbackSettingsView';
 import {
   SettingsBlock,
   SettingsField,
@@ -1217,7 +1216,6 @@ function RemoteFeedbackSettings(page: RemotePageProps) {
     () => window.clubhouse.annexClient.appGetFeedbackStatus(fingerprint), `Could not read feedback status from ${hostName}.`);
   const { value: status, error, loading, saving } = feedback;
   const [message, setMessage] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
 
   const change = (run: () => Promise<{ status: FeedbackStatus; message: string }>, failed: string) => {
     if (!connected || saving) return;
@@ -1234,18 +1232,10 @@ function RemoteFeedbackSettings(page: RemotePageProps) {
     }, failed);
   };
 
-  const connect = (e: React.FormEvent) => {
-    e.preventDefault();
-    const input = inputRef.current;
-    const invitation = input?.value.trim() ?? '';
-    // Clear the field at once: the invitation is single-use and never kept in the UI.
-    if (input) input.value = '';
-    if (!invitation) return;
-    change(async () => {
-      const result = await window.clubhouse.annexClient.appConnectFeedback(fingerprint, invitation);
-      return { status: result.status, message: result.connected ? `Connected on ${hostName}.` : connectFailedMessage(result.status.notice) };
-    }, `Couldn't connect on ${hostName}.`);
-  };
+  const connect = (invitation: string) => change(async () => {
+    const result = await window.clubhouse.annexClient.appConnectFeedback(fingerprint, invitation);
+    return { status: result.status, message: result.connected ? `Connected on ${hostName}.` : connectFailedMessage(result.status.notice) };
+  }, `Couldn't connect on ${hostName}.`);
 
   const disconnect = () => change(async () => {
     const result = await window.clubhouse.annexClient.appDisconnectFeedback(fingerprint);
@@ -1258,13 +1248,8 @@ function RemoteFeedbackSettings(page: RemotePageProps) {
   }, `Couldn't disconnect on ${hostName}.`);
 
   const locked = !connected || saving;
-  const storageUnavailable = status ? !status.storage.available : false;
-  const noticeText = status?.notice ? FEEDBACK_NOTICE_TEXT[status.notice] : null;
-  const waiting = status ? status.outbox.pending - status.outbox.heldForEnrollment : 0;
-  const needsSend = status ? savedReportsNeedSend(status.notice) : false;
-  const rejected = status?.notice === 'enrollment-response-rejected';
+  const facts = status && feedbackFacts(status);
   const expires = formatDate(status?.expiresAt ?? null);
-  const disconnectButton = <Button onClick={disconnect} disabled={locked} kind="ghost">Disconnect</Button>;
 
   return (
     <SettingsPage
@@ -1281,75 +1266,34 @@ function RemoteFeedbackSettings(page: RemotePageProps) {
       {loading && !status && <p role="status" className={`${settingsHelp} mt-3`}>Reading feedback status from {hostName}…</p>}
       {error && <p role="alert" className={`${settingsError} mt-3`}>{error}</p>}
 
-      {status && (
+      {status && facts && (
         <>
-          {storageUnavailable && (
+          {!status.storage.available && (
             <p className="text-xs text-ctp-warning mt-3" data-testid="remote-feedback-storage-unavailable">
               Feedback on {hostName} needs its system keyring to keep credentials safe, and secure storage is not available right now.
             </p>
           )}
-          {noticeText && (
-            <p className="text-xs text-ctp-warning mt-3" role="status" data-testid="remote-feedback-notice">{noticeText}</p>
+          {facts.noticeText && (
+            <p className="text-xs text-ctp-warning mt-3" role="status" data-testid="remote-feedback-notice">{facts.noticeText}</p>
           )}
 
-          <SettingsSection title="Connection">
-            {status.connected ? (
-              <SettingsField
-                testId="remote-feedback-connected"
-                label={`Connected on ${hostName}`}
-                help={expires ? `Access expires ${expires}.` : undefined}
-              >
-                {disconnectButton}
-              </SettingsField>
-            ) : (
-              <form onSubmit={connect} data-testid="remote-feedback-connect-form">
-                <SettingsField
-                  testId="remote-feedback-disconnected"
-                  label="Invitation"
-                  htmlFor="remote-feedback-invitation"
-                  help={
-                    status.enrolled && expires
-                      ? `Previous access on ${hostName} expires ${expires}.`
-                      : `Paste the invitation you were sent to connect feedback on ${hostName}.`
-                  }
-                >
-                  <input
-                    id="remote-feedback-invitation"
-                    ref={inputRef}
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    disabled={locked || storageUnavailable}
-                    placeholder="Paste the invitation you were sent"
-                    className={`${settingsInput} w-[240px]`}
-                  />
-                  <Button
-                    type="submit"
-                    disabled={locked || storageUnavailable}
-                    kind="primary"
-                  >
-                    Connect
-                  </Button>
-                </SettingsField>
-              </form>
-            )}
+          <FeedbackConnection
+            idPrefix="remote-feedback"
+            status={status}
+            locked={locked}
+            words={{
+              connected: `Connected on ${hostName}`,
+              connectedHelp: expires ? `Access expires ${expires}.` : undefined,
+              previous: `Previous access on ${hostName} expires ${expires}.`,
+              paste: `Paste the invitation you were sent to connect feedback on ${hostName}.`,
+              rejected: `Feedback is not connected on ${hostName}. Disconnect clears this message, and saved reports stay on ${hostName}.`,
+              saved: `Feedback access is saved on ${hostName}.`,
+            }}
+            onConnect={connect}
+            onDisconnect={disconnect}
+          />
 
-            {!status.connected && (status.enrolled || status.notice) && (
-              <SettingsField
-                testId="remote-feedback-enrolled"
-                label={rejected ? 'Failed connection' : 'Saved access'}
-                help={
-                  rejected
-                    ? `Feedback is not connected on ${hostName}. Disconnect clears this message, and saved reports stay on ${hostName}.`
-                    : `Feedback access is saved on ${hostName}.`
-                }
-              >
-                {disconnectButton}
-              </SettingsField>
-            )}
-          </SettingsSection>
-
-          {message && message !== noticeText && (
+          {message && message !== facts.noticeText && (
             <p className="text-xs text-ctp-subtext1 mt-2" role="status" data-testid="remote-feedback-message">{message}</p>
           )}
 
@@ -1360,10 +1304,10 @@ function RemoteFeedbackSettings(page: RemotePageProps) {
             clearHeld={(token) => window.clubhouse.annexClient.appClearHeldFeedback(fingerprint, token)}
           />
 
-          {(waiting > 0 || status.outbox.blocked > 0) && (
+          {(facts.waiting > 0 || status.outbox.blocked > 0) && (
             <p className={`${settingsHelp} mt-2`} data-testid="remote-feedback-outbox">
-              {waiting > 0 && !needsSend && `${waiting} ${waiting === 1 ? 'report is' : 'reports are'} saved and waiting to send on ${hostName}.`}
-              {waiting > 0 && needsSend && `${waiting} ${waiting === 1 ? 'report is' : 'reports are'} saved on ${hostName} and cannot be sent yet.`}
+              {facts.waiting > 0 && !facts.needsSend && `${facts.waiting} ${facts.waiting === 1 ? 'report is' : 'reports are'} saved and waiting to send on ${hostName}.`}
+              {facts.waiting > 0 && facts.needsSend && `${facts.waiting} ${facts.waiting === 1 ? 'report is' : 'reports are'} saved on ${hostName} and cannot be sent yet.`}
               {status.outbox.blocked > 0 && ` ${status.outbox.blocked} could not be delivered and stay on ${hostName}.`}
             </p>
           )}

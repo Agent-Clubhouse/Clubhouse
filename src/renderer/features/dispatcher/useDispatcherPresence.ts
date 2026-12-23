@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { readAndFollow } from '../../hooks/useRead';
 import type { DispatcherPresenceSnapshot } from '../../../shared/dispatcher-presence';
 
 /**
@@ -7,24 +8,12 @@ import type { DispatcherPresenceSnapshot } from '../../../shared/dispatcher-pres
  */
 export function useDispatcherPresence(): DispatcherPresenceSnapshot | null {
   const [snapshot, setSnapshot] = useState<DispatcherPresenceSnapshot | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    let changed = false;
-    const unsubscribe = window.clubhouse.dispatcher.onPresenceChanged((next) => {
-      changed = true;
-      setSnapshot(next);
-    });
-    window.clubhouse.dispatcher.getPresence().then((next) => {
-      // A broadcast that lands before the read is newer, so keep it.
-      if (!cancelled && !changed) setSnapshot(next);
-    }).catch(() => {
-      // telemetry-exempt: presence is informational; the section shows nothing until a broadcast arrives.
-      if (!cancelled && !changed) setSnapshot({ remotes: [] });
-    });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, []);
+  useEffect(() => readAndFollow(
+    (heard) => window.clubhouse.dispatcher.onPresenceChanged(heard),
+    () => window.clubhouse.dispatcher.getPresence(),
+    setSnapshot,
+    // Presence is informational: the section shows nothing until a broadcast arrives.
+    () => setSnapshot({ remotes: [] }),
+  ), []);
   return snapshot;
 }

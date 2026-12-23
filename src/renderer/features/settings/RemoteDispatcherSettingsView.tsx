@@ -242,37 +242,23 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
               </Button>
             }
           >
-            <SettingsField label="Name" htmlFor="remote-dispatcher-name">
-              <input
-                id="remote-dispatcher-name"
-                aria-label="Dispatcher name"
-                className={`${settingsInput} w-[220px]`}
-                value={draft.name}
-                disabled={locked}
-                maxLength={settings.identity.name.maxLength}
-                onChange={(e) => edit('name', e.target.value)}
-              />
-            </SettingsField>
-            <SettingsField label="Color" htmlFor="remote-dispatcher-color">
-              <input
-                id="remote-dispatcher-color"
-                aria-label="Dispatcher color"
-                className={`${settingsInput} w-[180px]`}
-                value={draft.color}
-                disabled={locked}
-                onChange={(e) => edit('color', e.target.value)}
-              />
-            </SettingsField>
-            <SettingsField label="Emoji" htmlFor="remote-dispatcher-emoji">
-              <input
-                id="remote-dispatcher-emoji"
-                aria-label="Dispatcher emoji"
-                className={`${settingsInput} w-[140px]`}
-                value={draft.emoji}
-                disabled={locked}
-                onChange={(e) => edit('emoji', e.target.value)}
-              />
-            </SettingsField>
+            {([
+              { field: 'name', label: 'Name', width: 'w-[220px]', maxLength: settings.identity.name.maxLength },
+              { field: 'color', label: 'Color', width: 'w-[180px]' },
+              { field: 'emoji', label: 'Emoji', width: 'w-[140px]' },
+            ] as const).map(({ field, label, width, ...limit }) => (
+              <SettingsField key={field} label={label} htmlFor={`remote-dispatcher-${field}`}>
+                <input
+                  id={`remote-dispatcher-${field}`}
+                  aria-label={`Dispatcher ${field}`}
+                  className={`${settingsInput} ${width}`}
+                  value={draft[field]}
+                  disabled={locked}
+                  {...limit}
+                  onChange={(e) => edit(field, e.target.value)}
+                />
+              </SettingsField>
+            ))}
             <SettingsBlock>
               <label htmlFor="remote-dispatcher-personality" className="block text-[13px] text-ctp-text mb-1">
                 Personality

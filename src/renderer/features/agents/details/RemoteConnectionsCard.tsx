@@ -8,14 +8,7 @@ import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { remoteDetailsAddress } from './remote-details-address';
 import { DetailsCard, CardNote } from './DetailsCard';
 import { Evidence } from './RemoteDetailsEvidence';
-import { RemoteRelationshipControls, type RelationshipControlPort } from './RemoteRelationshipControls';
-
-const relationshipPort: RelationshipControlPort = {
-  read: (host, selection) => window.clubhouse.annexClient.relationshipView(host, selection),
-  admit: (host, selection, readToken, action) => window.clubhouse.annexClient.relationshipAdmit(host, selection, readToken, action),
-  submit: (host, admission) => window.clubhouse.annexClient.relationshipSubmit(host, admission),
-  status: (host, admission) => window.clubhouse.annexClient.relationshipStatus(host, admission),
-};
+import { RemoteRelationshipControls } from './RemoteRelationshipControls';
 
 type Result = ControllerReadResult<RemoteAgentDetails> | { status: 'loading' };
 export const connectionSourceLabel: Record<RemoteConnectionPageSource, string> = { outgoing: 'Outgoing connections', incoming: 'Incoming connections', directions: 'Saved switches', sources: 'Retained sources', 'manual-dispatcher': 'Saved Dispatcher connections', helpers: 'Helper relationships', 'dispatcher-auto': 'Automatic agent connections', 'tool-records': 'Saved tool connections', 'canvas-records': 'Saved Canvas connections', 'zone-records': 'Saved zone connections', 'helper-parent': 'Saved parent connection', 'group-records': 'Saved group membership' };
@@ -85,7 +78,7 @@ export function RemoteConnectionsCard({ agent, details, status, freshnessKey, di
       <button type="button" className="pl-[33px] text-xs" onClick={() => setManageOpen(value => !value)}>{manageOpen ? 'Close connection controls' : 'Manage host connections'}</button>
       {manageOpen && <RemoteRelationshipControls host={satelliteId} hostName={satellite?.alias || 'selected computer'}
         selection={{ agentId, projectId: remoteDetailsAddress(agent.projectId)!.agentId }} connected={connected}
-        generation={`${freshnessKey}:${transport.current.generation}`} port={relationshipPort} onChanged={() => setRetry(value => value + 1)} />}
+        generation={`${freshnessKey}:${transport.current.generation}`} onChanged={() => setRetry(value => value + 1)} />}
     </>}
   </DetailsCard>;
 }

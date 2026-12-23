@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HELPER_ROUTING_LABELS, type HelperRoutingSettings, type HelperRoutingUpdateResult, type PresetCellView, type QuotaView } from '../../../shared/helper-routing';
-import { HelperPresetsSection, orderedProviders } from './HelperPresetsSection';
+import { HelperPresetsSection } from './HelperPresetsSection';
+import { orderedProviders } from './helper-auto-pick';
 import { defaultAutoBudgetPolicy } from '../../../shared/helper-auto-budget';
 
 const cell = (fields: Partial<PresetCellView> = {}): PresetCellView => ({

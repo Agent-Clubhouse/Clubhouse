@@ -26,6 +26,7 @@ interface ProjectState {
   pickProjectImage: () => Promise<string | null>;
   saveCroppedProjectIcon: (projectId: string, dataUrl: string) => Promise<void>;
   reorderProjects: (orderedIds: string[]) => Promise<void>;
+  /** Does nothing for a project without an icon. */
   loadProjectIcon: (project: Project) => Promise<void>;
 }
 
@@ -80,12 +81,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     }
     set({ projects, projectsLoaded: true, projectsError: null });
     checkActiveGit(get);
-    // Load icons for projects that have them
-    for (const p of projects) {
-      if (p.icon) {
-        get().loadProjectIcon(p);
-      }
-    }
+    for (const p of projects) void get().loadProjectIcon(p);
   },
 
   syncProjectDisplay: async () => {
@@ -114,8 +110,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       for (const p of iconChanged) delete projectIcons[p.id];
       return { projectIcons };
     });
-    for (const p of iconChanged) void get().loadProjectIcon(p);
-    for (const p of added) if (p.icon) void get().loadProjectIcon(p);
+    for (const p of [...iconChanged, ...added]) void get().loadProjectIcon(p);
   },
 
   addProject: async (path) => {
@@ -128,9 +123,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       project.id !== loadedProjectId ? 'project' : 'any',
     );
     get().checkGit(project.id, project.path);
-    if (project.icon) {
-      get().loadProjectIcon(project);
-    }
+    void get().loadProjectIcon(project);
     return project;
   },
 

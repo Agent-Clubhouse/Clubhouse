@@ -12,12 +12,6 @@ import { SettingsPage, SettingsSection, SettingsField, SettingsToggleField, sett
 import type { AnnexSettings } from '../../../shared/types';
 import { AnnexStatusSection } from './AnnexStatusSection';
 import { useAnnexStatusRead } from './useAnnexStatusRead';
-import type { AnnexStatusReadPort } from './annexStatusPresentation';
-
-const diagnosticPort: AnnexStatusReadPort = {
-  local: debug => window.clubhouse.annex.readDiagnosticStatus(debug),
-  peer: (fingerprint, debug) => window.clubhouse.annex.readPeerDiagnosticStatus(fingerprint, debug),
-};
 import { RemotePairingRecoveryPanel } from './RemotePairingRecoveryPanel';
 import { HandoffArtifactsPanel } from './HandoffArtifactsPanel';
 
@@ -25,7 +19,7 @@ import { HandoffArtifactsPanel } from './HandoffArtifactsPanel';
  * Settings > Annex Network (#3067): one page for the whole network, in place
  * of Annex and Annex control. Every device both controls and is controlled.
  */
-export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { statusPort?: AnnexStatusReadPort } = {}) {
+export function AnnexNetworkSettingsView() {
   const settings = useAnnexStore((s) => s.settings);
   const status = useAnnexStore((s) => s.status);
   const devices = useAnnexStore((s) => s.devices);
@@ -49,7 +43,7 @@ export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { stat
   const [debugStatus, setDebugStatus] = useState(false);
   const statusGeneration = JSON.stringify([settings.enableServer, settings.enableClient, settings.networkEnabled,
     devices.map(device => [device.fingerprint, device.pairedAt, device.sessionOnly, device.state])]);
-  const diagnosticRead = useAnnexStatusRead(statusPort, debugStatus, statusGeneration);
+  const diagnosticRead = useAnnexStatusRead(debugStatus, statusGeneration);
   // On while either half runs, so an older server-only or client-only setup still shows its tools.
   const on = settings.enableServer || settings.enableClient;
   const reverseInbound = settings.enableServer && settings.enableClient && devices.some((device) =>
@@ -176,7 +170,6 @@ export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { stat
             devices={devices}
             debug={debugStatus}
             statusObservation={diagnosticRead.observation}
-            statusPort={statusPort}
             statusGeneration={statusGeneration}
             canConnect={settings.enableClient}
             onPairAgain={settings.enableClient ? (device) => {

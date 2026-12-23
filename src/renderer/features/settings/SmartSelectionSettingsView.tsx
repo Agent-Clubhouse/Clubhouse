@@ -15,12 +15,7 @@ export function SmartSelectionSettingsView() {
       description="How Clubhouse picks a CLI and a model when an agent asks it to, by difficulty or with Auto."
       testId="smart-selection-settings"
     >
-      <HelperPresetsSection
-        title="Smart routing and presets"
-        autoLabel="Smart routing"
-        toggleText="Let orchestrators use Smart routing for helpers"
-        footer="Smart routing balances plan use across your CLIs for orchestrators and built-in templates."
-      />
+      <HelperPresetsSection />
     </SettingsPage>
   );
 }

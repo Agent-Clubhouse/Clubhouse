@@ -314,8 +314,8 @@ This review lists every component in `HelpersSettingsView.tsx` and
 
 ### Smart routing (`app.smart-selection`)
 
-`SmartSelectionSettingsView` only renders `HelperPresetsSection` with its
-title, so the review source is `HelperPresetsSection.tsx`. The provider rules
+`SmartSelectionSettingsView` only renders `HelperPresetsSection`, so the
+review source is `HelperPresetsSection.tsx`. The provider rules
 editor it renders (`HelperAutoRules`) keeps its existing specialized row.
 
 - Every field goes through `helper-routing.ts` `updateHelperPresets`, with

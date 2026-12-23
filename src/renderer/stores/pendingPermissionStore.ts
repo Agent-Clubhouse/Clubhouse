@@ -57,6 +57,16 @@ function remotePermissionMutated(id: string): void {
   if (remote) remoteProjectionMutated(remote.satelliteId, CachedDomain.Permissions);
 }
 
+/** The requests one computer has now, beside the ones to `keep` from the others. */
+function seeded(s: PendingPermissionState, permissions: PendingPermissionInfo[], keep: (p: PendingPermissionInfo) => boolean) {
+  return {
+    byRequestId: Object.fromEntries([
+      ...Object.entries(s.byRequestId).filter(([, p]) => keep(p)),
+      ...permissions.map((p) => [p.requestId, p] as const),
+    ]),
+  };
+}
+
 /** Pending requests for one agent, oldest first. */
 export function selectPendingForAgent(
   state: Pick<PendingPermissionState, 'byRequestId'>,
@@ -89,23 +99,9 @@ export const usePendingPermissionStore = create<PendingPermissionState>((set, ge
     });
   },
 
-  hydrate: (permissions) => {
-    set({
-      byRequestId: Object.fromEntries([
-        ...Object.entries(get().byRequestId).filter(([, p]) => isRemoteAgentId(p.agentId)),
-        ...permissions.map((p) => [p.requestId, p] as const),
-      ]),
-    });
-  },
+  hydrate: (permissions) => set((s) => seeded(s, permissions, (p) => isRemoteAgentId(p.agentId))),
 
-  hydrateRemote: (satelliteId, permissions) => {
-    set((s) => ({
-      byRequestId: Object.fromEntries([
-        ...Object.entries(s.byRequestId).filter(([, p]) => !p.agentId.startsWith(satellitePrefix(satelliteId))),
-        ...permissions.map((p) => [p.requestId, p] as const),
-      ]),
-    }));
-  },
+  hydrateRemote: (satelliteId, permissions) => set((s) => seeded(s, permissions, (p) => !p.agentId.startsWith(satellitePrefix(satelliteId)))),
 
   addPending: (permission) => {
     remotePermissionMutated(permission.agentId);
@@ -125,13 +121,9 @@ export const usePendingPermissionStore = create<PendingPermissionState>((set, ge
   clearForAgent: (agentId) => {
     remotePermissionMutated(agentId);
     set((s) => {
-      const next: Record<string, PendingPermissionInfo> = {};
-      let changed = false;
-      for (const [id, p] of Object.entries(s.byRequestId)) {
-        if (p.agentId === agentId) { changed = true; continue; }
-        next[id] = p;
-      }
-      return changed ? { byRequestId: next } : s;
+      const all = Object.entries(s.byRequestId);
+      const kept = all.filter(([, p]) => p.agentId !== agentId);
+      return kept.length < all.length ? { byRequestId: Object.fromEntries(kept) } : s;
     });
   },
 

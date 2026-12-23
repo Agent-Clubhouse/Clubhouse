@@ -1,7 +1,9 @@
 import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import { GroupProjectPanelSidebar, useGroupProjectPanelLayout } from '../../../plugins/builtin/group-project/GroupProjectPanelSidebar';
 import type { GroupProjectContextValue } from '../../../plugins/builtin/group-project/useGroupProjectContext';
+import { useBusy } from '../../../hooks/useSaving';
 import { useWheelContainment } from '../../../hooks/useWheelContainment';
+import { errorText } from '../../../../shared/error-text';
 import { GROUP_SAVED_ON_HOST_MESSAGE, type TopicDigest, type BulletinMessage } from '../../../../shared/group-project-types';
 import { useBulletinReadStore } from '../../../stores/bulletinReadStore';
 import { renderMarkdownSafe } from '../../../utils/safe-markdown';
@@ -61,8 +63,7 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
   const [showRetentionSettings, setShowRetentionSettings] = useState(false);
   const [bulletinTopic, setBulletinTopic] = useState('');
   const [bulletinBody, setBulletinBody] = useState('');
-  const [postingBulletin, setPostingBulletin] = useState(false);
-  const [postError, setPostError] = useState<string | null>(null);
+  const { busy: postingBulletin, error: postError, run: runPost } = useBusy();
 
   // Read state is pulled at call time rather than subscribed to, so marking a
   // channel read doesn't tear down and restart the refresh.
@@ -96,17 +97,10 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
 
     // Message fetches stay unfiltered: `since` drives unread counts only,
     // the panes still show the full history of the selected channel.
-    if (selectedTopic === ALL_TOPICS_KEY) {
-      try {
-        const allMsgs = await fetchAllMessages(groupProjectId);
-        if (current()) setMessages(allMsgs);
-      } catch { ok = false; /* telemetry-exempt: read again shortly */ }
-    } else if (selectedTopic) {
-      try {
-        const msgs = await fetchTopicMessages(groupProjectId, selectedTopic);
-        if (current()) setMessages(msgs);
-      } catch { ok = false; /* telemetry-exempt: read again shortly */ }
-    }
+    try {
+      const shown = await (selectedTopic === ALL_TOPICS_KEY ? fetchAllMessages(groupProjectId) : fetchTopicMessages(groupProjectId, selectedTopic));
+      if (current()) setMessages(shown);
+    } catch { ok = false; /* telemetry-exempt: read again shortly */ }
     return ok;
   }, [groupProjectId, selectedTopic, fetchDigest, fetchAllMessages, fetchTopicMessages, getLastRead, markTopicRead]);
   useBoardRefresh({ groupProjectId, isRemote: ctx.isRemote, satelliteId: ctx.satelliteId }, loadBoard);
@@ -128,23 +122,27 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
     [messages, selectedMessageId],
   );
 
-  const handleTopicClick = useCallback((topic: string) => {
+  /** Moves to a topic, with nothing open or listed until it is read. */
+  const goTo = useCallback((topic: string) => {
     setSelectedTopic(topic);
     setSelectedMessageId(null);
     setMessages([]);
+  }, []);
+
+  const handleTopicClick = useCallback((topic: string) => {
+    goTo(topic);
     // Clear the badge immediately rather than waiting for the next read.
     const open = openChannel(topics, topic);
     if (open) {
       markTopicRead(groupProjectId, open.topic, open.latestTimestamp);
       setTopics((prev) => clearUnread(prev, open));
     }
-  }, [topics, groupProjectId, markTopicRead]);
+  }, [topics, groupProjectId, markTopicRead, goTo]);
 
   const handleWheelContainment = useWheelContainment();
 
   const handleDeleteMessage = useCallback(async (topic: string, messageId: string) => {
-    const { promise } = showConfirmDialog('Delete this message?');
-    if (!(await promise)) return;
+    if (!(await showConfirmDialog('Delete this message?').promise)) return;
     await deleteMessage(groupProjectId, topic, messageId);
     // On a copy the change waits for its host, so the message stays until the host's board says otherwise.
     if (copy) return;
@@ -153,17 +151,12 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
   }, [groupProjectId, deleteMessage, selectedMessageId, copy]);
 
   const handleDeleteTopic = useCallback(async (topic: string) => {
-    const { promise } = showConfirmDialog(`Delete the "${topic}" topic and its messages?`);
-    if (!(await promise)) return;
+    if (!(await showConfirmDialog(`Delete the "${topic}" topic and its messages?`).promise)) return;
     await deleteTopic(groupProjectId, topic);
     if (copy) return;
     setTopics((prev) => prev.filter((t) => t.topic !== topic));
-    if (selectedTopic === topic) {
-      setSelectedTopic(ALL_TOPICS_KEY);
-      setSelectedMessageId(null);
-      setMessages([]);
-    }
-  }, [groupProjectId, deleteTopic, selectedTopic, copy]);
+    if (selectedTopic === topic) goTo(ALL_TOPICS_KEY);
+  }, [groupProjectId, deleteTopic, selectedTopic, copy, goTo]);
 
   const handleToggleProtection = useCallback(async (topic: string, currentlyProtected: boolean) => {
     await setTopicProtection(groupProjectId, topic, !currentlyProtected);
@@ -179,33 +172,23 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
       if (note) setRemoteBoardNote(note);
       return;
     }
-    const { promise } = showConfirmDialog('Clear every message? The description, instructions and connections stay.');
-    if (!(await promise)) return;
+    if (!(await showConfirmDialog('Clear every message? The description, instructions and connections stay.').promise)) return;
     await clearAllMessages(groupProjectId);
     setTopics([]);
-    setMessages([]);
-    setSelectedTopic(ALL_TOPICS_KEY);
-    setSelectedMessageId(null);
-  }, [groupProjectId, clearAllMessages, ctx.remoteBoard]);
+    goTo(ALL_TOPICS_KEY);
+  }, [groupProjectId, clearAllMessages, ctx.remoteBoard, goTo]);
 
-  const handlePostBulletin = useCallback(async () => {
+  const handlePostBulletin = async () => {
     const topic = bulletinTopic.trim();
     const body = bulletinBody.trim();
     if (!topic || !body || postingBulletin) return;
-    setPostingBulletin(true);
-    setPostError(null);
-    try {
+    // A failure is shown beside the post box, and what was typed stays.
+    await runPost(async () => {
       await postBulletinMessage(groupProjectId, topic, body);
       setBulletinTopic('');
       setBulletinBody('');
-    } catch (err) {
-      // telemetry-exempt: shown beside the post box, and what was typed stays.
-      const message = err instanceof Error ? err.message : String(err);
-      setPostError(message.includes(GROUP_SAVED_ON_HOST_MESSAGE) ? GROUP_SAVED_ON_HOST_MESSAGE : `Not posted. ${message}`);
-    } finally {
-      setPostingBulletin(false);
-    }
-  }, [bulletinTopic, bulletinBody, postingBulletin, postBulletinMessage, groupProjectId]);
+    }, (err) => (errorText(err).includes(GROUP_SAVED_ON_HOST_MESSAGE) ? GROUP_SAVED_ON_HOST_MESSAGE : `Not posted. ${errorText(err)}`));
+  };
 
   const totalMessages = topics.reduce((sum, t) => sum + t.messageCount, 0);
 
@@ -475,27 +458,14 @@ function BoardHeader({
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState('');
 
-  const handleStartEdit = useCallback(() => {
-    setEditName(displayName);
-    setEditing(true);
-  }, [displayName]);
-
-  const handleSaveEdit = useCallback(async () => {
+  const handleSaveEdit = async () => {
     const trimmed = editName.trim();
     if (trimmed && trimmed !== displayName) {
       await update(groupProjectId, { name: trimmed });
       onUpdateMetadata?.({ name: trimmed });
     }
     setEditing(false);
-  }, [editName, displayName, update, groupProjectId, onUpdateMetadata]);
-
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      if (e.key === 'Enter') handleSaveEdit();
-      if (e.key === 'Escape') setEditing(false);
-    },
-    [handleSaveEdit],
-  );
+  };
 
   return (
     <div className="h-[30px] flex items-center gap-1 pl-3 pr-1.5 border-b border-surface-0 flex-shrink-0">
@@ -504,7 +474,10 @@ function BoardHeader({
           type="text"
           value={editName}
           onChange={(e) => setEditName(e.target.value)}
-          onKeyDown={handleKeyDown}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void handleSaveEdit();
+            if (e.key === 'Escape') setEditing(false);
+          }}
           onBlur={handleSaveEdit}
           aria-label="Group project name"
           className={`${FIELD} h-6 text-[13px] max-w-[240px]`}
@@ -513,7 +486,7 @@ function BoardHeader({
       ) : (
         <Tooltip content="Rename">
           <button
-            onClick={handleStartEdit}
+            onClick={() => { setEditName(displayName); setEditing(true); }}
             className="h-6 px-1.5 -ml-1.5 rounded-md text-[13px] font-medium text-ctp-text hover:bg-surface-0 truncate min-w-0"
           >
             {displayName}

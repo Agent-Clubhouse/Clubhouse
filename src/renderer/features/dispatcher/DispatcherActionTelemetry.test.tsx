@@ -106,7 +106,7 @@ describe('Dispatcher UI failure telemetry (#4729)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     });
 
-    it('emits nothing when ClearChatDialog is cancelled', async () => {
+    it('emits nothing when starting a new chat is cancelled', async () => {
       const clearSpy = vi.spyOn(window.clubhouse.dispatcher, 'clearChat');
       await renderSettled(<ClearChatHost />);
       act(() => requestClearChat('Dispatcher'));

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { VOICE_DISPATCHER_FLAG } from '../../../../shared/voice';
 import { isGraduatedFlagOn } from '../../../../shared/graduated-flags';
+import { readAndFollow } from '../../../hooks/useRead';
 import { browserCallMedia } from './call-media';
 import type { VoiceCallDeps } from './voice-call';
 
@@ -42,21 +43,11 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
  */
 export function useVoiceFlag(): boolean | null {
   const [on, setOn] = useState<boolean | null>(null);
-  useEffect(() => {
-    let live = true;
-    // A save that lands after the first read wins over it.
-    let heard = false;
-    let off: (() => void) | undefined;
-    try {
-      off = window.clubhouse.voice.onFlagChanged((enabled) => { heard = true; if (live) setOn(enabled); });
-    } catch {
-      // telemetry-exempt: an older preload without the notice; the flag is read once below.
-    }
-    Promise.resolve()
-      .then(() => window.clubhouse.app.getExperimentalSettings())
-      .then((s) => { if (live && !heard) setOn(isGraduatedFlagOn(s, VOICE_DISPATCHER_FLAG)); })
-      .catch(() => { if (live && !heard) setOn(false); });
-    return () => { live = false; off?.(); };
-  }, []);
+  useEffect(() => readAndFollow(
+    window.clubhouse.voice.onFlagChanged,
+    async () => isGraduatedFlagOn(await window.clubhouse.app.getExperimentalSettings(), VOICE_DISPATCHER_FLAG),
+    setOn,
+    () => setOn(false),
+  ), []);
   return on;
 }
