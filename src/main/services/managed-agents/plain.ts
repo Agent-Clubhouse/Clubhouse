@@ -302,12 +302,12 @@ export async function switchToPlain(
   if (choice.restoreInstructions && !preview.instructions.before) throw new ManagedError('invalid', `Clubhouse kept no instructions file from before ${agent.name} was managed.`);
   if (choice.restoreMcp && !preview.mcp?.before) throw new ManagedError('invalid', preview.mcp?.note ?? `Clubhouse kept no MCP file from before ${agent.name} was managed.`);
 
-  await deps.service.unmanage(projectPath, agentId);
   // Its last switch was saved, even if the app quit before it could say so: the next one must not remove that switch's parts.
   await clearPendingSwitch(agent.id).catch((err: unknown) => {
     // telemetry-exempt: logged; it only matters when the last switch was cut short right after its save
     appLog('core:managed', 'warn', 'Could not clear the switch-in-progress record', { meta: { agentId: agent.id, error: errorText(err) } });
   });
+  await deps.service.unmanage(projectPath, agentId);
 
   const failures: string[] = [];
   // The skill folders are the person's now: Clubhouse's list of what it wrote comes out.
