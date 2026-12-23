@@ -5,10 +5,9 @@ import type { AgentSessionResumeResult } from '../../shared/agent-session-resume
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { isSessionCapable, type OrchestratorId } from '../orchestrators';
 import * as configStore from './agent-config';
+import { RELOAD_RETRIES, loadedDurableConfig, runtimeIdentity, withoutSleep } from './agent-restart-fence';
 import { agentRegistry, resolveOrchestrator } from './agent-registry';
-import { getAgentRuntime } from './agent-runtime';
 import { isAgentRunning, listSessions, spawnAgent, waitForAgentStopped } from './agent-system';
-import { processIdentity } from './pty-manager';
 import { hasSessionCaptureFailure, sessionCaptureFor } from './session-capture-barrier';
 import { AgentResumeError, AgentTransitionError, withAgentTransition } from './agent-transition';
 
@@ -16,10 +15,6 @@ export class AgentSessionResumeError extends Error {
   constructor(readonly code: string, message: string, readonly status = 409) { super(message); }
 }
 const fail = (code: string, message: string, status = 409): never => { throw new AgentSessionResumeError(code, message, status); };
-const identity = (id: string): AgentRuntime | string | undefined => {
-  const runtime = getAgentRuntime(id);
-  return runtime?.kind === 'chat' ? runtime : processIdentity(id);
-};
 export const validSelectedSessionId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 1024
   && id !== '.' && id !== '..' && !/[\\/]/.test(id) && !Array.from(id).some((character) => character.charCodeAt(0) < 32);
 async function configFor(project: Project, agentId: string): Promise<DurableAgentConfig> {
@@ -27,22 +22,12 @@ async function configFor(project: Project, agentId: string): Promise<DurableAgen
   if (!config || isDisposedAgent(config)) return fail('agent_not_found', 'This durable agent is no longer available.', 404);
   return structuredClone(config);
 }
-const withoutSleep = (value: Readonly<DurableAgentConfig> | null | undefined) => { if (!value) return value; const copy = { ...value }; delete copy.lastSleep; return copy; };
 
 /** The cache entry was dropped between loading it and a synchronous fence: not a change, but nothing to compare (#4781). */
 class SessionResumeConfigUnloadedError extends AgentSessionResumeError {
   constructor(message = 'Agent settings were reloaded from disk while resuming the session, so they could not be checked. Nothing was started.') {
     super('stale_state', message);
   }
-}
-
-const RELOAD_RETRIES = 3;
-
-async function loadedConfig(projectPath: string, agentId: string): Promise<Readonly<DurableAgentConfig> | null> {
-  const cached = configStore.peekCachedDurableConfig(projectPath, agentId);
-  if (cached) return cached;
-  await configStore.initializeDurableProject(projectPath);
-  return configStore.peekCachedDurableConfig(projectPath, agentId);
 }
 
 function sameConfig(project: Project, agentId: string, pinned: DurableAgentConfig): void {
@@ -52,7 +37,7 @@ function sameConfig(project: Project, agentId: string, pinned: DurableAgentConfi
 }
 
 async function sameLoadedConfig(project: Project, agentId: string, pinned: DurableAgentConfig, afterReload: () => void): Promise<void> {
-  const current = await loadedConfig(project.path, agentId);
+  const current = await loadedDurableConfig(project.path, agentId);
   afterReload();
   if (!current) throw new SessionResumeConfigUnloadedError('The agent’s saved settings could not be loaded for the session resume. Nothing was started.');
   if (!isDeepStrictEqual(withoutSleep(current), withoutSleep(pinned))) fail('stale_state', 'Agent settings changed. Read its sessions again before starting.');
@@ -82,10 +67,10 @@ export async function resumeSelectedAgentSession(project: Project, agentId: stri
   if (!validSelectedSessionId(sessionId)) return fail('invalid_session', 'Choose a session from this agent’s history.', 400);
   if (message !== undefined && (typeof message !== 'string' || Buffer.byteLength(message) > 64 * 1024)) return fail('invalid_message', 'The task must be text of at most 64 KiB.', 400);
   return withAgentTransition(agentId, async () => {
-    const original = identity(agentId);
+    const original = runtimeIdentity(agentId);
     const assertSleeping = (candidate?: AgentRuntime) => {
       assertAuthorized();
-      const current = identity(agentId);
+      const current = runtimeIdentity(agentId);
       if (isAgentRunning(agentId) || (candidate ? current !== candidate || candidate.isRunning() : current !== original)) fail('agent_not_sleeping', 'The agent started or changed while this request was being prepared. Nothing else was started.');
     };
     assertSleeping();
@@ -150,7 +135,7 @@ export async function resumeSelectedAgentSession(project: Project, agentId: stri
       resume: !blocked, strictResume: !blocked, sessionId: blocked ? undefined : sessionId,
       beforeCreate, onRuntimeCreated: (created) => { createdTerminal = created; } });
     assertAuthorized();
-    const actual = identity(agentId);
+    const actual = runtimeIdentity(agentId);
     const expected = actual && typeof actual !== 'string' && actual.kind === 'chat' ? createdChat : createdTerminal;
     if (!isAgentRunning(agentId) || !actual || actual !== expected || (!blocked && typeof actual !== 'string' && actual.getNativeSessionId?.() !== sessionId) || agentRegistry.get(agentId)?.orchestrator !== provider.id) {
       return fail('session_not_started', 'The host could not confirm the selected start. Check the agent before trying again.');
