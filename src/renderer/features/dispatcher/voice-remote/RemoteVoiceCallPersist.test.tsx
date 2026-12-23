@@ -102,7 +102,6 @@ beforeEach(() => {
     stop: remoteStop,
     playbackDrained: vi.fn(async () => undefined),
     availability,
-    restart: vi.fn(async () => ({ ok: false, code: 'renegotiate_unsupported' })),
     onEvent: (l: (n: RemoteVoiceEventNotice) => void) => { eventListeners.add(l); return () => { eventListeners.delete(l); }; },
   };
   w.clubhouse.dispatcher = { ...w.clubhouse.dispatcher };

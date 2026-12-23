@@ -15,8 +15,6 @@
  *   POST   /api/v1/mobile/voice/session              RemoteVoiceStartRequest → RemoteVoiceStartResponse
  *   DELETE /api/v1/mobile/voice/session/{id}         hang up
  *   GET    /api/v1/mobile/voice/catalog              { providers, availability }: whether a call would get past the host now
- *   PUT    /api/v1/mobile/voice/session/{id}/offer   { sessionId, offerSdp } → RemoteVoiceRestartResponse (ICE restart),
- *                                                    or refused with renegotiate_unsupported
  * A refusal is a non-2xx answer with a JSON body { code, message, retryAfter?, reason? }
  * (the wire types are the broker's, from shared/voice-broker.ts; this file is the
  * caller's reading of them and its own words). The host's message isn't shown: the caller words its own.
@@ -28,7 +26,7 @@
 import { VOICE_BACKEND, VOICE_OFFER_MAX_CHARS, type VoiceMode } from './voice';
 import {
   VOICE_BROKER_END_REASONS, VOICE_BROKER_REFUSAL_CODES, VOICE_BROKER_UNAVAILABLE_REASONS,
-  type VoiceBrokerAvailability, type VoiceBrokerEndReason, type VoiceBrokerRefusalCode, type VoiceBrokerRenegotiateAnswer,
+  type VoiceBrokerAvailability, type VoiceBrokerEndReason, type VoiceBrokerRefusalCode,
   type VoiceBrokerStartAnswer, type VoiceBrokerStartRequest, type VoiceBrokerUnavailableReason,
   VOICE_BROKER_GROUP_REASONS, type VoiceBrokerGroupAvailability, type VoiceBrokerGroupReason,
 } from './voice-broker';
@@ -56,10 +54,6 @@ export function remoteVoiceSessionPath(sessionId: string): string {
   return `${REMOTE_VOICE_SESSION_PATH}/${encodeURIComponent(sessionId)}`;
 }
 
-export function remoteVoiceOfferPath(sessionId: string): string {
-  return `${remoteVoiceSessionPath(sessionId)}/offer`;
-}
-
 /** Session and client-session ids: opaque, short, printable, no path or line breaks. */
 export function isSafeRemoteVoiceId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value);
@@ -78,13 +72,6 @@ export function isRemoteVoiceStartResponse(value: unknown): value is RemoteVoice
   const v = value as Record<string, unknown>;
   return isSafeRemoteVoiceId(v.sessionId) && isAnswerSdp(v.answerSdp)
     && typeof v.expiresAt === 'string' && Number.isFinite(Date.parse(v.expiresAt));
-}
-
-export type RemoteVoiceRestartResponse = VoiceBrokerRenegotiateAnswer;
-
-export function isRemoteVoiceRestartResponse(value: unknown): value is RemoteVoiceRestartResponse {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  return isAnswerSdp((value as Record<string, unknown>).answerSdp);
 }
 
 /** What the host can refuse with: the broker's codes. */
@@ -176,10 +163,6 @@ export function parseRemoteVoiceEvent(type: unknown, payload: unknown): RemoteVo
 /** What starting (or resuming) a remote call answers to the window. Never a key. */
 export type RemoteVoiceStartResult =
   | { ok: true; sessionId: string; answerSdp: string; expiresAt: string }
-  | { ok: false; code: RemoteVoiceErrorCode };
-
-export type RemoteVoiceRestartResult =
-  | { ok: true; answerSdp: string }
   | { ok: false; code: RemoteVoiceErrorCode };
 
 /** An event for the window that owns the call, with the computer it came from. */

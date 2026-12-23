@@ -8,7 +8,7 @@ import { RemoteVoiceCaller, type RemoteVoiceRequest } from '../../../../main/ser
 import type { VoiceMediaOffer } from '../../../../shared/voice';
 import {
   REMOTE_VOICE_REFUSAL_CODES, REMOTE_VOICE_RESUME_MAX, remoteVoiceErrorMessage,
-  type RemoteVoiceEvent, type RemoteVoiceEventNotice, type RemoteVoiceRestartResult, type RemoteVoiceStartResult,
+  type RemoteVoiceEvent, type RemoteVoiceEventNotice, type RemoteVoiceStartResult,
 } from '../../../../shared/voice-remote';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream, FakeTrack } from '../voice/__tests__/voice-fakes';
 import { DRAIN_POLL_MS, DRAIN_SILENCE_MS, type LevelContext, type PlaybackDrainDeps } from '../voice/useAudioLevel';
@@ -25,20 +25,19 @@ function fakeHost(results: RemoteVoiceStartResult[] = []) {
   const start = vi.fn(async (_m: string, _media: VoiceMediaOffer, _resumeOf?: string): Promise<RemoteVoiceStartResult> =>
     results.shift() ?? { ok: true, sessionId: `vs_${++n}`, answerSdp: FAKE_ANSWER, expiresAt: '2099-01-01T00:00:00.000Z' });
   const stop = vi.fn(async () => undefined);
-  const restart = vi.fn(async (): Promise<RemoteVoiceRestartResult> => ({ ok: false, code: 'renegotiate_unsupported' }));
   const deps: RemoteVoiceCallDeps = {
     prepare: vi.fn(async () => ({ ok: true as const })),
     micStatus: vi.fn(async () => ({ clubhouse: 'granted' as const, system: 'granted' as const, platform: 'darwin' as const })),
     getUserMedia: vi.fn(async () => { const s = new FakeStream(); streams.push(s); return s as unknown as MediaStream; }),
     createPeer: () => { const p = new FakePeer(); peers.push(p); return p as unknown as RTCPeerConnection; },
     playRemote: vi.fn(),
-    start, stop, restart,
+    start, stop,
     onEvent: (l) => { listeners.add(l); return () => { listeners.delete(l); }; },
   };
   const call = new RemoteVoiceCall(MACHINE, () => PEER, deps);
   const emit = (event: RemoteVoiceEvent, machine = MACHINE) => { for (const l of [...listeners]) l({ machine, event }); };
   const live = () => streams.flatMap((s) => s.tracks).filter((t) => t.readyState === 'live');
-  return { call, deps, start, stop, restart, peers, emit, live, listeners };
+  return { call, deps, start, stop, peers, emit, live, listeners };
 }
 
 async function connected(host: ReturnType<typeof fakeHost>) {
@@ -126,12 +125,11 @@ describe('a remote voice call', () => {
     expect(host.call.getState()).toMatchObject({ phase: 'live', attention: null });
   });
 
-  it('a dropped connection that can\'t be restarted resumes with resumeOf, on the same microphone', async () => {
+  it('a dropped connection resumes with resumeOf, on the same microphone', async () => {
     const host = fakeHost();
     await connected(host);
     host.peers[0].fail();
     await vi.waitFor(() => expect(host.call.getState().phase).toBe('live'));
-    expect(host.restart).toHaveBeenCalledWith('vs_1', { transport: 'webrtc', offerSdp: FAKE_OFFER });
     expect(host.start).toHaveBeenLastCalledWith(MACHINE, { transport: 'webrtc', offerSdp: FAKE_OFFER }, 'vs_1');
     expect(host.peers).toHaveLength(2);
     expect(host.peers[0].close).toHaveBeenCalled();
@@ -166,16 +164,6 @@ describe('a remote voice call', () => {
     expect(host.stop).toHaveBeenCalledWith('vs_1');
   });
 
-  it('an ICE restart the host takes keeps the same session', async () => {
-    const host = fakeHost();
-    await connected(host);
-    host.restart.mockResolvedValueOnce({ ok: true, answerSdp: FAKE_ANSWER });
-    host.peers[0].fail();
-    await vi.waitFor(() => expect(host.call.getState().phase).toBe('live'));
-    expect(host.peers[0].createOffer).toHaveBeenLastCalledWith({ iceRestart: true });
-    expect(host.start).toHaveBeenCalledTimes(1);
-  });
-
   it('hang-up during a resume stops the old session and the replacement if it arrives later', async () => {
     const host = fakeHost();
     await connected(host);
@@ -197,7 +185,7 @@ describe('terminal failures with the main caller', () => {
   afterEach(() => { vi.useRealTimers(); });
 
   it.each([
-    'resume limit', 'restart refusal', 'restart exception', 'offer exception',
+    'resume limit', 'offer exception',
     'resume exception', 'resume refusal', 'replacement answer exception',
   ])('%s attempts bounded DELETE and stops the heartbeat even if DELETE fails', async (failure) => {
     const host = fakeHost();
@@ -214,11 +202,10 @@ describe('terminal failures with the main caller', () => {
         })) };
       },
       peerState: () => 'connected', isVoiceEnabled: () => true,
-      isDisclosureAccepted: () => true, supportsPut: false, log: vi.fn(), sendFrame,
+      isDisclosureAccepted: () => true, log: vi.fn(), sendFrame,
     });
     host.deps.start = (machine, media, resumeOf) => main.start(7, machine, media.offerSdp, resumeOf);
     host.deps.stop = (id) => main.stop(7, id);
-    host.deps.restart = (id, media) => main.restart(7, id, media.offerSdp);
     await connected(host);
     await vi.advanceTimersByTimeAsync(15_000);
     expect(sendFrame).toHaveBeenCalledTimes(2);
@@ -229,12 +216,6 @@ describe('terminal failures with the main caller', () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(host.call.getState().phase).toBe('live');
       }
-    } else if (failure === 'restart refusal') {
-      host.deps.restart = async () => ({ ok: false, code: 'unreachable' });
-    } else if (failure === 'restart exception') {
-      host.deps.restart = async () => { throw new Error('bridge unavailable'); };
-    } else if (failure === 'offer exception') {
-      host.peers[0].createOffer.mockRejectedValueOnce(new Error('no offer'));
     } else if (failure === 'resume exception') {
       host.deps.start = async () => { throw new Error('bridge unavailable'); };
     } else if (failure === 'resume refusal') {
@@ -243,7 +224,8 @@ describe('terminal failures with the main caller', () => {
       const createPeer = host.deps.createPeer;
       host.deps.createPeer = () => {
         const peer = createPeer();
-        host.peers.at(-1)!.setRemoteDescription.mockRejectedValueOnce(new Error('bad answer'));
+        const step = failure === 'offer exception' ? 'createOffer' as const : 'setRemoteDescription' as const;
+        host.peers.at(-1)![step].mockRejectedValueOnce(new Error(failure));
         return peer;
       };
     }
@@ -326,14 +308,12 @@ describe('goodbye playback drain on paired desktop calls (#5281)', () => {
       peerState: opts.peerState ?? (() => 'connected'),
       isVoiceEnabled: () => true,
       isDisclosureAccepted: () => true,
-      supportsPut: false,
       log: vi.fn(),
       sendFrame,
     });
     const host = fakeHost();
     host.deps.start = (machine, media, resumeOf) => main.start(7, machine, media.offerSdp, resumeOf);
     host.deps.stop = (id) => main.stop(7, id);
-    host.deps.restart = (id, media) => main.restart(7, id, media.offerSdp);
     host.deps.playbackDrained = async (id) => { main.playbackDrained(7, id); };
     host.deps.drainDeps = meter.drainDeps;
     if (opts.onHold) host.deps.isOnHold = opts.onHold;
@@ -551,7 +531,6 @@ describe('goodbye playback drain on paired desktop calls (#5281)', () => {
     // Case 1: peer is 'disconnected' when voice.ending arrives, then transitions to 'failed'.
     const disc = wiredCaller();
     const discStartSpy = vi.spyOn(disc.host.deps, 'start');
-    const discRestartSpy = vi.spyOn(disc.host.deps, 'restart');
     await connected(disc.host);
     disc.host.peers[0].ontrack?.({ streams: [new FakeStream()] });
     disc.host.peers[0].connectionState = 'disconnected';
@@ -563,30 +542,29 @@ describe('goodbye playback drain on paired desktop calls (#5281)', () => {
 
     expect(disc.host.call.getState()).toMatchObject({ phase: 'idle', error: 'Tael ended the call.', code: null });
     expect(discStartSpy).toHaveBeenCalledTimes(1);
-    expect(discRestartSpy).not.toHaveBeenCalled();
     disc.meter.setAmplitude(0);
     disc.meter.step(DRAIN_SILENCE_MS * 3);
     expect(disc.frames).toHaveLength(1);
     expect(disc.frames.some((f) => (f.frame as { playbackDrained?: unknown }).playbackDrained)).toBe(false);
 
-    // Case 2: call is in 'reconnecting' (ICE restart in flight) when voice.ending arrives, then 'failed' fires.
+    // Case 2: voice.ending arrives while the call is reconnecting, before the replacement is asked for.
     const reconn = wiredCaller();
     const reconnStartSpy = vi.spyOn(reconn.host.deps, 'start');
-    let resolveRestart!: (r: RemoteVoiceRestartResult) => void;
-    reconn.host.deps.restart = vi.fn(() => new Promise<RemoteVoiceRestartResult>((r) => { resolveRestart = r; }));
     await connected(reconn.host);
     reconn.host.peers[0].ontrack?.({ streams: [new FakeStream()] });
-
-    // Enter 'reconnecting' via an initial failure before voice.ending.
+    let offer!: () => void;
+    const createPeer = reconn.host.deps.createPeer;
+    reconn.host.deps.createPeer = () => {
+      const peer = createPeer();
+      reconn.host.peers.at(-1)!.setLocalDescription.mockImplementationOnce(() => new Promise<void>((r) => { offer = r; }));
+      return peer;
+    };
     reconn.host.peers[0].fail();
     await vi.advanceTimersByTimeAsync(0);
     expect(reconn.host.call.getState().phase).toBe('reconnecting');
-    expect(reconnStartSpy).toHaveBeenCalledTimes(1);
 
-    // voice.ending arrives while reconnecting, then 'failed' fires on the peer.
     reconn.main.receive(MACHINE, 'voice.ending', { type: 'voice.ending', sessionId: SID });
-    reconn.host.peers[0].fail();
-    resolveRestart({ ok: false, code: 'renegotiate_unsupported' });
+    offer();
     await vi.advanceTimersByTimeAsync(0);
 
     expect(reconn.host.call.getState()).toMatchObject({ phase: 'idle', error: 'Tael ended the call.', code: null });
@@ -595,27 +573,5 @@ describe('goodbye playback drain on paired desktop calls (#5281)', () => {
     reconn.meter.step(DRAIN_SILENCE_MS * 3);
     expect(reconn.frames).toHaveLength(1);
     expect(reconn.frames.some((f) => (f.frame as { playbackDrained?: unknown }).playbackDrained)).toBe(false);
-
-    // Case 3: call is in 'reconnecting' when voice.ending arrives, and ICE restart answers renegotiate_unsupported.
-    const reconnRefused = wiredCaller();
-    const reconnRefusedStartSpy = vi.spyOn(reconnRefused.host.deps, 'start');
-    let resolveRefusedRestart!: (r: RemoteVoiceRestartResult) => void;
-    reconnRefused.host.deps.restart = vi.fn(() => new Promise<RemoteVoiceRestartResult>((r) => { resolveRefusedRestart = r; }));
-    await connected(reconnRefused.host);
-    reconnRefused.host.peers[0].ontrack?.({ streams: [new FakeStream()] });
-    reconnRefused.host.peers[0].fail();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(reconnRefused.host.call.getState().phase).toBe('reconnecting');
-
-    reconnRefused.main.receive(MACHINE, 'voice.ending', { type: 'voice.ending', sessionId: SID });
-    resolveRefusedRestart({ ok: false, code: 'renegotiate_unsupported' });
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(reconnRefused.host.call.getState()).toMatchObject({ phase: 'idle', error: 'Tael ended the call.', code: null });
-    expect(reconnRefusedStartSpy).toHaveBeenCalledTimes(1);
-    reconnRefused.meter.setAmplitude(0);
-    reconnRefused.meter.step(DRAIN_SILENCE_MS * 3);
-    expect(reconnRefused.frames).toHaveLength(1);
-    expect(reconnRefused.frames.some((f) => (f.frame as { playbackDrained?: unknown }).playbackDrained)).toBe(false);
   });
 });

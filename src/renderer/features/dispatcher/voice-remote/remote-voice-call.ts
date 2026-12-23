@@ -11,10 +11,9 @@
  *   track and closes the connection.
  * - Mute disables the microphone tracks here, so only silence is sent; the
  *   call and the other side's audio go on, and a resume keeps it (#5307).
- * - A dropped connection is first restarted (ICE restart, same session); if
- *   the host can't renegotiate, the call is resumed as a new session that
- *   replaces the old one, at most REMOTE_VOICE_RESUME_MAX times. Main checks
- *   the same guards.
+ * - A dropped connection is resumed as a new session that replaces the old
+ *   one, at most REMOTE_VOICE_RESUME_MAX times: a session's media can't be
+ *   negotiated again. Main checks the same guards.
  * - The host's events (transcript, mode, end, attention) only update what
  *   the screen shows. Nothing here answers anything: attention only says that
  *   something waits on the person on the other computer.
@@ -23,7 +22,7 @@ import type { VoiceMediaOffer, VoiceMicStatus, VoiceMode } from '../../../../sha
 import {
   REMOTE_VOICE_RESUME_MAX, REMOTE_VOICE_TRANSCRIPT_MAX_CHARS, remoteVoiceEndedMessage, remoteVoiceErrorMessage,
   type RemoteVoiceErrorCode, type RemoteVoiceEvent, type RemoteVoiceEventNotice, type RemoteVoicePeer,
-  type RemoteVoiceRestartResult, type RemoteVoiceStartResult,
+  type RemoteVoiceStartResult,
 } from '../../../../shared/voice-remote';
 import { watchPlaybackDrain, type PlaybackDrainDeps, type PlaybackDrainWatch } from '../voice/useAudioLevel';
 import { VOICE_MIC_CONSTRAINTS, errorName, isMicRefusal, micRefusedMessage, stopTracks, type CallMediaDeps } from '../voice/call-media';
@@ -56,7 +55,6 @@ export interface RemoteVoiceCallDeps extends CallMediaDeps {
   playbackDrained?(sessionId: string): Promise<void>;
   /** Whether the call is on hold: on hold, never report playback drained. */
   isOnHold?(): boolean;
-  restart(sessionId: string, media: VoiceMediaOffer): Promise<RemoteVoiceRestartResult>;
   onEvent(listener: (notice: RemoteVoiceEventNotice) => void): () => void;
   /** Tests only: the playback-drain meter's WebAudio, timer and clock. */
   drainDeps?: PlaybackDrainDeps;
@@ -187,85 +185,64 @@ export class RemoteVoiceCall {
       }
       if (peer.connectionState === 'failed') {
         if (this.endingSessionId !== null && this.endingSessionId === this.sessionId) {
-          // Goodbye already began: the hang-up stands, so don't attempt a resume.
-          this.end({ tellHost: true, error: remoteVoiceEndedMessage('hangup', this.who()), code: null });
+          this.endAfterGoodbye();
           return;
         }
-        if (this.state.phase === 'live') void this.reconnect(generation);
+        if (this.state.phase === 'live') void this.resume(generation);
       }
     };
     for (const track of this.stream?.getAudioTracks() ?? []) peer.addTrack(track, this.stream!);
     return peer;
   }
 
-  /** The connection to OpenAI failed: restart it on the same session, else resume as a new one. */
-  private async reconnect(generation: number): Promise<void> {
+  /**
+   * The connection to OpenAI failed: a new session replaces the dropped one,
+   * with a new connection and the same microphone.
+   */
+  private async resume(generation: number): Promise<void> {
     const current = () => generation === this.generation;
-    const sessionId = this.sessionId;
-    const peer = this.peer;
-    if (!sessionId || !peer) return;
+    const previous = this.sessionId;
+    if (!previous) return;
     this.stopDrain();
     this.endingSessionId = null;
     this.set({ phase: 'reconnecting' });
     try {
-      await peer.setLocalDescription(await peer.createOffer({ iceRestart: true }));
+      if (this.resumes >= REMOTE_VOICE_RESUME_MAX) { this.fail('renegotiate_unsupported'); return; }
+      this.resumes++;
+      this.closePeer();
+      const peer = this.newPeer(generation);
+      await peer.setLocalDescription(await peer.createOffer());
       if (!current()) return;
+      if (this.endingSessionId === previous) { this.endAfterGoodbye(); return; }
       const offer = peer.localDescription?.sdp;
       if (!offer) throw new Error('no offer');
-      const restarted = await this.deps.restart(sessionId, { transport: 'webrtc', offerSdp: offer });
+      // Events for the new session may come before its id: held until it's known.
+      // Retain the old id until replaced so an exception or hang-up still stops
+      // its heartbeat in main and attempts the host's bounded DELETE.
+      this.awaitingResume = true;
+      this.early = [];
+      const result = await this.deps.start(this.machine, { transport: 'webrtc', offerSdp: offer }, previous);
+      if (!current()) { if (result.ok) this.tellHostToStop(result.sessionId); return; }
+      this.awaitingResume = false;
+      if (result.ok === false) { this.fail(result.code); return; }
+      this.sessionId = result.sessionId;
+      this.endingSessionId = null;
+      this.drainedSessionId = null;
+      await peer.setRemoteDescription({ type: 'answer', sdp: result.answerSdp });
       if (!current()) return;
-      if (restarted.ok === true) {
-        await peer.setRemoteDescription({ type: 'answer', sdp: restarted.answerSdp });
-        if (current()) this.set({ phase: 'live' });
-        return;
-      }
-      if (this.endingSessionId === sessionId) {
-        this.end({ tellHost: true, error: remoteVoiceEndedMessage('hangup', this.who()), code: null });
-        return;
-      }
-      if (restarted.code !== 'renegotiate_unsupported') { this.fail(restarted.code === 'session_gone' ? 'session_gone' : 'renegotiate_unsupported'); return; }
-      await this.resume(generation, sessionId);
+      this.set({ phase: 'live' });
+      this.replayEarly();
     } catch {
       // telemetry-exempt: the person is told the call lost its connection.
       if (!current()) return;
-      if (this.endingSessionId === sessionId) {
-        this.end({ tellHost: true, error: remoteVoiceEndedMessage('hangup', this.who()), code: null });
-      } else {
-        this.fail('renegotiate_unsupported');
-      }
+      if (this.endingSessionId === previous) this.endAfterGoodbye();
+      else this.fail('renegotiate_unsupported');
     }
   }
 
-  /** A new session that replaces the dropped one, with a new connection and the same microphone. */
-  private async resume(generation: number, previous: string): Promise<void> {
-    const current = () => generation === this.generation;
-    if (this.resumes >= REMOTE_VOICE_RESUME_MAX) { this.fail('renegotiate_unsupported'); return; }
-    this.resumes++;
-    this.closePeer();
-    const peer = this.newPeer(generation);
-    await peer.setLocalDescription(await peer.createOffer());
-    if (!current()) return;
-    const offer = peer.localDescription?.sdp;
-    if (!offer) throw new Error('no offer');
-    // Events for the new session may come before its id: held until it's known.
-    // Retain the old id until replaced so an exception or hang-up still stops
-    // its heartbeat in main and attempts the host's bounded DELETE.
-    this.awaitingResume = true;
-    this.early = [];
-    const result = await this.deps.start(this.machine, { transport: 'webrtc', offerSdp: offer }, previous);
-    if (!current()) { if (result.ok) this.tellHostToStop(result.sessionId); return; }
-    this.awaitingResume = false;
-    if (result.ok === false) {
-      this.fail(result.code);
-      return;
-    }
-    this.sessionId = result.sessionId;
-    this.endingSessionId = null;
-    this.drainedSessionId = null;
-    await peer.setRemoteDescription({ type: 'answer', sdp: result.answerSdp });
-    if (!current()) return;
-    this.set({ phase: 'live' });
-    this.replayEarly();
+  /** The hang-up stands: the goodbye had already begun when the connection failed. */
+  private endAfterGoodbye(): void {
+    this.end({ tellHost: true, error: remoteVoiceEndedMessage('hangup', this.who()), code: null });
   }
 
   private replayEarly(): void {

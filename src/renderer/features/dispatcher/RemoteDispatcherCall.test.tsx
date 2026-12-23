@@ -73,7 +73,7 @@ beforeEach(() => {
     onFlagChanged: (l: (on: boolean) => void) => { flagListeners.add(l); return () => { flagListeners.delete(l); }; },
   };
   w.clubhouse.voiceRemote = {
-    start, stop, playbackDrained: vi.fn(async () => undefined), availability, restart: vi.fn(async () => ({ ok: false, code: 'renegotiate_unsupported' })),
+    start, stop, playbackDrained: vi.fn(async () => undefined), availability,
     onEvent: (l: (n: RemoteVoiceEventNotice) => void) => { eventListeners.add(l); return () => { eventListeners.delete(l); }; },
   };
   w.clubhouse.dispatcher = { ...w.clubhouse.dispatcher, answerRemoteApproval };
