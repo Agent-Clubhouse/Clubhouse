@@ -2144,12 +2144,12 @@ function mergeSetting(out: ManagedTemplateSettings, from: ManagedTemplateSetting
 export function pushSettings(agent: DurableAgentConfig, current: ManagedTemplateSettings, next: ManagedTemplateSettings, changes: ManagedTemplateChange[]): ManagedTemplateSettings {
   const settings: ManagedTemplateSettings = {};
   for (const change of changes) {
-    if (change.kind === 'setting' && change.key !== 'effort' && change.key !== 'contextWindow') mergeSetting(settings, next, change.key, current);
+    if (change.kind === 'setting' && !isModelBound(change.key)) mergeSetting(settings, next, change.key, current);
   }
-  const effort = effortOutcome(agent, changes, next);
-  if (effort.send !== undefined) settings.effort = effort.send;
-  const context = contextOutcome(agent, changes, next);
-  if (context.send !== undefined) settings.contextWindow = context.send;
+  for (const key of MODEL_BOUND_SETTINGS) {
+    const { send } = modelBoundOutcome(key, agent, changes, next);
+    if (send !== undefined) settings[key] = send;
+  }
   return settings;
 }
 
@@ -2309,44 +2309,36 @@ export function checkTemplateSettings(raw: unknown): ManagedTemplateSettings {
 
 const modelOf = (model: string | undefined): string => (model && model !== 'default' ? model : 'default');
 
+/** Settings whose value is for one model: Context belongs to the template's CLI and model as effort does. */
+const MODEL_BOUND_SETTINGS = ['effort', 'contextWindow'] as const;
+type ModelBoundSetting = typeof MODEL_BOUND_SETTINGS[number];
+const isModelBound = (key: string): key is ModelBoundSetting => (MODEL_BOUND_SETTINGS as readonly string[]).includes(key);
+
 /**
- * What a push does to an agent's effort. An effort is for one model: the
+ * What a push does to an agent's effort or Context. An effort is for one model: the
  * template's effort goes only to an agent that will run the template's model
  * (on its CLI, when the template names one), so an agent that chose its own
  * model keeps its effort. A pushed model or CLI change that changes the agent's
  * model clears its effort (updateDurableConfig does), so the template's effort,
  * when it has one for that model, is sent with it.
  */
-function effortOutcome(agent: DurableAgentConfig, changes: ManagedTemplateChange[], next: ManagedTemplateSettings): { send?: string | null; skipped?: string; resets: boolean } {
-  const has = (key: string) => changes.some((c) => c.kind === 'setting' && c.key === key && !c.followsModel);
+function modelBoundOutcome(key: ModelBoundSetting, agent: DurableAgentConfig, changes: ManagedTemplateChange[], next: ManagedTemplateSettings): { send?: string | null; skipped?: string; resets: boolean } {
+  const has = (k: string) => changes.some((c) => c.kind === 'setting' && c.key === k && !c.followsModel);
   const cliAfter = has('orchestrator') && next.orchestrator ? next.orchestrator : agent.orchestrator;
   const cliChanges = (cliAfter ?? '') !== (agent.orchestrator ?? '');
   // A new CLI without a model clears the agent's model too.
   const modelAfter = has('model') ? modelOf(next.model) : cliChanges ? 'default' : modelOf(agent.model);
-  const resets = cliChanges || modelAfter !== modelOf(agent.model);
+  const moves = cliChanges || modelAfter !== modelOf(agent.model);
+  // Only a new CLI counts as resetting Context.
+  const resets = key === 'effort' ? moves : cliChanges;
+  const edited = has(key);
+  const value = next[key];
+  if (edited && value == null) return { send: null, resets };
+  if (!value || !(edited || moves)) return { resets };
   const fits = (!next.orchestrator || next.orchestrator === cliAfter) && modelAfter === modelOf(next.model);
-  const effortEdited = has('effort');
-  if (effortEdited && next.effort == null) return { send: null, resets };
-  if (next.effort && (effortEdited || resets)) {
-    if (fits) return { send: next.effort, resets };
-    return { resets, ...(effortEdited && { skipped: 'effort not applied: it runs another model' }) };
-  }
-  return { resets };
-}
-
-/** Context values belong to the template's effective CLI/model, as durable settings do. */
-function contextOutcome(agent: DurableAgentConfig, changes: ManagedTemplateChange[], next: ManagedTemplateSettings): { send?: string | null; skipped?: string; resets: boolean } {
-  const has = (key: string) => changes.some(c => c.kind === 'setting' && c.key === key && !c.followsModel);
-  const cli = has('orchestrator') && next.orchestrator ? next.orchestrator : agent.orchestrator;
-  const cliChanged = (cli ?? '') !== (agent.orchestrator ?? '');
-  const model = has('model') ? modelOf(next.model) : cliChanged ? 'default' : modelOf(agent.model);
-  const fits = (!next.orchestrator || next.orchestrator === cli) && model === modelOf(next.model);
-  if (has('contextWindow') && next.contextWindow == null) return { send: null, resets: cliChanged };
-  if (next.contextWindow && (has('contextWindow') || cliChanged || model !== modelOf(agent.model))) {
-    return fits ? { send: next.contextWindow, resets: cliChanged }
-      : { resets: cliChanged, skipped: 'Context not applied: it runs another CLI or model' };
-  }
-  return { resets: cliChanged };
+  if (fits) return { send: value, resets };
+  if (key === 'contextWindow') return { resets, skipped: 'Context not applied: it runs another CLI or model' };
+  return { resets, ...(edited && { skipped: 'effort not applied: it runs another model' }) };
 }
 
 /** A pushed model or CLI change with no effort edit: say what happens to the effort. */
@@ -2362,27 +2354,20 @@ function withEffortFollowingModel(changes: ManagedTemplateChange[], next: Manage
 }
 
 function pushApplies(change: ManagedTemplateChange, agent: DurableAgentConfig, changes: ManagedTemplateChange[], next: ManagedTemplateSettings, label: SettingLabeler, projectPath?: string): boolean {
-  if (change.kind === 'setting' && change.key === 'contextWindow') {
-    const outcome = contextOutcome(agent, changes, next);
-    return outcome.send !== undefined ? outcome.resets || label('contextWindow', outcome.send) !== label('contextWindow', agent.contextWindow) : outcome.resets && !!agent.contextWindow;
-  }
-  if (change.kind !== 'setting' || change.key !== 'effort') return applies(change, agent, label, projectPath);
-  const o = effortOutcome(agent, changes, next);
-  if (o.send !== undefined) return o.resets || label('effort', o.send) !== label('effort', agent.effort);
-  // No effort sent: it changes only when a new model clears one it has.
-  return o.resets && !!agent.effort;
+  if (change.kind !== 'setting' || !isModelBound(change.key)) return applies(change, agent, label, projectPath);
+  const key = change.key;
+  const o = modelBoundOutcome(key, agent, changes, next);
+  if (o.send !== undefined) return o.resets || label(key, o.send) !== label(key, agent[key]);
+  // Nothing sent: it changes only when a new model or CLI clears one it has.
+  return o.resets && !!agent[key];
 }
 
 function describeSkipped(change: ManagedTemplateChange, agent: DurableAgentConfig, changes: ManagedTemplateChange[], next: ManagedTemplateSettings): string {
-  if (change.kind === 'setting' && change.key === 'contextWindow') {
-    return contextOutcome(agent, changes, next).skipped ?? (change.followsModel ? 'CLI/model unchanged, Context kept' : describeAlready(change));
-  }
-  if (change.kind === 'setting' && change.key === 'effort') {
-    const o = effortOutcome(agent, changes, next);
-    if (o.skipped) return o.skipped;
-    return change.followsModel ? 'model unchanged, effort kept' : describeAlready(change);
-  }
-  return describeAlready(change);
+  if (change.kind !== 'setting' || !isModelBound(change.key)) return describeAlready(change);
+  const { skipped } = modelBoundOutcome(change.key, agent, changes, next);
+  if (skipped) return skipped;
+  if (!change.followsModel) return describeAlready(change);
+  return change.key === 'effort' ? 'model unchanged, effort kept' : 'CLI/model unchanged, Context kept';
 }
 
 function describeAlready(change: ManagedTemplateChange): string {
