@@ -3,6 +3,7 @@ import { createAgentsAPI } from './plugin-api-agents';
 import { createMockContext } from './testing';
 import { useAgentStore } from '../stores/agentStore';
 import { useProjectStore } from '../stores/projectStore';
+import { useRemoteProjectStore } from '../stores/remoteProjectStore';
 
 describe('agents API session readers', () => {
   const listSessions = vi.fn(async () => [{ sessionId: 's1', startedAt: '', lastActiveAt: '' }]);
@@ -38,6 +39,29 @@ describe('agents API session readers', () => {
     const api = createAgentsAPI(createMockContext({ scope: 'app', projectId: undefined, projectPath: undefined }));
     await expect(api.listSessions('nope')).resolves.toEqual([]);
     expect(listSessions).not.toHaveBeenCalled();
+  });
+
+  it('reads a remote agent\'s sessions from its paired computer, and nothing when that fails', async () => {
+    const id = 'remote||host||a9';
+    const sessionList = vi.fn().mockResolvedValueOnce([{ sessionId: 's9' }]).mockRejectedValue(new Error('offline'));
+    const sessionTranscript = vi.fn().mockResolvedValueOnce({ events: [] }).mockRejectedValue(new Error('offline'));
+    const sessionSummary = vi.fn().mockResolvedValueOnce({ summary: 'done' }).mockRejectedValue(new Error('offline'));
+    Object.assign(window.clubhouse.annexClient, { sessionList, sessionTranscript, sessionSummary });
+    useRemoteProjectStore.setState({ remoteAgents: { [id]: { id, projectId: 'remote||host||p9', orchestrator: 'codex-cli' } } as never });
+    const api = createAgentsAPI(createMockContext({ projectPath: '/projects/ctx' }));
+
+    await expect(api.listSessions(id)).resolves.toEqual([{ sessionId: 's9' }]);
+    expect(sessionList).toHaveBeenCalledWith('host', 'a9', 'p9', 'codex-cli');
+    await expect(api.readSessionTranscript(id, 's9', 5, 10)).resolves.toEqual({ events: [] });
+    expect(sessionTranscript).toHaveBeenCalledWith('host', 'a9', 's9', 'p9', 5, 10, 'codex-cli');
+    await expect(api.getSessionSummary(id, 's9')).resolves.toEqual({ summary: 'done' });
+    expect(sessionSummary).toHaveBeenCalledWith('host', 'a9', 's9', 'p9', 'codex-cli');
+
+    await expect(api.listSessions(id)).resolves.toEqual([]);
+    await expect(api.readSessionTranscript(id, 's9', 5, 10)).resolves.toBeNull();
+    await expect(api.getSessionSummary(id, 's9')).resolves.toBeNull();
+    expect(listSessions).not.toHaveBeenCalled();
+    useRemoteProjectStore.setState({ remoteAgents: {} });
   });
 });
 

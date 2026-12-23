@@ -49,6 +49,103 @@ interface ValidationResult {
   warnings: string[];
 }
 
+/** What a manifest field must hold, checked by `checkValue`. */
+interface FieldRule {
+  accepts(value: unknown): boolean;
+  /** The error for a value that isn't accepted, after the field's path. */
+  expected: string;
+  /** Leaving the field out is fine. */
+  optional?: boolean;
+  /** Rules for the fields of an accepted object. */
+  fields?: FieldTable;
+  /** The rule for each entry of an accepted array. */
+  items?: FieldRule;
+}
+
+/** Rules by field name, in the order their errors are reported. */
+type FieldTable = Readonly<Record<string, FieldRule>>;
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function checkValue(value: unknown, path: string, rule: FieldRule, errors: string[]): void {
+  if (rule.optional && value === undefined) return;
+  if (!rule.accepts(value)) {
+    errors.push(`${path} ${rule.expected}`);
+    return;
+  }
+  if (rule.fields) checkFields(value as Record<string, unknown>, path, rule.fields, errors);
+  if (rule.items) {
+    const entries = value as unknown[];
+    for (let i = 0; i < entries.length; i++) {
+      checkValue(entries[i], `${path}[${i}]`, rule.items, errors);
+    }
+  }
+}
+
+function checkFields(owner: Record<string, unknown>, path: string, fields: FieldTable, errors: string[]): void {
+  for (const [name, rule] of Object.entries(fields)) {
+    checkValue(owner[name], `${path}.${name}`, rule, errors);
+  }
+}
+
+const TEXT: FieldRule = { accepts: (v) => typeof v === 'string' && v !== '', expected: 'must be a non-empty string' };
+const STRING: FieldRule = { accepts: (v) => typeof v === 'string', expected: 'must be a string' };
+const BOOLEAN: FieldRule = { accepts: (v) => typeof v === 'boolean', expected: 'must be a boolean' };
+const POSITIVE_NUMBER: FieldRule = { accepts: (v) => typeof v === 'number' && !(v <= 0), expected: 'must be a positive number' };
+const OBJECT: FieldRule = { accepts: isObject, expected: 'must be an object' };
+
+const optional = (rule: FieldRule): FieldRule => ({ ...rule, optional: true });
+const objectOf = (fields: FieldTable): FieldRule => ({ ...OBJECT, fields });
+const listOf = (items: FieldRule): FieldRule => ({ accepts: Array.isArray, expected: 'must be an array', items });
+
+const HELP_FIELDS: FieldTable = {
+  topics: optional(listOf(objectOf({ id: TEXT, title: TEXT, content: TEXT }))),
+};
+
+const EXTERNAL_ROOTS = listOf(objectOf({ settingKey: TEXT, root: TEXT }));
+
+const COMMAND_FIELDS: FieldTable = { defaultBinding: optional(STRING), global: optional(BOOLEAN) };
+
+/** Contributions whose rules depend on nothing else in the manifest. */
+const CONTRIBUTION_FIELDS: FieldTable = {
+  themes: optional(listOf(objectOf({
+    id: TEXT,
+    name: TEXT,
+    type: { accepts: (v) => v === 'dark' || v === 'light', expected: 'must be "dark" or "light"' },
+    colors: OBJECT,
+    hljs: OBJECT,
+    terminal: OBJECT,
+    fonts: optional(objectOf({ ui: optional(STRING), mono: optional(STRING) })),
+    gradients: optional(objectOf({
+      background: optional(STRING),
+      surface: optional(STRING),
+      accent: optional(STRING),
+    })),
+  }))),
+  agentConfig: optional(objectOf({
+    skills: optional(OBJECT),
+    mcpServers: optional(OBJECT),
+    agentTemplates: optional(OBJECT),
+  })),
+  globalDialog: optional(objectOf({
+    label: TEXT,
+    icon: optional(STRING),
+    defaultBinding: optional(STRING),
+    commandId: optional(STRING),
+  })),
+};
+
+const CANVAS_WIDGET = objectOf({
+  id: TEXT,
+  label: TEXT,
+  icon: optional(STRING),
+  defaultSize: optional(objectOf({ width: POSITIVE_NUMBER, height: POSITIVE_NUMBER })),
+  metadataKeys: optional(listOf(STRING)),
+  pinnableToControls: optional(BOOLEAN),
+});
+
 /** Validate an external (community or marketplace) plugin's manifest. */
 export function validateManifest(raw: unknown): ValidationResult {
   return validateManifestFields(raw, false);
@@ -170,33 +267,11 @@ function validateManifestFields(raw: unknown, bundled: boolean): ValidationResul
 
   // Plugins require contributes.help (packs get a pass — help is optional for packs)
   if (!isPack) {
-    const contrib = m.contributes as Record<string, unknown> | undefined;
-    if (!contrib || typeof contrib.help !== 'object' || contrib.help === null) {
+    const help = (m.contributes as Record<string, unknown> | undefined)?.help;
+    if (!isObject(help)) {
       errors.push('Plugins must include contributes.help');
     } else {
-      const help = contrib.help as Record<string, unknown>;
-      if (help.topics !== undefined) {
-        if (!Array.isArray(help.topics)) {
-          errors.push('contributes.help.topics must be an array');
-        } else {
-          for (let i = 0; i < help.topics.length; i++) {
-            const topic = help.topics[i] as Record<string, unknown>;
-            if (!topic || typeof topic !== 'object') {
-              errors.push(`contributes.help.topics[${i}] must be an object`);
-            } else {
-              if (typeof topic.id !== 'string' || !topic.id) {
-                errors.push(`contributes.help.topics[${i}].id must be a non-empty string`);
-              }
-              if (typeof topic.title !== 'string' || !topic.title) {
-                errors.push(`contributes.help.topics[${i}].title must be a non-empty string`);
-              }
-              if (typeof topic.content !== 'string' || !topic.content) {
-                errors.push(`contributes.help.topics[${i}].content must be a non-empty string`);
-              }
-            }
-          }
-        }
-      }
+      checkFields(help, 'contributes.help', HELP_FIELDS, errors);
     }
   }
 
@@ -239,19 +314,7 @@ function validateManifestFields(raw: unknown, bundled: boolean): ValidationResul
     }
 
     if (Array.isArray(m.externalRoots)) {
-      for (let i = 0; i < m.externalRoots.length; i++) {
-        const root = m.externalRoots[i] as Record<string, unknown>;
-        if (!root || typeof root !== 'object') {
-          errors.push(`externalRoots[${i}] must be an object`);
-        } else {
-          if (typeof root.settingKey !== 'string' || !root.settingKey) {
-            errors.push(`externalRoots[${i}].settingKey must be a non-empty string`);
-          }
-          if (typeof root.root !== 'string' || !root.root) {
-            errors.push(`externalRoots[${i}].root must be a non-empty string`);
-          }
-        }
-      }
+      checkValue(m.externalRoots, 'externalRoots', EXTERNAL_ROOTS, errors);
     }
 
     // allowedCommands / process permission validation
@@ -299,141 +362,21 @@ function validateManifestFields(raw: unknown, bundled: boolean): ValidationResul
     const contrib = m.contributes as Record<string, unknown>;
     if (Array.isArray(contrib.commands)) {
       for (let i = 0; i < contrib.commands.length; i++) {
-        const cmd = contrib.commands[i] as Record<string, unknown>;
-        if (cmd && typeof cmd === 'object') {
-          if (cmd.defaultBinding !== undefined) {
-            if (typeof cmd.defaultBinding !== 'string') {
-              errors.push(`contributes.commands[${i}].defaultBinding must be a string`);
-            }
-          }
-          if (cmd.global !== undefined && typeof cmd.global !== 'boolean') {
-            errors.push(`contributes.commands[${i}].global must be a boolean`);
-          }
-        }
+        const cmd: unknown = contrib.commands[i];
+        if (isObject(cmd)) checkFields(cmd, `contributes.commands[${i}]`, COMMAND_FIELDS, errors);
       }
     }
 
-    // contributes.themes validation
-    if (contrib.themes !== undefined) {
-      if (!Array.isArray(contrib.themes)) {
-        errors.push('contributes.themes must be an array');
-      } else {
-        for (let i = 0; i < contrib.themes.length; i++) {
-          const theme = contrib.themes[i] as Record<string, unknown>;
-          if (!theme || typeof theme !== 'object') {
-            errors.push(`contributes.themes[${i}] must be an object`);
-          } else {
-            if (typeof theme.id !== 'string' || !theme.id) {
-              errors.push(`contributes.themes[${i}].id must be a non-empty string`);
-            }
-            if (typeof theme.name !== 'string' || !theme.name) {
-              errors.push(`contributes.themes[${i}].name must be a non-empty string`);
-            }
-            if (theme.type !== 'dark' && theme.type !== 'light') {
-              errors.push(`contributes.themes[${i}].type must be "dark" or "light"`);
-            }
-            if (!theme.colors || typeof theme.colors !== 'object') {
-              errors.push(`contributes.themes[${i}].colors must be an object`);
-            }
-            if (!theme.hljs || typeof theme.hljs !== 'object') {
-              errors.push(`contributes.themes[${i}].hljs must be an object`);
-            }
-            if (!theme.terminal || typeof theme.terminal !== 'object') {
-              errors.push(`contributes.themes[${i}].terminal must be an object`);
-            }
-            // Optional fonts/gradients validation
-            if (theme.fonts !== undefined) {
-              if (typeof theme.fonts !== 'object' || theme.fonts === null) {
-                errors.push(`contributes.themes[${i}].fonts must be an object`);
-              } else {
-                const fonts = theme.fonts as Record<string, unknown>;
-                if (fonts.ui !== undefined && typeof fonts.ui !== 'string') {
-                  errors.push(`contributes.themes[${i}].fonts.ui must be a string`);
-                }
-                if (fonts.mono !== undefined && typeof fonts.mono !== 'string') {
-                  errors.push(`contributes.themes[${i}].fonts.mono must be a string`);
-                }
-              }
-            }
-            if (theme.gradients !== undefined) {
-              if (typeof theme.gradients !== 'object' || theme.gradients === null) {
-                errors.push(`contributes.themes[${i}].gradients must be an object`);
-              } else {
-                const gradients = theme.gradients as Record<string, unknown>;
-                if (gradients.background !== undefined && typeof gradients.background !== 'string') {
-                  errors.push(`contributes.themes[${i}].gradients.background must be a string`);
-                }
-                if (gradients.surface !== undefined && typeof gradients.surface !== 'string') {
-                  errors.push(`contributes.themes[${i}].gradients.surface must be a string`);
-                }
-                if (gradients.accent !== undefined && typeof gradients.accent !== 'string') {
-                  errors.push(`contributes.themes[${i}].gradients.accent must be a string`);
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // contributes.agentConfig validation
-    if (contrib.agentConfig !== undefined) {
-      if (!contrib.agentConfig || typeof contrib.agentConfig !== 'object') {
-        errors.push('contributes.agentConfig must be an object');
-      } else {
-        const ac = contrib.agentConfig as Record<string, unknown>;
-        if (ac.skills !== undefined && (typeof ac.skills !== 'object' || ac.skills === null)) {
-          errors.push('contributes.agentConfig.skills must be an object');
-        }
-        if (ac.mcpServers !== undefined && (typeof ac.mcpServers !== 'object' || ac.mcpServers === null)) {
-          errors.push('contributes.agentConfig.mcpServers must be an object');
-        }
-        if (ac.agentTemplates !== undefined && (typeof ac.agentTemplates !== 'object' || ac.agentTemplates === null)) {
-          errors.push('contributes.agentConfig.agentTemplates must be an object');
-        }
-      }
-    }
-
-    // contributes.globalDialog validation
-    if (contrib.globalDialog !== undefined) {
-      if (!contrib.globalDialog || typeof contrib.globalDialog !== 'object') {
-        errors.push('contributes.globalDialog must be an object');
-      } else {
-        const gd = contrib.globalDialog as Record<string, unknown>;
-        if (typeof gd.label !== 'string' || !gd.label) {
-          errors.push('contributes.globalDialog.label must be a non-empty string');
-        }
-        if (gd.icon !== undefined && typeof gd.icon !== 'string') {
-          errors.push('contributes.globalDialog.icon must be a string');
-        }
-        if (gd.defaultBinding !== undefined && typeof gd.defaultBinding !== 'string') {
-          errors.push('contributes.globalDialog.defaultBinding must be a string');
-        }
-        if (gd.commandId !== undefined && typeof gd.commandId !== 'string') {
-          errors.push('contributes.globalDialog.commandId must be a string');
-        }
-      }
-    }
+    checkFields(contrib, 'contributes', CONTRIBUTION_FIELDS, errors);
 
     // v0.8+ contributes.tab.title / contributes.railItem.title validation
-    if (contrib.tab && typeof contrib.tab === 'object') {
-      const tab = contrib.tab as Record<string, unknown>;
-      if (tab.title !== undefined) {
-        if (apiVersion < 0.8) {
-          errors.push('contributes.tab.title requires API >= 0.8');
-        } else if (typeof tab.title !== 'string' || !tab.title) {
-          errors.push('contributes.tab.title must be a non-empty string');
-        }
-      }
-    }
-    if (contrib.railItem && typeof contrib.railItem === 'object') {
-      const rail = contrib.railItem as Record<string, unknown>;
-      if (rail.title !== undefined) {
-        if (apiVersion < 0.8) {
-          errors.push('contributes.railItem.title requires API >= 0.8');
-        } else if (typeof rail.title !== 'string' || !rail.title) {
-          errors.push('contributes.railItem.title must be a non-empty string');
-        }
+    for (const slot of ['tab', 'railItem']) {
+      const item = contrib[slot];
+      if (!isObject(item) || item.title === undefined) continue;
+      if (apiVersion < 0.8) {
+        errors.push(`contributes.${slot}.title requires API >= 0.8`);
+      } else {
+        checkValue(item.title, `contributes.${slot}.title`, TEXT, errors);
       }
     }
 
@@ -444,56 +387,17 @@ function validateManifestFields(raw: unknown, bundled: boolean): ValidationResul
       } else if (!Array.isArray(contrib.canvasWidgets)) {
         errors.push('contributes.canvasWidgets must be an array');
       } else {
-        const seenIds = new Set<string>();
+        const seenIds = new Set<unknown>();
         for (let i = 0; i < contrib.canvasWidgets.length; i++) {
-          const widget = contrib.canvasWidgets[i] as Record<string, unknown>;
-          if (!widget || typeof widget !== 'object') {
-            errors.push(`contributes.canvasWidgets[${i}] must be an object`);
-          } else {
-            if (typeof widget.id !== 'string' || !widget.id) {
-              errors.push(`contributes.canvasWidgets[${i}].id must be a non-empty string`);
-            } else if (seenIds.has(widget.id as string)) {
-              errors.push(`contributes.canvasWidgets[${i}].id "${widget.id}" is a duplicate`);
-            } else {
-              seenIds.add(widget.id as string);
-            }
-            if (typeof widget.label !== 'string' || !widget.label) {
-              errors.push(`contributes.canvasWidgets[${i}].label must be a non-empty string`);
-            }
-            if (widget.icon !== undefined && typeof widget.icon !== 'string') {
-              errors.push(`contributes.canvasWidgets[${i}].icon must be a string`);
-            }
-            if (widget.defaultSize !== undefined) {
-              if (!widget.defaultSize || typeof widget.defaultSize !== 'object') {
-                errors.push(`contributes.canvasWidgets[${i}].defaultSize must be an object`);
-              } else {
-                const ds = widget.defaultSize as Record<string, unknown>;
-                if (typeof ds.width !== 'number' || ds.width <= 0) {
-                  errors.push(`contributes.canvasWidgets[${i}].defaultSize.width must be a positive number`);
-                }
-                if (typeof ds.height !== 'number' || ds.height <= 0) {
-                  errors.push(`contributes.canvasWidgets[${i}].defaultSize.height must be a positive number`);
-                }
-              }
-            }
-            if (widget.metadataKeys !== undefined) {
-              if (!Array.isArray(widget.metadataKeys)) {
-                errors.push(`contributes.canvasWidgets[${i}].metadataKeys must be an array`);
-              } else {
-                for (let j = 0; j < (widget.metadataKeys as unknown[]).length; j++) {
-                  if (typeof (widget.metadataKeys as unknown[])[j] !== 'string') {
-                    errors.push(`contributes.canvasWidgets[${i}].metadataKeys[${j}] must be a string`);
-                  }
-                }
-              }
-            }
-            if (widget.pinnableToControls !== undefined) {
-              if (typeof widget.pinnableToControls !== 'boolean') {
-                errors.push(`contributes.canvasWidgets[${i}].pinnableToControls must be a boolean`);
-              } else if (widget.pinnableToControls && apiVersion < 0.9) {
-                errors.push(`contributes.canvasWidgets[${i}].pinnableToControls requires API >= 0.9`);
-              }
-            }
+          const widget: unknown = contrib.canvasWidgets[i];
+          const path = `contributes.canvasWidgets[${i}]`;
+          if (isObject(widget) && TEXT.accepts(widget.id)) {
+            if (seenIds.has(widget.id)) errors.push(`${path}.id "${widget.id}" is a duplicate`);
+            seenIds.add(widget.id);
+          }
+          checkValue(widget, path, CANVAS_WIDGET, errors);
+          if (isObject(widget) && widget.pinnableToControls === true && apiVersion < 0.9) {
+            errors.push(`${path}.pinnableToControls requires API >= 0.9`);
           }
         }
       }

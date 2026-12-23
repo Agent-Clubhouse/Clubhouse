@@ -435,10 +435,6 @@ export class PluginBroker {
     this.methods.set(method, definition as PluginBrokerMethodDefinition<unknown, unknown>);
   }
 
-  unregisterMethod(method: string): boolean {
-    return this.methods.delete(method);
-  }
-
   hasMethod(method: string): boolean {
     return this.methods.has(method);
   }

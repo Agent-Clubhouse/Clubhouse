@@ -93,55 +93,49 @@ export function computeWorkspaceRoot(pluginId: string): string {
   return joinHostPath(root, '.clubhouse', 'plugin-data', pluginId, 'workspace');
 }
 
-/** On a files API from forRoot: the folder it is rooted at, so the plugin API guard can check its writes (#3174). */
-export const FILES_BASE = Symbol('plugin-files-base');
-
-/** Creates a FilesAPI scoped to an arbitrary base path (for external roots). forRoot() throws (no nesting). */
-export function createFilesAPIForRoot(basePath: string): FilesAPI {
-  const api: FilesAPI = {
-    get dataDir(): string {
-      throw new Error('dataDir is not available on external root FilesAPI');
-    },
+/** The local file operations on paths under `root`. Every path is refused if it leaves `root`. */
+export function filesUnder(root: string): Omit<FilesAPI, 'dataDir' | 'forRoot' | 'watch'> {
+  return {
     async readTree(relativePath = '.', options?: { includeHidden?: boolean; depth?: number }) {
-      const fullPath = resolvePath(basePath, relativePath);
+      const fullPath = resolvePath(root, relativePath);
       return window.clubhouse.file.readTree(fullPath, options);
     },
     async readFile(relativePath: string) {
-      const fullPath = resolvePath(basePath, relativePath);
+      const fullPath = resolvePath(root, relativePath);
       return window.clubhouse.file.read(fullPath);
     },
     async readBinary(relativePath: string) {
-      const fullPath = resolvePath(basePath, relativePath);
+      const fullPath = resolvePath(root, relativePath);
       return window.clubhouse.file.readBinary(fullPath);
     },
     async writeFile(relativePath: string, content: string) {
-      const fullPath = resolvePath(basePath, relativePath);
+      const fullPath = resolvePath(root, relativePath);
       await window.clubhouse.file.write(fullPath, content);
     },
     async stat(relativePath: string) {
-      const fullPath = resolvePath(basePath, relativePath);
+      const fullPath = resolvePath(root, relativePath);
       return window.clubhouse.file.stat(fullPath);
     },
     async rename(oldRelativePath: string, newRelativePath: string) {
-      const oldFull = resolvePath(basePath, oldRelativePath);
-      const newFull = resolvePath(basePath, newRelativePath);
+      const oldFull = resolvePath(root, oldRelativePath);
+      const newFull = resolvePath(root, newRelativePath);
       await window.clubhouse.file.rename(oldFull, newFull);
     },
     async copy(srcRelativePath: string, destRelativePath: string) {
-      const srcFull = resolvePath(basePath, srcRelativePath);
-      const destFull = resolvePath(basePath, destRelativePath);
+      const srcFull = resolvePath(root, srcRelativePath);
+      const destFull = resolvePath(root, destRelativePath);
       await window.clubhouse.file.copy(srcFull, destFull);
     },
     async mkdir(relativePath: string) {
-      const fullPath = resolvePath(basePath, relativePath);
+      const fullPath = resolvePath(root, relativePath);
       await window.clubhouse.file.mkdir(fullPath);
     },
     async delete(relativePath: string) {
-      const fullPath = resolvePath(basePath, relativePath);
+      const fullPath = resolvePath(root, relativePath);
       await window.clubhouse.file.delete(fullPath);
     },
     async showInFolder(relativePath: string) {
-      const fullPath = resolvePath(basePath, relativePath);
+      const fullPath = resolvePath(root, relativePath);
       await window.clubhouse.file.showInFolder(fullPath);
     },
     async search(query: string, options?: {
@@ -153,8 +147,18 @@ export function createFilesAPIForRoot(basePath: string): FilesAPI {
       maxResults?: number;
       contextLines?: number;
     }) {
-      return window.clubhouse.file.search(basePath, query, options);
+      return window.clubhouse.file.search(root, query, options);
     },
+  };
+}
+
+/** Creates a FilesAPI scoped to an arbitrary base path (for external roots). forRoot() throws (no nesting). */
+export function createFilesAPIForRoot(basePath: string): FilesAPI {
+  return {
+    get dataDir(): string {
+      throw new Error('dataDir is not available on external root FilesAPI');
+    },
+    ...filesUnder(basePath),
     forRoot(): FilesAPI {
       throw new Error('forRoot() cannot be called on an external root FilesAPI (no nesting)');
     },
@@ -162,8 +166,6 @@ export function createFilesAPIForRoot(basePath: string): FilesAPI {
       throw new Error('watch() is not available on external root FilesAPI');
     },
   };
-  Object.defineProperty(api, FILES_BASE, { value: basePath });
-  return api;
 }
 
 export function createFilesAPI(ctx: PluginContext, manifest?: PluginManifest): FilesAPI {
@@ -183,48 +185,7 @@ export function createFilesAPI(ctx: PluginContext, manifest?: PluginManifest): F
 
   return {
     dataDir: computeDataDir(ctx.pluginId, ctx.projectId),
-    async readTree(relativePath = '.', options?: { includeHidden?: boolean; depth?: number }) {
-      const fullPath = resolvePath(projectPath, relativePath);
-      return window.clubhouse.file.readTree(fullPath, options);
-    },
-    async readFile(relativePath: string) {
-      const fullPath = resolvePath(projectPath, relativePath);
-      return window.clubhouse.file.read(fullPath);
-    },
-    async readBinary(relativePath: string) {
-      const fullPath = resolvePath(projectPath, relativePath);
-      return window.clubhouse.file.readBinary(fullPath);
-    },
-    async writeFile(relativePath: string, content: string) {
-      const fullPath = resolvePath(projectPath, relativePath);
-      await window.clubhouse.file.write(fullPath, content);
-    },
-    async stat(relativePath: string) {
-      const fullPath = resolvePath(projectPath, relativePath);
-      return window.clubhouse.file.stat(fullPath);
-    },
-    async rename(oldRelativePath: string, newRelativePath: string) {
-      const oldFull = resolvePath(projectPath, oldRelativePath);
-      const newFull = resolvePath(projectPath, newRelativePath);
-      await window.clubhouse.file.rename(oldFull, newFull);
-    },
-    async copy(srcRelativePath: string, destRelativePath: string) {
-      const srcFull = resolvePath(projectPath, srcRelativePath);
-      const destFull = resolvePath(projectPath, destRelativePath);
-      await window.clubhouse.file.copy(srcFull, destFull);
-    },
-    async mkdir(relativePath: string) {
-      const fullPath = resolvePath(projectPath, relativePath);
-      await window.clubhouse.file.mkdir(fullPath);
-    },
-    async delete(relativePath: string) {
-      const fullPath = resolvePath(projectPath, relativePath);
-      await window.clubhouse.file.delete(fullPath);
-    },
-    async showInFolder(relativePath: string) {
-      const fullPath = resolvePath(projectPath, relativePath);
-      await window.clubhouse.file.showInFolder(fullPath);
-    },
+    ...filesUnder(projectPath),
     forRoot(rootName: string): FilesAPI {
       if (!hasPermission(manifest, 'files.external')) {
         throw new Error(`Plugin '${ctx.pluginId}' requires 'files.external' permission to use api.files.forRoot()`);
@@ -257,17 +218,6 @@ export function createFilesAPI(ctx: PluginContext, manifest?: PluginManifest): F
         basePath = `${ctx.projectPath}/${basePath}`;
       }
       return createFilesAPIForRoot(basePath);
-    },
-    async search(query: string, options?: {
-      caseSensitive?: boolean;
-      wholeWord?: boolean;
-      regex?: boolean;
-      includeGlobs?: string[];
-      excludeGlobs?: string[];
-      maxResults?: number;
-      contextLines?: number;
-    }) {
-      return window.clubhouse.file.search(projectPath, query, options);
     },
     watch(glob: string, callback: (events: import('../../shared/plugin-types').FileEvent[]) => void): Disposable {
       if (!hasPermission(manifest, 'files.watch')) {

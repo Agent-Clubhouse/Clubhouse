@@ -168,20 +168,6 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
             });
           });
         },
-        async list(): Promise<string[]> {
-          const keys = await window.clubhouse.plugin.storageList({
-            pluginId: `_agentconfig:${pluginId}`,
-            scope: 'global',
-          });
-          const out: string[] = [];
-          for (const k of keys) {
-            if (!k.startsWith('remote-')) continue;
-            const logicalKey = k.slice('remote-'.length);
-            const map = await withRemoteQueue(logicalKey, () => readRemoteMap(logicalKey));
-            if (targetProjectPath in map) out.push(logicalKey);
-          }
-          return out;
-        },
       };
     }
     const withLocalQueue = <T,>(key: string, fn: () => Promise<T>): Promise<T> =>
@@ -204,9 +190,6 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
       async delete(key: string): Promise<void> {
         await withLocalQueue(key, () =>
           window.clubhouse.plugin.storageDelete({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, projectPath: targetProjectPath }));
-      },
-      async list(): Promise<string[]> {
-        return window.clubhouse.plugin.storageList({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, projectPath: targetProjectPath });
       },
     };
   }
