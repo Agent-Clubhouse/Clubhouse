@@ -2,12 +2,12 @@
 import { app } from 'electron';
 import { REMOVED_CANVAS_VIEW_TYPES, reconcilePersistedWires } from '../../shared/canvas-persistence';
 import { CONNECTION_SWITCHES } from '../../shared/connection-grants';
+import { combineReceipts, isCurrent, isId } from './display-evidence';
 import type { DisplayReceipt, DisplayValue } from './display-settings';
 import { readRegisteredProjectRootsForDisplay } from './registered-project-roots-display';
 import { createReadOnlyMetadataBudget, readReadOnlyConnectionSourceMetadata, ReadOnlyMetadataLimitError, type ReadOnlyConnectionSourceMetadata } from './read-only-agent-target-witness';
 import { readConnectionEndpointMetadataForDisplay, type AdmittedConnectionEndpoint, type ConnectionEndpointMetadata } from './connection-endpoint-metadata-display';
 import { display } from './remote-details-presentation';
-import { hasAsciiControl } from '../../shared/ascii-control';
 import { isRecord } from '../../shared/records';
 
 export interface SavedCanvasConnection {
@@ -25,10 +25,7 @@ export interface SavedCanvasConnectionPage {
 interface View { id: string; type: string; agentId?: string; projectId?: string; displayName?: string; pluginWidgetType?: string; metadata?: { groupProjectId?: string }; containedViewIds?: string[] }
 interface Canvas { id: string; views: View[] }
 interface Pair { agentId: string; targetId: string; targetKind: SavedCanvasConnection['targetKind']; label: string; disabledTools?: unknown }
-const key = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 200 && !hasAsciiControl(v);
 const local = (v: string) => !v.includes('||') && !v.includes('@');
-const current = (r: DisplayReceipt) => { try { return r.current(); } catch { return false; } };
-function combine(rs: readonly DisplayReceipt[]): DisplayReceipt { const captured = [...new Set(rs)]; return { current: () => captured.every(current) }; }
 const kinds = new Set(['agent', 'browser', 'group-project', 'terminal']);
 
 /** Validate before traversal. Raw text/metadata/config is never retained in the result or receipts. */
@@ -36,20 +33,20 @@ function canvases(raw: unknown): Canvas[] {
   if (!Array.isArray(raw) || !raw.length || raw.length > 4096) throw new Error('Invalid saved Canvas inventory.');
   const out: Canvas[] = [], ids = new Set<string>(), viewIds = new Set<string>(); let visits = raw.length, membershipVisits = 0;
   for (const c of raw) {
-    if (!isRecord(c) || !key(c.id) || ids.has(c.id) || !Array.isArray(c.views) || (visits += c.views.length) > 4096) throw new Error('Ambiguous or oversized saved Canvas inventory.');
+    if (!isRecord(c) || !isId(c.id) || ids.has(c.id) || !Array.isArray(c.views) || (visits += c.views.length) > 4096) throw new Error('Ambiguous or oversized saved Canvas inventory.');
     ids.add(c.id); const views: View[] = [];
     for (const v of c.views) {
-      if (!isRecord(v) || !key(v.id) || typeof v.type !== 'string' || viewIds.has(v.id)) throw new Error('Ambiguous saved Canvas view.');
+      if (!isRecord(v) || !isId(v.id) || typeof v.type !== 'string' || viewIds.has(v.id)) throw new Error('Ambiguous saved Canvas view.');
       viewIds.add(v.id); if (REMOVED_CANVAS_VIEW_TYPES.has(v.type)) continue;
       if (!['agent', 'anchor', 'plugin', 'sticky-note', 'zone'].includes(v.type)) throw new Error('Unknown saved Canvas view.');
-      if (v.type === 'agent' && v.agentId !== null && !key(v.agentId)) throw new Error('Invalid agent view.');
-      if (v.projectId !== undefined && !key(v.projectId)) throw new Error('Invalid agent project association.');
-      const view: View = { id: v.id, type: v.type, ...(key(v.agentId) && { agentId: v.agentId }), ...(key(v.projectId) && { projectId: v.projectId }),
+      if (v.type === 'agent' && v.agentId !== null && !isId(v.agentId)) throw new Error('Invalid agent view.');
+      if (v.projectId !== undefined && !isId(v.projectId)) throw new Error('Invalid agent project association.');
+      const view: View = { id: v.id, type: v.type, ...(isId(v.agentId) && { agentId: v.agentId }), ...(isId(v.projectId) && { projectId: v.projectId }),
         ...(typeof v.displayName === 'string' && v.displayName.length <= 1024 && { displayName: display(v.displayName, 240) }),
         ...(typeof v.pluginWidgetType === 'string' && v.pluginWidgetType.length <= 200 && { pluginWidgetType: v.pluginWidgetType }) };
-      if (isRecord(v.metadata) && key(v.metadata.groupProjectId)) view.metadata = { groupProjectId: v.metadata.groupProjectId };
+      if (isRecord(v.metadata) && isId(v.metadata.groupProjectId)) view.metadata = { groupProjectId: v.metadata.groupProjectId };
       if (v.type === 'zone') {
-        if (!Array.isArray(v.containedViewIds) || (membershipVisits += v.containedViewIds.length) > 4096 || !v.containedViewIds.every(key)) throw new Error('Invalid or oversized zone membership.');
+        if (!Array.isArray(v.containedViewIds) || (membershipVisits += v.containedViewIds.length) > 4096 || !v.containedViewIds.every(isId)) throw new Error('Invalid or oversized zone membership.');
         view.containedViewIds = [...v.containedViewIds];
       }
       views.push(view);
@@ -88,7 +85,7 @@ function zonePairs(raw: unknown, views: View[], selected: string): { pairs: Pair
   const wireIds = new Set<string>();
   for (const w of raw) {
     if (!charge()) break;
-    if (!isRecord(w) || !key(w.id) || wireIds.has(w.id) || !key(w.sourceZoneId) || !key(w.targetId) || !['zone', 'agent', 'browser', 'group-project'].includes(String(w.targetType))) throw new Error('Invalid or ambiguous zone connection.');
+    if (!isRecord(w) || !isId(w.id) || wireIds.has(w.id) || !isId(w.sourceZoneId) || !isId(w.targetId) || !['zone', 'agent', 'browser', 'group-project'].includes(String(w.targetType))) throw new Error('Invalid or ambiguous zone connection.');
     wireIds.add(w.id); const source = contents(w.sourceZoneId), sa = source.agents;
     if (w.targetType === 'agent') {
       const target = byAgent.get(w.targetId); if (!target?.agentId) continue;
@@ -120,16 +117,16 @@ export function readSavedCanvasConnectionsForDisplay(selected: { agentId: string
   const observedAt = Date.now(), inputs = [{ field: `Selected saved ${source} relationships`, source: 'primary' as const, observedAt }];
   const unknown = (reason: 'invalid' | 'changed' | 'limit' | 'unreadable'): DisplayValue<SavedCanvasConnectionPage> => ({ state: 'unavailable', reason, inputs });
   const offset = options.offset ?? 0, projectOffset = options.projectOffset ?? 0;
-  if (!selected || !key(selected.agentId) || !['canvas', 'zone'].includes(source) || !Array.isArray(options.receipts) || !Number.isInteger(offset) || offset < 0 || offset > 4096 || !Number.isInteger(projectOffset) || projectOffset < 0 || projectOffset > 4096) return unknown('invalid');
+  if (!selected || !isId(selected.agentId) || !['canvas', 'zone'].includes(source) || !Array.isArray(options.receipts) || !Number.isInteger(offset) || offset < 0 || offset > 4096 || !Number.isInteger(projectOffset) || projectOffset < 0 || projectOffset > 4096) return unknown('invalid');
   const target = selected.receipt, authorized = options.authorized, receipts = options.receipts, start = receipts.length;
-  const admitted = () => { try { return authorized() && current(target); } catch { return false; } }; if (!admitted()) return unknown('changed');
+  const admitted = () => { try { return authorized() && isCurrent(target); } catch { return false; } }; if (!admitted()) return unknown('changed');
   const roots = readRegisteredProjectRootsForDisplay(selected, { authorized, receipts, offset: Math.max(0, projectOffset - 1) }); if (roots.state !== 'ok') return roots;
   const home = app.getPath('home'); receipts.push({ current: () => app.getPath('home') === home });
   const stores = [...(projectOffset === 0 ? [{ path: home, id: undefined, name: { state: 'ok' as const, value: 'Home', inputs }, ordinal: 0 }] : []), ...roots.value.roots.map((r, i) => ({ ...r, ordinal: Math.max(1, projectOffset) + i }))].slice(0, 16);
   const instanceBudget = createReadOnlyMetadataBudget(), sourceBudget = createReadOnlyMetadataBudget(), rows: SavedCanvasConnection[] = [], queries: AdmittedConnectionEndpoint[] = [], positions: number[] = [];
   let knownMatches = 0, unknownRows = 0, unavailableStores = 0, complete = true, deferred: number | undefined;
   for (const [index, store] of stores.entries()) {
-    if (!admitted() || !current(roots.value.receipt)) return unknown('changed');
+    if (!admitted() || !isCurrent(roots.value.receipt)) return unknown('changed');
     const prefix = `.clubhouse/${store.id === undefined ? 'plugin-data' : 'plugin-data-local'}/canvas/kv/`;
     const read = (name: string, budget = sourceBudget) => { const r = readReadOnlyConnectionSourceMetadata(store.path, (prefix + name + '.json') as ReadOnlyConnectionSourceMetadata, { budget }); receipts.push(r.receipt); return r; };
     try {
@@ -146,7 +143,7 @@ export function readSavedCanvasConnectionsForDisplay(selected: { agentId: string
         if (!Array.isArray(data.raw) || data.raw.length > 4096) throw new Error('Saved connection limit.');
         const valid: Pair[] = [];
         for (const w of data.raw) {
-          if (!isRecord(w) || !key(w.agentId) || !key(w.targetId) || !kinds.has(String(w.targetKind)) || typeof w.label !== 'string' || !w.label || w.label.length > 1024) { complete = false; unknownRows++; continue; }
+          if (!isRecord(w) || !isId(w.agentId) || !isId(w.targetId) || !kinds.has(String(w.targetKind)) || typeof w.label !== 'string' || !w.label || w.label.length > 1024) { complete = false; unknownRows++; continue; }
           valid.push({ agentId: w.agentId, targetId: w.targetId, targetKind: w.targetKind as Pair['targetKind'], label: w.label, disabledTools: w.disabledTools });
         }
         pairs = reconcilePersistedWires(valid, views);
@@ -161,14 +158,14 @@ export function readSavedCanvasConnectionsForDisplay(selected: { agentId: string
         const paths = endpointPaths.get(agentId); return paths?.size === 1 && !paths.has(undefined) ? paths.values().next().value : undefined;
       };
       const selectedPath = endpointPath(selected.agentId);
-      const association = combine([target, ...receipts.slice(start)]);
+      const association = combineReceipts([target, ...receipts.slice(start)]);
       for (const p of pairs) {
         const outgoing = p.agentId === selected.agentId; if (!outgoing && !(p.targetKind === 'agent' && p.targetId === selected.agentId)) continue;
         if (!selectedPath) { complete = false; unknownRows++; continue; } if (selectedPath !== selected.projectPath) continue;
         if (++knownMatches > 4096) { knownMatches = 4096; complete = false; unknownRows++; break; }
         if (knownMatches <= offset || rows.length >= 8) continue;
         const disabled = p.disabledTools === undefined ? [] : p.disabledTools;
-        const validTools = Array.isArray(disabled) && disabled.length <= 64 && disabled.every(key);
+        const validTools = Array.isArray(disabled) && disabled.length <= 64 && disabled.every(isId);
         const knownTools = validTools ? (disabled as string[]).filter((t) => CONNECTION_SWITCHES.some((s) => s.tool === t)) : [];
         const row: SavedCanvasConnection = { agentId: p.agentId, targetId: p.targetId, targetKind: p.targetKind, direction: outgoing ? 'outgoing' : 'incoming', source, sourceScope: store.id ? 'project' : 'app', ...(store.id && { sourceProjectId: store.id }), sourceName: store.name, savedLabel: display(p.label, 240), disabledTools: knownTools, startingTools: p.disabledTools === undefined ? 'absent' : validTools ? 'recorded' : 'invalid', unrecognizedTools: validTools ? (disabled as string[]).length - knownTools.length : -1 };
         const position = rows.push(row) - 1, otherId = outgoing ? p.targetId : p.agentId, otherPath = endpointPath(otherId);
@@ -182,7 +179,7 @@ export function readSavedCanvasConnectionsForDisplay(selected: { agentId: string
   }
   if (!admitted()) return unknown('changed');
   if (queries.length) { const metadata = readConnectionEndpointMetadataForDisplay(queries, { receipts }); for (let i = 0; i < positions.length; i++) rows[positions[i]].endpoint = metadata.state === 'ok' ? metadata.value[i] : { state: 'unavailable', reason: metadata.reason, inputs: metadata.inputs }; }
-  const final = combine([target, ...receipts.slice(start)]); receipts.push(final); if (!admitted() || !final.current()) return unknown('changed');
+  const final = combineReceipts([target, ...receipts.slice(start)]); receipts.push(final); if (!admitted() || !final.current()) return unknown('changed');
   if (offset > 0 && offset >= knownMatches) return unknown('changed');
   const nextRoot = deferred ?? (stores.length && stores[stores.length - 1].ordinal < roots.value.total ? stores[stores.length - 1].ordinal + 1 : undefined);
   return { state: 'ok', inputs, value: { rows, knownMatches, complete, unknownRows, unavailableStores, projectOffset, offset,

@@ -2,6 +2,7 @@
 import type { AgentAddress } from '../../shared/connection-grants';
 import { directionKey } from '../../shared/connection-grants';
 import { peekStoredSettingsSync } from './settings-store';
+import { isDate } from './display-evidence';
 import type { DisplayValue, DisplayReceipt } from './display-settings';
 import { isRecord } from '../../shared/records';
 
@@ -25,7 +26,6 @@ export interface ConnectionDirectionPage {
   nextOffset: number | null;
 }
 const identifier = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 200;
-const date = (v: unknown): v is string => typeof v === 'string' && v.length <= 128 && Number.isFinite(Date.parse(v));
 function address(v: unknown): AgentAddress | undefined {
   if (!isRecord(v) || !identifier(v.agentId) || v.machineId !== undefined && (typeof v.machineId !== 'string' || v.machineId.length > 200)) return;
   return { agentId: v.agentId, ...(v.machineId && { machineId: v.machineId as string }) };
@@ -55,15 +55,15 @@ function projectDirections(agentId: string, offset: number): DisplayValue<Connec
       : !Array.isArray(v) ? unknown() : v.length > 100 ? unknown('limit')
       : v.every((tool) => identifier(tool) && tool.length <= 100) ? known([...new Set(v as string[])]) : unknown();
     const link = (v: unknown): DisplayValue<boolean> => v === undefined ? known(false)
-      : isRecord(v) && date(v.createdAt) ? known(true) : unknown();
+      : isRecord(v) && isDate(v.createdAt) ? known(true) : unknown();
     const makers = (): ConnectionDirectionDisplay['makers'] => {
       if (r.agentLinks === undefined) return known([]);
       if (!Array.isArray(r.agentLinks)) return unknown();
       if (r.agentLinks.length > 50) return unknown('limit');
       const out: Array<{ agentId: string; machineId: string; name: DisplayValue<string | null> }> = [];
       for (const maker of r.agentLinks) {
-        if (!isRecord(maker) || !identifier(maker.agentId) || !identifier(maker.machineId) || !date(maker.createdAt)
-          || maker.removedAt !== undefined && !date(maker.removedAt)) return unknown();
+        if (!isRecord(maker) || !identifier(maker.agentId) || !identifier(maker.machineId) || !isDate(maker.createdAt)
+          || maker.removedAt !== undefined && !isDate(maker.removedAt)) return unknown();
         if (maker.removedAt !== undefined) continue;
         out.push({ agentId: maker.agentId, machineId: maker.machineId, name: maker.name === undefined || maker.name === '' ? known(null)
           : typeof maker.name !== 'string' ? unknown() : maker.name.length > 200 ? unknown('limit') : known(maker.name) });

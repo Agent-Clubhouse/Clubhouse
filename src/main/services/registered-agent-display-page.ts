@@ -2,12 +2,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
+import { combineReceipts, isCurrent, isFolder, isId, isLocalId } from './display-evidence';
 import type { DisplayInput, DisplayReceipt, DisplayValue } from './display-settings';
 import { getBaseDirPath } from './base-dir';
 import { createReadOnlyMetadataBudget, readReadOnlyPrimaryMetadata, ReadOnlyMetadataLimitError } from './read-only-agent-target-witness';
 import { projectConnectionEndpointFieldsForDisplay, type ConnectionEndpointFields } from './connection-endpoint-fields-display';
 import { display } from './remote-details-presentation';
-import { hasAsciiControl } from '../../shared/ascii-control';
 import { isRecord } from '../../shared/records';
 
 export const REGISTERED_DISPLAY_PROJECTS = 16;
@@ -47,14 +47,6 @@ export interface RegisteredDisplaySelection {
   /** Strict selected target/role admission; caller separately retains transport/run authority. */
   receipt: DisplayReceipt;
 }
-const id = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 200 && !hasAsciiControl(v);
-const localId = (v: unknown): v is string => id(v) && !v.includes('@') && !v.includes('||');
-const folder = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 4096 && path.isAbsolute(v) && !v.includes('\0');
-const current = (receipt: DisplayReceipt) => { try { return receipt.current(); } catch { return false; } };
-/** Keep receipts in a separate lexical scope; no parsed root/agent document is captured. */
-function combine(receipts: readonly DisplayReceipt[]): DisplayReceipt {
-  const captured = [...new Set(receipts)]; return { current: () => captured.every(current) };
-}
 function profile(base: string): DisplayReceipt { return { current: () => getBaseDirPath() === base }; }
 function directoryKey(file: string): string {
   const stat = fs.statSync(file, { bigint: true });
@@ -79,7 +71,7 @@ export function readRegisteredAgentDisplayPage(selected: RegisteredDisplaySelect
   const observedAt = Date.now(), inputs: DisplayInput[] = [{ field: 'Selected registered relationship inventory', source: 'primary', observedAt }];
   const unknown = (reason: 'invalid' | 'unreadable' | 'limit' | 'changed'): DisplayValue<RegisteredAgentDisplayPage> => ({ state: 'unavailable', reason, inputs });
   const projectOffset = options.projectOffset ?? 0, matchOffset = options.matchOffset ?? 0, limit = options.limit ?? REGISTERED_DISPLAY_MATCHES, rootsOut = options.rootEvidence;
-  if (!selected || !localId(selected.agentId) || !id(selected.projectId) || !folder(selected.projectPath) || typeof selected.receipt?.current !== 'function'
+  if (!selected || !isLocalId(selected.agentId) || !isId(selected.projectId) || !isFolder(selected.projectPath) || typeof selected.receipt?.current !== 'function'
     || !Array.isArray(options.receipts) || rootsOut !== undefined && (!(rootsOut instanceof Map) || rootsOut.size)
     || !Number.isInteger(projectOffset) || projectOffset < 0 || projectOffset > REGISTERED_DISPLAY_ROWS
     || !Number.isInteger(matchOffset) || matchOffset < 0 || matchOffset > REGISTERED_DISPLAY_ROWS
@@ -88,7 +80,7 @@ export function readRegisteredAgentDisplayPage(selected: RegisteredDisplaySelect
     || (purpose === 'dispatcher-auto') !== (selected.projectId === DISPATCHER_PROJECT_ID)) return unknown('invalid');
   const selectedId = selected.agentId, selectedProjectId = selected.projectId, selectedPath = selected.projectPath, selectedReceipt = selected.receipt;
   const authorized = options.authorized, receipts = options.receipts;
-  const admitted = () => { try { return authorized() && current(selectedReceipt); } catch { return false; } };
+  const admitted = () => { try { return authorized() && isCurrent(selectedReceipt); } catch { return false; } };
   if (!admitted()) return unknown('changed');
   const base = getBaseDirPath(), budget = createReadOnlyMetadataBudget(), evidence: DisplayReceipt[] = [selectedReceipt, profile(base)];
   const localRoots = new Map<string, RegisteredDisplayRoot>(), entries: RegisteredDisplayAgent[] = [];
@@ -104,7 +96,7 @@ export function readRegisteredAgentDisplayPage(selected: RegisteredDisplaySelect
     const projects: Project[] = [], ids = new Set<string>(), paths = new Set<string>();
     let selectedRegistered = false;
     for (const value of raw) {
-      if (!isRecord(value) || !id(value.id) || !folder(value.path) || ids.has(value.id) || paths.has(value.path)) return unknown('unreadable');
+      if (!isRecord(value) || !isId(value.id) || !isFolder(value.path) || ids.has(value.id) || paths.has(value.path)) return unknown('unreadable');
       ids.add(value.id); paths.add(value.path);
       if (value.id === selectedProjectId && value.path === selectedPath) selectedRegistered = true;
       const label = typeof value.displayName === 'string' && value.displayName ? value.displayName : value.name;
@@ -122,7 +114,7 @@ export function readRegisteredAgentDisplayPage(selected: RegisteredDisplaySelect
       catch { return unknown('unreadable'); }
     }
     const relatedParent = (parent: unknown, relevant: Set<DisplayReceipt>): boolean | undefined => {
-      if (!folder(parent)) return undefined;
+      if (!isFolder(parent)) return undefined;
       if (parent === selectedPath) return true;
       // An unregistered UNC/network spelling is not an admitted alias probe.
       if ((parent.startsWith('\\\\') || parent.startsWith('//')) && !paths.has(parent)) return undefined;
@@ -154,7 +146,7 @@ export function readRegisteredAgentDisplayPage(selected: RegisteredDisplaySelect
         if (data.rootNamespace && namespaces.has(data.rootNamespace)) return unknown('unreadable');
         if (data.rootNamespace) namespaces.add(data.rootNamespace);
         const counts = new Map<string, number>();
-        for (const agent of data.raw) if (isRecord(agent) && localId(agent.id)) counts.set(agent.id, (counts.get(agent.id) ?? 0) + 1);
+        for (const agent of data.raw) if (isRecord(agent) && isLocalId(agent.id)) counts.set(agent.id, (counts.get(agent.id) ?? 0) + 1);
         const relevantAliases = new Set<DisplayReceipt>(), emittedBefore = entries.length;
         if (selectedDirectoryReceipt) relevantAliases.add(selectedDirectoryReceipt);
         for (const agent of data.raw) {
@@ -168,7 +160,7 @@ export function readRegisteredAgentDisplayPage(selected: RegisteredDisplaySelect
             if (related === false) continue;
             if (related === undefined) { unknownRows++; complete = false; continue; }
           }
-          if (!localId(agent.id) || counts.get(agent.id) !== 1) { unknownRows++; complete = false; continue; }
+          if (!isLocalId(agent.id) || counts.get(agent.id) !== 1) { unknownRows++; complete = false; continue; }
           const projected = projectConnectionEndpointFieldsForDisplay(agent.id, agent);
           if (projected.state !== 'ok') { unknownRows++; complete = false; continue; }
           const fields = projected.value;
@@ -188,7 +180,7 @@ export function readRegisteredAgentDisplayPage(selected: RegisteredDisplaySelect
             ...(purpose === 'helper-children' && { parentAgentId: selectedId }), ...(identityAmbiguous && { identityAmbiguous: true as const }) });
         }
         if (entries.length > emittedBefore) localRoots.set(project.id, { projectPath: project.path, namespace: data.rootNamespace,
-          receipt: combine([selectedReceipt, profile(base), snapshot.receipt, data.receipt, ...relevantAliases]) });
+          receipt: combineReceipts([selectedReceipt, profile(base), snapshot.receipt, data.receipt, ...relevantAliases]) });
       } catch (error) {
         // A fresh request can read the deferred root with a new aggregate
         // budget. File-size/schema refusals remain explicit, not an endless
@@ -197,7 +189,7 @@ export function readRegisteredAgentDisplayPage(selected: RegisteredDisplaySelect
         unavailableProjects++; complete = false;
       }
     }
-    const receipt = combine(evidence); receipts.push(receipt);
+    const receipt = combineReceipts(evidence); receipts.push(receipt);
     if (!admitted() || !receipt.current()) return unknown('changed');
     if (matchOffset > 0 && matchOffset >= knownMatches) return unknown('changed');
     if (rootsOut) for (const [key, value] of localRoots) rootsOut.set(key, value);
