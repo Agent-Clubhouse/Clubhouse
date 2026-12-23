@@ -24,9 +24,31 @@ import { remoteCanvasAfterChange } from './remote-canvas';
 // Retained across reconnects and listener reinstallations, never hydrated from snapshots.
 const seenGrantAttention = new Set<string>();
 
-const remoteChatListeners = new Set<(satelliteId: string, event: ChatEvent) => void>();
+/** Listeners for one kind of satellite event. One that throws is logged and doesn't stop the others. */
+function listenerSet<Args extends unknown[]>(name: string) {
+  const listeners = new Set<(...args: Args) => void>();
+  return {
+    /** Returns the function that stops listening. */
+    on(listener: (...args: Args) => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    emit(...args: Args): void {
+      for (const listener of [...listeners]) {
+        // An earlier listener may have removed this one.
+        if (!listeners.has(listener)) continue;
+        try { listener(...args); } catch (err) {
+          console.warn(`[annex-client] ${name} listener threw:`, err);
+        }
+      }
+    },
+  };
+}
 
-const snapshotListeners = new Set<(satelliteId: string) => void>();
+const snapshotBus = listenerSet<[satelliteId: string]>('snapshot');
+const remoteChatBus = listenerSet<[satelliteId: string, event: ChatEvent]>('chat event');
+const boardBus = listenerSet<[satelliteId: string, ids: ChangedGroupIds]>('board change');
+const importBus = listenerSet<[satelliteId: string]>('import change');
 
 /** Shown when a remote computer refuses a terminal size this desktop requested (#4409). */
 export const REMOTE_SIZE_REFUSED_MESSAGE = 'The remote computer refused this terminal size.';
@@ -95,32 +117,16 @@ export function _resetSizeRefusalsForTests(): number {
 }
 
 /** Hears each snapshot from a connected satellite (it comes on every connect and reconnect), with its id. */
-export function onSatelliteSnapshot(listener: (satelliteId: string) => void): () => void {
-  snapshotListeners.add(listener);
-  return () => { snapshotListeners.delete(listener); };
-}
-
-const boardListeners = new Set<(satelliteId: string, ids: ChangedGroupIds) => void>();
+export const onSatelliteSnapshot = snapshotBus.on;
 
 /** Hears which boards on a satellite changed (#5470). Null: any may have, as after a gap in its events. */
-export function onRemoteBoardChanged(listener: (satelliteId: string, ids: ChangedGroupIds) => void): () => void {
-  boardListeners.add(listener);
-  return () => { boardListeners.delete(listener); };
-}
-
-const importListeners = new Set<(satelliteId: string) => void>();
+export const onRemoteBoardChanged = boardBus.on;
 
 /** Hears that a satellite's repository imports changed, or may have in a gap in its events (#5470). */
-export function onRemoteImportsChanged(listener: (satelliteId: string) => void): () => void {
-  importListeners.add(listener);
-  return () => { importListeners.delete(listener); };
-}
+export const onRemoteImportsChanged = importBus.on;
 
 /** Hears each chat event from a connected satellite, with its satellite id (#2390). */
-export function onRemoteChatEvent(listener: (satelliteId: string, event: ChatEvent) => void): () => void {
-  remoteChatListeners.add(listener);
-  return () => { remoteChatListeners.delete(listener); };
-}
+export const onRemoteChatEvent = remoteChatBus.on;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -858,51 +864,14 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
   },
 }));
 
-// ---------------------------------------------------------------------------
-// Satellite PTY Data Bus — simple event emitter for forwarding pty:data events
-// ---------------------------------------------------------------------------
-
 /**
- * `seq` is the controller's output seq at the end of `data`, matching
- * `requestPtyBufferSnapshot` (see `unseenPtySuffix`).
+ * Each satellite's pty:data. `seq` is the controller's output seq at the end of `data`,
+ * matching `requestPtyBufferSnapshot` (see `unseenPtySuffix`).
  */
-type PtyDataListener = (satelliteId: string, agentId: string, data: string, seq?: number) => void;
-const ptyDataListeners = new Set<PtyDataListener>();
+export const satellitePtyDataBus = listenerSet<[satelliteId: string, agentId: string, data: string, seq?: number]>('ptyDataBus');
 
-export const satellitePtyDataBus = {
-  on(listener: PtyDataListener): () => void {
-    ptyDataListeners.add(listener);
-    return () => { ptyDataListeners.delete(listener); };
-  },
-  emit(satelliteId: string, agentId: string, data: string, seq?: number): void {
-    for (const listener of ptyDataListeners) {
-      try { listener(satelliteId, agentId, data, seq); } catch (err) {
-        console.warn('[annex-client] ptyDataBus listener threw:', err);
-      }
-    }
-  },
-};
-
-// ---------------------------------------------------------------------------
-// Satellite PTY Exit Bus — forwards pty:exit events to terminal plugin listeners
-// ---------------------------------------------------------------------------
-
-type PtyExitListener = (satelliteId: string, agentId: string, exitCode: number) => void;
-const ptyExitListeners = new Set<PtyExitListener>();
-
-export const satellitePtyExitBus = {
-  on(listener: PtyExitListener): () => void {
-    ptyExitListeners.add(listener);
-    return () => { ptyExitListeners.delete(listener); };
-  },
-  emit(satelliteId: string, agentId: string, exitCode: number): void {
-    for (const listener of ptyExitListeners) {
-      try { listener(satelliteId, agentId, exitCode); } catch (err) {
-        console.warn('[annex-client] ptyExitBus listener threw:', err);
-      }
-    }
-  },
-};
+/** Each satellite's pty:exit, for the terminal plugin's listeners. */
+export const satellitePtyExitBus = listenerSet<[satelliteId: string, agentId: string, exitCode: number]>('ptyExitBus');
 
 // ---------------------------------------------------------------------------
 // Event batching — reduces setState frequency from 100+/sec to ~10/sec
@@ -1032,9 +1001,7 @@ export function initAnnexClientListener(): () => void {
       useAnnexClientStore.setState((state) => ({
         satellites: state.satellites.map((sat) => sat.id === satelliteId ? connection : sat),
       }));
-      for (const listener of [...snapshotListeners]) {
-        try { listener(satelliteId); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-      }
+      snapshotBus.emit(satelliteId);
     } else if (type === 'canvas:mutation:error' || type === 'error') {
       const message = (payload as { message?: unknown })?.message;
       // A refused terminal size has its own notice, shown once (#4409); every other failure as before.
@@ -1089,11 +1056,7 @@ export function initAnnexClientListener(): () => void {
     } else if (type === 'chat:event') {
       // A satellite chat agent's event (#2390): the chat store keys it by the namespaced agent id.
       const p = payload as { agentId?: string; event?: { agentId?: string } };
-      if (p?.event && typeof p.event === 'object') {
-        for (const listener of [...remoteChatListeners]) {
-          try { listener(satelliteId, p.event as never); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-        }
-      }
+      if (p?.event && typeof p.event === 'object') remoteChatBus.emit(satelliteId, p.event as never);
     } else if (type === 'pty:data') {
       const p = payload as { agentId: string; data: string; seq?: number };
       enqueuePtyData(satelliteId, p.agentId, p.data, typeof p.seq === 'number' ? p.seq : undefined);
@@ -1214,14 +1177,9 @@ export function initAnnexClientListener(): () => void {
       }
     } else if (type === BULLETIN_CHANGED_EVENT) {
       const ids = readChangedGroupIds(payload);
-      if (ids === undefined) return;
-      for (const listener of [...boardListeners]) {
-        try { listener(satelliteId, ids); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-      }
+      if (ids !== undefined) boardBus.emit(satelliteId, ids);
     } else if (type === PROJECT_IMPORTS_CHANGED_EVENT) {
-      for (const listener of [...importListeners]) {
-        try { listener(satelliteId); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-      }
+      importBus.emit(satelliteId);
     } else if (type === 'group-project:list') {
       const p = payload as { projects?: unknown[] };
       if (p.projects) {
