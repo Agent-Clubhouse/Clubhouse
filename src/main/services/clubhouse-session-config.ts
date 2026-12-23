@@ -125,6 +125,13 @@ export class SessionConfigRefusalError extends Error {
 
 const SESSION_CONFIG_FILES_LOWER = SESSION_CONFIG_FILES.map((file) => file.toLowerCase());
 const SESSION_HEADER_KEY = 'x-clubhouse-nonce';
+/** The fields that carry headers, and whether each maps a header to an environment variable's name. */
+const HEADER_MAPS = [
+  ['headers', false],
+  ['http_headers', false],
+  ['headersFromEnv', true],
+  ['env_http_headers', true],
+] as const;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -591,12 +598,7 @@ function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionCo
               break;
             }
           }
-          for (const [headerKey, mappingMode] of [
-            ['headers', false],
-            ['http_headers', false],
-            ['headersFromEnv', true],
-            ['env_http_headers', true],
-          ] as const) {
+          for (const [headerKey, mappingMode] of HEADER_MAPS) {
             const hm = findMember(serverMember.value, headerKey);
             if (hm && hm.member.value.kind === 'object') {
               const scrubbed = scrubJsoncHeaderObject(current, hm.member.value, mappingMode);
@@ -678,12 +680,7 @@ function scrubPlainRuntimeFields(entry: Record<string, unknown>): { entry: Recor
     }
   }
 
-  for (const [headerKey, mappingMode] of [
-    ['headers', false],
-    ['http_headers', false],
-    ['headersFromEnv', true],
-    ['env_http_headers', true],
-  ] as const) {
+  for (const [headerKey, mappingMode] of HEADER_MAPS) {
     const headerVal = copy[headerKey];
     if (!isRecord(headerVal)) continue;
     const headerCopy = { ...headerVal };

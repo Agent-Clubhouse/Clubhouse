@@ -65,7 +65,7 @@ export function _resetForTesting(): void {
   relayInProgress = false;
 }
 
-function getThemeColors(): { bg: string; mantle: string; text: string } {
+export function getThemeColors(): { bg: string; mantle: string; text: string } {
   try {
     const { themeId } = getThemeSettings();
     return getThemeColorsForTitleBar(themeId);
