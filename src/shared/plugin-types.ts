@@ -110,7 +110,6 @@ export const PERMISSION_RISK_LEVELS: Readonly<Record<PluginPermission, Permissio
   git: 'safe',
 
   // elevated — write access, persistent storage, or system integration
-  // storage writes persistent plugin data on disk and is not yet isolated by caller identity (#1682, #4939).
   storage: 'elevated',
   files: 'elevated',
   'files.external': 'elevated',
@@ -140,26 +139,6 @@ export const PERMISSION_RISK_LEVELS: Readonly<Record<PluginPermission, Permissio
   'agents.free-agent-mode': 'dangerous',
   'workspace.cross-project': 'dangerous',
 };
-
-/**
- * Return the parent permission required for a given permission, or null if it is a root permission.
- */
-export function getParentPermission(permission: PluginPermission): PluginPermission | null {
-  return PERMISSION_HIERARCHY[permission] ?? null;
-}
-
-/**
- * Return all ancestor permissions required for a given permission (parent, grandparent, etc.).
- */
-export function getRequiredParentPermissions(permission: PluginPermission): PluginPermission[] {
-  const parents: PluginPermission[] = [];
-  let current: PluginPermission | null = getParentPermission(permission);
-  while (current !== null) {
-    parents.push(current);
-    current = getParentPermission(current);
-  }
-  return parents;
-}
 
 export interface PluginExternalRoot {
   settingKey: string;

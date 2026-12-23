@@ -127,7 +127,7 @@ describe('app permission handlers', () => {
     ['a file URL with a host', appWindow, {
       requestingUrl: PROD_ENTRY.replace('file:///', 'file://server/'), isMainFrame: true,
     }],
-    ['an isolated plugin frame', appWindow, { requestingUrl: 'clubhouse-plugin-sandbox://p-123/runtime.html', isMainFrame: true }],
+    ['a page on another scheme', appWindow, { requestingUrl: 'other-app://p-123/page.html', isMainFrame: true }],
     ['a plugin module URL', appWindow, { requestingUrl: 'clubhouse-plugin://x/v1/main.js', isMainFrame: true }],
     ['a data URL', appWindow, { requestingUrl: 'data:text/html,hi', isMainFrame: true }],
     ['about:blank', appWindow, { requestingUrl: 'about:blank', isMainFrame: true }],
@@ -365,7 +365,7 @@ describe('the microphone, for experimental voice', () => {
     ['a missing isMainFrame', win(5), { requestingUrl: PROD_DOC, mediaTypes: ['audio'] }],
     ['another origin', win(5), { ...AUDIO, requestingUrl: 'https://example.com/' }],
     ['a file outside the renderer folder', win(5), { ...AUDIO, requestingUrl: 'file:///tmp/evil/index.html' }],
-    ['an isolated plugin frame', win(5), { ...AUDIO, requestingUrl: 'clubhouse-plugin-sandbox://p-123/runtime.html' }],
+    ['a page on another scheme', win(5), { ...AUDIO, requestingUrl: 'other-app://p-123/page.html' }],
     ['a webview', { getType: () => 'webview', id: 5 }, AUDIO],
     ['null webContents', null, AUDIO],
   ])('refuses %s, holding a token', (_name, wc, details) => {

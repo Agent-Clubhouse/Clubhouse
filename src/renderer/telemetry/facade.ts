@@ -269,7 +269,7 @@ export function isTelemetryEnabled(): boolean {
 
 /**
  * Connect to main. Call once at renderer startup. Does nothing when the
- * preload bridge is absent (tests, plugin sandboxes).
+ * preload bridge is absent (tests).
  */
 export function initRendererTelemetry(source: Bridge | undefined = (globalThis as { clubhouse?: { telemetry?: Bridge } })
   .clubhouse?.telemetry): void {

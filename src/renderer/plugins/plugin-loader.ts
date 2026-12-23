@@ -6,10 +6,6 @@ import { pluginIdConflict, usePluginStore } from './plugin-store';
 import { readDisabledBuiltins, readSystemValue, saveAppEnabled } from './system-storage';
 import { validateManifest } from './manifest-validator';
 import { createPluginAPI, computeWorkspaceRoot } from './plugin-api-factory';
-import { handlePermissionViolation } from './plugin-api-shared';
-import { isPluginIsolationEnabled } from './isolation/gate';
-import { IsolatedPluginModuleError, pluginFrameHost } from './isolation/frame-host';
-import { installIsolatedHostBridge } from './isolation/host-forwarder';
 import { pluginHotkeyRegistry } from './plugin-hotkeys';
 import { getBuiltinPlugins, getDefaultEnabledIds } from './builtin';
 import { preRegisterFromManifest } from './canvas-widget-registry';
@@ -75,36 +71,6 @@ const runsInProjects = ({ scope }: PluginManifest) => scope === 'project' || sco
 /** The context keys running for a plugin: app-level, and one per project. */
 function activeContextKeys(pluginId: string): string[] {
   return [...activeContexts.keys()].filter((key) => key === pluginId || key.startsWith(`${pluginId}:`));
-}
-
-// Host-state forwarding for isolated plugins (#4939 step 6). Installs on the
-// first isolated activation only, so nothing runs while isolation is off.
-pluginFrameHost.setOnFirstUse(() => installIsolatedHostBridge(pluginFrameHost));
-
-/** Clean up host-side context tracking when the main watchdog retires an isolated frame. */
-function cleanupRetiredIsolatedContext(contextKey: string, pluginId: string): void {
-  cleanupRetiredIsolatedSubscriptions(contextKey, pluginId);
-  // As in deactivatePlugin: once no context remains, drop the plugin's hotkeys,
-  // including manifest default bindings that point at the retired frame.
-  if (activeContextKeys(pluginId).length === 0) pluginHotkeyRegistry.clearPlugin(pluginId);
-}
-
-function cleanupRetiredIsolatedSubscriptions(contextKey: string, pluginId: string): void {
-  const ctx = activeContexts.get(contextKey);
-  if (!ctx) return;
-  const subs = [...ctx.subscriptions].reverse();
-  ctx.subscriptions = [];
-  for (const sub of subs) {
-    try {
-      sub.dispose();
-    } catch (err) {
-      rendererLog('core:plugins', 'error', `Error disposing subscription for ${pluginId}`, {
-        meta: { pluginId, error: err instanceof Error ? err.message : String(err) },
-      });
-    }
-  }
-  activeContexts.delete(contextKey);
-  usePluginStore.getState().bumpContextRevision();
 }
 
 // ── Activation timeouts ───────────────────────────────────────────────
@@ -669,75 +635,6 @@ async function activatePluginNow(
     await checkPluginEffect(fence);
     let mod: PluginModule;
     const isPack = entry.manifest.kind === 'pack';
-    const useIsolatedRuntime = !isPack && entry.source !== 'builtin' && isPluginIsolationEnabled();
-
-    if (useIsolatedRuntime) {
-      const activationMode = (!projectId && entry.manifest.scope === 'dual') ? 'app' as const : undefined;
-
-      try {
-        await withTimeout(
-          `activate() for "${pluginId}"`,
-          PLUGIN_ACTIVATE_TIMEOUT_MS,
-          async (signal) => {
-            await checkPluginEffect(fence);
-            return pluginFrameHost.activateIsolated({
-              contextKey,
-              pluginId,
-              manifest: entry.manifest,
-              ctx,
-              mode: activationMode ?? (ctx.scope === 'app' ? 'app' : 'project'),
-              projectId,
-              projectPath,
-              signal,
-              onPermissionViolation: handlePermissionViolation,
-              onFrameRetired: cleanupRetiredIsolatedContext,
-            });
-          },
-        );
-      } catch (err) {
-        if (err instanceof PluginEffectFenceError) throw err;
-        if (err instanceof IsolatedPluginModuleError && err.phase === 'module') {
-          rendererLog('core:plugins', 'error', `Failed to load isolated module for plugin "${pluginId}"`, {
-            meta: { pluginId, error: err.message, stack: err.stack },
-          });
-          store.setPluginStatus(
-            pluginId,
-            'errored',
-            `Failed to load module due to module-graph resolution: ${err.message}`,
-          );
-          if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
-          return;
-        }
-        throw err;
-      }
-
-      // Manifest-declared command hotkeys, as in-process: only for commands the
-      // plugin registered (in its frame) without registerWithHotkey().
-      const isolatedCommands = entry.manifest.contributes?.commands;
-      if (isolatedCommands?.some((cmd) => cmd.defaultBinding)) {
-        const commandRegistry = (await import('./plugin-commands')).pluginCommandRegistry;
-        for (const cmd of isolatedCommands) {
-          if (!cmd.defaultBinding) continue;
-          const fullCmdId = `${pluginId}:${cmd.id}`;
-          if (pluginHotkeyRegistry.getBinding(pluginId, cmd.id)) continue;
-          if (!commandRegistry.has(fullCmdId)) continue;
-          await checkPluginEffect(fence);
-          pluginHotkeyRegistry.register(
-            pluginId, cmd.id, cmd.title,
-            (...args: unknown[]) => commandRegistry.execute(fullCmdId, ...args),
-            cmd.defaultBinding,
-            { global: cmd.global },
-          );
-        }
-      }
-
-      await checkPluginEffect(fence);
-      store.setPluginStatus(pluginId, 'activated');
-      activeContexts.set(contextKey, ctx);
-      clearActivationFailure(pluginId, projectId);
-      store.bumpContextRevision();
-      return;
-    }
 
     if (isPack) {
       // Pack plugins have no main.js — use an empty synthetic module.
@@ -915,11 +812,6 @@ export async function deactivatePlugin(pluginId: string, projectId?: string, fen
         meta: { pluginId, error: err instanceof Error ? err.message : String(err) },
       });
     }
-  }
-
-  // Tear down any isolated runtime frame for this context before clearing state.
-  if (pluginFrameHost.hasActiveFrame(contextKey)) {
-    await pluginFrameHost.deactivateIsolated(contextKey);
   }
 
   // Remove this context
@@ -1106,9 +998,6 @@ export async function hotReloadPlugin(
     await checkPluginEffect(fence);
     store.registerPlugin(validation.manifest, entry.source, entry.pluginPath, 'pending-approval');
     store.setPendingPermissions(pluginId, escalatedPerms);
-    if (isPluginIsolationEnabled()) {
-      await window.clubhouse.plugin.setPendingApproval?.(pluginId, true);
-    }
     // A remote refresh never admits or approves escalated permissions. Local approval controls own the next step.
     if (!fence) await window.clubhouse.plugin.refreshManifestFromDisk(pluginId);
     return;
@@ -1199,9 +1088,6 @@ export async function approvePluginPermissions(pluginId: string): Promise<void> 
 
   store.setPendingPermissions(pluginId, undefined);
   store.setPluginStatus(pluginId, 'registered');
-  if (isPluginIsolationEnabled()) {
-    await window.clubhouse.plugin.setPendingApproval?.(pluginId, false);
-  }
 
   rendererLog('core:plugins', 'info', `Permissions approved for ${pluginId}, activating`);
 
@@ -1404,7 +1290,6 @@ async function releaseMissingPlugin(pluginId: string, pluginPath: string): Promi
 export function _resetActiveContexts(): void {
   activeContexts.clear();
   _resetActivationRetries();
-  pluginFrameHost.reset();
 }
 
 /** @internal — only for tests */

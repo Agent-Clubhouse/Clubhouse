@@ -8,7 +8,6 @@ import type { PluginManifest } from '../../shared/plugin-types';
 import { registerPluginHandlers } from './plugin-handlers';
 import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 import * as registry from '../services/plugin-manifest-registry';
-import { PLUGIN_ISOLATED_RUNTIME_ENV } from '../services/plugin-isolation-runtime';
 
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 
@@ -17,7 +16,6 @@ let home: string;
 let handlers: Map<string, Handler>;
 const originalSafeMode = process.env.CLUBHOUSE_SAFE_MODE;
 const originalPluginsDir = process.env.CLUBHOUSE_PLUGINS_DIR;
-const originalIsolatedEnv = process.env[PLUGIN_ISOLATED_RUNTIME_ENV];
 
 function manifest(id: string, permissions: PluginManifest['permissions'] = ['storage', 'files']): PluginManifest {
   return { id, name: 'Fixture', version: '1.0.0', scope: 'project', engine: { api: 0.9 }, permissions, contributes: { help: {} } };
@@ -61,8 +59,6 @@ afterEach(async () => {
   else process.env.CLUBHOUSE_SAFE_MODE = originalSafeMode;
   if (originalPluginsDir === undefined) delete process.env.CLUBHOUSE_PLUGINS_DIR;
   else process.env.CLUBHOUSE_PLUGINS_DIR = originalPluginsDir;
-  if (originalIsolatedEnv === undefined) delete process.env[PLUGIN_ISOLATED_RUNTIME_ENV];
-  else process.env[PLUGIN_ISOLATED_RUNTIME_ENV] = originalIsolatedEnv;
   await fs.rm(home, { recursive: true, force: true });
 });
 
@@ -132,31 +128,19 @@ describe('real disk discovery/refresh to plugin data IPC', () => {
     expect(await fs.readFile(path.join(home, '.clubhouse', 'plugin-data', '_system', 'kv', 'private.json'), 'utf-8')).toBe('"private-value"');
   });
 
-  it('keeps legacy community storage unchanged when isolation gate is off, and restricts legacy channels to built-ins + _system when gate is on (#4939 step 5)', async () => {
+  it('keeps community storage, built-in storage and host config keys working on the shared channels', async () => {
     await writeManifest(manifest('fixture'));
-    delete process.env[PLUGIN_ISOLATED_RUNTIME_ENV];
     await boot(true);
 
-    // Gate off: community plugin works on legacy storage channels unchanged
     await invoke(IPC.PLUGIN.STORAGE_WRITE, { pluginId: 'fixture', scope: 'global', key: 'k1', value: 'v1' });
     expect(await invoke(IPC.PLUGIN.STORAGE_READ, { pluginId: 'fixture', scope: 'global', key: 'k1' })).toBe('v1');
 
-    // Gate on (unpackaged): community plugin is refused on legacy channels,
-    // while built-in plugins and _system host config keys remain allowed.
-    process.env[PLUGIN_ISOLATED_RUNTIME_ENV] = '1';
-    await expect(invoke(IPC.PLUGIN.STORAGE_READ, { pluginId: 'fixture', scope: 'global', key: 'k1' })).rejects.toThrow('Plugin data access refused');
-    await expect(invoke(IPC.PLUGIN.STORAGE_WRITE, { pluginId: 'fixture', scope: 'global', key: 'k1', value: 'v2' })).rejects.toThrow('Plugin data access refused');
-    await expect(invoke(IPC.PLUGIN.MKDIR, 'fixture', 'global', 'files')).rejects.toThrow('Plugin data access refused');
-
-    // _system host config keys still work
     await invoke(IPC.PLUGIN.STORAGE_WRITE, { pluginId: '_system', scope: 'global', key: 'app-enabled', value: ['fixture'] });
     expect(await invoke(IPC.PLUGIN.STORAGE_READ, { pluginId: '_system', scope: 'global', key: 'app-enabled' })).toEqual(['fixture']);
 
-    // Built-in plugin with storage permission (e.g. 'canvas') still works on legacy channels
     await invoke(IPC.PLUGIN.STORAGE_WRITE, { pluginId: 'canvas', scope: 'global', key: 'builtin-k', value: 'ok' });
     expect(await invoke(IPC.PLUGIN.STORAGE_READ, { pluginId: 'canvas', scope: 'global', key: 'builtin-k' })).toBe('ok');
 
-    // Original community value on disk was never modified or deleted
     expect(await fs.readFile(path.join(home, '.clubhouse', 'plugin-data', 'fixture', 'kv', 'k1.json'), 'utf-8')).toBe('"v1"');
   });
 });

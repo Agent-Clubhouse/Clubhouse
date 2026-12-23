@@ -75,7 +75,7 @@ The further inward you go, the higher the burden of proof that the change belong
 
 ### Why this matters
 
-Clubhouse supports many diverse work patterns. A change that improves one workflow must not break another. Outer layers are isolated — a community plugin can be weird, opinionated, or experimental without risk to anyone else. Inner layers are shared — a host change that assumes a particular workflow forces that assumption on everyone.
+Clubhouse supports many diverse work patterns. A change that improves one workflow must not break another. Outer layers are opt-in — a community plugin can be weird, opinionated, or experimental without affecting anyone who doesn't install it. Inner layers are shared — a host change that assumes a particular workflow forces that assumption on everyone.
 
 Defaulting to the outermost viable layer keeps the blast radius small, keeps options open, and lets the ecosystem grow without centralizing every decision.
 

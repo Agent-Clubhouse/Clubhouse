@@ -460,18 +460,6 @@ export const IPC = {
     LIST_ORPHANED_PLUGIN_IDS: 'plugin:list-orphaned-plugin-ids',
     /** Main to windows: a paired computer saved a plugin directory setting, which windows hold in memory. */
     SETTING_SYNCED: 'plugin:setting-synced',
-    /** Main to trusted host window: forwarded `broker-host` request with main-authenticated pluginId (#4939). */
-    BROKER_HOST_REQUEST: 'plugin:broker-host-request',
-    /** Trusted host window to main: reply to a forwarded `broker-host` request (#4939, dormant in step 3). */
-    BROKER_HOST_REPLY: 'plugin:broker-host-reply',
-    /** Trusted host window to main: prepare an isolated plugin runtime activation and mint its broker port (#4939 step 4, dormant). */
-    ISOLATED_ACTIVATE: 'plugin:isolated-activate',
-    /** Trusted host window to main: tear down an isolated plugin runtime activation and revoke its port (#4939 step 4, dormant). */
-    ISOLATED_DEACTIVATE: 'plugin:isolated-deactivate',
-    /** Main to trusted host window: watchdog retired an isolated plugin runtime (#4939 step 4, dormant). */
-    ISOLATED_RETIRED: 'plugin:isolated-retired',
-    /** Trusted host window to main: mirror a plugin's pending-approval state to PluginBroker (#4939 step 4). */
-    SET_PENDING_APPROVAL: 'plugin:set-pending-approval',
   },
   LOG: {
     GET_LOG_SETTINGS: 'log:get-settings',

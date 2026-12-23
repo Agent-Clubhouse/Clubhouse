@@ -113,6 +113,21 @@ describe('applyWindowSecurityGuards', () => {
     });
   });
 
+  describe('will-frame-navigate', () => {
+    it.each(['https://example.com/', 'file:///tmp/frame.html', 'data:text/html,x', 'other-app://p1/page.html'])('blocks app subframe navigation to %s without opening it', (url) => {
+      const event = { url, isMainFrame: false, preventDefault: vi.fn() };
+      mockWin._trigger('will-frame-navigate', event);
+      expect(event.preventDefault).toHaveBeenCalled();
+      expect(shell.openExternal).not.toHaveBeenCalled();
+    });
+
+    it('leaves the main frame to will-navigate', () => {
+      const event = { url: 'https://example.com/', isMainFrame: true, preventDefault: vi.fn() };
+      mockWin._trigger('will-frame-navigate', event);
+      expect(event.preventDefault).not.toHaveBeenCalled();
+    });
+  });
+
   describe('setWindowOpenHandler', () => {
     it('denies web links as windows and opens them externally', () => {
       const result = mockWin._triggerWindowOpen({ url: 'https://example.com/page' });
