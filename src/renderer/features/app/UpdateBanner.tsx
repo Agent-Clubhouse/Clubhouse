@@ -266,24 +266,15 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
             actions={<>{download('primary')}{later}</>}>
             <span data-testid="update-error-message">{status.error || 'It could not be installed.'}</span>
           </NoticeCard>
-        ) : hasFailedBefore ? (
-          <NoticeCard tone="warning" title="Update did not apply" meta={version} testId="update-banner"
-            actions={<>
-              <Button kind="primary" onClick={() => void handleRestart()} data-testid="update-restart-btn">Try again</Button>
-              {status.artifactUrl && download('ghost')}
-              {later}
-            </>}>
-            <span data-testid="update-retry-message">Restart to try installing it again.</span>
-          </NoticeCard>
         ) : (
-          <NoticeCard tone="success" title="Update ready" meta={version} testId="update-banner"
+          <NoticeCard tone={hasFailedBefore ? 'warning' : 'success'} title={hasFailedBefore ? 'Update did not apply' : 'Update ready'} meta={version} testId="update-banner"
             actions={<>
-              <Button kind="primary" onClick={() => void handleRestart()} data-testid="update-restart-btn">Restart</Button>
+              <Button kind="primary" onClick={() => void handleRestart()} data-testid="update-restart-btn">{hasFailedBefore ? 'Try again' : 'Restart'}</Button>
               {status.artifactUrl && download('ghost')}
               {later}
             </>}>
-            {status.releaseMessage
-              ? <span data-testid="update-release-message">{status.releaseMessage}</span>
+            {hasFailedBefore ? <span data-testid="update-retry-message">Restart to try installing it again.</span>
+              : status.releaseMessage ? <span data-testid="update-release-message">{status.releaseMessage}</span>
               : 'Restart to finish installing. Agent sessions resume, not interrupted turns.'}
           </NoticeCard>
         )}
