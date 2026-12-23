@@ -89,28 +89,6 @@ export interface VoiceKeyStatus {
   keySource: VoiceKeySource;
 }
 
-export function isVoiceKeySource(value: unknown): value is VoiceKeySource {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  if (Object.keys(v).length !== 2) return false;
-  if (v.source === 'env') {
-    return typeof v.name === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(v.name);
-  }
-  if (v.source === 'entra') {
-    return typeof v.command === 'string' && v.command.length > 0 && v.command.length <= 128;
-  }
-  return false;
-}
-
-export function isVoiceKeyStatus(value: unknown): value is VoiceKeyStatus {
-  if (!value || typeof value !== 'object') return false;
-  const v = value as Record<string, unknown>;
-  return Object.keys(v).length === 3
-    && typeof v.enabled === 'boolean'
-    && (v.key === 'found' || v.key === 'missing')
-    && isVoiceKeySource(v.keySource);
-}
-
 /**
  * What the person is told about a voice backend, and what the usage estimate
  * prices it at. Backend-specific words and numbers live in a descriptor only;
@@ -617,14 +595,6 @@ export function isVoiceSessionEnding(value: unknown): value is VoiceSessionEndin
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
   return Object.keys(v).length === 1 && isString(v.sessionId) && v.sessionId.length > 0;
-}
-
-export function isVoiceStartResult(value: unknown): value is VoiceStartResult {
-  if (!value || typeof value !== 'object') return false;
-  const v = value as Record<string, unknown>;
-  if (v.ok === true) return Object.keys(v).length === 3 && isString(v.sessionId) && isString(v.answerSdp);
-  return v.ok === false && Object.keys(v).length === 3 && isString(v.message)
-    && (VOICE_START_ERROR_CODES as readonly unknown[]).includes(v.code);
 }
 
 /** Whether a live call is talking or waiting quietly in the backend's cheaper standby. */

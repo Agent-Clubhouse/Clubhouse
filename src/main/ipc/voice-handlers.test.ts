@@ -48,7 +48,6 @@ import { ipcMain } from 'electron';
 import * as loaders from '../services/voice-loaders';
 import { _setVoiceCallLogDepsForTesting, followCall } from '../services/voice/voice-call-log';
 import { IPC } from '../../shared/ipc-channels';
-import { isVoiceStartResult } from '../../shared/voice';
 import { _resetVoiceOwnerForTesting, registerVoiceHandlers, systemMicAccess } from './voice-handlers';
 import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 import { _resetMicTokensForTesting, hasMicToken, noteMicDecision } from '../services/voice/mic-token';
@@ -226,7 +225,6 @@ describe('voice:start-session', () => {
     // A copy made in main, not the object that came over IPC.
     expect(svc.start.mock.calls[0][0]).not.toBe(MEDIA);
     expect(result).toEqual({ ok: true, sessionId: 'live_1', answerSdp: ANSWER });
-    expect(isVoiceStartResult(result)).toBe(true);
     expect(JSON.stringify(result)).not.toContain('HANDLERSENTINEL');
   });
 
@@ -550,7 +548,7 @@ describe('handing a 1:1 call over to a group call (#5189, review of #5405)', () 
     const event = createMockHostEvent({ id: 7 });
     const { portId } = createVoiceDataPort({ senderId: 7, windowId: 0, isDestroyed: () => false, sendFrame: () => undefined, sendClose: () => undefined });
     svc.start.mockResolvedValue({ sessionId: 'live_h', answerSdp: ANSWER });
-    expect(isVoiceStartResult(await handlers.get(IPC.VOICE.START_SESSION)!(event, { ...MEDIA, dataPortId: portId }))).toBe(true);
+    expect(await handlers.get(IPC.VOICE.START_SESSION)!(event, { ...MEDIA, dataPortId: portId })).toEqual({ ok: true, sessionId: 'live_h', answerSdp: ANSWER });
     await nextTurn();
     // Item 4's lookup: this window owns the 1:1 call.
     expect(group.lookup?.('live_h')).toBe(7);
