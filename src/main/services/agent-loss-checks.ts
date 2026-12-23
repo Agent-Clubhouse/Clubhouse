@@ -8,7 +8,7 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { errorText } from '../../shared/error-text';
-import type { DurableAgentConfig, HelperDisposeChecks, HelperDisposeCommit, ScratchWorktreeAtRisk } from '../../shared/types';
+import type { DurableAgentConfig, GitLogEntry, HelperDisposeChecks, HelperDisposeCommit, ScratchWorktreeAtRisk } from '../../shared/types';
 import { execGitFileAsync } from './agent-git';
 import { agentScratchDir } from './agent-scratch';
 import { uncommittedPorcelain } from './clubhouse-owned-files';
@@ -278,6 +278,32 @@ async function refsDeletedWith(agent: DurableAgentConfig, cwd: string, wtExists:
       ...(branch !== head ? branchRef.map((ref) => ({ ref, label: branch! })) : []),
     ],
   };
+}
+
+function parseLogLine(line: string): GitLogEntry | null {
+  // format: hash|shortHash|subject|author|date
+  const parts = line.split('|');
+  if (parts.length < 5) return null;
+  return {
+    hash: parts[0],
+    shortHash: parts[1],
+    subject: parts.slice(2, -2).join('|'), // subject may contain |
+    author: parts[parts.length - 2],
+    date: parts[parts.length - 1],
+  };
+}
+
+/** The commits deleting the agent would lose, for the delete dialog; null when its worktree folder and its branch are both gone. */
+export async function commitsLostWith(
+  agent: DurableAgentConfig, cwd: string, wtExists: boolean, alsoDeleted: string[],
+): Promise<{ commits: GitLogEntry[]; hasRemote: boolean } | null> {
+  const { refs, own } = await refsDeletedWith(agent, cwd, wtExists);
+  if (refs.length === 0) return null;
+  const survivors = await survivorsIn(cwd, [...own, ...alsoDeleted]);
+  const [saved] = savedRefs(survivors);
+  const log = await execGitFileAsync(['log', '--format=%H|%h|%s|%an|%ai', ...refs, '--not', ...saved], cwd);
+  const commits = log.trim().split('\n').filter(Boolean).map(parseLogLine).filter((e): e is GitLogEntry => e !== null);
+  return { commits, hasRemote: survivors.remotes.length > 0 };
 }
 
 /** The unsaved commits on `targets`, unless they start at the helper's first commit or git proves that they landed. */

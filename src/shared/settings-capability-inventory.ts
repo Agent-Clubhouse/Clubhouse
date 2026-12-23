@@ -456,7 +456,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/chrome/agentPanelStore.ts","sha256":"33d37cfb2e7c9cabc14a10926b1f999d0eb9d4e8d17be5a1809580c4bd3edde8"},
     {"file":"src/renderer/chrome/AgentPanelShell.tsx","sha256":"b969fa2740ae4bf05302023373f31ec097f61d4740184205d01aee8ae194a7a1"},
     {"file":"src/renderer/chrome/AgentPanelRail.tsx","sha256":"0c318826b5ea6b98e412f04f6a612ddb7ba7e06cbe5673396a11f2c23d132651"},
-    {"file":"src/main/services/agent-config.ts","sha256":"ee37d910682786220440aee8ba3e5237d7ff8da33df31007ae6f38863bed8c0c"},
+    {"file":"src/main/services/agent-config.ts","sha256":"ff33c81ad5eb6b96275adb46c1a4e78f9bcf9e01c276d638fd96c4ac0bfbf9e9"},
     {"file":"src/main/services/save-worktree-before-delete.ts","sha256":"277867923d579ffbe896001f834e8f01298f9df3101dc610e9cdc4fb029babd2"},
     {"file":"src/main/services/agent-git.ts","sha256":"cacfd480ecc4285716261dae8389aecf710b2b487c5a0f6a9aa3016ebbdd2685"},
     {"file":"src/main/services/agent-ids.ts","sha256":"8db45734fa2b15eeddbc7e56f158cb0a5ba5a1fbf119bbf8c2b63b62f44944ec"},

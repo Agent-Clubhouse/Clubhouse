@@ -37,7 +37,7 @@ import { validateAgentGitName } from '../../shared/agent-name';
 import { helperAccessRequest, helperRequestedAccessFor, type HelperRequestedAccess, type OrchestrationPolicyConfig } from '../../shared/orchestration-policy';
 import { uncommittedPorcelain } from './clubhouse-owned-files';
 import { assertSameWorktree, forgetDeliveredFiles, witnessWorktree, type WorktreeWitness } from './clubhouse-delivered-files';
-import { branchesDisposedWith, hasWorkAtRisk, LANDING_COMMIT_PATTERN, probeGitWorkTree, removeScratchWorktrees, SHA_PATTERN, workLostWith } from './agent-loss-checks';
+import { branchesDisposedWith, commitsLostWith, hasWorkAtRisk, LANDING_COMMIT_PATTERN, probeGitWorkTree, removeScratchWorktrees, SHA_PATTERN, workLostWith } from './agent-loss-checks';
 import { isDispatcherHelpersPath, isDispatcherPath } from './dispatcher/dispatcher-paths';
 import { CLUBHOUSE_MCP_PART_ID, managedPluginSelections, type ManagedAgentSetup, type ManagedMigration, type ManagedMigrationFailure } from '../../shared/managed-agents-types';
 import { noteManagedSettingsChanged } from './managed-agents/changed-notice';
@@ -4096,19 +4096,6 @@ function parseStatusLine(line: string): GitStatusFile {
   return { path: filePath, status: xy.trim(), staged };
 }
 
-function parseLogLine(line: string): GitLogEntry | null {
-  // format: hash|shortHash|subject|author|date
-  const parts = line.split('|');
-  if (parts.length < 5) return null;
-  return {
-    hash: parts[0],
-    shortHash: parts[1],
-    subject: parts.slice(2, -2).join('|'), // subject may contain |
-    author: parts[parts.length - 2],
-    date: parts[parts.length - 1],
-  };
-}
-
 export async function getWorktreeStatus(projectPath: string, agentId: string, alsoDeletedBranches: string[] = []): Promise<WorktreeStatus> {
   const agentsById = new Map((await peekDurableConfigs(projectPath)).map((agent) => [agent.id, agent]));
   const agent = agentsById.get(agentId);
@@ -4152,16 +4139,7 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
   // Clubhouse's own config in the worktree is not the agent's work.
   const [statusResult, commitsResult] = await Promise.allSettled([
     wtExists ? uncommittedPorcelain(wt) : Promise.resolve([] as string[]),
-    (async () => {
-      const { refs, own } = await refsDeletedWith(agent, cwd, wtExists);
-      if (refs.length === 0) return null;
-      const { range, hasRemote } = await lostCommitsRange(refs, [...own, ...alsoDeletedBranches], cwd);
-      const logOut = await execGitFileAsync(['log', '--format=%H|%h|%s|%an|%ai', ...range], cwd);
-      const commits = logOut.trim().split('\n').filter(Boolean)
-        .map(parseLogLine)
-        .filter((e): e is GitLogEntry => e !== null);
-      return { commits, hasRemote };
-    })(),
+    commitsLostWith(agent, cwd, wtExists, alsoDeletedBranches),
   ]);
   if (statusResult.status === 'rejected') return couldNotCheck("couldn't read its uncommitted files", statusResult.reason);
   if (commitsResult.status === 'rejected') return couldNotCheck("couldn't list the commits deleting it would lose", commitsResult.reason);
