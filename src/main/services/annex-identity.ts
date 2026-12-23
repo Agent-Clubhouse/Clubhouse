@@ -1,4 +1,3 @@
-import type { DisplayReceipt, DisplayValue } from './display-settings';
 /**
  * Annex V2 Identity System (#859)
  *
@@ -47,9 +46,6 @@ const IDENTITY_FILENAME = 'annex-identity.json';
 // ---------------------------------------------------------------------------
 
 let cachedIdentity: AnnexIdentity | null = null;
-/** Observational only: actual producer path/profile for cache-only display association. */
-let displayIdentityOrigin: string | undefined;
-let displayIdentityGeneration = Symbol();
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -185,7 +181,6 @@ function saveIdentity(identity: AnnexIdentity): void {
     // Primary publication remains successful even when directory fsync fails.
     options: { onRenamed: () => published(filePath, primaryMode, false) },
   });
-  recordDisplayIdentityOrigin(boundedIdentityOrigin('disk', filePath));
 }
 
 function isValidAnnexIdentity(value: unknown): value is AnnexIdentity {
@@ -225,7 +220,6 @@ function loadIdentity(): { status: 'missing' | 'corrupt' | 'valid'; identity: An
     }
   }
   if (identity) {
-    recordDisplayIdentityOrigin(boundedIdentityOrigin('disk', filePath));
     return { status: 'valid', identity };
   }
   return { status: fs.existsSync(filePath) || fs.existsSync(`${filePath}.bak`) ? 'corrupt' : 'missing', identity: null };
@@ -247,7 +241,6 @@ export function getOrCreateIdentity(): AnnexIdentity {
 
   if (ephemeral) {
     cachedIdentity = generateIdentity();
-    recordDisplayIdentityOrigin(currentIdentityDisplayOrigin());
     return cachedIdentity;
   }
 
@@ -313,7 +306,6 @@ export function getPublicIdentity(): { publicKey: string; fingerprint: string } 
 export function deleteIdentity(): void {
   const ephemeral = annexEphemeralSession();
   cachedIdentity = null;
-  recordDisplayIdentityOrigin(undefined);
   if (ephemeral) return;
   try {
     fs.rmSync(`${getIdentityPath()}.bak`, { force: true });
@@ -330,36 +322,5 @@ export function deleteIdentity(): void {
  */
 export function resetForTests(): void {
   cachedIdentity = null;
-  recordDisplayIdentityOrigin(undefined);
   identityWasReset = false;
-}
-
-/** No ordinary getter, IO, initialization, credentials or public fingerprint.
- * This only compares an already-loaded identity observed in this exact profile.
- * A boolean association is display evidence, never transport/pin/auth authority. */
-function recordDisplayIdentityOrigin(origin: string | undefined): void {
-  displayIdentityOrigin = origin; displayIdentityGeneration = Symbol();
-}
-function boundedIdentityOrigin(mode: 'disk' | 'ephemeral', file: string): string | undefined {
-  return typeof file === 'string' && !!file && file.length <= 4096 ? `${mode}:${file}` : undefined;
-}
-function currentIdentityDisplayOrigin(): string | undefined {
-  // The memory-only session has no identity file and must never look up the profile path.
-  if (process.env.CLUBHOUSE_ANNEX_EPHEMERAL === '1') return boundedIdentityOrigin('ephemeral', 'memory');
-  try { return boundedIdentityOrigin('disk', getIdentityPath()); }
-  catch { /* telemetry-exempt: display-only path lookup is unavailable. */ return undefined; }
-}
-function loadedDisplayFingerprint(): string | undefined {
-  const value = cachedIdentity?.fingerprint;
-  return typeof value === 'string' && value.length >= 47 && value.length <= 95 && /^(?:[0-9a-f]{2}:){15,31}[0-9a-f]{2}$/i.test(value) ? value.toLowerCase() : undefined;
-}
-function identityDisplayReceipt(origin: string | undefined, fingerprint: string | undefined, profile: string | undefined, generation: symbol): DisplayReceipt {
-  return { current: () => displayIdentityGeneration === generation && displayIdentityOrigin === origin && loadedDisplayFingerprint() === fingerprint && currentIdentityDisplayOrigin() === profile };
-}
-export function matchLoadedIdentityForDisplay(candidate: unknown, options: { receipts: DisplayReceipt[] }): DisplayValue<boolean> {
-  const inputs = [{ field: 'Loaded host identity association', source: 'host-cache' as const, observedAt: Date.now() }];
-  if (typeof candidate !== 'string' || candidate.length < 47 || candidate.length > 95 || !/^(?:[0-9a-f]{2}:){15,31}[0-9a-f]{2}$/i.test(candidate) || !Array.isArray(options?.receipts)) return { state: 'unavailable', reason: 'invalid', inputs };
-  const normalized = candidate.toLowerCase(), origin = displayIdentityOrigin, fingerprint = loadedDisplayFingerprint(), profile = currentIdentityDisplayOrigin();
-  options.receipts.push(identityDisplayReceipt(origin, fingerprint, profile, displayIdentityGeneration));
-  return fingerprint && origin && origin === profile ? { state: 'ok', value: fingerprint === normalized, inputs } : { state: 'unavailable', reason: 'unreadable', inputs };
 }

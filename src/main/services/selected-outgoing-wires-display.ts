@@ -11,7 +11,7 @@ export function readSelectedOutgoingWiresForDisplay(selected: string, options: {
   const admitted = () => options.authorized() && options.target.current();
   if (!admitted()) return { source, state: 'unavailable', reason: 'changed' };
   try {
-    const read = bindingManager.readBindingsForDisplay(selected, { direction: 'outgoing', receipts: options.receipts });
+    const read = bindingManager.readBindingsForDisplay(selected, options.receipts);
     if (!admitted()) return { source, state: 'unavailable', reason: 'changed' };
     if (read.state !== 'ok') return { source, state: 'unavailable', reason: read.reason ?? 'unreadable' };
     const text = (v: { state: string; value?: string | null }) => v.state === 'ok' && typeof v.value === 'string' && v.value ? v.value : undefined;
