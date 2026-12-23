@@ -24,7 +24,7 @@ const loadingView = (text: string) => (
 // ── Component ───────────────────────────────────────────────────────
 
 export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMetadata, size }: CanvasWidgetComponentProps) {
-  const { isAppMode, projects, projectId, activeProject } = useCardProject({ api, metadata });
+  const { projects, projectId, activeProject } = useCardProject({ api, metadata });
   const worktreePath = metadata.worktreePath as string | undefined;
   const worktreeId = metadata.worktreeId as string | undefined;
   const isRemote = !!(projectId && isRemoteProjectId(projectId));
