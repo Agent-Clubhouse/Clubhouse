@@ -88,7 +88,7 @@ interface ManagedSession {
   outputSeq: number;
   /**
    * PTY size changes keyed by the output seq they took effect at, oldest
-   * first.  Entries before the buffer head are pruned except the last one,
+   * first; the last one is the current size.  Entries before the buffer head are pruned except the last one,
    * which gives the size the kept history starts at.
    */
   sizeLog: Array<{ seq: number; cols: number; rows: number }>;
@@ -98,9 +98,6 @@ interface ManagedSession {
   headInputModes: PtyInputModeTracker;
   /** Last few evicted chars, so a toggle split across chunks is still seen. */
   evictedTail: string;
-  /** Current PTY size, to skip resizes that change nothing. */
-  cols: number;
-  rows: number;
   /** UTF-16 code units evicted from the head of the buffer so far. */
   evictedChars: number;
   pendingCommand?: string;
@@ -304,8 +301,6 @@ function createSession(process: pty.IPty, agentId: string, pendingCommand?: stri
     headAltScreen: false,
     headInputModes: new PtyInputModeTracker(),
     evictedTail: '',
-    cols: SPAWN_COLS,
-    rows: SPAWN_ROWS,
     evictedChars: 0,
     pendingCommand,
   };
@@ -831,11 +826,10 @@ export function writeBinary(agentId: string, data: string): void {
   session.process.write(Buffer.from(data, 'latin1'));
 }
 
-/** Record a PTY size change at the current output position. */
+/** Record a real PTY size change at the current output position. */
 function logSize(session: ManagedSession, cols: number, rows: number): void {
   const log = session.sizeLog;
   const last = log[log.length - 1]!;
-  if (last.cols === cols && last.rows === rows) return;
   if (last.seq === session.outputSeq) {
     // No output since the last change, so nothing was drawn at that size.
     if (log.length === 1) {
@@ -851,13 +845,13 @@ function logSize(session: ManagedSession, cols: number, rows: number): void {
 
 export function resize(agentId: string, cols: number, rows: number): void {
   const session = sessions.get(agentId);
+  if (!session) return;
   // Before the same-size check, so repeated requests are counted.
-  if (session) renderDiag.recordResize(agentId, cols, rows);
-  if (session && (session.cols !== cols || session.rows !== rows)) {
+  renderDiag.recordResize(agentId, cols, rows);
+  const current = currentSize(session);
+  if (current.cols !== cols || current.rows !== rows) {
     // Every real change makes the child repaint (SIGWINCH, or a ConPTY
     // reflow), so same-size requests from extra fits stop here (#2322).
-    session.cols = cols;
-    session.rows = rows;
     logSize(session, cols, rows);
     session.process.resize(cols, rows);
     if (annexEventBus.isActive() || agentRegistry.get(agentId)?.runtime === 'pty') {
@@ -869,9 +863,7 @@ export function resize(agentId: string, cols: number, rows: number): void {
     broadcastToAllWindows(IPC.PTY.RESIZED, agentId, cols, rows);
   }
   // If there's a pending command, the terminal just sent its real size — fire it now.
-  if (session) {
-    flushPendingCommand(session);
-  }
+  flushPendingCommand(session);
 }
 
 export function gracefulKill(agentId: string, exitCommand: string = '/exit\r'): void {
