@@ -1923,6 +1923,86 @@ describe('the project and agent a call names are the ones its permission was che
     }
   });
 
+  const everyAgentTool: Array<[string, Record<string, unknown>]> = [
+    ['delete_agent', { worktree: 'delete' }],
+    ['restart_agent', {}],
+    ['switch_agent_to_managed', {}],
+    ['fork_agent_part', { id: 'builtin-block-identity' }],
+    ['get_agent_setup', {}],
+    ['get_agent_activation', {}],
+    ['preview_agent_setup', {}],
+    ['discover_agent_assets', {}],
+  ];
+
+  it.each([...everyAgentTool, ['set_agent_setup', { blocks: [], skills: [], mcps: [] }] as [string, Record<string, unknown>]])('%s refuses a name two agents in the project share', async (name, extra) => {
+    registry([{ id: 'p1', name: 'First', path: '/first' }], { '/first': [plain('one', 'Lead'), plain('two', 'Lead')] });
+    const r = await call(name, { project: 'First', agent: 'Lead', ...extra });
+    expect(r.isError).toBe(true);
+    expect(r.content[0].text).toMatch(/More than one agent in First is named "Lead".*agent's id/);
+    expect(deleteAgent).not.toHaveBeenCalled();
+    expect(restartManagedAgent).not.toHaveBeenCalled();
+  });
+
+  it('acts on one of two agents that share a name when given its id', async () => {
+    registry([{ id: 'p1', name: 'First', path: '/first' }], { '/first': [plain('one', 'Lead'), plain('two', 'Lead')] });
+    expect((await call('delete_agent', { project: 'First', agent: 'two', worktree: 'delete' })).isError).toBeFalsy();
+    expect(vi.mocked(deleteAgent).mock.calls[0].slice(0, 2)).toEqual(['/first', 'two']);
+  });
+
+  describe('when a project is renamed between the permission check and the action', () => {
+    const before = [{ id: 'p1', name: 'Shared', path: '/first' }, { id: 'p2', name: 'Other', path: '/second' }];
+    const after = [{ id: 'p1', name: 'Renamed', path: '/first' }, { id: 'p2', name: 'Shared', path: '/second' }];
+    /** How many more times the projects are read with their old names. The permission check reads them once. */
+    let oldReads = Infinity;
+
+    beforeEach(() => {
+      grantMock.granted = false;
+      oldReads = Infinity;
+      registry(before, { '/first': [plain('one', 'Lead')], '/second': [plain('two', 'Lead')] });
+      vi.spyOn(setupProjects, 'peekProjects').mockImplementation(async () => (oldReads-- > 0 ? before : after) as Awaited<ReturnType<typeof setupProjects.peekProjects>>);
+    });
+    afterEach(() => updateAgentGrantChanges('dispatcher', () => undefined));
+
+    it.each(everyAgentTool)('%s does not use an approval for the other project\'s agent', async (name, extra) => {
+      await updateAgentGrantChanges('dispatcher', () => ({ changes: [
+        ...(['agent.dispose', 'agent.restart', 'agent.grant', 'agent.read'] as const).map((action) => ({ action, target: { kind: 'any' as const }, mode: 'ask' as const })),
+        { action: 'library.write', target: { kind: 'any' }, mode: 'allow' },
+      ] }));
+      const args = { project: 'Shared', agent: 'Lead', ...extra };
+      expect((await call(name, args)).content[0].text).toContain('Needs you');
+      takeGrantRequest(listGrantRequests()[0].requestId, true);
+      oldReads = 1;
+      const r = await call(name, args);
+      expect(r.isError).toBe(true);
+      expect(r.content[0].text).toMatch(/changed since this call was checked/);
+      expect(deleteAgent).not.toHaveBeenCalled();
+      expect(restartManagedAgent).not.toHaveBeenCalled();
+      expect(convertToManaged).not.toHaveBeenCalled();
+    });
+
+    it('does not carry an Allow for one project over to the other', async () => {
+      await updateAgentGrantChanges('dispatcher', () => ({ changes: [
+        { action: 'agent.dispose', target: { kind: 'project', project: { path: '/first' } }, mode: 'allow' },
+      ] }));
+      const args = { project: 'Shared', agent: 'Lead', worktree: 'delete' };
+      oldReads = 1;
+      expect((await call('delete_agent', args)).content[0].text).toMatch(/changed since this call was checked/);
+      expect(deleteAgent).not.toHaveBeenCalled();
+      oldReads = Infinity;
+      expect((await call('delete_agent', args)).isError).toBeFalsy();
+      expect(vi.mocked(deleteAgent).mock.calls[0].slice(0, 2)).toEqual(['/first', 'one']);
+    });
+
+    it('uses an approval once, without asking twice, when nothing changed', async () => {
+      const args = { project: 'Shared', agent: 'Lead', worktree: 'delete' };
+      expect((await call('delete_agent', args)).content[0].text).toContain('Needs you');
+      takeGrantRequest(listGrantRequests()[0].requestId, true);
+      expect((await call('delete_agent', args)).isError).toBeFalsy();
+      expect(deleteAgent).toHaveBeenCalledTimes(1);
+      expect(listGrantRequests()).toEqual([]);
+    });
+  });
+
   it('refuses an agent named like the id of an agent in another project, and takes its own id', async () => {
     registry([{ id: 'p1', name: 'First', path: '/first' }, { id: 'p2', name: 'Second', path: '/second' }],
       { '/first': [plain('one', 'two')], '/second': [plain('two', 'Lead')] });
