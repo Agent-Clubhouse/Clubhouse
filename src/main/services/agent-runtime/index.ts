@@ -5,12 +5,14 @@
  */
 
 import * as ptyManager from '../pty-manager';
-import { agentRegistry } from '../agent-registry';
+import { agentRegistry, type AgentRegistration } from '../agent-registry';
 import type { AgentRuntime } from '../../../shared/chat';
 import { PtyAgentRuntime } from './pty-runtime';
 import { isShellSession } from '../pty-shell-sessions';
 
 const chatRuntimes = new Map<string, AgentRuntime>();
+/** One per run, as for chat: callers hold a runtime across a wait and compare it to tell a later run from this one. */
+const ptyRuntimes = new WeakMap<AgentRegistration, PtyAgentRuntime>();
 
 export function registerChatRuntime(runtime: AgentRuntime): void {
   chatRuntimes.set(runtime.agentId, runtime);
@@ -32,7 +34,12 @@ export function getAgentRuntime(agentId: string): AgentRuntime | undefined {
   // Same test the call sites used before the seam: the registry says it's a
   // terminal agent. Unregistered PTYs (e.g. during spawn) fall back to liveness.
   const reg = agentRegistry.get(agentId);
-  if (reg) return reg.runtime === 'pty' ? new PtyAgentRuntime(agentId) : undefined;
+  if (reg) {
+    if (reg.runtime !== 'pty') return undefined;
+    let runtime = ptyRuntimes.get(reg);
+    if (!runtime) ptyRuntimes.set(reg, runtime = new PtyAgentRuntime(agentId));
+    return runtime;
+  }
   if (ptyManager.isRunning(agentId)) return new PtyAgentRuntime(agentId);
   return undefined;
 }
