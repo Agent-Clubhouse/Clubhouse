@@ -32,7 +32,7 @@ vi.mock('./dispatcher/dispatcher-service', () => ({ isDispatcherIdentityAgentId:
 vi.mock('../orchestrators', () => ({ getProvider: (id: string) => ({ displayName: `Host ${id}` }) }));
 vi.mock('./annex-client', () => ({ getSatellite: m.satellite }));
 vi.mock('./annex-peers', () => ({ getPeer: () => { throw new Error('legacy credential reader must not be read'); }, peekPeerAlias: () => m.peer()?.alias }));
-vi.mock('./connection-sources', () => ({ listConnectionSources: m.connectionFixture }));
+vi.mock('./connection-sources', () => ({ inspectConnectionSources: async (id: string) => ({ wires: new Map(), ...await m.connectionFixture(id) }) }));
 vi.mock('./connection-grants-store', () => ({ listConnectionDirectionsForInspection: m.directions }));
 
 vi.mock('./actions', async () => ({ readActionDetailsForAgent: (agentId: string, projectId: string, dispatcher: boolean, names: import('../../shared/actions').ActionNames) => projectActionDetails({ list: m.actions, lastRunForDisplay: (id: string) => m.actions().find((a: { id: string }) => a.id === id)?.lastRun }, agentId, projectId, dispatcher, names), peekActionProjectName: () => 'Project' }));

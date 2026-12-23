@@ -6,6 +6,7 @@ import * as path from 'path';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import type { AgentConnectionSources, ConnectionPairSources } from '../../shared/connection-sources';
 import type { RemoteConnectionPageSource } from '../../shared/remote-details-query';
+import { directionKey } from '../../shared/connection-grants';
 import type { DispatcherLink } from '../../shared/types';
 
 const m = vi.hoisted(() => ({
@@ -19,7 +20,8 @@ const m = vi.hoisted(() => ({
   listings: 0,
   satellites: new Map<string, { state: string }>(),
   peers: null as null | Array<{ fingerprint: string; lastSeen: string }>,
-  ended: false,
+  /** Whether the pairing a saved direction belongs to has ended, or for which directions. */
+  ended: false as boolean | ((direction: string) => boolean),
 }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => m.root } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -47,11 +49,11 @@ vi.mock('./group-project-registry', () => {
 });
 vi.mock('./pairing-bindings', async (importOriginal) => {
   const original = await importOriginal<typeof import('./pairing-bindings')>();
-  return { ...original, recordActive: () => !m.ended };
+  return { ...original, recordActive: (_store: string, key: string) => !(typeof m.ended === 'function' ? m.ended(key) : m.ended) };
 });
 vi.mock('./connection-sources', async (importOriginal) => {
   const original = await importOriginal<typeof import('./connection-sources')>();
-  return { ...original, listConnectionSources: async (id: string) => { m.listings++; return m.sources ? m.sources() : original.listConnectionSources(id); } };
+  return { ...original, inspectConnectionSources: async (id: string) => { m.listings++; return m.sources ? { wires: new Map(), ...m.sources() } : original.inspectConnectionSources(id); } };
 });
 
 import { globalCanvasKvDir, projectCanvasKvDir } from './canvas-store-reader';
@@ -227,6 +229,15 @@ describe('a profile with every kind of connection', () => {
     expect(c.rows).toHaveLength(21);
   });
 
+  it('still says what a saved canvas connection leads to when it isn’t connected now', async () => {
+    for (const id of ['page', 'shell', 'gp_wire']) bindingManager.unbind('lead', id);
+    expect(rowsOf(await read({ family }))).toMatchObject({
+      'Docs page': 'browser · not connected now · From: Canvas connection',
+      'Build shell': 'terminal · not connected now · From: Canvas connection',
+      'Team one': 'group project · not connected now · From: Canvas connection',
+    });
+  });
+
   // What each list of an earlier version held for this profile.
   const OLD_LISTS: Array<[Exclude<RemoteConnectionPageSource, 'zone-records'>, string[]]> = [
     ['outgoing', ['Build shell', 'Canvas peer', 'Card peer', 'Closed agent', 'Dispatcher', 'Docs page', 'Helper one', 'Linked peer', 'Orchestrator', 'Plugin panel', 'Remote Dispatcher on Studio', 'Remote tool on Studio', 'Remote user on Studio', 'Suspended peer', 'Team one', 'Team two', 'Tool peer', 'Your peer', 'Zone peer']],
@@ -340,6 +351,13 @@ describe('switches', () => {
     writeGrants(saved('lead', remote('r'), { link: { createdAt: NOW } }));
     m.ended = true;
     expect(await only()).toBe('sends to it · Off since Studio was removed or paired again · From: Made by you');
+  });
+  it('names the direction that is off when the other one isn’t', async () => {
+    listing();
+    writeGrants(saved('lead', remote('r'), { link: { createdAt: NOW } }), saved(remote('r'), 'lead', { link: { createdAt: NOW } }));
+    m.satellites.set(STUDIO, { state: 'connected' });
+    m.ended = (direction) => direction === directionKey({ agentId: 'lead' }, { agentId: 'r', machineId: STUDIO });
+    expect(await only()).toBe(`two-way · To it, off since Studio was removed or paired again · its computer is connected · From: Made by you · To this agent, on: ${ALL}; off: none`);
   });
 });
 

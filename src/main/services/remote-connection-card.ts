@@ -15,9 +15,9 @@ import { peekStatusPeers } from './annex-peers';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import type { BindingTargetKind, McpBinding } from './clubhouse-mcp/types';
 import { listConnectionDirectionsForInspection } from './connection-grants-store';
-import { listConnectionSources } from './connection-sources';
+import { inspectConnectionSources } from './connection-sources';
 import { isDispatcherIdentityAgentId } from './dispatcher/dispatcher-service';
-import { isBindingRemovedByUser } from './persisted-bindings';
+import { isBindingRemovedByUser, persistedPairKey, type PersistedBinding } from './persisted-bindings';
 import { row } from './remote-details-presentation';
 
 const PAGE_ROWS = 50;
@@ -64,8 +64,12 @@ const linkKinds = (d: SavedDirection): ConnectionSourceKind[] => [
   ...(d.link ? ['user_link' as const] : []), ...(d.cardLink ? ['card_link' as const] : []), ...(activeAgentLinks(d).length ? ['tool_link' as const] : []),
 ];
 
+/** An incoming wire's label and target name are this agent's own. */
+const wireName = (w: McpBinding | PersistedBinding, outgoing: boolean): string | undefined =>
+  (outgoing ? (w.targetKind === 'group-project' && w.projectName) || w.targetName || w.label : w.agentName);
+
 /** Every connection touching the agent, keyed by its other end. */
-function connectionsOf(selected: string, pairs: Awaited<ReturnType<typeof listConnectionSources>>['pairs'], saved: readonly SavedDirection[], family: ConnectionCardReadOptions['family']): Connection[] {
+function connectionsOf(selected: string, { pairs, wires }: Awaited<ReturnType<typeof inspectConnectionSources>>, saved: readonly SavedDirection[], family: ConnectionCardReadOptions['family']): Connection[] {
   const connections = new Map<string, Connection>();
   const at = (from: string, to: string) => {
     const other = parseAgentAddress(from === selected ? to : from), id = formatAgentAddress(other);
@@ -79,8 +83,7 @@ function connectionsOf(selected: string, pairs: Awaited<ReturnType<typeof listCo
     const { connection, direction } = at(binding.agentId, binding.targetId);
     direction.binding = binding;
     connection.kind = outgoing ? binding.targetKind : 'agent';
-    // An incoming wire's label and target name are this agent's own.
-    connection.name ??= outgoing ? (binding.targetKind === 'group-project' && binding.projectName) || binding.targetName || binding.label : binding.agentName;
+    connection.name ??= wireName(binding, outgoing);
   }
   for (const pair of pairs) {
     // A source lists a pair the person removed until its next read.
@@ -88,7 +91,9 @@ function connectionsOf(selected: string, pairs: Awaited<ReturnType<typeof listCo
     const { connection, direction } = at(pair.agentId, pair.targetId);
     for (const source of pair.sources) direction.sources.set(source.kind, source.suspended);
     if (direction.sources.has('group_member')) connection.kind ??= 'group-project';
-    connection.name ??= pair.agentId === selected ? pair.inspection?.targetName : pair.inspection?.agentName;
+    const outgoing = pair.agentId === selected, wire = wires.get(persistedPairKey(pair.agentId, pair.targetId));
+    if (wire) connection.kind ??= outgoing ? wire.targetKind : 'agent';
+    connection.name ??= (outgoing ? pair.inspection?.targetName : pair.inspection?.agentName) ?? (wire && wireName(wire, outgoing));
   }
   for (const d of saved) {
     const other = d.from.agentId === selected && !d.from.machineId ? d.to : d.to.agentId === selected && !d.to.machineId ? d.from : undefined;
@@ -135,10 +140,11 @@ function describe(names: Names, c: Connection, switchesKnown: boolean): string {
   const parts = [c.kind && c.kind !== 'agent' ? c.kind.replace('-', ' ') : c.family ? `${c.family}, ${way}` : way];
   const all = directionsOf(c), sources = new Map<ConnectionSourceKind, string | undefined>();
   for (const [kind, why] of all.flatMap((d) => [...d.sources])) sources.set(kind, sources.get(kind) ?? why);
-  if (c.machine && all.some((d) => d.saved?.inactive)) parts.push(`Off since ${machineName(names, c.machine)} was removed or paired again`);
-  else if (c.machine) { const state = computerState(c.machine); if (state) parts.push(state); }
+  const off = all.filter((d) => d.saved?.inactive);
+  if (c.machine && off.length) parts.push(`${off.length === all.length ? 'Off' : off[0] === c.to ? 'To it, off' : 'To this agent, off'} since ${machineName(names, c.machine)} was removed or paired again`);
+  if (c.machine && off.length < all.length) { const state = computerState(c.machine); if (state) parts.push(state); }
   // The other computer holds the wire of what it sends here, so only a local direction can be told apart as not connected.
-  else if (all.every((d) => !d.binding)) parts.push('not connected now');
+  if (!c.machine && all.every((d) => !d.binding)) parts.push('not connected now');
   if (sources.size) parts.push(`From: ${[...sources].map(([kind, why]) => `${CONNECTION_SOURCE_LABELS[kind]}${why ? ` (${why})` : ''}`).join(', ')}`);
   else if (all.some((d) => d.binding)) parts.push('Connected now, but no saved source lists it.');
   const makers = new Set(all.flatMap((d) => activeAgentLinks(d.saved)).map((m) => {
@@ -156,7 +162,7 @@ function describe(names: Names, c: Connection, switchesKnown: boolean): string {
 export async function readConnectionCard(c: RemoteDetailsCard, selected: string, options: ConnectionCardReadOptions): Promise<void> {
   const check = () => { if (!options.authorized()) throw new Error('revoked'); };
   check();
-  const { pairs, unreadable } = await listConnectionSources(selected);
+  const sources = await inspectConnectionSources(selected), { unreadable } = sources;
   check();
   let saved: SavedDirection[] | undefined;
   try { saved = listConnectionDirectionsForInspection(selected); }
@@ -167,7 +173,7 @@ export async function readConnectionCard(c: RemoteDetailsCard, selected: string,
 
   const { names } = actionDetailsNames(() => undefined);
   const rank = (x: Connection) => (x.family === 'orchestrator' ? 0 : x.family === 'helper' ? 1 : x.kind === 'group-project' ? 2 : x.machine ? 4 : 3);
-  const listed = connectionsOf(selected, pairs, saved ?? [], options.family).map((x) => ({ ...x, name: nameOf(names, x) }))
+  const listed = connectionsOf(selected, sources, saved ?? [], options.family).map((x) => ({ ...x, name: nameOf(names, x) }))
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   c.summary = listed.length ? String(listed.length) : complete ? 'none' : 'Connection information incomplete';
   if (!listed.length && !complete) c.state = 'error';

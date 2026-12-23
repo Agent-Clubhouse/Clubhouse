@@ -45,6 +45,12 @@ const SUSPENDED_WHY: Readonly<Record<string, string>> = {
 
 /** Every pair touching the agent, in both directions, with the sources holding each. */
 export async function listConnectionSources(agentId: string): Promise<AgentConnectionSources> {
+  const { pairs, unreadable } = await inspectConnectionSources(agentId);
+  return { pairs, unreadable };
+}
+
+/** listConnectionSources, with the saved canvas wires it read, by persistedPairKey: they name an end that isn't connected now. */
+export async function inspectConnectionSources(agentId: string): Promise<AgentConnectionSources & { wires: ReadonlyMap<string, PersistedBinding> }> {
   const { bySource, failed } = await collectSourcesByPair({ cachedOnly: true });
   const unreadable = new Set(failed);
   const inspectedPairs = new Map<string, Map<string, PersistedBinding>>();
@@ -122,7 +128,7 @@ export async function listConnectionSources(agentId: string): Promise<AgentConne
     out.push({ ...pair, bound, sources, ...(bound && sources.length === 0 && { unresolved: true }),
       ...(!bound && saved?.agentName && saved.targetName && { inspection: { targetKind: 'agent' as const, agentName: saved.agentName, targetName: saved.targetName } }) });
   }
-  return { pairs: out, unreadable: [...unreadable] };
+  return { pairs: out, unreadable: [...unreadable], wires: inspectedPairs.get('canvas-wires') ?? new Map() };
 }
 
 /** The agent at the other end of a Dispatcher wire. */

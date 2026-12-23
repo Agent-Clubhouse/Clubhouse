@@ -49,7 +49,7 @@ vi.mock('./helper-start-requests', () => ({ readStartRequestsForDisplay: () => (
 vi.mock('./clubhouse-mcp/bridge-server', () => ({ getAgentConnection: m.connection, getCurrentAgentConnection: () => m.connection()?.current ? m.connection() : null }));
 vi.mock('./annex-client', () => ({ getSatellite: m.satellite }));
 vi.mock('./annex-peers', () => ({ getPeer: () => { throw new Error('legacy credential reader must not be read'); }, peekPeerAlias: () => m.peer()?.alias }));
-vi.mock('./connection-sources', () => ({ listConnectionSources: m.connectionFixture }));
+vi.mock('./connection-sources', () => ({ inspectConnectionSources: async (id: string) => ({ wires: new Map(), ...await m.connectionFixture(id) }) }));
 vi.mock('./connection-grants-store', () => ({ listConnectionDirectionsForInspection: m.directions }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ dispatcherDisplayName: () => m.dispatcher()?.config?.name ?? 'Dispatcher', getDispatcherState: () => { throw new Error('ordinary Dispatcher state must not be read'); }, getDispatcherAgentId: () => m.dispatcher()?.agentId ?? null, getDispatcherChatAgentId: () => m.dispatcher()?.chatAgentId ?? null, isDispatcherAgentId: (id: string) => id === m.dispatcher()?.agentId, isDispatcherIdentityAgentId: (id: string) => [m.dispatcher()?.agentId, m.dispatcher()?.chatAgentId].includes(id) }));
 vi.mock('./dispatcher/dispatcher-settings', async (original) => {
