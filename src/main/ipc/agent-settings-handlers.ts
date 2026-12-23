@@ -1,5 +1,4 @@
-import { addressFromNamespacedId } from '../../shared/agent-address';
-import { isProviderSkillName, isSafeRemoteConfigId } from '../../shared/remote-agent-config-parity';
+import { isProviderSkillName } from '../../shared/remote-agent-config-parity';
 import { IPC } from '../../shared/ipc-channels';
 import type { ProjectAgentDefaultsPatch } from '../../shared/types';
 import { assertPluginAgentDefaultsParts, withPluginParts, type PluginAgentDefaultsParts } from '../../shared/plugin-agent-defaults';
@@ -13,47 +12,7 @@ import { peekDurableConfigs } from '../services/agent-config';
 import { getProjectConfigBreakdown, saveProjectUserDefaults } from '../services/config-provenance-service';
 import { stringArg, objectArg, arrayArg } from './validation';
 import { handle } from './handle';
-
-/** Resolve a remote project reference (`remote||machine||projectId`), or null when local. */
-function remoteProjectRef(projectRef: string): { machine: string; projectId: string } | null {
-  if (!projectRef.startsWith('remote||')) return null;
-  const parsed = addressFromNamespacedId(projectRef);
-  if (!parsed?.machine || parsed.machine.length > 256 || !isSafeRemoteConfigId(parsed.agentId)) {
-    throw new Error('Invalid remote project');
-  }
-  return { machine: parsed.machine, projectId: parsed.agentId };
-}
-
-/** Resolve a remote agent target from `(worktreePath, projectPath?, agentId?)`, or null when all are local. */
-function remoteAgentRef(
-  worktreePath: string,
-  projectPath?: string,
-  agentId?: string,
-): { machine: string; projectId: string; agentId: string } | null {
-  const anyRemote = worktreePath.startsWith('remote||')
-    || (projectPath?.startsWith('remote||') ?? false)
-    || (agentId?.startsWith('remote||') ?? false);
-  if (!anyRemote) return null;
-  if (!projectPath || !agentId || !projectPath.startsWith('remote||') || !agentId.startsWith('remote||')) {
-    throw new Error('Invalid remote agent');
-  }
-  const project = addressFromNamespacedId(projectPath);
-  const agent = addressFromNamespacedId(agentId);
-  if (
-    !project?.machine || !agent?.machine
-    || project.machine !== agent.machine
-    || project.machine.length > 256
-    || !isSafeRemoteConfigId(project.agentId)
-    || !isSafeRemoteConfigId(agent.agentId)
-  ) {
-    throw new Error('Invalid remote agent');
-  }
-  if (worktreePath.startsWith('remote||')) {
-    const wt = addressFromNamespacedId(worktreePath);
-    if (!wt?.machine || wt.machine !== project.machine) throw new Error('Invalid remote agent');
-  }
-  return { machine: project.machine, projectId: project.agentId, agentId: agent.agentId };
-}
+import { remoteDurableTarget, remoteProjectRef } from './remote-refs';
 
 /** The conventions of the CLI that owns the MCP settings in this folder: the agent's own, as its next start resolves them. */
 async function mcpConventions(worktreePath: string, projectPath?: string, agentId?: string) {
@@ -88,7 +47,7 @@ export function registerAgentSettingsHandlers(): void {
   handle(IPC.AGENT.READ_INSTRUCTIONS, [stringArg(), stringArg({ optional: true })], readInstructions);
 
   handle(IPC.AGENT.READ_MCP_CONFIG, [stringArg(), stringArg({ optional: true }), stringArg({ optional: true })], async (worktreePath, projectPath, agentId) => {
-    const remote = remoteAgentRef(worktreePath, projectPath, agentId);
+    const remote = remoteDurableTarget(projectPath ?? '', agentId ?? '', worktreePath);
     if (remote) {
       return (await import('../services/annex-client')).remoteAgentSettings.readMcpConfig(remote.machine, remote.projectId, remote.agentId);
     }

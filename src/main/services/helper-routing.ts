@@ -158,45 +158,6 @@ async function resolveCell(
   provider: PresetProvider,
   level: AutoLevel,
 ): Promise<{ resolved: ResolvedCell | null; problems: string[] }> {
-  if (isAutoBoundLevel(level)) return resolveBoundCell(provider, level);
-  const difficulty = level;
-  const custom = orchestrationSettings.getPresets()[provider]?.[difficulty];
-  const builtin = BUILTIN_PRESETS[provider][difficulty];
-  const problems: string[] = [];
-  if (custom) {
-    const check = await checkCell(provider, custom);
-    if (check.state !== 'stale') {
-      return {
-        resolved: {
-          cell: custom, source: 'custom_mapping',
-          fallback: check.state === 'unverified' ? 'model_unverified' : 'none',
-          ...(check.message && { warning: check.message }),
-        },
-        problems,
-      };
-    }
-    problems.push(`your saved choice (${check.message})`);
-  }
-  const check = await checkCell(provider, builtin);
-  if (check.state === 'stale') {
-    problems.push(`the default (${check.message})`);
-    return { resolved: null, problems };
-  }
-  return {
-    resolved: {
-      cell: builtin, source: 'builtin_mapping',
-      // A stale saved choice is the bigger thing to say; the warning still carries an unverified one.
-      fallback: custom ? 'builtin_preset' : check.state === 'unverified' ? 'model_unverified' : 'none',
-      ...(check.message && { warning: check.message }),
-    },
-    problems,
-  };
-}
-
-async function resolveBoundCell(
-  provider: PresetProvider,
-  level: 'minimum' | 'maximum',
-): Promise<{ resolved: ResolvedCell | null; problems: string[] }> {
   const custom = orchestrationSettings.getPresets()[provider]?.[level];
   const problems: string[] = [];
   if (custom) {
@@ -211,14 +172,31 @@ async function resolveBoundCell(
         problems,
       };
     }
-    problems.push(`your saved ${level} (${check.message})`);
+    problems.push(`your saved ${isAutoBoundLevel(level) ? level : 'choice'} (${check.message})`);
   }
-  const follows = AUTO_LEVEL_FOLLOWS[level];
-  const followed = await resolveCell(provider, follows);
-  problems.push(...followed.problems.map((p) => `${follows}: ${p}`));
-  if (!followed.resolved) return { resolved: null, problems };
+  if (isAutoBoundLevel(level)) {
+    const follows = AUTO_LEVEL_FOLLOWS[level];
+    const followed = await resolveCell(provider, follows);
+    problems.push(...followed.problems.map((p) => `${follows}: ${p}`));
+    if (!followed.resolved) return { resolved: null, problems };
+    return {
+      resolved: { ...followed.resolved, follows, ...(custom && { fallback: 'builtin_preset' as const }) },
+      problems,
+    };
+  }
+  const builtin = BUILTIN_PRESETS[provider][level];
+  const check = await checkCell(provider, builtin);
+  if (check.state === 'stale') {
+    problems.push(`the default (${check.message})`);
+    return { resolved: null, problems };
+  }
   return {
-    resolved: { ...followed.resolved, follows, ...(custom && { fallback: 'builtin_preset' as const }) },
+    resolved: {
+      cell: builtin, source: 'builtin_mapping',
+      // A stale saved choice is the bigger thing to say; the warning still carries an unverified one.
+      fallback: custom ? 'builtin_preset' : check.state === 'unverified' ? 'model_unverified' : 'none',
+      ...(check.message && { warning: check.message }),
+    },
     problems,
   };
 }
@@ -275,16 +253,6 @@ export async function resolveAutoLevel(provider: string, level: AutoLevel): Prom
     ...(resolved.follows && { follows: resolved.follows }),
     ...(resolved.warning && { warning: resolved.warning }),
   };
-}
-
-/** The provider's minimum level: its cheapest mapped model, for small background steps. */
-export function resolveProviderMinimum(provider: string): Promise<AutoLevelResolution> {
-  return resolveAutoLevel(provider, 'minimum');
-}
-
-/** The provider's maximum level: its strongest mapped model. */
-export function resolveProviderMaximum(provider: string): Promise<AutoLevelResolution> {
-  return resolveAutoLevel(provider, 'maximum');
 }
 
 // ── What a start decides ─────────────────────────────────────────────────

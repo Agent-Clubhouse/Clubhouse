@@ -128,7 +128,6 @@ import {
   addSessionEntry,
   touchSessionEntry,
   quarantineSession,
-  isSessionQuarantined,
   updateSessionName,
   getSessionHistory,
   ensureGitignore as _ensureGitignore,
@@ -2459,7 +2458,6 @@ describe('addSessionEntry', () => {
       expect(config!.lastSessionId).toBeUndefined();
       expect(config!.quarantinedSessionIds).toEqual(['bad']);
       expect(config!.sessionHistory).toHaveLength(1);
-      expect(await isSessionQuarantined(PROJECT_PATH, 'durable_1', 'bad')).toBe(true);
     });
 
     it('a late session end never makes a quarantined session the resume id again', async () => {

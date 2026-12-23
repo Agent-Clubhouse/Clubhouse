@@ -76,7 +76,7 @@ import { projectIdentity, reassignForeignAgentIds, syncAgentIdClaims, copyIconsF
 import { clubhouseDir, isInsideDispatcherHelpersDir, resolveAgentWorktreePath, agentsDir, type WorktreePlan, assertControllerHelperStore, planControllerHelperWorktree, planDurableWorktree } from './agent-worktree-plan';
 export { resolveAgentWorktreePath, branchFromProblem } from './agent-worktree-plan';
 export { projectKey, isSameProject } from './agent-ids';
-export { readAgentIconData, agentIconFilePath, writeAgentIconFile, removeAgentIconFile } from './agent-icon-files';
+export { readAgentIconData, agentIconFilePath, writeAgentIconFile } from './agent-icon-files';
 export { ensureGitignore } from './project-gitignore';
 export { withDurableCreationGit, durableCreationPrecondition } from './agent-git';
 export { AgentNotFoundError, ManagedAgentClubhouseFeaturesError };
@@ -129,6 +129,13 @@ interface CacheEntry {
   unfiled?: boolean;
   /** Loaded from a read that couldn't vouch for every row (rows dropped); cleared when a flush commits the primary. */
   partial?: boolean;
+}
+
+function newCacheEntry(agents: DurableAgentConfig[], diskSnapshot: string, dirty: boolean): CacheEntry {
+  return {
+    agents, diskSnapshot, agentsById: buildAgentsById(agents), dirty,
+    revision: 0, flushTimer: null, pendingFlush: null, flushFailures: 0, flushBarriers: 0,
+  };
 }
 
 /** Track acceptance, including explicit same-value local saves. Retirement never infers ownership from values. */
@@ -1210,17 +1217,9 @@ async function readAgents(projectPath: string, verified?: VerifiedRecords): Prom
     const reassignment = reassignForeignAgentIds(projectPath, identity, diskAgents);
     const agents = reassignment?.agents ?? diskAgents;
     entry = {
-      agents,
-      // What is on disk, so a reassignment is a pending local change that the
-      // flush persists (and merges, if needed).
-      diskSnapshot: JSON.stringify(diskAgents),
-      agentsById: buildAgentsById(agents),
-      dirty: false,
-      revision: 0,
-      flushTimer: null,
-      pendingFlush: null,
-      flushFailures: 0,
-      flushBarriers: 0,
+      // The snapshot is what is on disk, so a reassignment is a pending local
+      // change that the flush persists (and merges, if needed).
+      ...newCacheEntry(agents, JSON.stringify(diskAgents), false),
       identity,
       ...(disk.unfiled && { unfiled: true }),
       ...(disk.uncertain && { partial: true }),
@@ -1285,17 +1284,7 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
     }
   }
   if (!entry) {
-    entry = {
-      agents,
-      diskSnapshot: baseline!.diskSnapshot,
-      agentsById: buildAgentsById(agents),
-      dirty: true,
-      revision: 0,
-      flushTimer: null,
-      pendingFlush: null,
-      flushFailures: 0,
-      flushBarriers: 0,
-    };
+    entry = newCacheEntry(agents, baseline!.diskSnapshot, true);
     configCache.set(projectPath, entry);
   } else {
     // Log when agent count decreases — this is the signal for data loss
@@ -2386,25 +2375,9 @@ async function updateDurableConfigInner(
     }
     agent.orchestrator = updates.orchestrator;
   }
-  if (updates.providerTransition === null) {
-    delete agent.providerTransition;
-  } else if (updates.providerTransition !== undefined) {
-    agent.providerTransition = structuredClone(updates.providerTransition);
-  }
-  if (updates.providerMove === null) {
-    delete agent.providerMove;
-  } else if (updates.providerMove !== undefined) {
-    agent.providerMove = structuredClone(updates.providerMove);
-  }
-  if (updates.autoRouting === null) {
-    delete agent.autoRouting;
-  } else if (updates.autoRouting !== undefined) {
-    agent.autoRouting = structuredClone(updates.autoRouting);
-  }
-  if (updates.lastAutoSwitch === null) {
-    delete agent.lastAutoSwitch;
-  } else if (updates.lastAutoSwitch !== undefined) {
-    agent.lastAutoSwitch = structuredClone(updates.lastAutoSwitch);
+  for (const key of ['providerTransition', 'providerMove', 'autoRouting', 'lastAutoSwitch'] as const) {
+    if (updates[key] === null) delete agent[key];
+    else if (updates[key] !== undefined) Object.assign(agent, { [key]: structuredClone(updates[key]) });
   }
   if (updates.model !== undefined) {
     const modelBefore = agent.model;
@@ -2419,17 +2392,6 @@ async function updateDurableConfigInner(
       delete agent.effort;
       delete agent.routing;
     }
-  }
-  // After the CLI and model, which clear it: a level set with a new model is for that model.
-  if (updates.effort === null) {
-    delete agent.effort;
-  } else if (updates.effort !== undefined) {
-    agent.effort = updates.effort;
-  }
-  if (updates.helperTemplateId === null || updates.helperTemplateId === '') {
-    delete agent.helperTemplateId;
-  } else if (updates.helperTemplateId !== undefined) {
-    agent.helperTemplateId = updates.helperTemplateId;
   }
   if (updates.contextWindow === null) {
     writtenFields.add('contextWindowNotice');
@@ -2466,16 +2428,14 @@ async function updateDurableConfigInner(
       }
     }
   }
-  for (const key of ['sandbox', 'approvalPolicy'] as const) {
+  // The effort comes after the CLI and model, which clear it: a level set with a new model is for that model.
+  for (const key of ['effort', 'sandbox', 'approvalPolicy'] as const) {
     if (updates[key] === null) delete agent[key];
     else if (updates[key] !== undefined) Object.assign(agent, { [key]: updates[key] });
   }
-  if (updates.lastSleep !== undefined) {
-    if (updates.lastSleep) {
-      agent.lastSleep = updates.lastSleep;
-    } else {
-      delete agent.lastSleep;
-    }
+  for (const key of ['helperTemplateId', 'lastSleep', 'mission', 'buildCommand', 'testCommand', 'lintCommand', 'sourceControlProvider'] as const) {
+    if (updates[key]) Object.assign(agent, { [key]: updates[key] });
+    else if (updates[key] !== undefined) delete agent[key];
   }
   // A quarantined session (#3240) is never the resume id again.
   if (updates.lastSessionId !== undefined && !(updates.lastSessionId && agent.quarantinedSessionIds?.includes(updates.lastSessionId))) {
@@ -2512,41 +2472,6 @@ async function updateDurableConfigInner(
       delete agent.idleSleep;
     } else {
       agent.idleSleep = idleSleep;
-    }
-  }
-  if (updates.mission !== undefined) {
-    if (updates.mission) {
-      agent.mission = updates.mission;
-    } else {
-      delete agent.mission;
-    }
-  }
-  if (updates.buildCommand !== undefined) {
-    if (updates.buildCommand) {
-      agent.buildCommand = updates.buildCommand;
-    } else {
-      delete agent.buildCommand;
-    }
-  }
-  if (updates.testCommand !== undefined) {
-    if (updates.testCommand) {
-      agent.testCommand = updates.testCommand;
-    } else {
-      delete agent.testCommand;
-    }
-  }
-  if (updates.lintCommand !== undefined) {
-    if (updates.lintCommand) {
-      agent.lintCommand = updates.lintCommand;
-    } else {
-      delete agent.lintCommand;
-    }
-  }
-  if (updates.sourceControlProvider !== undefined) {
-    if (updates.sourceControlProvider) {
-      agent.sourceControlProvider = updates.sourceControlProvider;
-    } else {
-      delete agent.sourceControlProvider;
     }
   }
   // The policy service has validated this patch. Commit it with the native
@@ -2621,12 +2546,6 @@ export async function quarantineSession(projectPath: string, agentId: string, se
   if (cleared) delete agent.lastSessionId;
   await writeAgents(projectPath, agents);
   return cleared;
-}
-
-/** True when the agent's native session was quarantined (#3240). */
-export async function isSessionQuarantined(projectPath: string, agentId: string, sessionId: string): Promise<boolean> {
-  const config = await getDurableConfig(projectPath, agentId);
-  return config?.quarantinedSessionIds?.includes(sessionId) ?? false;
 }
 
 /** Maximum number of sessions to keep in history per agent */
@@ -3633,16 +3552,7 @@ async function runDurableCreation(
     }
     const reason = errorText(err);
     if (options.keepFailedRecord) {
-      const failed = await mutateAgentRecord(projectPath, id, (agent) => {
-        // The worktree and any branch Clubhouse made are gone; a later delete must not touch anything.
-        delete agent.worktreePath;
-        delete agent.branch;
-        delete agent.branchOwned;
-        delete agent.branchStartSha;
-        delete agent.createdFromCommit;
-        const { owner: _owner, heartbeatAt: _beat, folderOwned: _folder, ...rest } = agent.creation ?? { startedAt: initial.createdAt, state: 'failed' as const };
-        agent.creation = { ...rest, state: 'failed', stage: 'failed', reason };
-      }, { flush: true });
+      const failed = await mutateAgentRecord(projectPath, id, (agent) => markCreationFailed(agent, reason), { flush: true });
       emit('failed', failed ?? undefined, reason);
     } else {
       await removeAgentRecord(projectPath, id);
@@ -3653,6 +3563,17 @@ async function runDurableCreation(
   } finally {
     clearInterval(heartbeat);
   }
+}
+
+/** The worktree and any branch Clubhouse made are gone; a later delete must not touch anything. */
+function markCreationFailed(agent: DurableAgentConfig, reason: string): void {
+  delete agent.worktreePath;
+  delete agent.branch;
+  delete agent.branchOwned;
+  delete agent.branchStartSha;
+  delete agent.createdFromCommit;
+  const { owner: _owner, heartbeatAt: _beat, folderOwned: _folder, ...rest } = agent.creation ?? { startedAt: agent.createdAt, state: 'failed' as const };
+  agent.creation = { ...rest, state: 'failed', stage: 'failed', reason };
 }
 
 /**
@@ -3749,14 +3670,7 @@ export async function recoverInterruptedCreations(projectPath: string): Promise<
       branchStartSha: agent.branchStartSha,
     });
     const updated = await mutateAgentRecord(projectPath, id, (record) => {
-      if (!isInterruptedCreation(record) || !record.creation) return;
-      delete record.worktreePath;
-      delete record.branch;
-      delete record.branchOwned;
-      delete record.branchStartSha;
-      delete record.createdFromCommit;
-      const { owner: _owner, heartbeatAt: _beat, folderOwned: _folder, ...rest } = record.creation;
-      record.creation = { ...rest, state: 'failed', stage: 'failed', reason: INTERRUPTED_CREATION_REASON };
+      if (isInterruptedCreation(record) && record.creation) markCreationFailed(record, INTERRUPTED_CREATION_REASON);
     }, { flush: true });
     if (updated?.creation?.state === 'failed' && updated.creation.reason === INTERRUPTED_CREATION_REASON) {
       recovered.push(id);
@@ -4108,7 +4022,8 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
   };
 }
 
-async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: string): Promise<DeleteResult> {
+/** The worktree a delete has to save first. With nothing to save, the agent is deleted here and the result comes back instead. */
+async function worktreeToSave(projectPath: string, agentId: string): Promise<DeleteResult | { agent: DurableAgentConfig; wt: string }> {
   // Mid-create there is no finished worktree to save; deleting cancels the creation (#2226).
   if (isDurableCreationActive(agentId)) {
     await deleteDurable(projectPath, agentId);
@@ -4123,6 +4038,13 @@ async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: str
     await deleteDurable(projectPath, agentId);
     return { ok: true, message: 'Deleted (no worktree)' };
   }
+  return { agent, wt };
+}
+
+async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: string): Promise<DeleteResult> {
+  const target = await worktreeToSave(projectPath, agentId);
+  if ('ok' in target) return target;
+  const { agent, wt } = target;
 
   let saved: SavedBeforeDelete;
   try {
@@ -4154,20 +4076,9 @@ export function cleanupBranchFor(agent: Pick<DurableAgentConfig, 'id' | 'name' |
 }
 
 async function deleteWithCleanupBranchGuardedInner(projectPath: string, agentId: string): Promise<DeleteResult> {
-  // Mid-create there is no finished worktree to save; deleting cancels the creation (#2226).
-  if (isDurableCreationActive(agentId)) {
-    await deleteDurable(projectPath, agentId);
-    return { ok: true, message: 'Creation cancelled' };
-  }
-  const { agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
-  if (!agent) return { ok: false, message: 'Agent not found' };
-
-  const wt = agent.worktreePath;
-  if (!wt) {
-    await deleteDurable(projectPath, agentId);
-    return { ok: true, message: 'Deleted (no worktree)' };
-  }
+  const target = await worktreeToSave(projectPath, agentId);
+  if ('ok' in target) return target;
+  const { agent, wt } = target;
 
   const cleanupBranch = cleanupBranchFor(agent);
 
@@ -4583,22 +4494,6 @@ export async function listHelpers(
   const agents = [...await peekDurableConfigs(projectPath)];
   if (options.recursive) return liveDescendants(agents, agentId);
   return agents.filter((a) => isLocalHelperOf(a, agentId) && (options.includeDisposed || !isDisposedAgent(a)));
-}
-
-/**
- * The agent's parent, or null for a top-level agent or a parent that no
- * longer exists. A parent in another project (#2511) is read from there.
- */
-export async function getParentAgent(projectPath: string, agentId: string): Promise<DurableAgentConfig | null> {
-  const agentsById = new Map((await peekDurableConfigs(projectPath)).map((agent) => [agent.id, agent]));
-  const agent = agentsById.get(agentId);
-  const parentId = agent?.parentAgentId;
-  if (!parentId) return null;
-  if (agent.parentProjectPath) {
-    // A removed or moved project has no parent to read; don't load it.
-    return await pathExists(agent.parentProjectPath) ? getDurableConfig(agent.parentProjectPath, parentId) : null;
-  }
-  return agentsById.get(parentId) ?? null;
 }
 
 /**
@@ -5435,62 +5330,25 @@ export async function updateDurableConfigResult(projectPath: string, agentId: st
   }
 }
 
-export async function updateDurable(projectPath: string, agentId: string, updates: { name?: string; color?: string; icon?: string | null; emoji?: string | null }, writePrecondition?: AgentConfigWritePrecondition): Promise<void> {
-  return withAgentActivity(agentId, () => updateDurableInner(projectPath, agentId, updates, writePrecondition));
+/** The same change, run as an activity of the agent it is for. */
+function asAgentActivity<Args extends [projectPath: string, agentId: string, ...rest: unknown[]], Result>(
+  change: (...args: Args) => Promise<Result>,
+): (...args: Args) => Promise<Result> {
+  return (...args) => withAgentActivity(args[1], () => change(...args));
 }
 
-export async function setOrchestrationConfig(projectPath: string, agentId: string, config: OrchestrationPolicyConfig | undefined, precondition?: ManagedSetupCommitPrecondition, settingsUpdates?: DurableConfigUpdates, identity?: DurableSettingsIdentityPatch): Promise<void> {
-  return withAgentActivity(agentId, () => setOrchestrationConfigInner(projectPath, agentId, config, precondition, settingsUpdates, identity));
-}
-
-export async function setManagedSetup(projectPath: string, agentId: string, setup: ManagedAgentSetup | null, precondition?: ManagedSetupCommitPrecondition): Promise<void> {
-  return withAgentActivity(agentId, () => setManagedSetupInner(projectPath, agentId, setup, precondition));
-}
-
-export async function setManagedMigration(...args: Parameters<typeof setManagedMigrationInner>): Promise<void> {
-  return withAgentActivity(args[1], () => setManagedMigrationInner(...args));
-}
-
-export async function setClubhouseFeatures(projectPath: string, agentId: string, on: boolean, precondition?: ManagedSetupCommitPrecondition): Promise<void> {
-  return withAgentActivity(agentId, () => (precondition ? setClubhouseFeaturesInner(projectPath, agentId, on, precondition) : setClubhouseFeaturesInner(projectPath, agentId, on)));
-}
-
-export async function setHelperStartFields(projectPath: string, agentId: string, fields: HelperStartFields): Promise<boolean> {
-  return withAgentActivity(agentId, () => setHelperStartFieldsInner(projectPath, agentId, fields));
-}
-
-export async function renameDurable(...args: Parameters<typeof renameDurableGuardedInner>): ReturnType<typeof renameDurableGuardedInner> {
-  return withAgentActivity(args[1], () => renameDurableGuardedInner(...args));
-}
-
-export async function deleteDurable(...args: Parameters<typeof deleteDurableGuardedInner>): ReturnType<typeof deleteDurableGuardedInner> {
-  return withAgentActivity(args[1], () => deleteDurableGuardedInner(...args));
-}
-
-export async function deleteCommitAndPush(...args: Parameters<typeof deleteCommitAndPushGuardedInner>): ReturnType<typeof deleteCommitAndPushGuardedInner> {
-  return withAgentActivity(args[1], () => deleteCommitAndPushGuardedInner(...args));
-}
-
-export async function deleteWithCleanupBranch(...args: Parameters<typeof deleteWithCleanupBranchGuardedInner>): ReturnType<typeof deleteWithCleanupBranchGuardedInner> {
-  return withAgentActivity(args[1], () => deleteWithCleanupBranchGuardedInner(...args));
-}
-
-export async function deleteSaveAsPatch(...args: Parameters<typeof deleteSaveAsPatchGuardedInner>): ReturnType<typeof deleteSaveAsPatchGuardedInner> {
-  return withAgentActivity(args[1], () => deleteSaveAsPatchGuardedInner(...args));
-}
-
-export async function deleteForce(...args: Parameters<typeof deleteForceGuardedInner>): ReturnType<typeof deleteForceGuardedInner> {
-  return withAgentActivity(args[1], () => deleteForceGuardedInner(...args));
-}
-
-export async function deleteUnregister(...args: Parameters<typeof deleteUnregisterGuardedInner>): ReturnType<typeof deleteUnregisterGuardedInner> {
-  return withAgentActivity(args[1], () => deleteUnregisterGuardedInner(...args));
-}
-
-export async function setParentAgent(...args: Parameters<typeof setParentAgentGuardedInner>): ReturnType<typeof setParentAgentGuardedInner> {
-  return withAgentActivity(args[1], () => setParentAgentGuardedInner(...args));
-}
-
-export async function transferHelperParent(...args: Parameters<typeof transferHelperParentGuardedInner>): ReturnType<typeof transferHelperParentGuardedInner> {
-  return withAgentActivity(args[1], () => transferHelperParentGuardedInner(...args));
-}
+export const updateDurable = asAgentActivity(updateDurableInner);
+export const setOrchestrationConfig = asAgentActivity(setOrchestrationConfigInner);
+export const setManagedSetup = asAgentActivity(setManagedSetupInner);
+export const setManagedMigration = asAgentActivity(setManagedMigrationInner);
+export const setClubhouseFeatures = asAgentActivity(setClubhouseFeaturesInner);
+export const setHelperStartFields = asAgentActivity(setHelperStartFieldsInner);
+export const renameDurable = asAgentActivity(renameDurableGuardedInner);
+export const deleteDurable = asAgentActivity(deleteDurableGuardedInner);
+export const deleteCommitAndPush = asAgentActivity(deleteCommitAndPushGuardedInner);
+export const deleteWithCleanupBranch = asAgentActivity(deleteWithCleanupBranchGuardedInner);
+export const deleteSaveAsPatch = asAgentActivity(deleteSaveAsPatchGuardedInner);
+export const deleteForce = asAgentActivity(deleteForceGuardedInner);
+export const deleteUnregister = asAgentActivity(deleteUnregisterGuardedInner);
+export const setParentAgent = asAgentActivity(setParentAgentGuardedInner);
+export const transferHelperParent = asAgentActivity(transferHelperParentGuardedInner);

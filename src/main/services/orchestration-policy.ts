@@ -360,27 +360,19 @@ export async function setOrchestrationPolicy(
       await options.commitPrecondition.prepare();
       options.commitPrecondition.check();
     }
-    if (options.agentPrecondition) {
-      const authorization = options.agentPrecondition;
-      const guarded: agentConfig.ManagedSetupCommitPrecondition = {
-        ...(authorization.accepted && { accepted: authorization.accepted }),
-        prepare: () => authorization.prepare(),
-        check: (currentAgent) => {
-          // A fresh permission read cannot authorize overwriting an external policy edit.
-          if (JSON.stringify(currentAgent.orchestration) !== JSON.stringify(storedBefore)) {
-            throw new OrchestrationPolicyChangedError('The agent policy changed while the edit was prepared. Read it again and retry.');
-          }
-          authorization.check(currentAgent);
-        },
-      };
-      if (options.identityUpdates) await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded, options.settingsUpdates, options.identityUpdates);
-      else if (options.settingsUpdates) await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded, options.settingsUpdates);
-      else await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded);
-    } else if (options.settingsUpdates) {
-      await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, undefined, options.settingsUpdates);
-    } else {
-      await agentConfig.setOrchestrationConfig(projectPath, agentId, stored);
-    }
+    const authorization = options.agentPrecondition;
+    const guarded: agentConfig.ManagedSetupCommitPrecondition | undefined = authorization && {
+      ...(authorization.accepted && { accepted: authorization.accepted }),
+      prepare: () => authorization.prepare(),
+      check: (currentAgent) => {
+        // A fresh permission read cannot authorize overwriting an external policy edit.
+        if (JSON.stringify(currentAgent.orchestration) !== JSON.stringify(storedBefore)) {
+          throw new OrchestrationPolicyChangedError('The agent policy changed while the edit was prepared. Read it again and retry.');
+        }
+        authorization.check(currentAgent);
+      },
+    };
+    await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded, options.settingsUpdates, options.identityUpdates);
     if (options.commitPrecondition) {
       await options.commitPrecondition.prepare();
       options.commitPrecondition.check();

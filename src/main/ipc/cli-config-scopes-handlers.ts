@@ -1,7 +1,5 @@
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
-import { addressFromNamespacedId } from '../../shared/agent-address';
-import { isSafeRemoteConfigId } from '../../shared/remote-agent-config-parity';
 import type { CliConfigProvider, CliConfigScopes } from '../../shared/cli-config-scopes';
 import { readCliConfigScopes } from '../services/cli-config-scopes';
 import { peekProjectsChecked, projectRegistryMutationState } from '../services/project-store';
@@ -9,6 +7,7 @@ import { peekDurableConfigsChecked } from '../services/agent-config';
 import { captureReadOnlyAgentTargetWitness } from '../services/read-only-agent-target-witness';
 import { readOnlyWorktreeFile } from '../services/read-only-worktree-file';
 import { withHostValidatedArgs, stringArg } from './validation';
+import { remoteDurableTarget } from './remote-refs';
 
 /** Selected-agent CLI config scopes read. Local reads never accept a caller-supplied provider, file or directory; remote targets proxy over Annex. */
 export function registerCliConfigScopesHandlers(): void {
@@ -19,23 +18,12 @@ export function registerCliConfigScopesHandlers(): void {
       const retire = () => { retired = true; };
       event.sender.on('did-start-navigation', retire); event.sender.once('destroyed', retire);
       try {
-        if (projectPath.startsWith('remote||') || agentId.startsWith('remote||')) {
-          const project = addressFromNamespacedId(projectPath);
-          const agent = addressFromNamespacedId(agentId);
-          if (
-            !projectPath.startsWith('remote||') || !agentId.startsWith('remote||')
-            || !project?.machine || !agent?.machine
-            || project.machine !== agent.machine
-            || project.machine.length > 256
-            || !isSafeRemoteConfigId(project.agentId)
-            || !isSafeRemoteConfigId(agent.agentId)
-          ) {
-            throw new Error('unavailable');
-          }
+        const remote = remoteDurableTarget(projectPath, agentId);
+        if (remote) {
           const result = await (await import('../services/annex-client')).remoteAgentSettings.readCliConfigScopes(
-            project.machine,
-            project.agentId,
-            agent.agentId,
+            remote.machine,
+            remote.projectId,
+            remote.agentId,
           );
           if (retired || event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame) throw new Error('unavailable');
           return result;

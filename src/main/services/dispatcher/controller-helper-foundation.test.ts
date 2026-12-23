@@ -101,7 +101,6 @@ import {
   getGlobalHelperCap,
   getSettings,
   saveAutoHelpers,
-  saveControllerHelperCap,
   saveCopilotAuto,
   savePresets,
   saveSettings,
@@ -431,7 +430,7 @@ describe('controller-helper concurrency cap app setting (#4749 PR 1)', () => {
     expect(getControllerHelperCap()).toBe(DEFAULT_CONTROLLER_HELPER_CAP);
     expect(getSettings()).toEqual({ globalHelperCap: 20 });
 
-    await saveControllerHelperCap(3);
+    await saveSettings({ globalHelperCap: 20, controllerHelperCap: 3 });
     expect(getControllerHelperCap()).toBe(3);
 
     // Unrelated saves preserve the saved controllerHelperCap
@@ -444,9 +443,9 @@ describe('controller-helper concurrency cap app setting (#4749 PR 1)', () => {
     expect(getGlobalHelperCap()).toBe(12);
 
     // Invalid caps are rejected without changing disk
-    await expect(saveControllerHelperCap(0)).rejects.toThrow(/controllerHelperCap/);
-    await expect(saveControllerHelperCap(1.5)).rejects.toThrow(/controllerHelperCap/);
-    await expect(saveControllerHelperCap(101)).rejects.toThrow(/controllerHelperCap/);
+    await expect(saveSettings({ globalHelperCap: 12, controllerHelperCap: 0 })).rejects.toThrow(/controllerHelperCap/);
+    await expect(saveSettings({ globalHelperCap: 12, controllerHelperCap: 1.5 })).rejects.toThrow(/controllerHelperCap/);
+    await expect(saveSettings({ globalHelperCap: 12, controllerHelperCap: 101 })).rejects.toThrow(/controllerHelperCap/);
     expect(getControllerHelperCap()).toBe(3);
   });
 
@@ -456,8 +455,7 @@ describe('controller-helper concurrency cap app setting (#4749 PR 1)', () => {
     expect(refused).toMatchObject({ ok: false, reason: 'controller-cap' });
     if (refused.ok === false) expect(refused.message).toMatch(/3 of 3/);
 
-    await saveControllerHelperCap(1);
-    await saveSettings({ globalHelperCap: 10 });
+    await saveSettings({ globalHelperCap: 10, controllerHelperCap: 1 });
     setOrchestrationEnabled(CONTROLLER_ID, true, { crossProject: true, control: 'hands-off' });
 
     // Under cap before creating

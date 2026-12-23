@@ -1,6 +1,5 @@
 import { deliverToAgent } from '../services/deliver-to-agent';
 import { AgentStoppingError } from '../services/agent-runtime/agent-stopping';
-import { addressFromNamespacedId } from '../../shared/agent-address';
 /**
  * IPC for the chat runtime. Every action resolves the agent's runtime through
  * the registry, so a request for an agent that isn't running in chat fails
@@ -21,6 +20,7 @@ import * as annexEventBus from '../services/annex-event-bus';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { withHostSender, withHostValidatedArgs, withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, nullableArg, type ArgValidator } from './validation';
 import { assertHumanWindow, handle } from './handle';
+import { remoteRunTarget } from './remote-refs';
 import { resolveAttachments, sniffImage, stageAttachmentData, stageAttachmentPath } from '../services/agent-runtime/chat-attachments';
 import { fetchRemoteImage, mediaFilePath, readMedia } from '../services/agent-runtime/chat-media';
 import { importChatImage, MAX_STAT_PATHS, readChatFilePreview, resolveChatFile, resolveChatLink, statChatPaths } from '../services/agent-runtime/chat-files';
@@ -29,12 +29,7 @@ import { isDispatcherChatLockedByVoice, VOICE_CALL_ACTIVE_MESSAGE } from '../ser
 import { captureDesktopChat, captureDesktopTerminal, setChatView } from './installation-chat-views';
 
 /** Classify remote intent before any local resolution, including malformed namespaces. */
-function remoteImageTarget(agentId: string): { machine: string; agentId: string } | null {
-  if (!agentId.startsWith('remote||')) return null;
-  const target = addressFromNamespacedId(agentId);
-  if (!target?.machine || !target.agentId || target.machine.length > 256 || target.agentId.length > 256) throw new Error('Invalid remote image target');
-  return { machine: target.machine, agentId: target.agentId };
-}
+const remoteImageTarget = (agentId: string) => remoteRunTarget(agentId, 'Invalid remote image target');
 function localPathOnly(agentId: string): void {
   if (agentId.startsWith('remote||')) throw new Error('Files on another computer cannot be opened on this computer');
 }

@@ -346,10 +346,14 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     return entry && !entry.deletedAt && (entry.source.kind === 'managed-plugin-import' || ['rule', 'hook', 'plugin'].includes(entry.kind)) ? entry : null;
   }
 
+  function consumerOf({ projectPath, projectName, agent }: Awaited<ReturnType<typeof managedAgents>>[number]): ManagedPartConsumer {
+    return { projectPath, projectName, agentId: agent.id, agentName: agent.name, color: agent.color, running: deps.isRunning(agent.id) };
+  }
+
   async function inertSummary(entry: CatalogEntry): Promise<InertManagedPartSummary> {
     const templatesUsing = new Set((await allTemplates()).filter(t => t.setup.plugins?.some(p => p.id === entry.id)).map(t => t.id));
     const usedBy = (await managedAgents()).filter(({ agent }) => agent.managed?.plugins?.some(p => p.id === entry.id) || !!agent.managed?.templateId && templatesUsing.has(agent.managed.templateId))
-      .map(({ projectPath, projectName, agent }) => ({ projectPath, projectName, agentId: agent.id, agentName: agent.name, color: agent.color, running: deps.isRunning(agent.id) }));
+      .map(consumerOf);
     const templates = (await allTemplates()).filter(t => t.setup.plugins?.some(p => p.id === entry.id)).map(t => ({ id: t.id, name: t.name }));
     const head = entry.revisions.find(r => r.revision === entry.headRevision)!;
     return {
@@ -473,12 +477,33 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     throw new ManagedError('invalid', blockingErrorMessage(plan));
   }
 
-  async function checkedPluginSelections(value: unknown, projectId?: string) {
-    let plugins: ReturnType<typeof managedPluginSelections>;
-    try { plugins = managedPluginSelections(value); }
+  function readPluginSelections(value: unknown): ReturnType<typeof managedPluginSelections> {
+    try { return managedPluginSelections(value); }
     catch { // telemetry-exempt: safe structural refusal, no source values returned
       throw new ManagedError('invalid', 'Invalid managed plugin selection.');
     }
+  }
+
+  /** Refuse a setup its CLI can't be given. Planned whenever plugins are present or Antigravity's UTF-8 budget applies. */
+  async function refuseBlockedSetup(
+    setup: Parameters<typeof loadProjectionInputs>[0],
+    live: Record<string, CatalogEntry>,
+    provider: string | undefined,
+    options: Pick<Parameters<typeof planManagedPluginProjection>[0], 'projectId' | 'extraSkillFolders' | 'renderInstructions' | 'estimatedBudget'>,
+  ): Promise<void> {
+    const selections = setup.plugins ?? [];
+    if (selections.length === 0 && !providerDescriptor(provider)?.hasManagedInstructionsByteBudget) return;
+    const inputs = await loadProjectionInputs(setup, live);
+    for (const selection of selections) {
+      const loaded = inputs.loadedPlugins.get(selection.id);
+      if (!loaded || 'missing' in loaded) throw new ManagedError('not_found', 'A selected plugin is unavailable.');
+      if ('corrupt' in loaded) throw new ManagedError('invalid', loaded.message);
+    }
+    throwIfProjectionBlocked(planManagedPluginProjection({ ...inputs, selections, target: { provider: provider ?? 'claude-code' }, ...options }));
+  }
+
+  async function checkedPluginSelections(value: unknown, projectId?: string) {
+    const plugins = readPluginSelections(value);
     const loadedPlugins = new Map<string, LoadedPluginEntry>();
     for (const selection of plugins) {
       const bundle = await readPluginBundle(selection.id);
@@ -541,9 +566,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     const all = await managedAgents();
     return all
       .filter(({ agent }) => KINDS.some((k) => listOf(agent.managed!, k).includes(id)))
-      .map(({ projectPath, projectName, agent }) => ({
-        projectPath, projectName, agentId: agent.id, agentName: agent.name, color: agent.color, running: deps.isRunning(agent.id),
-      }));
+      .map(consumerOf);
   }
 
   /**
@@ -710,12 +733,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
   async function uniqueName(kind: ManagedPartKind, wanted: string, exceptId?: string): Promise<string> {
     // A retired built-in's name is free (D71): its copy takes the same name (D99).
     const names = new Set(Object.values(await liveEntries()).filter((e) => e.kind === kind && e.id !== exceptId && !isRetiredBuiltin(e)).map((e) => e.name.toLowerCase()));
-    if (!names.has(wanted.toLowerCase())) return wanted;
-    for (let n = 2; n < 1000; n++) {
-      const candidate = `${wanted} ${n}`;
-      if (!names.has(candidate.toLowerCase())) return candidate;
-    }
-    return `${wanted} ${Date.now()}`;
+    return freeName(wanted, names);
   }
 
   /**
@@ -765,7 +783,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     await deps.onSetupRemapped?.(projectPath, agent, before, written);
   }
 
-  /** `wanted`, or with a number after it when a listed template already has that name. */
+  /** `wanted`, or with a number after it when that name is taken. */
   function freeName(wanted: string, taken: Set<string>): string {
     if (!taken.has(wanted.toLowerCase())) return wanted;
     for (let n = 2; n < 1000; n++) if (!taken.has(`${wanted} ${n}`.toLowerCase())) return `${wanted} ${n}`;
@@ -1077,7 +1095,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       for (const entry of entries) {
         const usedBy = agents
           .filter(({ agent }) => listOf(agent.managed!, kind).includes(entry.id))
-          .map(({ projectPath, projectName, agent }) => ({ projectPath, projectName, agentId: agent.id, agentName: agent.name, color: agent.color, running: deps.isRunning(agent.id) }));
+          .map(consumerOf);
         out.push(await summarize(entry, usedBy, templates));
       }
       return out.sort((a, b) => Number(b.builtin) - Number(a.builtin) || a.name.localeCompare(b.name));
@@ -1213,9 +1231,6 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       }
       const wanted = input.name?.trim() || (agent ? `${entry.name}, ${agent.name}` : `${entry.name} copy`);
       const name = await uniqueName(kind, wanted);
-      if (content.kind === 'skill' && agent) {
-        // Two skills with one folder name can't both be delivered; the copy takes the folder.
-      }
       let copy: CatalogEntry;
       try {
         copy = await catalog.createAsset({ kind, name, payload: contentToPayload(content) }, undefined, precondition?.catalog);
@@ -1279,8 +1294,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         s.parts[id] = { ...(s.parts[id] ?? {}), projectLink: link, projectHash: hash };
         delete s.parts[id].projectKeptHash;
       };
-      if (precondition) await state.update(mutate, precondition);
-      else await state.update(mutate);
+      await state.update(mutate, precondition);
       changed();
     },
 
@@ -1288,8 +1302,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     async keepProjectVersion(id: string, hash: string, precondition?: SettingsCommitPrecondition): Promise<void> {
       await entryOf(id);
       const mutate = (s: ManagedState) => { s.parts[id] = { ...(s.parts[id] ?? {}), projectKeptHash: hash }; };
-      if (precondition) await state.update(mutate, precondition);
-      else await state.update(mutate);
+      await state.update(mutate, precondition);
       changed();
     },
 
@@ -1312,11 +1325,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       const description = s0.parts[entry.id]?.description;
       const listedBy = Object.values(s0.templates).filter((t) => listOf({ version: 1, ...t.setup }, entry.kind as ManagedPartKind).includes(entry.id));
       try {
-        if (precondition?.catalog) {
-          await catalog.deleteAsset({ assetId: entry.id, expectedRevision: input.expectedRevision }, precondition.catalog);
-        } else {
-          await catalog.deleteAsset({ assetId: entry.id, expectedRevision: input.expectedRevision });
-        }
+        await catalog.deleteAsset({ assetId: entry.id, expectedRevision: input.expectedRevision }, precondition?.catalog);
       } catch (err) {
         // telemetry-exempt: rethrown as a ManagedError with a code the caller shows.
         mapCatalogError(err);
@@ -1405,11 +1414,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         }
         return out;
       };
-      let plugins: ReturnType<typeof managedPluginSelections>;
-      try { plugins = managedPluginSelections(setup.plugins); }
-      catch { // telemetry-exempt: safe structural refusal, no source values returned
-        throw new ManagedError('invalid', 'Invalid managed plugin selection.');
-      }
+      const plugins = readPluginSelections(setup.plugins);
       const next: ManagedAgentSetup = {
         version: plugins.length ? 2 : 1,
         plugins,
@@ -1430,25 +1435,12 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         if (serverKeys.has(content.serverKey)) throw new ManagedError('invalid', 'Two MCP parts in this setup use the same server key. Choose one; Clubhouse will not overwrite a server by precedence.');
         serverKeys.add(content.serverKey);
       }
-      // Run canonical projection whenever plugins are present or Antigravity's UTF-8 budget applies.
-      if (plugins.length > 0 || providerDescriptor(planned.providerId)?.hasManagedInstructionsByteBudget) {
-        const inputs = await loadProjectionInputs(next, live);
-        for (const selection of plugins) {
-          const loaded = inputs.loadedPlugins.get(selection.id);
-          if (!loaded || 'missing' in loaded) throw new ManagedError('not_found', 'A selected plugin is unavailable.');
-          if ('corrupt' in loaded) throw new ManagedError('invalid', loaded.message);
-        }
-        const plan = planManagedPluginProjection({
-          ...inputs,
-          selections: plugins,
-          target: { provider: planned.providerId ?? 'claude-code' },
-          projectId: planned.projectId,
-          extraSkillFolders: planned.skillFolders,
-          renderInstructions: planned.renderInstructions,
-          estimatedBudget: planned.estimatedBudget,
-        });
-        throwIfProjectionBlocked(plan);
-      }
+      await refuseBlockedSetup(next, live, planned.providerId, {
+        projectId: planned.projectId,
+        extraSkillFolders: planned.skillFolders,
+        renderInstructions: planned.renderInstructions,
+        estimatedBudget: planned.estimatedBudget,
+      });
       return next;
     },
 
@@ -1499,8 +1491,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       const wasManaged = !!agent?.managed;
       pluginMcps.retirePluginMcpTarget(projectPath, agentId);
       pluginHooks.retireHookTarget(projectPath, agentId);
-      if (precondition) await deps.setManagedSetup(projectPath, agentId, null, precondition);
-      else await deps.setManagedSetup(projectPath, agentId, null);
+      await deps.setManagedSetup(projectPath, agentId, null, precondition);
       if (agent && wasManaged) await deps.onUnmanaged?.(projectPath, agent);
       changed();
     },
@@ -1572,29 +1563,13 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       refuseSkillFolderClash(await skillFolders(keep(input.setup.skills), live));
       const previous = input.id ? (await allTemplates()).find(t => t.id === input.id) : undefined;
       if (previous?.setup.plugins?.length && input.setup.plugins === undefined) throw new ManagedError('invalid', 'This template contains plugins. Explicitly preserve its selections.');
-      let plugins: ReturnType<typeof managedPluginSelections>;
-      try { plugins = managedPluginSelections(input.setup.plugins); }
-      catch { // telemetry-exempt: safe structural refusal, no source values returned
-        throw new ManagedError('invalid', 'Invalid managed plugin selection.');
-      }
+      const plugins = readPluginSelections(input.setup.plugins);
       const keptSetup = { plugins, blocks: keep(input.setup.blocks), skills: keep(input.setup.skills), mcps: withClubhousePart(keep(input.setup.mcps)) };
       const keptSettings = templateSettingsToKeep(input.settings ?? {});
-      if (plugins.length > 0 || providerDescriptor(keptSettings.orchestrator)?.hasManagedInstructionsByteBudget) {
-        const inputs = await loadProjectionInputs(keptSetup, live);
-        for (const selection of plugins) {
-          const loaded = inputs.loadedPlugins.get(selection.id);
-          if (!loaded || 'missing' in loaded) throw new ManagedError('not_found', 'A selected plugin is unavailable.');
-          if ('corrupt' in loaded) throw new ManagedError('invalid', loaded.message);
-        }
-        const plan = planManagedPluginProjection({
-          ...inputs,
-          selections: plugins,
-          target: { provider: keptSettings.orchestrator ?? 'claude-code' },
-          projectId: project?.source.projectId ?? previous?.source?.projectId,
-          estimatedBudget: true,
-        });
-        throwIfProjectionBlocked(plan);
-      }
+      await refuseBlockedSetup(keptSetup, live, keptSettings.orchestrator, {
+        projectId: project?.source.projectId ?? previous?.source?.projectId,
+        estimatedBudget: true,
+      });
       const actor = actorOf(input.actor);
       const template = await state.update((s) => {
         const id = input.id ?? `template-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
@@ -1638,8 +1613,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         if (hashes.keptHash) t.projectKeptHash = hashes.keptHash;
         if (hashes.applied?.length) replaceMissed(s, id, hashes.applied, actorOf() !== undefined);
       };
-      if (precondition) await state.update(mutate, precondition);
-      else await state.update(mutate);
+      await state.update(mutate, precondition);
       changed();
     },
 
@@ -1651,8 +1625,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         forgetTemplateMisses(s, id);
         if (s.defaultHelperTemplateId === id) delete s.defaultHelperTemplateId;
       };
-      if (precondition) await state.update(mutate, precondition);
-      else await state.update(mutate);
+      await state.update(mutate, precondition);
       await auditManaged('managed.template.deleted', id);
       changed();
     },
@@ -1661,9 +1634,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     async templateConsumers(id: string): Promise<ManagedPartConsumer[]> {
       return (await managedAgents())
         .filter(({ agent }) => agent.managed?.templateId === id)
-        .map(({ projectPath, projectName, agent }) => ({
-          projectPath, projectName, agentId: agent.id, agentName: agent.name, color: agent.color, running: deps.isRunning(agent.id),
-        }));
+        .map(consumerOf);
     },
 
     /** Save an agent's whole setup and settings as a new template. */
@@ -1675,8 +1646,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         setup: { plugins: agent.managed.plugins ?? [], blocks: agent.managed.blocks, skills: agent.managed.skills, mcps: agent.managed.mcps },
         settings: settingsOf(agent, projectPath),
       };
-      if (precondition) return api.saveTemplate(input, undefined, precondition);
-      return api.saveTemplate(input);
+      return api.saveTemplate(input, undefined, precondition);
     },
 
     /** The changes an edit makes to a template, and the agents made from it. */
@@ -1752,17 +1722,10 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       }
       // Validate the complete proposed template (blocked plugins, skill clashes, and Antigravity 24,000-byte UTF-8 budget)
       // BEFORE mutating any consumer or saving the template, even when targets is empty (#6004).
-      if (nextPlugins.length > 0 || providerDescriptor(next.settings.orchestrator)?.hasManagedInstructionsByteBudget) {
-        const inputs = await loadProjectionInputs({ ...next.setup, plugins: nextPlugins }, live);
-        const templatePlan = planManagedPluginProjection({
-          ...inputs,
-          selections: nextPlugins,
-          target: { provider: next.settings.orchestrator ?? 'claude-code' },
-          projectId: current.source?.projectId,
-          estimatedBudget: true,
-        });
-        throwIfProjectionBlocked(templatePlan);
-      }
+      await refuseBlockedSetup({ ...next.setup, plugins: nextPlugins }, live, next.settings.orchestrator, {
+        projectId: current.source?.projectId,
+        estimatedBudget: true,
+      });
       const label = await templateLabeler();
       const plan = await pushPlan(id, current, next, live, label);
       const anyApplies = (changes: ManagedTemplateChange[], agent: DurableAgentConfig, projectPath: string) => changes.some((c) => pushApplies(c, agent, changes, next.settings, label, projectPath));
@@ -1980,8 +1943,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         mapCatalogError(err);
       }
       const next = { id: entry.id, expectedRevision: input.expectedRevision, content: payloadToContent(entry.kind as ManagedPartKind, payload).content };
-      if (precondition) return api.updatePart(next, precondition);
-      return api.updatePart(next);
+      return api.updatePart(next, precondition);
     },
 
     /** Read a part's head content, for delivery. */
@@ -2042,22 +2004,6 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         projectId: opts.projectId,
         renderInstructions: opts.renderInstructions,
         estimatedBudget: opts.estimatedBudget,
-      });
-    },
-
-    /** Compute the canonical projection plan across all 4 providers (for templates with no fixed CLI). */
-    async projectSetupMatrix(
-      setup: Pick<ManagedAgentSetup, 'blocks' | 'skills' | 'mcps' | 'plugins'>,
-      opts: { projectId?: string; estimatedBudget?: boolean } = {},
-    ) {
-      const live = await liveEntries();
-      const plugins = managedPluginSelections(setup.plugins);
-      const inputs = await loadProjectionInputs({ ...setup, plugins }, live);
-      return planManagedPluginProjectionMatrix({
-        ...inputs,
-        selections: plugins,
-        projectId: opts.projectId,
-        estimatedBudget: opts.estimatedBudget ?? true,
       });
     },
   };

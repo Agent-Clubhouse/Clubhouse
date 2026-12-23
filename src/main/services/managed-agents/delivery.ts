@@ -304,13 +304,6 @@ export function mcpServersOf(resolved: Resolved, installation?: InstallationLaun
   return servers;
 }
 
-export async function resolveManagedMcpServers(service: ManagedAgentsService, agent: DurableAgentConfig): Promise<Record<string, McpServerDef>> {
-  if (!agent.managed) return {};
-  const resolved = await resolveSetup(service, agent.managed, agent);
-  installationDelivery.require(agent.id);
-  return mcpServersOf(resolved);
-}
-
 function insideDir(dir: string, rel: string): string {
   const target = path.resolve(dir, rel);
   if (target !== dir && !target.startsWith(dir + path.sep)) throw new Error(`skill file escapes its folder: ${rel}`);

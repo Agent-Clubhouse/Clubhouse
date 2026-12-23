@@ -51,20 +51,3 @@ export async function readAgentIconData(filename: string): Promise<string | null
   const mime = AGENT_ICON_MIME[path.extname(filename).toLowerCase()] ?? 'image/png';
   return `data:${mime};base64,${data.toString('base64')}`;
 }
-
-/** Remove the icon file for an agent, except `keep` if given. */
-export async function removeAgentIconFile(agentId: string, keep?: string): Promise<void> {
-  const iconsDir = await getAgentIconsDir();
-  try {
-    const files = await fsp.readdir(iconsDir);
-    for (const file of files) {
-      if (file.startsWith(agentId + '.') && file !== keep) {
-        assertRemoteManagementAuthority();
-        await fsp.unlink(path.join(iconsDir, file));
-      }
-    }
-  } catch {
-    assertRemoteManagementAuthority();
-    // icons dir may not exist yet
-  }
-}

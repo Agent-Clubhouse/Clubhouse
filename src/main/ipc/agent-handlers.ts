@@ -1,7 +1,5 @@
-import { addressFromNamespacedId } from '../../shared/agent-address';
-import { isSafeRemoteConfigId, type RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
+import type { RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
 import { switchDurableAgentRuntime } from '../services/agent-runtime-switch';
-import * as runtimeProjects from '../services/project-store';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { LogRedactor } from '../../shared/log-redaction';
@@ -33,6 +31,7 @@ import { listHelpersEverywhere } from '../services/helper-index';
 import * as permissionQueue from '../services/annex-permission-queue';
 import { withHostSender, withHostValidatedArgs, stringArg, objectArg, arrayArg, numberArg, booleanArg, nullableArg, type ArgValidator } from './validation';
 import { handle } from './handle';
+import { remoteDurableTarget, remoteRunTarget } from './remote-refs';
 import { pickImageDataUrl } from './pick-image';
 import { isAccessLevel, type AccessLevel } from '../../shared/agent-access';
 import { withSavedAccess } from '../services/free-agent-settings';
@@ -226,32 +225,15 @@ function assertCreatable(projectPath: string): void {
   }
 }
 
-/** A remote agent's run (`remote||machine||agentId`), or null for a local one. Malformed remote ids are refused, never read locally. */
-function remoteRunTarget(agentId: string): { machine: string; agentId: string } | null {
-  if (!agentId.startsWith('remote||')) return null;
-  const target = addressFromNamespacedId(agentId);
-  if (!target?.machine || !target.agentId || target.machine.length > 256 || target.agentId.length > 256) throw new Error('Invalid remote run');
-  return { machine: target.machine, agentId: target.agentId };
-}
-
-/** A remote durable agent (`remote||machine||projectId`, `remote||machine||agentId`), or null when both are local. */
-function remoteDurableTarget(projectRef: string, agentId: string): { machine: string; projectId: string; agentId: string } | null {
-  const projectRemote = projectRef.startsWith('remote||');
-  const agentRemote = agentId.startsWith('remote||');
-  if (!projectRemote && !agentRemote) return null;
-  if (!projectRemote || !agentRemote) throw new Error('Invalid remote agent');
-  const project = addressFromNamespacedId(projectRef);
-  const agent = addressFromNamespacedId(agentId);
-  if (
-    !project?.machine || !agent?.machine
-    || project.machine !== agent.machine
-    || project.machine.length > 256
-    || !isSafeRemoteConfigId(project.agentId)
-    || !isSafeRemoteConfigId(agent.agentId)
-  ) {
-    throw new Error('Invalid remote agent');
-  }
-  return { machine: project.machine, projectId: project.agentId, agentId: agent.agentId };
+/** Drops a deleted agent's record. Null when it was gone already. */
+async function removeDisposed(projectPath: string, agentId: string): Promise<DeleteResult | null> {
+  const config = await agentConfig.getDurableConfig(projectPath, agentId);
+  if (!config) return null;
+  if (!isDisposedAgent(config)) return { ok: false, message: `${config.name} isn't deleted` };
+  const result = await agentConfig.deleteUnregister(projectPath, agentId);
+  // Its own disposed helpers (a helper that orchestrated) have no card left either (#3186).
+  if (result.ok) await removeDisposedHelpersOf(projectPath, agentId);
+  return result;
 }
 
 export function registerAgentHandlers(): void {
@@ -465,12 +447,8 @@ export function registerAgentHandlers(): void {
 
 
   handle(IPC.AGENT.REMOVE_DISPOSED, [stringArg(), stringArg()], async (projectPath, agentId) => {
-    const config = await agentConfig.getDurableConfig(projectPath, agentId);
-    if (!config) return { ok: true, message: 'Already removed' };
-    if (!isDisposedAgent(config)) return { ok: false, message: `${config.name} isn't deleted` };
-    const result = await agentConfig.deleteUnregister(projectPath, agentId);
-    // Its own disposed helpers (a helper that orchestrated) have no card left either (#3186).
-    if (result.ok) await removeDisposedHelpersOf(projectPath, agentId);
+    const result = await removeDisposed(projectPath, agentId);
+    if (!result) return { ok: true, message: 'Already removed' };
     if (result.ok) broadcastSnapshotRefresh();
     return result;
   });
@@ -485,13 +463,9 @@ export function registerAgentHandlers(): void {
     let removed = 0;
     const failed: RemoveDisposedManyResult['failed'] = [];
     for (const { projectPath, agentId } of entries) {
-      const config = await agentConfig.getDurableConfig(projectPath, agentId);
-      if (!config) continue;
-      if (!isDisposedAgent(config)) { failed.push({ agentId, message: `${config.name} isn't deleted` }); continue; }
-      const result = await agentConfig.deleteUnregister(projectPath, agentId);
-      if (!result.ok) { failed.push({ agentId, message: result.message }); continue; }
-      removed++;
-      await removeDisposedHelpersOf(projectPath, agentId);
+      const result = await removeDisposed(projectPath, agentId);
+      if (result?.ok) removed++;
+      else if (result) failed.push({ agentId, message: result.message });
     }
     if (removed > 0) broadcastSnapshotRefresh();
     return { removed, failed };
@@ -572,14 +546,14 @@ export function registerAgentHandlers(): void {
   });
 
   handle(IPC.AGENT.SWITCH_RUNTIME, [stringArg(), stringArg(), stringArg()], async (projectId, agentId, mode) => {
-    const version = runtimeProjects.projectRegistryMutationState();
+    const version = projectStore.projectRegistryMutationState();
     const dispatcherProject = projectId === DISPATCHER_PROJECT_ID;
     const project = dispatcherProject
       ? dispatcher.isDispatcherEnabled() ? { id: DISPATCHER_PROJECT_ID, name: 'Dispatcher', path: dispatcher.getDispatcherChatPath() } : undefined
-      : (await runtimeProjects.list()).find((entry) => entry.id === projectId);
+      : (await projectStore.list()).find((entry) => entry.id === projectId);
     if (!project) throw new Error('Project not found');
     const assertCurrent = () => {
-      const now = runtimeProjects.projectRegistryMutationState();
+      const now = projectStore.projectRegistryMutationState();
       if (now.pending || now.generation !== version.generation) throw new Error('Project changed. Refresh before switching runtime.');
       if (dispatcherProject && (!dispatcher.isDispatcherEnabled() || dispatcher.getDispatcherChatPath() !== project.path)) throw new Error('The Dispatcher changed. Refresh before switching runtime.');
     };
