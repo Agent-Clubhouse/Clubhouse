@@ -363,9 +363,7 @@ async function operationRoot(agentId: string): Promise<string | undefined> {
 }
 async function operationQuiet(agentId: string, root: string, target: string): Promise<void> {
   if (registeredTarget(agentId) !== target) throw new CheckpointOperationError('stale', 'The checkpoint target changed. Review it again.');
-  const reg = agentRegistry.get(agentId);
-  const cwd = reg?.cwd ?? reg?.projectPath;
-  if (!cwd || await repoRoot(cwd) !== root) throw new CheckpointOperationError('stale', 'The checkpoint repository changed. Review it again.');
+  if (await operationRoot(agentId) !== root) throw new CheckpointOperationError('stale', 'The checkpoint repository changed. Review it again.');
   try { await assertQuiet(agentId, root); }
   catch { throw new CheckpointOperationError('busy', 'Wait for agents in this worktree to finish before changing files.'); }
   if (registeredTarget(agentId) !== target) throw new CheckpointOperationError('stale', 'The checkpoint target changed. Review it again.');

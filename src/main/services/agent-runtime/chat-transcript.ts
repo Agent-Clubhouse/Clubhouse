@@ -137,11 +137,7 @@ const readText = (file: string): Promise<string> => orIfMissing(fsp.readFile(fil
 const readBytes = (file: string): Promise<Buffer> => orIfMissing<Buffer>(fsp.readFile(file), Buffer.alloc(0));
 async function readRange(file: string, start: number, end: number): Promise<Buffer> {
   const handle = await fsp.open(file, 'r');
-  try {
-    const buf = Buffer.alloc(end - start);
-    const { bytesRead } = await handle.read(buf, 0, buf.length, start);
-    return buf.subarray(0, bytesRead);
-  } finally { await handle.close(); }
+  try { return await readAt(handle, start, end); } finally { await handle.close(); }
 }
 async function saveIndex(dir: string, index: SessionIndex): Promise<void> {
   await fsp.mkdir(dir, { recursive: true });
@@ -956,9 +952,6 @@ export function chatTranscriptHead(agentId: string, sessionId?: string): Promise
     const id = sessionId ?? index.currentSessionId;
     return { sessionId: id, lastSeq: index.sessions.find((s) => s.sessionId === id)?.lastSeq ?? 0 };
   });
-}
-export async function lastSeqFor(agentId: string, sessionId: string): Promise<number> {
-  return serialized(sessionDir(agentId), async () => (await readIndex(agentId)).sessions.find((s) => s.sessionId === sessionId)?.lastSeq ?? 0);
 }
 export function transcriptExists(agentId: string): boolean {
   return fs.existsSync(transcriptPath(agentId)) || (fs.existsSync(sessionDir(agentId))

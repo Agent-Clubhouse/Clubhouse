@@ -18,7 +18,9 @@ vi.mock('fs/promises', async (importActual) => {
   return { ...actual, rename: vi.fn(actual.rename), readFile: vi.fn(actual.readFile), open: vi.fn(actual.open), stat: vi.fn(actual.stat), writeFile: vi.fn(actual.writeFile) };
 });
 
-import { appendChatEvent, chatTranscriptHead, flushAllTranscripts, readChatTranscript, lastSeqFor, transcriptPath, listChatSessions, resetTranscriptCache, flushTranscript, transcriptExists, cleanupTranscriptStaging } from './chat-transcript';
+import { appendChatEvent, chatTranscriptHead, flushAllTranscripts, readChatTranscript, transcriptPath, listChatSessions, resetTranscriptCache, flushTranscript, transcriptExists, cleanupTranscriptStaging } from './chat-transcript';
+
+const lastSeqFor = async (agentId: string, sessionId: string) => (await chatTranscriptHead(agentId, sessionId)).lastSeq;
 
 function ev(seq: number, sessionId = 's1', agentId = 'agent-1'): ChatEvent {
   return { v: CHAT_CONTRACT_VERSION, agentId, sessionId, seq, ts: seq, type: 'session_state', data: { state: 'idle' } };
