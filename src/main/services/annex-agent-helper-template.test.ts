@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AGENT_HELPER_TEMPLATE_LIMITS as LIMIT } from '../../shared/remote-agent-helper-template';
-import { AgentHelperTemplateError, AnnexAgentHelperTemplates, parseAgentHelperTemplateChange, type PreparedAgentHelperTemplate } from './annex-agent-helper-template';
+import { HostOperationError } from './annex-host-operations';
+import { AnnexAgentHelperTemplates, parseAgentHelperTemplateChange, type PreparedAgentHelperTemplate } from './annex-agent-helper-template';
 const target = { projectId: 'p', agentId: 'a' }, owner = 'original-host-pairing';
 const view = { version: 1 as const, target, revision: 'a'.repeat(64), value: null, primaryValue: null, appDefault: { id: 'default', name: 'Default' }, templates: [{ id: 'chosen', name: 'Chosen' }] };
 const change = () => ({ target, revision: view.revision, expected: null, value: 'chosen' });
@@ -37,7 +38,7 @@ it('binds owner, original target/revision/value and host-issued admission', asyn
 });
 it('retires deferred pre-acceptance work when authority ends, without reporting an applied value', async () => {
   let active = true, resume!: () => void; const effect = vi.fn();
-  const check = () => { if (!active) throw new AgentHelperTemplateError('agent_helper_template_authorization_revoked'); };
+  const check = () => { if (!active) throw new HostOperationError('agent_helper_template_authorization_revoked'); };
   vi.mocked(prepared.apply).mockImplementation(async (_value, fence) => { await new Promise<void>(resolve => { resume = resolve; }); fence(); effect(); return { applied: true, persistence: 'observed' }; });
   const admission = await service.admit(owner, change(), check), work: Promise<void>[] = [];
   await service.submit(owner, admission, check, p => work.push(p)); await vi.waitFor(() => expect(resume).toBeTypeOf('function'));

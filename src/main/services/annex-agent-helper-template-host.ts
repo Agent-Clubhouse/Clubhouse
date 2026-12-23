@@ -12,10 +12,11 @@ import { createManagedStateStore } from './managed-agents/state-store';
 import { builtinTemplates } from './managed-agents/builtins';
 import { managedAgents } from './managed-agents';
 import { applyManagedSettings } from './managed-agents/agents';
-import { AnnexAgentHelperTemplates, AgentHelperTemplateError, type AgentHelperTemplateHost } from './annex-agent-helper-template';
+import { AnnexAgentHelperTemplates, type AgentHelperTemplateHost } from './annex-agent-helper-template';
+import { HostOperationError } from './annex-host-operations';
 import type { DisplayReceipt } from './display-settings';
 
-const fail = (code: string): never => { throw new AgentHelperTemplateError(code); };
+const fail = (code: string): never => { throw new HostOperationError(code); };
 const helperValue = (agent: Readonly<DurableAgentConfig>) => agent.helperTemplateId || null;
 const eligible = (agent: Readonly<DurableAgentConfig>) => !!agent.managed && !agent.parentAgentId && !isDisposedAgent(agent);
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -114,7 +115,7 @@ export function createAgentHelperTemplateHost(overrides: Partial<AgentHelperTemp
             });
           } catch (error) {
             if (!applied) {
-              if (!checked && error instanceof AgentHelperTemplateError) throw error;
+              if (!checked && error instanceof HostOperationError) throw error;
               return { applied: checked ? null : false, persistence: 'unknown', error: checked ? 'agent_helper_template_outcome_unknown' : 'agent_helper_template_not_applied' };
             }
             // Audit/notification failure after the acceptance event cannot turn an applied value into a refusal.
