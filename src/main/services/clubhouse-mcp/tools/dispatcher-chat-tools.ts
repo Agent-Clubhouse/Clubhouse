@@ -33,6 +33,7 @@ import { readDispatcherAbilities } from '../../dispatcher/dispatcher-teaching';
 import { noteRequestDone } from '../../dispatcher/dispatcher-requests';
 import { capabilitiesText } from '../../../../shared/dispatcher-teaching';
 import { errorText } from '../../../../shared/error-text';
+import { guardedAnswer } from '../guarded-answer';
 import { jsonResult, textResult } from '../tool-result';
 
 /** One request or report: long enough for a plan, short enough to stay a message. */
@@ -129,17 +130,8 @@ export function registerDispatcherChatTools(): void {
         },
       },
     },
-    async (agentId, args) => {
-      try {
-        const read = await readDispatcherMemory(optionalString(args, 'page'));
-        return jsonResult(read);
-      } catch (err) {
-        if (err instanceof MemoryReadError) return textResult(err.message, true);
-        // telemetry-exempt: logged, and the error reaches the agent as the tool result
-        appLog('core:mcp', 'warn', 'read_memory failed', { meta: { agentId, error: errorText(err) } });
-        return textResult(`Memory could not be read: ${errorText(err)}`, true);
-      }
-    },
+    (agentId, args) => guardedAnswer('read_memory', agentId, async () => jsonResult(await readDispatcherMemory(optionalString(args, 'page'))),
+      { refusals: [MemoryReadError], prefix: 'Memory could not be read: ' }),
     { group: ['dispatcher', 'dispatcherChat'], grant: { actions: ['agent.read'], target: 'self' } },
   );
 
@@ -158,15 +150,10 @@ export function registerDispatcherChatTools(): void {
     },
     async (agentId, args) => {
       const page = requireString(args, 'page')?.trim();
-      if (!page || typeof args.text !== 'string') return textResult('write_memory needs page and text.', true);
-      try {
-        return textResult(JSON.stringify(await writeDispatcherMemory(page, args.text), null, 2));
-      } catch (err) {
-        if (err instanceof MemoryReadError) return textResult(err.message, true);
-        // telemetry-exempt: logged, and the error reaches the agent as the tool result
-        appLog('core:mcp', 'warn', 'write_memory failed', { meta: { agentId, error: errorText(err) } });
-        return textResult(`Memory could not be written: ${errorText(err)}`, true);
-      }
+      const { text } = args;
+      if (!page || typeof text !== 'string') return textResult('write_memory needs page and text.', true);
+      return guardedAnswer('write_memory', agentId, async () => jsonResult(await writeDispatcherMemory(page, text)),
+        { refusals: [MemoryReadError], prefix: 'Memory could not be written: ' });
     },
     { group: 'dispatcher', grant: { actions: ['memory.write'], target: 'self' } },
   );
@@ -179,15 +166,8 @@ export function registerDispatcherChatTools(): void {
         'Use it to answer "What can you do?": keep its groups, leave nothing out, and offer nothing it doesn\'t list.',
       inputSchema: { type: 'object', properties: {} },
     },
-    async (agentId) => {
-      try {
-        return textResult(capabilitiesText(await readDispatcherAbilities()));
-      } catch (err) {
-        // telemetry-exempt: logged, and the error reaches the agent as the tool result
-        appLog('core:mcp', 'warn', 'list_abilities failed', { meta: { agentId, error: errorText(err) } });
-        return textResult(`Your permissions could not be read: ${errorText(err)}`, true);
-      }
-    },
+    (agentId) => guardedAnswer('list_abilities', agentId, async () => textResult(capabilitiesText(await readDispatcherAbilities())),
+      { prefix: 'Your permissions could not be read: ' }),
     { group: 'dispatcherChat', grant: { actions: ['agent.read'], target: 'self' } },
   );
 
@@ -245,7 +225,7 @@ export function registerDispatcherChatTools(): void {
       const done = readDone(args);
       if (!Array.isArray(done)) return done;
       if (done.length && !request) return textResult('done needs request_id: the steps belong to a request.', true);
-      try {
+      return guardedAnswer('tell_user', agentId, async () => {
         // Noted whatever becomes of the news: the steps are done either way.
         const noted = done.length && request ? noteRequestDone(request, done) : 0;
         if (noted === null) return textResult(`There is no request ${request}, so the steps weren't noted. Use the id from the hand-off.`, true);
@@ -255,11 +235,7 @@ export function registerDispatcherChatTools(): void {
         if (result.held === 'later') return withNote(`Not shown yet. ${result.reason ?? 'Held for the next check-in summary.'}`);
         if (result.held === 'never') return withNote(`Not shown. ${result.reason ?? 'It was held back.'}`);
         return failure(result) ?? withNote('The user has it.');
-      } catch (err) {
-        // telemetry-exempt: logged, and the error reaches the agent as the tool result
-        appLog('core:mcp', 'warn', 'tell_user failed', { meta: { agentId, error: errorText(err) } });
-        return textResult(`It could not be delivered: ${errorText(err)}`, true);
-      }
+      }, { prefix: 'It could not be delivered: ' });
     },
     { group: 'dispatcher', grant: { actions: ['user.notify'], target: 'app' } },
   );

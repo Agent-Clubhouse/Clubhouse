@@ -52,6 +52,7 @@ import {
 import { isDispatcherCoordinatorId as isDispatcherAgentId } from '../dispatcher-gate';
 import { isDispatcherEnabled } from '../../dispatcher/dispatcher-settings';
 import { errorText } from '../../../../shared/error-text';
+import { guardedAnswer } from '../guarded-answer';
 import { textResult } from '../tool-result';
 
 type QuestionData = ChatEventDataMap['question'];
@@ -486,17 +487,7 @@ export function registerHelperQuestionTools(): void {
         required: ['requestId'],
       },
     },
-    async (agentId, args) => {
-      try {
-        return await answerHelperQuestion(agentId, args);
-      } catch (err) {
-        if (!(err instanceof McpArgError || err instanceof QuestionToolError)) {
-          // telemetry-exempt: the error reaches the calling agent as the tool result
-          appLog('core:mcp', 'warn', 'answer_helper_question failed', { meta: { agentId, error: errorText(err) } });
-        }
-        return textResult(errorText(err), true);
-      }
-    },
+    (agentId, args) => guardedAnswer('answer_helper_question', agentId, () => answerHelperQuestion(agentId, args), { refusals: [McpArgError, QuestionToolError] }),
     { group: 'orchestration', grant: { actions: ['agent.message'], target: 'my_helpers' } },
   );
 }

@@ -99,7 +99,8 @@ import {
 import * as projectStore from '../../project-store';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { errorText } from '../../../../shared/error-text';
-import { jsonResult, textResult } from '../tool-result';
+import { guardedAnswer } from '../guarded-answer';
+import { jsonResult } from '../tool-result';
 import { samePath } from '../../../util/same-path';
 
 /** Maximum transfer note length kept for notifications and result payload. */
@@ -926,23 +927,16 @@ export async function transferHelper(params: TransferHelperParams): Promise<Tran
   ));
 }
 
-async function transferHelperTool(agentId: string, args: Record<string, unknown>): Promise<McpToolResult> {
-  try {
+function transferHelperTool(agentId: string, args: Record<string, unknown>): Promise<McpToolResult> {
+  return guardedAnswer('transfer_helper', agentId, async () => {
     const helper = optionalString(args, 'helper')?.trim();
     if (!helper) throw new McpArgError('Missing required argument: helper');
     const to = optionalString(args, 'to')?.trim();
     if (!to) throw new McpArgError('Missing required argument: to');
     const project = optionalString(args, 'project')?.trim() || undefined;
     const note = optionalString(args, 'note')?.trim() || undefined;
-    const result = await transferHelper({ callerId: agentId, helper, to, project, note });
-    return jsonResult(result);
-  } catch (err) {
-    // telemetry-exempt: the error reaches the calling agent as the tool result
-    if (!(err instanceof McpArgError || err instanceof HelperTransferError)) {
-      appLog('core:mcp', 'warn', 'transfer_helper failed', { meta: { agentId, error: errorText(err) } });
-    }
-    return textResult(errorText(err), true);
-  }
+    return jsonResult(await transferHelper({ callerId: agentId, helper, to, project, note }));
+  }, { refusals: [McpArgError, HelperTransferError] });
 }
 
 /** Register `transfer_helper` in the orchestration tool group (#5888). */

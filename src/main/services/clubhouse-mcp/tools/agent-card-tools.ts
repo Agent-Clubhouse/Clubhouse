@@ -11,9 +11,9 @@
 
 import { registerGlobalTool, setDispatcherConnectionCheck } from '../tool-registry';
 import type { McpToolResult } from '../types';
-import { appLog } from '../../log-service';
 import { MAX_CARD_FIELD, UPDATE_CARD_TOOL, type AgentCardFields } from '../../dispatcher/dispatcher-agent-cards';
 import { getAgentCards, isWiredToDispatcher } from '../../dispatcher/dispatcher-agent-cards-watch';
+import { guardedAnswer } from '../guarded-answer';
 import { textResult } from '../tool-result';
 
 const ARGS: ReadonlyArray<[string, keyof AgentCardFields]> = [
@@ -60,16 +60,11 @@ export function registerAgentCardTools(): void {
     async (agentId, args) => {
       const fields = readCardArgs(args);
       if ('content' in fields) return fields as McpToolResult;
-      try {
+      return guardedAnswer(UPDATE_CARD_TOOL, agentId, async () => {
         const result = await getAgentCards().saveOwnCard(agentId, fields);
         if ('error' in result) return textResult(result.error, true);
         return textResult('Saved your card. The Dispatcher reads it from now on.');
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        // telemetry-exempt: logged, and the error reaches the agent as the tool result
-        appLog('core:mcp', 'warn', `${UPDATE_CARD_TOOL} failed`, { meta: { agentId, error: message } });
-        return textResult(`Your card could not be saved: ${message}`, true);
-      }
+      }, { prefix: 'Your card could not be saved: ' });
     },
     { group: 'dispatcherConnected', grant: { actions: ['agent.display'], target: 'self' } },
   );

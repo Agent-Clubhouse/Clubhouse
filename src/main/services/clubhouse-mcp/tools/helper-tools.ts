@@ -132,6 +132,7 @@ import { isDispatcherAgent, isDispatcherChatAgent } from '../dispatcher-gate';
 import { getDispatcherHelpersPath, isDispatcherCoordinatorPath, isDispatcherHelpersPath } from '../../dispatcher/dispatcher-paths';
 import { applyTemplateGrants } from '../../agent-grants-service';
 import { errorText } from '../../../../shared/error-text';
+import { guardedAnswer } from '../guarded-answer';
 import { jsonResult, textResult } from '../tool-result';
 import { samePath } from '../../../util/same-path';
 import { serialQueue } from '../../../util/serial-queue';
@@ -150,16 +151,8 @@ function optionalText(args: Record<string, unknown>, key: string): string | unde
 }
 
 /** Run a handler, turning argument errors and refusals into tool errors. */
-async function guarded(tool: string, agentId: string, fn: () => Promise<McpToolResult>): Promise<McpToolResult> {
-  try {
-    return await fn();
-  } catch (err) {
-    // telemetry-exempt: the error reaches the calling agent as the tool result
-    if (!(err instanceof McpArgError || err instanceof HelperToolError)) {
-      appLog('core:mcp', 'warn', `${tool} failed`, { meta: { agentId, error: errorText(err) } });
-    }
-    return textResult(errorText(err), true);
-  }
+function guarded(tool: string, agentId: string, fn: () => Promise<McpToolResult>): Promise<McpToolResult> {
+  return guardedAnswer(tool, agentId, fn, { refusals: [McpArgError, HelperToolError] });
 }
 
 /** A refusal meant for the caller, as is. */

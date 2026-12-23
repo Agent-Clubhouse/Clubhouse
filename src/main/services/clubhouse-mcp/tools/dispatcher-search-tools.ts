@@ -6,10 +6,9 @@
  */
 
 import { registerGlobalTool } from '../tool-registry';
-import { appLog } from '../../log-service';
 import { MAX_SEARCH_LIMIT, searchDispatcher, type SearchScope } from '../../dispatcher/dispatcher-search';
 import { McpArgError, optionalNumber, optionalString, requireString } from './validation';
-import { errorText } from '../../../../shared/error-text';
+import { guardedAnswer } from '../guarded-answer';
 import { jsonResult, textResult } from '../tool-result';
 
 /** The longest query taken. */
@@ -51,14 +50,8 @@ export function registerDispatcherSearchTools(): void {
       }
       if (!query) return textResult('Missing required argument: query', true);
       if (query.length > MAX_QUERY_CHARS) return textResult(`query is too long (${query.length} characters, at most ${MAX_QUERY_CHARS}).`, true);
-      try {
-        const result = await searchDispatcher(query, { scope, limit });
-        return jsonResult(result);
-      } catch (err) {
-        // telemetry-exempt: logged, and the error reaches the agent as the tool result
-        appLog('core:mcp', 'warn', 'search_memory failed', { meta: { agentId, error: errorText(err) } });
-        return textResult(`The search failed: ${errorText(err)}`, true);
-      }
+      return guardedAnswer('search_memory', agentId, async () => jsonResult(await searchDispatcher(query, { scope, limit })),
+        { prefix: 'The search failed: ' });
     },
     { group: ['dispatcher', 'dispatcherChat'], grant: { actions: ['agent.read'], target: 'self' } },
   );

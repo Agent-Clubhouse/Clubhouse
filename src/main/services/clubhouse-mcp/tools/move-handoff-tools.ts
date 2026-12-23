@@ -20,6 +20,7 @@ import {
   MAX_MOVE_HANDOFF_SUMMARY_CHARS,
   writeMoveHandoff,
 } from '../../provider-move-handoff';
+import { guardedAnswer } from '../guarded-answer';
 import { compactResult, errorResult } from '../tool-result';
 
 export function registerMoveHandoffTools(): void {
@@ -66,7 +67,7 @@ export function registerMoveHandoffTools(): void {
         return errorResult('Only durable agents can write a provider-move handoff.');
       }
 
-      try {
+      return guardedAnswer('write_move_handoff', agentId, async () => {
         const result = await writeMoveHandoff(agentId, registration.projectPath, rawSummary);
         appLog('core:mcp', 'info', 'write_move_handoff: saved', {
           meta: {
@@ -84,12 +85,7 @@ export function registerMoveHandoffTools(): void {
           helperCount: result.helperCount,
           dirtyFiles: result.dirtyFiles,
         });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        // telemetry-exempt: logged without summary content; error reaches caller as tool result.
-        appLog('core:mcp', 'warn', 'write_move_handoff failed', { meta: { agentId, error: message } });
-        return errorResult(`Could not write move handoff: ${message}`);
-      }
+      }, { prefix: 'Could not write move handoff: ' });
     },
     { group: 'agentMoveHandoff', grant: { actions: ['agent.read'], target: 'self' } },
   );

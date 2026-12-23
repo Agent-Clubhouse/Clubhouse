@@ -10,10 +10,10 @@ import type { McpToolResult } from '../types';
 import { isDispatcherAgent } from '../dispatcher-gate';
 import { agentRegistry, getAgentCwd } from '../../agent-registry';
 import { AppearanceError, renameAgent, updateAgentAppearance, updateProjectAppearance, type AppearanceActor } from '../../appearance-service';
-import { appLog } from '../../log-service';
 import { McpArgError, optionalString } from './validation';
 import { AGENT_COLORS } from '../../../../shared/name-generator';
-import { errorResult, jsonResult } from '../tool-result';
+import { guardedAnswer } from '../guarded-answer';
+import { jsonResult } from '../tool-result';
 
 function actorFor(agentId: string): AppearanceActor {
   const cwd = getAgentCwd(agentId) ?? agentRegistry.get(agentId)?.projectPath;
@@ -29,16 +29,8 @@ function assertOnly(args: Record<string, unknown>, allowed: readonly string[]): 
   if (unknown.length > 0) throw new McpArgError(`This tool can't change ${unknown.join(', ')}. It takes only: ${allowed.join(', ')}.`);
 }
 
-async function guarded(tool: string, agentId: string, run: () => Promise<unknown>): Promise<McpToolResult> {
-  try {
-    return jsonResult(await run());
-  } catch (err) {
-    if (err instanceof AppearanceError || err instanceof McpArgError) return errorResult(err.message);
-    const message = err instanceof Error ? err.message : String(err);
-    // telemetry-exempt: logged; the error reaches the agent as the tool result
-    appLog('core:mcp', 'warn', `${tool} failed`, { meta: { agentId, error: message } });
-    return errorResult(message);
-  }
+function guarded(tool: string, agentId: string, run: () => Promise<unknown>): Promise<McpToolResult> {
+  return guardedAnswer(tool, agentId, async () => jsonResult(await run()), { refusals: [AppearanceError, McpArgError] });
 }
 
 const COLOR_IDS = AGENT_COLORS.map((c) => c.id);
