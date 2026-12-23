@@ -436,7 +436,6 @@ export function createBridgeMock() {
       deletePatchStatus: vi.fn(async () => ({ state: 'unknown' as const, artifacts: [] })),
       deletePatchRead: vi.fn(async () => { throw new Error('inert_patch_read_unavailable'); }),
       deletePatchSave: vi.fn(async () => ({ state: 'cancelled' as const })),
-      agentSettings: vi.fn(async () => ({ status: 'offline' })),
       dispatcherDetails: vi.fn(async () => ({ status: 'unavailable' })),
       controllerChatPage: vi.fn(async () => ({ status: 'offline' })),
       controllerChatSessions: vi.fn(async () => ({ status: 'offline' })),

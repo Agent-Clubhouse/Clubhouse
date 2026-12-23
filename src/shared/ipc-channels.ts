@@ -608,7 +608,6 @@ export const IPC = {
     GIT_OPERATION: 'annex-client:git-operation',
     OPERATION_RECEIPT: 'annex-client:operation-receipt',
     CHAT_PAGE: 'annex-client:chat-page',
-    AGENT_SETTINGS: 'annex-client:agent-settings',
     AGENT_DETAILS: 'annex-client:agent-details',
     DISPATCHER_DETAILS: 'annex-client:dispatcher-details',
     AGENT_CHANGES: 'annex-client:agent-changes',

@@ -1,4 +1,3 @@
-import { RemoteSettingsCard } from './RemoteSettingsCard';
 import { ExecutionPolicyFields } from '../ExecutionPolicyFields';
 /**
  * The Settings card (#2280): the agent's key settings at the top of Agent
@@ -21,7 +20,6 @@ import type { Agent, DurableConfigUpdates, QuickRunChanges } from '../../../../s
 import type { ChatSessionView, ChatViewState } from '../../../stores/chatStore';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useOrchestratorStore } from '../../../stores/orchestratorStore';
-import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { Button } from '../../../components/Button';
 import { useEffectiveOrchestrators } from '../../../hooks/useEffectiveOrchestrators';
 import { useReadFor } from '../../../hooks/useRead';
@@ -188,12 +186,8 @@ function QuickTemplateLine({ templateId, changes }: { templateId: string; change
   );
 }
 
-/** One Settings card for managed, plain and remote agents. */
+/** One Settings card for managed and plain agents. One on another machine has RemoteSettingsCard. */
 export function SettingsCard(props: SettingsCardProps) {
-  return isRemoteProjectId(props.agent.projectId) ? <RemoteSettingsCard {...props} /> : <LocalSettingsCard {...props} />;
-}
-
-function LocalSettingsCard(props: SettingsCardProps) {
   const { agent, chat, projectPath, provider } = props;
   const local = agent.kind === 'durable' && !!projectPath;
   const { value: setup } = useManagedSetup(local ? projectPath : undefined, local ? agent.id : undefined);
