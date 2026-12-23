@@ -142,11 +142,11 @@ function grant(agentId: string): string {
   return made.request.requestId;
 }
 
-const clean = () => {
+const clean = async () => {
   state.runtimes.length = 0;
   agentRegistry.untrack('controller');
   _resetDispatcherChannelForTesting();
-  _resetDispatcherRequestsForTesting();
+  await _resetDispatcherRequestsForTesting();
   _resetDispatcherDeliveryForTesting();
   _resetGrantRequestsForTesting({ keepListeners: true });
   _resetDisposeRequestsForTesting();
@@ -155,11 +155,11 @@ const clean = () => {
 };
 baseDir.path = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-voice-attention-'));
 afterAll(() => removeTestTempDirSync(baseDir.path));
-beforeEach(() => {
-  clean();
+beforeEach(async () => {
+  await clean();
   agentRegistry.register('controller', { projectPath: '/dispatcher', orchestrator: 'claude-code', runtime: 'chat' });
 });
-afterEach(async () => { await broker?.dispose(); broker = null; clean(); });
+afterEach(async () => { await broker?.dispose(); broker = null; await clean(); });
 
 const TAP = "This one needs a tap on the call screen's approval card, or in Needs you. A spoken yes cannot approve it.";
 

@@ -26,7 +26,8 @@ afterEach(() => { for (const dir of dirs.splice(0)) removeTestTempDirSync(dir); 
 const providers = [new ClaudeCodeProvider(), new CodexCliProvider(), new CopilotCliProvider()];
 
 describe('bounded durable Dispatcher context', () => {
-  it.each(providers)('keeps current facts outside instructions across repeated real writes on $id', async (provider) => {
+  // One case each: together their writes reach the time limit on a slow Windows disk.
+  it.each(providers.flatMap((provider) => (['work', 'chat'] as const).map((role) => ({ provider, id: provider.id, role }))))('keeps current facts outside $role instructions across repeated real writes on $id', async ({ provider, role }) => {
     const dir = temp();
     const root = path.join(dir, 'memory');
     const opts = { memoryRoot: root, notesDir: path.join(dir, 'notes') };
@@ -35,25 +36,25 @@ describe('bounded durable Dispatcher context', () => {
     const procedural = fs.readFileSync(path.join(dir, skillFile(provider.conventions, 'tool-procedures')), 'utf8');
     expect(procedural).toContain('No hooks, filters, setup, submodules, installs or repository code are run by import.');
     expect(procedural).toContain('Only through Clubhouse tools.');
-    const inputs = [instructionsWithSkills(work, 'work', provider.conventions), appendSection(instructionsWithSkills(chat, 'chat', provider.conventions), personalityInstructions('Sample', { preset: 'custom', text: custom }))];
-    for (const input of inputs) {
-      const initial = await withMemoryIndex(input, opts);
-      for (let n = 0; n < 8; n++) {
-        const facts = `Current decision ${n}: wait for explicit approval.\n${'linked detail '.repeat(n * 80)}`;
-        await memoryWrite('index.md', facts, 'agent tool', root);
-        const rendered = await withMemoryIndex(input, opts);
-        await provider.writeInstructions(dir, rendered);
-        expect(await provider.readInstructions(dir)).toBe(initial);
-        expect(rendered).not.toContain(`Current decision ${n}`);
-        expect(rendered).toContain(MEMORY_LOOKUP_INSTRUCTIONS);
-        expect((await readDispatcherMemory(undefined, root)).text).toContain(`Current decision ${n}`);
-        expect(fs.readFileSync(path.join(root, 'index.md'), 'utf8')).toBe(facts);
-        expect(fs.readdirSync(path.join(root, 'history', 'index.md')).length).toBeLessThanOrEqual(5);
-      }
-      // Stored custom text is copied whole; it is not part of a truncation budget.
-      if (input.includes(custom)) expect(initial).toContain(custom);
-      expect(Buffer.byteLength(initial)).toBeLessThan(24 * 1024);
+    const input = role === 'work'
+      ? instructionsWithSkills(work, 'work', provider.conventions)
+      : appendSection(instructionsWithSkills(chat, 'chat', provider.conventions), personalityInstructions('Sample', { preset: 'custom', text: custom }));
+    const initial = await withMemoryIndex(input, opts);
+    for (let n = 0; n < 8; n++) {
+      const facts = `Current decision ${n}: wait for explicit approval.\n${'linked detail '.repeat(n * 80)}`;
+      await memoryWrite('index.md', facts, 'agent tool', root);
+      const rendered = await withMemoryIndex(input, opts);
+      await provider.writeInstructions(dir, rendered);
+      expect(await provider.readInstructions(dir)).toBe(initial);
+      expect(rendered).not.toContain(`Current decision ${n}`);
+      expect(rendered).toContain(MEMORY_LOOKUP_INSTRUCTIONS);
+      expect((await readDispatcherMemory(undefined, root)).text).toContain(`Current decision ${n}`);
+      expect(fs.readFileSync(path.join(root, 'index.md'), 'utf8')).toBe(facts);
+      expect(fs.readdirSync(path.join(root, 'history', 'index.md')).length).toBeLessThanOrEqual(5);
     }
+    // Stored custom text is copied whole; it is not part of a truncation budget.
+    if (role === 'chat') expect(initial).toContain(custom);
+    expect(Buffer.byteLength(initial)).toBeLessThan(24 * 1024);
   });
 
   it('refuses oversized shipped context instead of silently trimming authority or user text', () => {
