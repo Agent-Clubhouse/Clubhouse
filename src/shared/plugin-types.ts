@@ -206,7 +206,7 @@ export interface PluginThemeDeclaration {
   gradients?: ThemeGradients;
 }
 
-/** Declare agent configuration that is auto-injected on plugin registration (v0.7+). */
+/** @deprecated Never reaches an agent: accepted for compatibility and ignored; will be removed in the next plugin API major. */
 export interface PluginAgentConfigDeclaration {
   /** Skills to inject — mapping of skill name to markdown content. */
   skills?: Record<string, string>;
@@ -216,7 +216,7 @@ export interface PluginAgentConfigDeclaration {
   agentTemplates?: Record<string, string>;
 }
 
-/** Declare a global dialog action (v0.7+). */
+/** @deprecated The dialog is never opened: accepted for compatibility and ignored; will be removed in the next plugin API major. */
 export interface PluginGlobalDialogDeclaration {
   /** Display label for the dialog in command palette / menus. */
   label: string;
@@ -267,9 +267,9 @@ export interface PluginContributes {
   sounds?: PluginSoundPackDeclaration;
   /** Declare color themes that ship with this plugin (v0.7+). */
   themes?: PluginThemeDeclaration[];
-  /** Declare agent configuration to auto-inject (v0.7+). */
+  /** @deprecated Never reaches an agent: accepted for compatibility and ignored; will be removed in the next plugin API major. */
   agentConfig?: PluginAgentConfigDeclaration;
-  /** Declare a global dialog action (v0.7+). */
+  /** @deprecated The dialog is never opened: accepted for compatibility and ignored; will be removed in the next plugin API major. */
   globalDialog?: PluginGlobalDialogDeclaration;
   /** Declare canvas widget types that this plugin provides (v0.7+, requires 'canvas' permission). */
   canvasWidgets?: PluginCanvasWidgetDeclaration[];
@@ -356,7 +356,7 @@ export interface PluginModule {
   MainPanel?: React.ComponentType<{ api: PluginAPI }>;
   SidebarPanel?: React.ComponentType<{ api: PluginAPI }>;
   SettingsPanel?: React.ComponentType<{ api: PluginAPI }>;
-  /** Global dialog panel rendered as a modal overlay (v0.7+). */
+  /** @deprecated Never rendered: accepted for compatibility and ignored; will be removed in the next plugin API major. */
   DialogPanel?: React.ComponentType<{ api: PluginAPI; onClose: () => void }>;
 }
 
@@ -1023,6 +1023,7 @@ export interface BadgesAPI {
   /** Set or update a badge. Key is unique within this plugin + target combo. */
   set(options: {
     key: string;
+    /** Use `'count'`. `'dot'` is deprecated and shows nothing: accepted for compatibility and ignored; will be removed in the next plugin API major. */
     type: 'count' | 'dot';
     value?: number;
     target:
