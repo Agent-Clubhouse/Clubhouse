@@ -1,5 +1,6 @@
 import * as fsp from 'fs/promises';
 import { replaceFile } from '../../util/atomic-file';
+import { serialQueue } from '../../util/serial-queue';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { AgentRuntime, ChatEvent } from '../../../shared/chat';
@@ -28,7 +29,7 @@ class QuietRolloverAborted extends RestartDeclined {}
 
 const file = () => path.join(getBaseDirPath(), 'dispatcher-work-activity.json');
 let activity: IdleActivity | null | undefined;
-let saving = Promise.resolve();
+const saves = serialQueue();
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
 function readActivity(): IdleActivity | null {
@@ -42,15 +43,18 @@ function readActivity(): IdleActivity | null {
   }
   return activity;
 }
+function writeActivity(next: IdleActivity): Promise<void> {
+  return saves(async () => {
+    await fsp.mkdir(path.dirname(file()), { recursive: true });
+    await replaceFile(file(), JSON.stringify(next), undefined);
+  });
+}
 function saveActivity(): void {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = undefined;
   const next = activity;
   if (!next) return;
-  saving = saving.then(async () => {
-    await fsp.mkdir(path.dirname(file()), { recursive: true });
-    await replaceFile(file(), JSON.stringify(next), undefined);
-  }).catch(() => {
+  writeActivity(next).catch(() => {
     // telemetry-exempt: cached activity still prevents premature rollover this run
   });
 }
@@ -137,16 +141,7 @@ export async function prepareWorkAfterInactivity(agentId: string, incomingTaskId
   // renewing the same inactive conversation on every incoming message.
   try {
     if (deps.commitRollover) await deps.commitRollover(agentId, now);
-    else {
-      const write = saving.then(async () => {
-    await fsp.mkdir(path.dirname(file()), { recursive: true });
-    await replaceFile(file(), JSON.stringify(next), undefined);
-  });
-      saving = write.catch(() => {
-        // telemetry-exempt: write rejection is handled below by keeping the existing conversation
-      });
-      await write;
-    }
+    else await writeActivity(next);
   } catch {
     // telemetry-exempt: keep the existing conversation if the boundary cannot be saved
     return false;
@@ -173,5 +168,5 @@ export async function prepareWorkAfterInactivity(agentId: string, incomingTaskId
 
 export async function _resetIdleConversationForTesting(): Promise<void> {
   if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = undefined; await saving; activity = undefined; saving = Promise.resolve();
+  saveTimer = undefined; await saves.settled(); activity = undefined;
 }

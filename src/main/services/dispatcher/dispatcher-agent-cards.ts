@@ -1,5 +1,6 @@
 import * as fsp from 'fs/promises';
 import { replaceFile } from '../../util/atomic-file';
+import { serialQueue } from '../../util/serial-queue';
 import { readStateFile, setAsideStateFile } from '../../util/state-file-backup';
 /**
  * Agent cards (#3041, part of #3034): each agent connected to the Dispatcher
@@ -224,7 +225,8 @@ function parseStore(text: string): CardStore {
 export class AgentCards {
   private store: CardStore | null = null;
   private loading: Promise<CardStore | null> | null = null;
-  private queue: Promise<unknown> = Promise.resolve();
+  /** One store change at a time: syncs, deliveries and saves never interleave. */
+  private readonly serial = serialQueue();
 
   constructor(private readonly deps: AgentCardDeps) {}
 
@@ -239,13 +241,6 @@ export class AgentCards {
 
   private iso(): string {
     return new Date(this.now()).toISOString();
-  }
-
-  /** One store change at a time: syncs, deliveries and saves never interleave. */
-  private serial<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(fn, fn);
-    this.queue = run.catch((): void => undefined);
-    return run;
   }
 
   /** Null while the file can't be read or set aside: nothing is changed or saved over it. */
@@ -521,7 +516,7 @@ export class AgentCards {
 
   /** The agent's card as its Details card and list_agents show it, or null when it has no record. */
   async status(agentId: string): Promise<AgentCardStatus | null> {
-    await this.queue;
+    await this.serial.settled();
     const rec = (await this.load())?.agents[agentId];
     if (!rec) return null;
     const text = await readAgentCard(rec.page, this.deps.memoryRoot);

@@ -1,5 +1,6 @@
 import * as fsp from 'fs/promises';
 import { replaceFile } from '../../util/atomic-file';
+import { serialQueue } from '../../util/serial-queue';
 /**
  * The Dispatcher's background work (#3040): Clubhouse's own hidden Actions
  * for memory upkeep and check-ins, kept in step with the Behavior level.
@@ -220,14 +221,14 @@ async function recordUpkeepTelemetry(root: string, now: number, report: UpkeepRe
   }
 }
 
-let upkeepChain: Promise<unknown> = Promise.resolve();
+let upkeepRuns = serialQueue();
 
 /**
  * Run upkeep now and work out what the Dispatcher should check. One run at a
  * time, so the nightly and the idle upkeep never overlap.
  */
 export function runDispatcherUpkeep(): Promise<{ send: string } | { skip: string }> {
-  const run = upkeepChain.then(async (): Promise<{ send: string } | { skip: string }> => {
+  return upkeepRuns(async (): Promise<{ send: string } | { skip: string }> => {
     const root = deps.memoryRoot();
     const now = deps.now();
     const state = await readState();
@@ -269,8 +270,6 @@ export function runDispatcherUpkeep(): Promise<{ send: string } | { skip: string
     await recordUpkeepTelemetry(root, now, report, changed.length, text !== null);
     return text ? { send: text } : { skip: 'Memory is up to date; nothing needed checking.' };
   });
-  upkeepChain = run.catch((): void => undefined);
-  return run;
 }
 
 const upkeepGate: AppActionGate = () => runDispatcherUpkeep();
@@ -323,5 +322,5 @@ export function _resetDispatcherBackgroundForTesting(): void {
   stop?.();
   stop = null;
   deps = defaultDeps;
-  upkeepChain = Promise.resolve();
+  upkeepRuns = serialQueue();
 }

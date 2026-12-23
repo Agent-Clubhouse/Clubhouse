@@ -1,5 +1,6 @@
 import * as fsp from 'fs/promises';
 import { replaceFile } from '../../util/atomic-file';
+import { serialQueue } from '../../util/serial-queue';
 import * as fs from 'fs';
 import * as path from 'path';
 import { getBaseDirPath } from '../base-dir';
@@ -14,7 +15,7 @@ export interface RecoveryBudgetStore { read(): unknown; write(state: BudgetState
 /** The reservation is saved before stopping anything, including across app relaunches. */
 export function createRecoveryBudget(store: RecoveryBudgetStore) {
   let state: BudgetState | undefined;
-  let chain = Promise.resolve();
+  const enqueue = serialQueue();
   const read = () => {
     if (state) return state;
     try {
@@ -30,27 +31,26 @@ export function createRecoveryBudget(store: RecoveryBudgetStore) {
   return {
     blocked: () => read().blocked,
     reserve(now = Date.now()): Promise<boolean> {
-      let allowed = false;
-      const task = chain.then(async () => {
+      return enqueue(async () => {
         const previous = read();
         const attempts = previous.attempts.filter((at) => at > now - AUTO_RESTART_WINDOW_MS);
         const next = { attempts, blocked: previous.blocked || attempts.length >= AUTO_RESTART_LIMIT };
         if (!next.blocked) next.attempts.push(now);
         state = next;
-        try { await store.write(next); allowed = !next.blocked; }
+        try {
+          await store.write(next);
+          return !next.blocked;
+        }
         catch {
           // telemetry-exempt: failed persistence fails closed to blocked and refuses automatic restart
           state = { ...next, blocked: true };
+          return false;
         }
       });
-      chain = task.catch(() => {
-        // telemetry-exempt: caller observes failure via allowed=false and blocked=true
-      });
-      return task.then(() => allowed);
     },
     /** Refund one exact reservation when automatic recovery declined before stopping anything. */
-    async release(at: number): Promise<void> {
-      const task = chain.then(async () => {
+    release(at: number): Promise<void> {
+      return enqueue(async () => {
         const previous = read();
         if (previous.blocked) return;
         const idx = previous.attempts.lastIndexOf(at);
@@ -64,21 +64,13 @@ export function createRecoveryBudget(store: RecoveryBudgetStore) {
           // telemetry-exempt: failed refund write keeps the existing saved reservation intact
         }
       });
-      chain = task.catch(() => {
-        // telemetry-exempt: refund failures keep the reservation in place rather than disrupting callers
-      });
-      await task;
     },
-    async reset(): Promise<void> {
-      const task = chain.then(async () => {
+    reset(): Promise<void> {
+      return enqueue(async () => {
         const next: BudgetState = { attempts: [], blocked: false };
         await store.write(next);
         state = next;
       });
-      chain = task.catch(() => {
-        // telemetry-exempt: reset rejection propagates to the awaited caller below
-      });
-      await task;
     },
   };
 }
