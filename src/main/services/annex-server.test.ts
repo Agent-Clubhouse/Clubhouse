@@ -108,6 +108,7 @@ import * as agentCalls from './annex-agent-calls';
 import { receiveCapacityProbe } from './handoff-capacity-host';
 import { receiveQuotaForecastProbe } from './quota-forecast-host';
 import { receiveNetworkHandoff, receiveHandoffTransfer } from './handoff-host';
+import type { GitReadName } from './annex-git-routes';
 import type { AnnexSettings } from '../../shared/types';
 import * as projectStateStore from './project-state-store';
 import * as mobileAgents from './mobile-agents';
@@ -8090,6 +8091,19 @@ describe('annex-server', () => {
           expect(effects).toBe(0);
         }
       } finally { await fsp.rm(folder, { recursive: true, force: true }); }
+    });
+
+    it('has a route for each git read, which hands on its name', () => {
+      const reads: Record<GitReadName, true> = {
+        info: true, log: true, diff: true, 'show-commit': true, 'commit-diff': true, 'branch-changes': true, 'branch-log': true, 'branch-file-patch': true,
+        'pull-request-info': true, 'diff-numstat': true, 'head-sha': true, 'github-repo': true,
+      };
+      const nameAt = (rest: string) => {
+        const url = `/api/v1/projects/p1/git/${rest}`;
+        return url.match(annexServer.resolveAnnexHttpRoute('GET', url)?.pattern ?? /$^/)?.[2];
+      };
+      for (const name of Object.keys(reads)) expect([nameAt(name), nameAt(`${name}?agentId=a`)]).toEqual([name, name]);
+      for (const other of ['', 'inf', 'information', 'log/extra', 'stage']) expect(nameAt(other), other).toBeUndefined();
     });
 
     it('#4001 selected Git routes use the registered target and refuse stale selection', async () => {
