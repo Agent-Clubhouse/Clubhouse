@@ -103,9 +103,8 @@ interface ManagedSession {
   pendingCommand?: string;
   /** Present only for a plain shell terminal owned by this PTY manager. */
   shellCwd?: string;
-  eofTimer?: ReturnType<typeof setTimeout>;
-  termTimer?: ReturnType<typeof setTimeout>;
-  killTimer?: ReturnType<typeof setTimeout>;
+  /** The later steps of a graceful kill: end of input, SIGTERM, then a kill. */
+  killTimers: Array<ReturnType<typeof setTimeout>>;
   requireObservedExit?: boolean;
   /** Invoked by endSession, on whichever path ends the run. */
   onExitCallback?: AgentExitCallback;
@@ -302,6 +301,7 @@ function createSession(process: pty.IPty, agentId: string, pendingCommand?: stri
     headInputModes: new PtyInputModeTracker(),
     evictedTail: '',
     evictedChars: 0,
+    killTimers: [],
     pendingCommand,
   };
 }
@@ -520,19 +520,13 @@ export function hasPendingCommand(agentId: string): boolean {
   return !!session && !session.killing && !!session.pendingCommand;
 }
 
-function clearKillTimers(session: ManagedSession): void {
-  clearTimeout(session.eofTimer);
-  clearTimeout(session.termTimer);
-  clearTimeout(session.killTimer);
-}
-
 function cleanupSession(agentId: string): void {
   terminalPromptState.clear(agentId);
   headlessTerminal.dispose(agentId);
   const session = sessions.get(agentId);
   if (session) {
     session.logRedactor.endRun();
-    clearKillTimers(session);
+    session.killTimers.forEach(clearTimeout);
   }
   sessions.delete(agentId);
   renderDiag.forget(agentId);
@@ -886,27 +880,20 @@ export function gracefulKill(agentId: string, exitCommand: string = '/exit\r'): 
   }
 
   const proc = session.process;
-  // Each timer checks this is still the session, in case a new spawn replaced it.
-  const isCurrent = () => sessions.get(agentId) === session;
+  const later = (delayMs: number, stage: 'eof' | 'sigterm' | 'sigkill', act: () => void) => setTimeout(() => {
+    // A new spawn may have replaced the session.
+    if (sessions.get(agentId) !== session) return;
+    agentKillStage(agentId, stage);
+    act();
+  }, delayMs);
 
   // Clear any existing kill timers from a prior rapid kill call
-  clearKillTimers(session);
-
-  session.eofTimer = setTimeout(() => {
-    if (!isCurrent()) return;
-    agentKillStage(agentId, 'eof');
+  session.killTimers.forEach(clearTimeout);
+  session.killTimers = [later(3000, 'eof', () => {
     try { proc.write('\x04'); } catch { /* dead */ }
-  }, 3000);
-
-  session.termTimer = setTimeout(() => {
-    if (!isCurrent()) return;
-    agentKillStage(agentId, 'sigterm');
+  }), later(6000, 'sigterm', () => {
     try { proc.kill('SIGTERM'); } catch { /* dead */ }
-  }, 6000);
-
-  session.killTimer = setTimeout(() => {
-    if (!isCurrent()) return;
-    agentKillStage(agentId, 'sigkill');
+  }), later(9000, 'sigkill', () => {
     try { proc.kill(); } catch (error) {
       // A failed signal is not an exit. Keep the process tracked so strict
       // callers time out instead of acknowledging/deleting a live runtime.
@@ -916,7 +903,7 @@ export function gracefulKill(agentId: string, exitCommand: string = '/exit\r'): 
     }
     if (session.requireObservedExit) return;
     endSession(agentId, session, { code: 1, buffer: '', killed: true, tail: '' });
-  }, 9000);
+  })];
 }
 
 export function kill(agentId: string): void {
