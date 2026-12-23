@@ -3,14 +3,13 @@ import { appendSettingsAudit, currentSettingsOrigin } from '../settings-audit';
 import { appLog } from '../log-service';
 import { isCatalogId } from '../asset-catalog/validation';
 import { ManagedError } from './service';
-import { oneOfText } from '../../../shared/remote-page';
-import { copyFields, isBoolean, isString, listOf, openRecord, optional, whole, type Checked } from '../../../shared/shapes';
+import { copyFields, isBoolean, isString, listOf, oneOf, openRecord, optional, whole, type Checked } from '../../../shared/shapes';
 
 const isDate = (value: unknown): value is string => isString(value) && Number.isFinite(Date.parse(value));
 const isPartRevision = openRecord({ id: isCatalogId, revision: whole(1, Infinity) });
 const receiptFields = {
   id: isCatalogId, agentId: isCatalogId, requestedAt: isDate, whenTurnEnds: isBoolean, fresh: isBoolean,
-  outcome: oneOfText('requested', 'completed', 'failed'), requestedParts: listOf(isPartRevision),
+  outcome: oneOf('requested', 'completed', 'failed'), requestedParts: listOf(isPartRevision),
   actorId: optional(isCatalogId), finishedAt: optional(isDate),
 };
 const isReceipt = openRecord(receiptFields);

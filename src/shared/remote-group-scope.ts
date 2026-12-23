@@ -1,6 +1,6 @@
-import type { GroupProjectMemberView, GroupProjectScope } from './group-project-types';
+import type { GroupProjectScope } from './group-project-types';
 import { isGroupBoardTarget, sameGroupBoardTarget, type GroupBoardTarget } from './remote-group-board';
-import { isRecord, onlyKeys } from './records';
+import { closedRecord, either, line, listOf, oneOf, optional, type Check, type Checked } from './shapes';
 
 /**
  * A person on a paired computer previews a scope change of a group project held by another computer
@@ -13,25 +13,17 @@ export const GROUP_SCOPE_LIMITS = { queryChars: 512, responseBytes: 64 * 1024, m
   perAsker: 8, inFlight: 64 } as const;
 
 export type GroupScopeTarget = GroupBoardTarget;
-export interface GroupScopePreview {
-  version: 1;
-  target: GroupScopeTarget;
-  scope: GroupProjectScope;
-  leaving: GroupProjectMemberView[];
-  returning: GroupProjectMemberView[];
-}
-
-const text = (v: unknown): v is string => typeof v === 'string' && v.length >= 1 && v.length <= GROUP_SCOPE_LIMITS.textChars
-  && ![...v].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
-const reach = (v: unknown): v is 'local' | 'network' => v === 'local' || v === 'network';
-
 export const isGroupScopeTarget = isGroupBoardTarget;
-
-export function isGroupScopeValue(v: unknown): v is GroupProjectScope {
-  if (!isRecord(v) || !reach(v.reach)) return false;
-  if (v.level === 'app') return onlyKeys(v, ['level', 'reach']);
-  return v.level === 'project' && onlyKeys(v, ['level', 'reach', 'projectId']) && text(v.projectId);
-}
+const text = line(GROUP_SCOPE_LIMITS.textChars);
+const reach = oneOf('local', 'network');
+export const isGroupScopeValue: Check<GroupProjectScope> = either(
+  closedRecord({ level: oneOf('app'), reach }),
+  closedRecord({ level: oneOf('project'), reach, projectId: text }),
+);
+const isMembers = listOf(closedRecord({ address: text, name: text, projectId: optional(text) }), GROUP_SCOPE_LIMITS.members);
+export const groupScopePreviewFields = { version: oneOf(1), target: isGroupScopeTarget, scope: isGroupScopeValue, leaving: isMembers, returning: isMembers };
+const isPreview = closedRecord(groupScopePreviewFields);
+export type GroupScopePreview = Checked<typeof isPreview>;
 export const sameGroupScopeValue = (a: GroupProjectScope, b: GroupProjectScope): boolean =>
   a.level === b.level && a.reach === b.reach && (a.level === 'app' || b.level === 'project' && a.projectId === b.projectId);
 
@@ -63,13 +55,8 @@ export function decodeGroupScopeQuery(query: string): GroupProjectScope | null {
   return isGroupScopeValue(scope) ? scope : null;
 }
 
-function isMemberList(v: unknown): v is GroupProjectMemberView[] {
-  return Array.isArray(v) && v.length <= GROUP_SCOPE_LIMITS.members && v.every(m => isRecord(m) && onlyKeys(m, ['address', 'name', 'projectId'])
-    && text(m.address) && text(m.name) && (m.projectId === undefined || text(m.projectId)));
-}
-
-export function isGroupScopePreview(v: unknown, target: GroupScopeTarget, scope?: GroupProjectScope): v is GroupScopePreview {
-  return isRecord(v) && onlyKeys(v, ['version', 'target', 'scope', 'leaving', 'returning']) && v.version === 1
-    && isGroupScopeTarget(v.target) && sameGroupBoardTarget(v.target, target) && isGroupScopeValue(v.scope)
-    && (!scope || sameGroupScopeValue(v.scope, scope)) && isMemberList(v.leaving) && isMemberList(v.returning);
-}
+/** Whether a preview is about the group project and the scope that were asked for. */
+export const answersGroupScope = (v: GroupScopePreview, target: GroupScopeTarget, scope?: GroupProjectScope): boolean =>
+  sameGroupBoardTarget(v.target, target) && (!scope || sameGroupScopeValue(v.scope, scope));
+export const isGroupScopePreview = (v: unknown, target: GroupScopeTarget, scope?: GroupProjectScope): v is GroupScopePreview =>
+  isPreview(v) && answersGroupScope(v, target, scope);

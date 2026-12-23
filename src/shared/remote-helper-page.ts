@@ -1,6 +1,6 @@
 /** Safe selected-parent helper display, independent of runtime/grant authority. */
-import { allDifferent, pageFits } from './remote-page';
-import { closedRecord, either, line, listOf, nullable, oneOf, optional, text, whole, type Check, type Checked } from './shapes';
+import { pageFits } from './remote-page';
+import { allDifferent, closedRecord, either, line, listOf, nullable, oneOf, optional, text, whole, type Check, type Checked } from './shapes';
 export const REMOTE_HELPER_PAGE_SIZE = 8;
 export const REMOTE_HELPER_STATUSES = ['disposed', 'handed-off', 'creating', 'failed', 'running', 'needs-you', 'waking', 'not-running', 'unknown'] as const;
 const key = text(64, 1), name = text(240, 1);
