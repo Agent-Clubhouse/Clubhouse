@@ -614,7 +614,7 @@ class CodexChatSession implements ChatDriverSession {
   async answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void> {
     const resolved = this.mapper.resolveQuestion(requestId, answers);
     if (!resolved) throw new Error(`No open Codex question ${requestId}`);
-    this.client.respondToServerRequest(resolved.reply.id, resolved.reply.method, resolved.reply.result);
+    this.client.respond(resolved.reply.id, resolved.reply.result);
     this.emit(resolved.event);
   }
 

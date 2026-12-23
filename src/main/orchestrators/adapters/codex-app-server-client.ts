@@ -11,8 +11,6 @@ import {
   type CodexClientRequestMethod,
   type CodexRequestParams,
   type CodexResponse,
-  type CodexServerRequestMethod,
-  type CodexServerRequestResult,
   type CodexUnrecognizedMessage,
   type InitializeResponse,
   type RateLimitSnapshot,
@@ -78,12 +76,13 @@ export interface CodexAppServerClientOpts {
   onCodexNotification?: (notification: ServerNotification) => void;
   /**
    * A server request whose method the vendored schema knows. Codex blocks the
-   * turn until it is answered with respondToServerRequest. With no handler,
-   * the client answers with an error, and a handler that throws or rejects
+   * turn until it is answered with respond or respondWithError. With no
+   * handler, the client answers with an error, and a handler that throws
    * while the request is still open gets an internal-error reply, so a broken
    * handler can't hang the turn.
+   * The handler must be synchronous: a rejected promise would go unanswered.
    */
-  onCodexServerRequest?: (request: ServerRequest) => void | Promise<void>;
+  onCodexServerRequest?: (request: ServerRequest) => void;
   /**
    * A message the vendored schema has no type for — usually a method from a
    * newer Codex. Unknown server requests have already been answered with
@@ -120,7 +119,8 @@ export class CodexAppServerClient {
   private readonly activeTurns = new Map<string, string>();
   /** Last completed turn per thread, so a late turn/start reply can't revive it. */
   private readonly completedTurns = new Map<string, string>();
-  private readonly openServerRequests = new Map<RequestId, CodexServerRequestMethod>();
+  /** Server requests that are still waiting on an answer from this client. */
+  private readonly openServerRequests = new Set<RequestId>();
 
   constructor(private readonly opts: CodexAppServerClientOpts) {
     this.logRedactor = new LogRedactor(opts.args);
@@ -213,11 +213,6 @@ export class CodexAppServerClient {
   /** The in-progress turn on a thread, per turn/started and turn/completed. */
   getActiveTurnId(threadId: string): string | undefined {
     return this.activeTurns.get(threadId);
-  }
-
-  /** Server requests that are still waiting on an answer from this client. */
-  getOpenServerRequests(): ReadonlyMap<RequestId, CodexServerRequestMethod> {
-    return this.openServerRequests;
   }
 
   /** Spawn the child process, begin parsing stdout, and complete the init handshake. */
@@ -408,19 +403,6 @@ export class CodexAppServerClient {
 
   // ── Answering server requests ───────────────────────────────────────────
 
-  /** Answer a server request with the result type its method expects. */
-  respondToServerRequest<M extends CodexServerRequestMethod>(
-    id: RequestId,
-    method: M,
-    result: CodexServerRequestResult<M>,
-  ): void {
-    const open = this.openServerRequests.get(id);
-    if (open && open !== method) {
-      this.log('warn', 'Codex server request answered as a different method', { id, open, method });
-    }
-    this.respond(id, result);
-  }
-
   /** Send a raw JSON-RPC result for a server request. */
   respond(id: RequestId, result: unknown): void {
     if (!this.openServerRequests.delete(id)) {
@@ -503,29 +485,16 @@ export class CodexAppServerClient {
       return;
     }
 
-    this.openServerRequests.set(id, method);
+    this.openServerRequests.add(id);
     const handler = this.opts.onCodexServerRequest;
     if (!handler) {
       this.respondWithError(id, CODEX_RPC_METHOD_NOT_FOUND, `No handler for '${method}'`);
       return;
     }
     const request = { id, method, params } as ServerRequest;
-    const failIfOpen = () => {
-      if (this.openServerRequests.has(id)) {
-        this.respondWithError(id, CODEX_RPC_INTERNAL_ERROR, `Clubhouse failed to handle '${method}'`);
-      }
-    };
-    let returned: void | Promise<void> = undefined;
-    const ok = this.invokeHandler('onCodexServerRequest', () => { returned = handler(request); });
-    if (!ok) {
-      failIfOpen();
-    } else if (returned && typeof (returned as Promise<void>).then === 'function') {
-      (returned as Promise<void>).then(undefined, (err: unknown) => {
-        this.log('error', 'Codex onCodexServerRequest handler rejected', {
-          error: errorText(err),
-        });
-        failIfOpen();
-      });
+    const ok = this.invokeHandler('onCodexServerRequest', () => handler(request));
+    if (!ok && this.openServerRequests.has(id)) {
+      this.respondWithError(id, CODEX_RPC_INTERNAL_ERROR, `Clubhouse failed to handle '${method}'`);
     }
   }
 

@@ -103,21 +103,6 @@ describe('CodexAppServerClient', () => {
     return client;
   }
 
-  /**
-   * An onLog spy plus a promise that resolves when the client logs a rejected
-   * onCodexServerRequest handler. The log is emitted inside the rejection callback,
-   * so awaiting it continues only after that callback has returned and failIfOpen
-   * has finished.
-   */
-  function handlerRejectionLog() {
-    let resolve: () => void = () => {};
-    const logged = new Promise<void>((r) => { resolve = r; });
-    const onLog = vi.fn((_level: string, message: string) => {
-      if (message === 'Codex onCodexServerRequest handler rejected') resolve();
-    });
-    return { onLog, logged };
-  }
-
   it('scrubs planted prompts in spawn, RPC errors and transport diagnostics, keeping method/id only (#1919)', async () => {
     const mission = 'CODEX-SPAWN-PRIVATE-1919';
     const prompt = 'CODEX-TURN-PRIVATE-1919';
@@ -672,15 +657,25 @@ describe('CodexAppServerClient', () => {
   // ── Server requests (approvals) ──────────────────────────────────────────
 
   describe('server requests', () => {
+    const NOT_OPEN = 'Answering a Codex server request that is not open';
+
+    /** The client logs an answer to a request it no longer holds open. */
+    function expectNotOpen(client: CodexAppServerClient, onLog: ReturnType<typeof vi.fn>, id: number | string) {
+      client.respond(id, {});
+      expect(onLog).toHaveBeenCalledWith('warn', NOT_OPEN, { id });
+    }
+
     it('delivers a command approval request typed, and tracks it as open', async () => {
       const onCodexServerRequest = vi.fn();
-      const client = await startClient({ onCodexServerRequest });
+      const onLog = vi.fn();
+      const client = await startClient({ onLog, onCodexServerRequest });
 
       emitMessage(mockProc, fx.commandApprovalRequest);
 
       expect(onCodexServerRequest).toHaveBeenCalledWith(fx.commandApprovalRequest);
-      expect(client.getOpenServerRequests().get(0)).toBe('item/commandExecution/requestApproval');
       expect(mockProc.stdin.write).not.toHaveBeenCalled();
+      client.respond(0, { decision: 'accept' });
+      expect(onLog).not.toHaveBeenCalledWith('warn', NOT_OPEN, expect.anything());
     });
 
     it('lists every command decision the request allows', () => {
@@ -702,13 +697,15 @@ describe('CodexAppServerClient', () => {
     it.each(commandApprovalDecisions(fx.commandApprovalRequest.params).map((d) => [JSON.stringify(d), d]))(
       'answers a command approval with %s',
       async (_label, decision) => {
-        const client = await startClient({ onCodexServerRequest: vi.fn() });
+        const onLog = vi.fn();
+        const client = await startClient({ onLog, onCodexServerRequest: vi.fn() });
         emitMessage(mockProc, fx.commandApprovalRequest);
 
-        client.respondToServerRequest(fx.commandApprovalRequest.id, 'item/commandExecution/requestApproval', { decision });
+        client.respond(fx.commandApprovalRequest.id, { decision });
 
         expect(lastSent(mockProc)).toEqual({ id: 0, result: { decision } });
-        expect(client.getOpenServerRequests().size).toBe(0);
+        expect(onLog).not.toHaveBeenCalledWith('warn', NOT_OPEN, expect.anything());
+        expectNotOpen(client, onLog, 0);
       },
     );
 
@@ -718,22 +715,24 @@ describe('CodexAppServerClient', () => {
       emitMessage(mockProc, fx.fileChangeApprovalRequest);
       expect(onCodexServerRequest).toHaveBeenCalledWith(fx.fileChangeApprovalRequest);
 
-      client.respondToServerRequest(fx.fileChangeApprovalRequest.id, 'item/fileChange/requestApproval', { decision });
+      client.respond(fx.fileChangeApprovalRequest.id, { decision });
 
       expect(lastSent(mockProc)).toEqual({ id: 1, result: { decision } });
     });
 
     it('drops a request Codex resolved itself (serverRequest/resolved)', async () => {
-      const client = await startClient({ onCodexServerRequest: vi.fn() });
+      const onLog = vi.fn();
+      const client = await startClient({ onLog, onCodexServerRequest: vi.fn() });
       emitMessage(mockProc, fx.fileChangeApprovalRequest);
 
       emitMessage(mockProc, fx.serverRequestResolved);
 
-      expect(client.getOpenServerRequests().size).toBe(0);
+      expectNotOpen(client, onLog, fx.fileChangeApprovalRequest.id);
     });
 
     it('answers with method-not-found when nothing handles server requests', async () => {
-      const client = await startClient();
+      const onLog = vi.fn();
+      const client = await startClient({ onLog });
 
       emitMessage(mockProc, fx.commandApprovalRequest);
 
@@ -741,7 +740,7 @@ describe('CodexAppServerClient', () => {
         id: 0,
         error: { code: CODEX_RPC_METHOD_NOT_FOUND, message: "No handler for 'item/commandExecution/requestApproval'" },
       });
-      expect(client.getOpenServerRequests().size).toBe(0);
+      expectNotOpen(client, onLog, 0);
     });
 
     it('answers with an internal error when the handler throws', async () => {
@@ -757,59 +756,10 @@ describe('CodexAppServerClient', () => {
       expect(onLog).toHaveBeenCalledWith('error', 'Codex onCodexServerRequest handler threw', { error: 'ui gone' });
     });
 
-    it('answers with an internal error when an async handler rejects', async () => {
-      const { onLog, logged } = handlerRejectionLog();
-      const client = await startClient({ onLog, onCodexServerRequest: async () => { throw new Error('async gone'); } });
-
-      emitMessage(mockProc, fx.commandApprovalRequest);
-      await logged;
-
-      expect(lastSent(mockProc)).toEqual({
-        id: 0,
-        error: { code: CODEX_RPC_INTERNAL_ERROR, message: "Clubhouse failed to handle 'item/commandExecution/requestApproval'" },
-      });
-      expect(onLog).toHaveBeenCalledWith('error', 'Codex onCodexServerRequest handler rejected', { error: 'async gone' });
-      expect(client.getOpenServerRequests().size).toBe(0);
-    });
-
-    it('an async handler that answers then rejects is not answered twice', async () => {
-      const { onLog, logged } = handlerRejectionLog();
-      const client: CodexAppServerClient = await startClient({
-        onLog,
-        onCodexServerRequest: async (req) => {
-          client.respondToServerRequest(req.id, 'item/commandExecution/requestApproval', { decision: 'accept' });
-          throw new Error('after answering');
-        },
-      });
-
-      emitMessage(mockProc, fx.commandApprovalRequest);
-      // The rejection handler (which must not answer again) has run once this is logged.
-      await logged;
-
-      expect(onLog).toHaveBeenCalledWith('error', 'Codex onCodexServerRequest handler rejected', { error: 'after answering' });
-      expect(sentMessages(mockProc)).toEqual([{ id: 0, result: { decision: 'accept' } }]);
-    });
-
-    it('an async handler that resolves later leaves the request open until answered', async () => {
-      let answer: () => void = () => {};
-      const client: CodexAppServerClient = await startClient({
-        onCodexServerRequest: (req) => new Promise<void>((resolve) => {
-          answer = () => { client.respondToServerRequest(req.id, 'item/commandExecution/requestApproval', { decision: 'decline' }); resolve(); };
-        }),
-      });
-
-      emitMessage(mockProc, fx.commandApprovalRequest);
-      expect(client.getOpenServerRequests().size).toBe(1);
-      expect(sentMessages(mockProc)).toEqual([]);
-
-      answer();
-      expect(sentMessages(mockProc)).toEqual([{ id: 0, result: { decision: 'decline' } }]);
-    });
-
     it('does not double-answer when the handler answered before throwing', async () => {
       const client: CodexAppServerClient = await startClient({
         onCodexServerRequest: (req) => {
-          client.respondToServerRequest(req.id, 'item/commandExecution/requestApproval', { decision: 'decline' });
+          client.respond(req.id, { decision: 'decline' });
           throw new Error('after answering');
         },
       });
@@ -847,7 +797,7 @@ describe('CodexAppServerClient', () => {
       client.respond('srv-1', { decision: 'accept' });
 
       expect(lastSent(mockProc)).toEqual({ id: 'srv-1', result: { decision: 'accept' } });
-      expect(onLog).toHaveBeenCalledWith('warn', 'Answering a Codex server request that is not open', { id: 'srv-1' });
+      expect(onLog).toHaveBeenCalledWith('warn', NOT_OPEN, { id: 'srv-1' });
     });
   });
 });
