@@ -6,7 +6,7 @@ import type { CanvasView, CanvasViewType, AgentCanvasView, Position, Size } from
 import { createCanvasStore, type CanvasSaveToken, type DeletedCanvas } from './canvas-store';
 import { withCanvasPersistenceTimeout } from './canvas-persistence-timeout';
 import { canPlaceAgentCard, queueAgentCard, takeAgentCards, subscribeAgentCards, placeAgentCard, canvasOfView, type PendingAgentCard } from './agent-card-queue';
-import { findAgentCard } from './canvas-operations';
+import { agentCardFields, findAgentCard } from './canvas-operations';
 import { connectionKeysForViews, findBindingsForView } from './canvas-bindings';
 import { discardDeletedCanvasCopy, saveDeletedCanvasCopy } from './canvas-deleted-copies';
 import { useToastStore } from '../../../stores/toastStore';
@@ -664,22 +664,9 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     if (!newViewId) return;
 
     const agent = api.agents.list().find((a) => a.id === card.agentId);
-    const project = useProjectStore.getState().projects.find((p) => p.id === agent?.projectId);
-    const displayName = agent?.name || card.agentId;
     const updates: Partial<AgentCanvasView> = {
-      agentId: card.agentId,
-      projectId: agent?.projectId,
-      title: displayName,
-      displayName,
+      ...agentCardFields(card.agentId, agent, useProjectStore.getState().projects),
       size: newSize,
-      metadata: {
-        agentId: card.agentId,
-        projectId: agent?.projectId ?? null,
-        agentName: agent?.name ?? null,
-        projectName: project?.name ?? null,
-        orchestrator: agent?.orchestrator ?? null,
-        model: agent?.model ?? null,
-      },
     };
     edits.onUpdateView(newViewId, updates);
     // Resize the new card to match the parent if the default differs.

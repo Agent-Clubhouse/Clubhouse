@@ -33,7 +33,7 @@ import {
 } from './canvas-types';
 import type { ResizeDirection } from './ResizeHandles';
 import { generateZoneName } from '../../../../shared/name-generator';
-import type { CanvasWidgetMetadata, CanvasWidgetFilter, CanvasWidgetHandle } from '../../../../shared/plugin-types';
+import type { AgentInfo, CanvasWidgetMetadata, CanvasWidgetFilter, CanvasWidgetHandle } from '../../../../shared/plugin-types';
 
 // ── ID generation ────────────────────────────────────────────────────
 
@@ -227,6 +227,29 @@ function viewToHandle(v: CanvasView): CanvasWidgetHandle {
 export function findAgentCard(views: readonly CanvasView[], agentId: string, exceptViewId?: string): AgentCanvasView | undefined {
   return views.find((v): v is AgentCanvasView =>
     v.type === 'agent' && v.id !== exceptViewId && (v as AgentCanvasView).agentId === agentId);
+}
+
+/** What an agent card says about its agent. `agent` is missing while the agent's list is still loading. */
+export function agentCardFields(
+  agentId: string,
+  agent: AgentInfo | undefined,
+  projects: ReadonlyArray<{ id: string; name: string }>,
+) {
+  const name = agent?.name || agentId;
+  return {
+    agentId,
+    projectId: agent?.projectId,
+    title: name,
+    displayName: name,
+    metadata: {
+      agentId,
+      projectId: agent?.projectId ?? null,
+      agentName: agent?.name ?? null,
+      projectName: projects.find((p) => p.id === agent?.projectId)?.name ?? null,
+      orchestrator: agent?.orchestrator ?? null,
+      model: agent?.model ?? null,
+    },
+  };
 }
 
 export function removeView(views: CanvasView[], viewId: string): CanvasView[] {

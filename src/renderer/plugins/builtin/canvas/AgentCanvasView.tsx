@@ -6,6 +6,7 @@ import { AddAgentDialog } from '../../../features/agents/AddAgentDialog';
 import { WidgetPicker, ProjectPicker, type PickerRow, type PickerSection } from './WidgetPicker';
 import { StatusDot, DOT_LABEL } from '../../../features/agents/agent-status';
 import { cardDot } from './canvas-card-status';
+import { agentCardFields } from './canvas-operations';
 import { AgentView } from '../../../features/agents/chat/AgentView';
 import { openNewAgentPage } from '../../../chrome/startPage';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
@@ -64,37 +65,14 @@ export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgen
   const handlePickAgent = useCallback((agent: AgentInfo) => {
     if (isDispatcherAgent(agent)) return;
     if (onFocusAgentCard?.(view, agent.id)) return;
-    const project = projects.find((p) => p.id === agent.projectId);
-    const name = agent.name || agent.id;
-    onUpdate({
-      agentId: agent.id,
-      projectId: agent.projectId,
-      title: name,
-      displayName: name,
-      metadata: {
-        agentId: agent.id,
-        projectId: agent.projectId ?? null,
-        agentName: agent.name ?? null,
-        projectName: project?.name ?? null,
-        orchestrator: agent.orchestrator ?? null,
-        model: agent.model ?? null,
-      },
-    } as Partial<AgentCanvasViewType>);
+    onUpdate(agentCardFields(agent.id, agent, projects));
   }, [onUpdate, projects, onFocusAgentCard, view]);
 
   // Keep metadata in sync when the assigned agent's searchable properties change
   useEffect(() => {
     if (!assignedAgent) return;
-    const project = projects.find((p) => p.id === assignedAgent.projectId);
     const prev = view.metadata;
-    const next = {
-      agentId: assignedAgent.id,
-      projectId: assignedAgent.projectId ?? null,
-      agentName: assignedAgent.name ?? null,
-      projectName: project?.name ?? null,
-      orchestrator: assignedAgent.orchestrator ?? null,
-      model: assignedAgent.model ?? null,
-    };
+    const next = agentCardFields(assignedAgent.id, assignedAgent, projects).metadata;
     // Only update if something actually changed to avoid loops
     const changed = Object.keys(next).some(
       (k) => prev[k] !== next[k as keyof typeof next],
