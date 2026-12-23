@@ -5091,11 +5091,9 @@ const agentPermissions = createAnnexAgentPermissions();
 const agentLaunchCatalog = createAnnexAgentLaunchCatalog();
 // The board's own windows poll; phones catch up from a refreshed snapshot.
 const groupBoard = createAnnexGroupBoard({}, { onSettled: receipt => { if (receipt.applied !== false) broadcastSnapshotRefresh(); } });
-// Read-only: a scope preview has no admission, submit or status; those refuse if anything reaches them.
 const groupScope = createAnnexGroupScope();
 const groupDelete = createAnnexGroupDelete({}, { onSettled: receipt => { if (receipt.applied !== false) broadcastSnapshotRefresh(); } });
 const groupScopeApply = createAnnexGroupScopeApply({}, { onSettled: receipt => { if (receipt.applied !== false) broadcastSnapshotRefresh(); } });
-const groupScopeReadOnly = async (): Promise<never> => { throw new HostOperationError('not_supported'); };
 const bodyRecord = (raw: unknown, keys: string[]): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !keys.includes(k))) throw new HostOperationError('invalid');
   return raw as Record<string, unknown>;
@@ -5106,31 +5104,31 @@ const templateTarget = (match: RegExpMatchArray) => match[1] ? { templateId: dec
 const groupTarget = (match: RegExpMatchArray) => ({ groupProjectId: decodeURIComponent(match[1]) });
 /** A feature whose URL names what it is about, and whose view is its owner's. */
 const ownedFeature = <Target>(limits: { prefix: string; bytes: number; responseBytes?: number }, target: (match: RegExpMatchArray) => Target, reviewKeys: string[],
-  host: { operations: HostOperationFeature['operations']; read(target: Target, owner: string, current: () => void): Promise<unknown> }): HostOperationFeature => ({
+  host: { operations: HostOperationFeature['operations']; read(target: Target, owner: string, current: () => void, asker: string): Promise<unknown> }): HostOperationFeature => ({
   prefix: limits.prefix, reviewBytes: limits.bytes, responseBytes: limits.responseBytes ?? limits.bytes, operations: host.operations,
-  read: (match, current, owner) => host.read(target(match), owner ?? '', current),
+  read: (match, current, owner, asker) => host.read(target(match), owner ?? '', current, asker ?? ''),
   review: (match, raw) => ({ ...bodyRecord(raw, reviewKeys), target: target(match) }),
 });
+/** A feature about one agent, whose view is the same for everyone who may ask. */
+const agentFeature = (limits: { prefix: string; bytes: number; responseBytes: number }, reviewKeys: string[],
+  host: { operations: HostOperationFeature['operations']; read(target: ReturnType<typeof agentTarget>, current: () => void): Promise<unknown> }): HostOperationFeature =>
+  ownedFeature(limits, agentTarget, reviewKeys, { operations: host.operations, read: (target, _owner, current) => host.read(target, current) });
+/** A feature that can only be viewed: a review, submit or status refuses if anything reaches it. */
+const viewOnlyFeature = (prefix: string, responseBytes: number, read: HostOperationFeature['read']): HostOperationFeature => {
+  const refuse = (): never => { throw new HostOperationError('not_supported'); };
+  return { prefix, reviewBytes: 0, responseBytes, operations: { admit: async () => refuse(), submit: async () => refuse(), status: refuse }, read, review: refuse };
+};
+const scopeOf = (match: RegExpMatchArray) => {
+  const scope = match[2]?.startsWith('?') ? decodeGroupScopeQuery(match[2].slice(1)) : null;
+  if (!scope) throw new HostOperationError('invalid');
+  return scope;
+};
 const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent-launch-catalog' | 'managed-templates' | 'managed-parts' | 'managed-setup' | 'agent-helper-template' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
-  checkpoint: {
-    prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
-    operations: checkpoints.operations,
-    read: (match, current) => checkpoints.read(agentTarget(match), current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'force']), target: agentTarget(match) }),
-  },
+  checkpoint: agentFeature({ prefix: CHECKPOINT_ERROR_PREFIX, bytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes }, ['revision', 'action', 'force'], checkpoints),
   // One ordinary managed agent's future-helper choice: no other setting, and no template is applied to it.
-  'agent-helper-template': {
-    prefix: 'agent_helper_template', reviewBytes: AGENT_HELPER_TEMPLATE_LIMITS.bodyBytes, responseBytes: AGENT_HELPER_TEMPLATE_LIMITS.responseBytes,
-    operations: annexAgentHelperTemplates,
-    read: (match, current) => annexAgentHelperTemplates.read(agentTarget(match), current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'expected', 'value']), target: agentTarget(match) }),
-  },
-  'agent-icon': {
-    prefix: AGENT_ICON_ERROR_PREFIX, reviewBytes: AGENT_ICON_LIMITS.bodyBytes, responseBytes: HOST_OPERATION_LIMITS.responseBytes,
-    operations: agentIcons.operations,
-    read: (match, current) => agentIcons.read(agentTarget(match), current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'image']), target: agentTarget(match) }),
-  },
+  'agent-helper-template': agentFeature({ prefix: 'agent_helper_template', bytes: AGENT_HELPER_TEMPLATE_LIMITS.bodyBytes, responseBytes: AGENT_HELPER_TEMPLATE_LIMITS.responseBytes }, ['revision', 'expected', 'value'],
+    { operations: annexAgentHelperTemplates, read: (target, current) => annexAgentHelperTemplates.read(target, current) }),
+  'agent-icon': agentFeature({ prefix: AGENT_ICON_ERROR_PREFIX, bytes: AGENT_ICON_LIMITS.bodyBytes, responseBytes: HOST_OPERATION_LIMITS.responseBytes }, ['revision', 'action', 'image'], agentIcons),
   'folder-settings': {
     prefix: FOLDER_SETTING_ERROR_PREFIX, reviewBytes: FOLDER_SETTING_LIMITS.bodyBytes, responseBytes: FOLDER_SETTING_LIMITS.responseBytes,
     operations: folderSettings.operations,
@@ -5153,43 +5151,27 @@ const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent
     },
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'content']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]), name: decodeURIComponent(match[3]) } }),
   },
-  'agent-launch-catalog': {
-    prefix: LAUNCH_CATALOG_PREFIX, reviewBytes: 0, responseBytes: LAUNCH_CATALOG_LIMITS.encodedBytes,
-    operations: { admit: groupScopeReadOnly, submit: groupScopeReadOnly, status: () => { throw new HostOperationError('not_supported'); } },
-    read: (match, current) => agentLaunchCatalog.read(agentTarget(match), current),
-    review: () => { throw new HostOperationError('not_supported'); },
-  },
+  'agent-launch-catalog': viewOnlyFeature(LAUNCH_CATALOG_PREFIX, LAUNCH_CATALOG_LIMITS.encodedBytes, (match, current) => agentLaunchCatalog.read(agentTarget(match), current)),
   'agent-provider-mcp': ownedFeature(AGENT_PROVIDER_MCP, agentTarget, ['revision', 'content'], agentProviderMcp),
   'agent-permissions': ownedFeature(AGENT_PERMISSIONS, agentTarget, ['revision', 'content'], agentPermissions),
   'group-board': ownedFeature({ prefix: GROUP_BOARD_ERROR_PREFIX, bytes: GROUP_BOARD_LIMITS.bodyBytes, responseBytes: GROUP_BOARD_LIMITS.responseBytes }, groupTarget, ['revision', 'action', 'maxPerTopic', 'maxTotal'], groupBoard),
-  'group-delete': {
-    prefix: GROUP_DELETE_PREFIX, reviewBytes: GROUP_DELETE_LIMITS.bodyBytes, responseBytes: GROUP_DELETE_LIMITS.responseBytes,
-    operations: groupDelete.operations,
-    read: (match, current, owner, asker) => groupDelete.read(groupTarget(match), owner ?? '', asker ?? '', current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision']), target: groupTarget(match) }),
-  },
+  'group-delete': ownedFeature({ prefix: GROUP_DELETE_PREFIX, bytes: GROUP_DELETE_LIMITS.bodyBytes, responseBytes: GROUP_DELETE_LIMITS.responseBytes }, groupTarget, ['revision'],
+    { operations: groupDelete.operations, read: (target, owner, current, asker) => groupDelete.read(target, owner, asker, current) }),
   'group-scope-apply': {
     prefix: GROUP_SCOPE_APPLY_PREFIX, reviewBytes: GROUP_SCOPE_APPLY_LIMITS.bodyBytes, responseBytes: GROUP_SCOPE_APPLY_LIMITS.responseBytes,
     operations: groupScopeApply.operations,
     read: (match, current, owner, asker) => {
-      const scope = match[2]?.startsWith('?') ? decodeGroupScopeQuery(match[2].slice(1)) : null;
-      if (!scope) throw new HostOperationError('invalid');
+      const scope = scopeOf(match);
       return groupScopeApply.read(groupTarget(match), scope, owner ?? '', asker ?? '', current);
     },
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'scope']), target: groupTarget(match) }),
   },
-  'group-scope': {
-    prefix: GROUP_SCOPE_ERROR_PREFIX, reviewBytes: 0 /* no review row */, responseBytes: GROUP_SCOPE_LIMITS.responseBytes,
-    operations: { admit: groupScopeReadOnly, submit: groupScopeReadOnly, status: () => { throw new HostOperationError('not_supported'); } },
-    read: (match, current, owner, asker) => {
-      const scope = match[2]?.startsWith('?') ? decodeGroupScopeQuery(match[2].slice(1)) : null;
-      if (!scope) throw new HostOperationError('invalid');
-      let groupProjectId: string;
-      try { groupProjectId = decodeURIComponent(match[1]); } catch { throw new HostOperationError('invalid'); }
-      return groupScope.read({ groupProjectId }, scope, owner ?? '', asker ?? '', current);
-    },
-    review: () => { throw new HostOperationError('not_supported'); },
-  },
+  'group-scope': viewOnlyFeature(GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS.responseBytes, (match, current, owner, asker) => {
+    const scope = scopeOf(match);
+    let groupProjectId: string;
+    try { groupProjectId = decodeURIComponent(match[1]); } catch { throw new HostOperationError('invalid'); }
+    return groupScope.read({ groupProjectId }, scope, owner ?? '', asker ?? '', current);
+  }),
 };
 const hostOperationStatus = (code: string): number => /_authorization_revoked$/.test(code) ? 403
   : /_(outcome_unknown|target_unavailable)$/.test(code) ? 404 : /_busy$/.test(code) ? 429 : /_too_large$/.test(code) ? 413
