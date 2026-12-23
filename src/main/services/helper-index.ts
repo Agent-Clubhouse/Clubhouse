@@ -56,6 +56,12 @@ interface Snapshot {
 
 let snapshot: Snapshot | null = null;
 
+const entryOf = ({ projectPath, config, controllerHelper }: IndexedAgent): HelperEntry => ({
+  projectPath,
+  config,
+  ...(controllerHelper && { controllerHelper }),
+});
+
 /** Forget the cached index. Any agents.json change does this too. */
 export function clearHelperIndexCache(): void {
   snapshot = null;
@@ -158,16 +164,11 @@ export async function listHelpersEverywhere(
   const index = await indexFor(homePath, options.readOnly, options.readOnly ? options.receipts : undefined);
   const isChildOf = (row: IndexedAgent, parentKey: string, parentId: string) =>
     row.config.parentAgentId === parentId && row.parentKey === parentKey;
-  const entry = ({ projectPath, config, controllerHelper }: IndexedAgent): HelperEntry => ({
-    projectPath,
-    config,
-    ...(controllerHelper && { controllerHelper }),
-  });
 
   if (!options.recursive) {
     return index
       .filter((row) => isChildOf(row, homeKey, orchestratorId) && (options.includeDisposed || !isDisposedAgent(row.config)))
-      .map(entry);
+      .map(entryOf);
   }
   const result: HelperEntry[] = [];
   const seen = new Set<string>([`${homeKey}\0${orchestratorId}`]);
@@ -179,7 +180,7 @@ export async function listHelpersEverywhere(
       if (!isChildOf(row, parent.key, parent.id) || seen.has(self)) continue;
       seen.add(self);
       queue.push({ key: row.key, id: row.config.id });
-      if (!isDisposedAgent(row.config)) result.push(entry(row));
+      if (!isDisposedAgent(row.config)) result.push(entryOf(row));
     }
   }
   return result;
@@ -190,11 +191,7 @@ export async function listAllHelpers(homePath: string): Promise<HelperEntry[]> {
   const index = await indexFor(homePath);
   return index
     .filter((row) => row.config.parentAgentId && !isDisposedAgent(row.config))
-    .map(({ projectPath, config, controllerHelper }) => ({
-      projectPath,
-      config,
-      ...(controllerHelper && { controllerHelper }),
-    }));
+    .map(entryOf);
 }
 
 /**
