@@ -58,7 +58,7 @@ import {
 import { ANNEX_CONTRACT_RANGE, negotiateAnnexContractVersion, type AnnexContractRange } from '../../shared/annex-operations-contract';
 import { isRefusal, type AnnexAuthResult, type AnnexCaller, type AnnexPrincipal } from './annex-authorizer';
 import * as annexTls from './annex-tls';
-import { WS_DEFLATE_OPTIONS } from './annex-wire';
+import { refuseUpgrade, WS_DEFLATE_OPTIONS } from './annex-wire';
 import { appLog } from './log-service';
 import { backoff, socketLiveness } from './timing';
 import { CLIPBOARD_IMAGE_MAX_BASE64, MOBILE_CONTENT_MAX_BASE64 } from '../../shared/annex-binary-limits';
@@ -1507,12 +1507,6 @@ export function request(fingerprint: string, input: ControlRequestInput, options
 // ---------------------------------------------------------------------------
 // Incoming (server: this machine requests)
 // ---------------------------------------------------------------------------
-
-function refuseUpgrade(socket: Duplex, status: number, body: Record<string, unknown>): void {
-  const json = JSON.stringify(body);
-  socket.once('finish', () => socket.destroy());
-  socket.end(`HTTP/1.1 ${status} ${status === 401 ? 'Unauthorized' : status === 403 ? 'Forbidden' : 'Service Unavailable'}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: close\r\n\r\n${json}`);
-}
 
 export function isControlUpgrade(pathname: string): boolean {
   return pathname === CONTROL_CHANNEL_PATH;

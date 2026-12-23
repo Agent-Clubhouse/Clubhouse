@@ -367,7 +367,7 @@ import {
   agentPatch, buildTier1, buildTier2, diffProjects, isEntityPatch, networkPatch, projectBaseline, projectPatch, projectWire,
   type ProjectBaseline,
 } from './annex-progressive-snapshot';
-import { COMPRESSION_CAPABILITY, CONDITIONAL_GET_CAPABILITY, WS_DEFLATE_OPTIONS, etagMatches, weakEtag, withVary } from './annex-wire';
+import { COMPRESSION_CAPABILITY, CONDITIONAL_GET_CAPABILITY, WS_DEFLATE_OPTIONS, etagMatches, refuseUpgrade, weakEtag, withVary } from './annex-wire';
 import { createAnnexAgentProviderMcp } from './annex-agent-provider-mcp-host';
 import { createAnnexAgentPermissions } from './annex-agent-permissions-host';
 import { createAnnexFolderSettings } from './annex-folder-setting-host';
@@ -10471,15 +10471,6 @@ const ANNEX_TCP_KEEP_ALIVE_MS = 15_000;
 
 /** How long one set of TLS session ticket keys is used. Tickets from the set before do a full handshake. */
 const TLS_TICKET_KEY_ROTATION_MS = 60 * 60 * 1000;
-
-const HTTP_STATUS_TEXT: Record<number, string> = { 401: 'Unauthorized', 403: 'Forbidden', 503: 'Service Unavailable' };
-
-/** Answers a WebSocket upgrade with a JSON error, the same body REST gives, then closes. */
-function refuseUpgrade(socket: import('stream').Duplex, status: 401 | 403 | 503, body: Record<string, unknown>): void {
-  const json = JSON.stringify(body);
-  socket.once('finish', () => socket.destroy());
-  socket.end(`HTTP/1.1 ${status} ${HTTP_STATUS_TEXT[status]}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: close\r\n\r\n${json}`);
-}
 
 const TLS_UNAVAILABLE = {
   error: 'tls_unavailable',

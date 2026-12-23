@@ -37,7 +37,7 @@ import * as annexIdentity from './annex-identity';
 import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
 import * as annexTls from './annex-tls';
-import { WS_DEFLATE_OPTIONS } from './annex-wire';
+import { refuseUpgrade, WS_DEFLATE_OPTIONS } from './annex-wire';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
 import { backoff, socketLiveness } from './timing';
@@ -391,12 +391,6 @@ function attach(ws: WebSocket, fingerprint: string, certFingerprint: string, dir
 // Incoming (server)
 // ---------------------------------------------------------------------------
 
-function refuseUpgrade(socket: Duplex, status: number, error: string): void {
-  const body = JSON.stringify({ error });
-  socket.once('finish', () => socket.destroy());
-  socket.end(`HTTP/1.1 ${status} ${status === 401 ? 'Unauthorized' : 'Bad Request'}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
-}
-
 /** Whether an upgrade request is for this channel. */
 export function isNetworkUpgrade(pathname: string): boolean {
   return pathname === NETWORK_CHANNEL_PATH;
@@ -407,7 +401,7 @@ export function handleNetworkUpgrade(req: IncomingMessage, socket: Duplex, head:
   const auth = authenticateMember(socket);
   if ('error' in auth) {
     appLog('core:annex', 'warn', 'Refused an Annex Network channel', { meta: { error: auth.error, remoteAddress: req.socket.remoteAddress } });
-    refuseUpgrade(socket, auth.status, auth.error);
+    refuseUpgrade(socket, auth.status, { error: auth.error });
     return;
   }
   wss ??= new WebSocketServer({ noServer: true, maxPayload: NETWORK_MESSAGE_MAX_BYTES, perMessageDeflate: WS_DEFLATE_OPTIONS });
