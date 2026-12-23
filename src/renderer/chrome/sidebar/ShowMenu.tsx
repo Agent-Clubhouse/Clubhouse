@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SatelliteConnection, SatelliteState } from '../../stores/annexClientStore';
+import { moveListFocus } from '../../components/layers';
 import { holdChromeSurface } from '../telemetry';
 import { ChevronDown } from './FoldChevron';
 import { useClickOutside } from './useClickOutside';
@@ -59,14 +60,8 @@ export function ShowMenu({ satellites, show, needsByHost, onShow, onRetry, onAnn
     if (open) menuRef.current?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus();
   }, [open]);
   const onMenuKeyDown = (e: React.KeyboardEvent) => {
-    const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? [])];
-    const at = items.indexOf(document.activeElement as HTMLElement);
-    const move = (i: number) => { e.preventDefault(); items[(i + items.length) % items.length]?.focus(); };
-    if (e.key === 'ArrowDown') move(at + 1);
-    else if (e.key === 'ArrowUp') move(at - 1);
-    else if (e.key === 'Home') move(0);
-    else if (e.key === 'End') move(items.length - 1);
-    else if (e.key === 'Escape' || e.key === 'Tab') { setOpen(false); if (e.key === 'Escape') buttonRef.current?.focus(); }
+    moveListFocus(e, [...(menuRef.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? [])]);
+    if (e.key === 'Escape' || e.key === 'Tab') { setOpen(false); if (e.key === 'Escape') buttonRef.current?.focus(); }
   };
 
   // While the menu is open it is where the user is (spec §8).

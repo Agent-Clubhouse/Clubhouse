@@ -1,6 +1,7 @@
 import { sanitizeSvg } from '../utils/sanitize-svg';
 import type { LegacyPluginTab } from './pluginTabSurfaces';
 import type { ReactNode } from 'react';
+import { moveListFocus } from '../components/layers';
 import { Tooltip } from '../components/Tooltip';
 import { PANEL_SURFACES, type AgentPanelState, type PanelSurface } from './agentPanelStore';
 
@@ -19,14 +20,8 @@ export function AgentPanelRail({ state, onToggle, pluginTabs = [], allowedSurfac
   return <div role="toolbar" aria-label="Agent panel surfaces" aria-orientation="vertical" data-testid="agent-panel-rail"
     className="w-[40px] flex-shrink-0 border-l border-surface-0 bg-ctp-mantle flex flex-col items-stretch"
     onKeyDown={event => {
-      if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
-      const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not([disabled])'));
-      if (!buttons.length) return;
-      event.preventDefault();
-      const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-      const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
-        : (index + (event.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length;
-      buttons[next].focus();
+      const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not([disabled])')];
+      if (buttons.length) moveListFocus(event, buttons);
     }}>
     {PANEL_SURFACES.filter(surface => !allowedSurfaces || allowedSurfaces.includes(surface)).map(surface => <Tooltip key={surface} content={SURFACE_LABELS[surface]} shortcutAction={`panel-surface-${PANEL_SURFACES.indexOf(surface) + 1}`} side="left">
       <button type="button" aria-label={SURFACE_LABELS[surface]} aria-pressed={state.open && state.surface === surface}
