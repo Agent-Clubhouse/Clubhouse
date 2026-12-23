@@ -129,6 +129,18 @@ describe('review facts the parent gives at hand_off', () => {
     expect((await store.read('helper'))?.outcome).toMatchObject({ reviewRounds: 0, verdict: 'accepted' });
   });
 
+  it('drops a verdict once the helper is woken and handed off again without one', async () => {
+    await start();
+    await store.handoff('helper', handoff(), undefined, { verdict: 'accepted' });
+    await store.wake('helper');
+    expect((await store.read('helper'))?.outcome.verdict).toBe('accepted');
+    await store.handoff('helper', handoff());
+    expect((await store.read('helper'))?.outcome).not.toHaveProperty('verdict');
+    await store.handoff('helper', handoff(), undefined, { verdict: 'rejected' });
+    await store.handoff('helper', handoff());
+    expect((await store.read('helper'))?.outcome.verdict).toBe('rejected');
+  });
+
   it('win over the rounds in a closeout, before or after it', async () => {
     await start();
     await store.writeCloseout('helper', { summary: 'Done', reviewFeedback: { rounds: 1 } });

@@ -12,9 +12,11 @@
  */
 
 import type {
+  BlindedHelperEvalCoverage,
   BlindedHelperEvalPacket,
   BlindedHelperEvalRecordSummary,
   BlindedHelperEvalRollupBucket,
+  BlindedHelperEvalTokens,
   HelperEvalRollupBucket,
   HelperEvalRollupFilters,
   HelperEvalRollupSummary,
@@ -304,6 +306,14 @@ export async function getHelperEvalRollup(
   return buildHelperEvalRollup(filtered, { now: now() });
 }
 
+/** Input and output come from every CLI that reports anything; a lone one, a null pattern or `complete` would hint at which it is. */
+function blindTokens(tokens: HelperEvalTokenTotals): { tokens: BlindedHelperEvalTokens; tokenCoverage: BlindedHelperEvalCoverage } {
+  const { input, output } = tokens;
+  return input !== null && output !== null
+    ? { tokens: { input, output }, tokenCoverage: 'known' }
+    : { tokens: { input: null, output: null }, tokenCoverage: 'unknown' };
+}
+
 /**
  * Blind a grouped helper eval rollup through an existing `ScribeBlindingSession`.
  * Replaces `(provider, model)` with opaque `Candidate X` labels and strips `effort`.
@@ -312,38 +322,43 @@ export function blindHelperEvalRollup(
   rollup: HelperEvalRollupSummary,
   blinding: ScribeBlindingSession,
 ): BlindedHelperEvalRollupBucket[] {
-  return rollup.buckets.map((bucket): BlindedHelperEvalRollupBucket => ({
-    candidateLabel: blinding.aliasFor({
-      provider: bucket.provider,
-      model: bucket.model,
-      canonicalModelId: bucket.model,
-    }),
-    taskProfile: bucket.taskProfile,
-    difficulty: bucket.difficulty,
-    effort: null as null,
-    mappingRevision: bucket.mappingRevision,
-    sampleCount: bucket.sampleCount,
-    completedCount: bucket.completedCount,
-    cleanLandingCount: bucket.cleanLandingCount,
-    cleanLandingRate: bucket.cleanLandingRate,
-    forcedDisposalCount: bucket.forcedDisposalCount,
-    forcedDisposalRate: bucket.forcedDisposalRate,
-    closeoutCount: bucket.closeoutCount,
-    medianActiveDurationMs: bucket.medianActiveDurationMs,
-    p90ActiveDurationMs: bucket.p90ActiveDurationMs,
-    medianWallDurationMs: bucket.medianWallDurationMs,
-    p90WallDurationMs: bucket.p90WallDurationMs,
-    medianTurns: bucket.medianTurns,
-    p90Turns: bucket.p90Turns,
-    medianReviewRounds: bucket.medianReviewRounds,
-    medianQuotaBurnWeeklyBp: bucket.medianQuotaBurnWeeklyBp,
-    medianQuotaBurnFiveHourBp: bucket.medianQuotaBurnFiveHourBp,
-    tokens: { ...bucket.tokens },
-    tokenCoverage: bucket.tokenCoverage,
-    tokenCoverageCounts: { ...bucket.tokenCoverageCounts },
-    // usageGapCounts and verdictCounts stay out: a gap can name the CLI (only one driver leaves subagents out).
-    multiModelRecordCount: bucket.multiModelRecordCount,
-  }));
+  return rollup.buckets.map((bucket): BlindedHelperEvalRollupBucket => {
+    const { tokens, tokenCoverage } = blindTokens(bucket.tokens);
+    // No known record beside unknown figures: that would say the CLI reports only one of the two.
+    const known = tokenCoverage === 'known' ? bucket.tokenCoverageCounts.complete + bucket.tokenCoverageCounts.partial : 0;
+    return {
+      candidateLabel: blinding.aliasFor({
+        provider: bucket.provider,
+        model: bucket.model,
+        canonicalModelId: bucket.model,
+      }),
+      taskProfile: bucket.taskProfile,
+      difficulty: bucket.difficulty,
+      effort: null as null,
+      mappingRevision: bucket.mappingRevision,
+      sampleCount: bucket.sampleCount,
+      completedCount: bucket.completedCount,
+      cleanLandingCount: bucket.cleanLandingCount,
+      cleanLandingRate: bucket.cleanLandingRate,
+      forcedDisposalCount: bucket.forcedDisposalCount,
+      forcedDisposalRate: bucket.forcedDisposalRate,
+      closeoutCount: bucket.closeoutCount,
+      medianActiveDurationMs: bucket.medianActiveDurationMs,
+      p90ActiveDurationMs: bucket.p90ActiveDurationMs,
+      medianWallDurationMs: bucket.medianWallDurationMs,
+      p90WallDurationMs: bucket.p90WallDurationMs,
+      medianTurns: bucket.medianTurns,
+      p90Turns: bucket.p90Turns,
+      medianReviewRounds: bucket.medianReviewRounds,
+      medianQuotaBurnWeeklyBp: bucket.medianQuotaBurnWeeklyBp,
+      medianQuotaBurnFiveHourBp: bucket.medianQuotaBurnFiveHourBp,
+      tokens,
+      tokenCoverage,
+      tokenCoverageCounts: { known, unknown: bucket.sampleCount - known },
+      // usageGapCounts and verdictCounts stay out: a gap can name the CLI (only one driver leaves subagents out).
+      multiModelRecordCount: bucket.multiModelRecordCount,
+    };
+  });
 }
 
 /**
@@ -419,8 +434,7 @@ export async function buildBlindedHelperEvalPacket(
       // Earlier records hold 0 for unknown.
       turns: record.execution.turns || null,
       reviewRounds: record.outcome.reviewRounds ?? null,
-      tokens: { ...record.execution.tokens },
-      tokenCoverage: record.execution.tokenCoverage,
+      ...blindTokens(record.execution.tokens),
       closeoutPresent: Boolean(record.outcome.closeout?.present),
       ...(closeoutExcerpt !== undefined ? { closeoutExcerpt } : {}),
     });

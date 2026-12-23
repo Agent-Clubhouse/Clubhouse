@@ -75,6 +75,15 @@ describe('a helper in another project', () => {
     expect(agentConfig.disposeHelper).toHaveBeenCalledWith(helperProject, 'durable_far', { force: false, expectedParentId: 'durable_orch' });
   });
 
+  it.each([['running', 1], ['idle', 0]])('notes a turn the user\'s disposal cut off (chat %s)', async (state, times) => {
+    const evals = { dispose: vi.fn(async () => {}), read: vi.fn(async (): Promise<unknown> => undefined), turnCutOff: vi.fn(async () => {}) };
+    _setHelperEvalsStoreForTesting(evals as unknown as HelperEvalsStore);
+    vi.mocked(agentSystem.isAgentRunning).mockReturnValue(true);
+    vi.mocked(getAgentRuntime).mockReturnValueOnce({ kind: 'chat', getState: () => state } as never);
+    expect((await disposeHelperForUser(helperProject, 'durable_far', { force: false })).ok).toBe(true);
+    expect(evals.turnCutOff).toHaveBeenCalledTimes(times);
+  });
+
   it('seals the helper\'s eval when the user disposes it, and only then', async () => {
     const evals = { dispose: vi.fn(async () => {}), read: vi.fn(async (): Promise<unknown> => undefined) };
     _setHelperEvalsStoreForTesting(evals as unknown as HelperEvalsStore);

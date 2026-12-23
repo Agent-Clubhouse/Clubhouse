@@ -35,7 +35,7 @@ import { listHelpersEverywhere, type HelperEntry } from '../../helper-index';
 import * as projectStore from '../../project-store';
 import { appLog } from '../../log-service';
 import { captureHelperEval, type HelperHandoffReview } from '../../helper-evals-store';
-import { captureHelperPullRequests, captureHelperUsage } from '../../helper-evals-capture';
+import { captureHelperPullRequests, captureHelperTurnCutOff, captureHelperUsage, isHelperMidTurn } from '../../helper-evals-capture';
 import { recordHelperDisposed } from '../../../telemetry/helper-usage';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { findMainWindow } from '../../../ipc/window-handlers';
@@ -352,7 +352,9 @@ async function disposeLocked(homePath: string, callerId: string, ref: string, fo
     // Stop it so it no longer holds its worktree open (EBUSY on Windows).
     const wasRunning = isAgentRunning(helper.id);
     if (wasRunning) {
+      const midTurn = isHelperMidTurn(helper.id);
       await killAgent(helper.id, helperPath, undefined, 'agent_tool', { waitForExit: true });
+      if (midTurn) captureHelperTurnCutOff(helper.id);
     }
 
     // disposeHelper checks again now the helper is stopped; force never

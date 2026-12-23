@@ -9,11 +9,13 @@ import type { HelperDecisionRecord } from '../../shared/telemetry/helper-usage-c
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => '/nonexistent-base-dir' }));
 vi.mock('./git-service', () => ({ getGithubRepo: async () => 'acme/app' }));
+vi.mock('./agent-runtime', () => ({ getAgentRuntime: (id: string) => runtimes[id] }));
 
-import { captureHelperPullRequests, captureHelperUsage, _resetHelperEvalsCaptureForTesting } from './helper-evals-capture';
+import { captureHelperPullRequests, captureHelperTurnCutOff, captureHelperUsage, isHelperMidTurn, _resetHelperEvalsCaptureForTesting } from './helper-evals-capture';
 import { HelperEvalsStore, _setHelperEvalsStoreForTesting } from './helper-evals-store';
 import { recordUsageTurn, startUsageStore, _resetUsageStoreForTesting } from './usage-attribution-store';
 
+const runtimes: Record<string, { kind: string; getState(): string }> = {};
 const DAY = 24 * 60 * 60_000;
 const CHECKS = { dirty: 0, unpushed: 0, unmerged: 0 };
 const NOTHING: HelperEvalTokenTotals = { input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null };
@@ -179,12 +181,60 @@ describe('helper usage capture', () => {
     expect(await dispose()).toMatchObject({ turns: 2, tokens: { input: 200, output: 20 }, tokenCoverage: 'complete' });
   });
 
+  it('is not complete when some starts left nothing, chat turns or not', async () => {
+    await startHelper();
+    turn();
+    for (let i = 0; i < 3; i++) { await store.wake('helper'); await store.spawn('helper', 'started'); }
+    const used = await dispose();
+    expect(used).toMatchObject({ runCount: 4, turns: 1, tokenCoverage: 'partial' });
+    expect(used.usage?.gaps).toEqual(['run_missing']);
+  });
+
+  it.each([
+    ['a session that several starts may share', 2, ['s', 's']],
+    ['more sessions than starts, which could hide a missing one', 1, ['s', 's2']],
+    ['a line without a session', 1, ['s', undefined]],
+  ])('errs towards partial for %s', async (_name, starts, sessions) => {
+    await startHelper();
+    for (let i = 1; i < starts; i++) await store.spawn('helper', 'started');
+    for (const sessionId of sessions) turn({ sessionId });
+    expect((await dispose()).usage?.gaps).toEqual(['run_missing']);
+  });
+
+  it('is not complete when the disposal cut a turn off', async () => {
+    await startHelper();
+    turn();
+    captureHelperTurnCutOff('helper');
+    const used = await dispose();
+    expect(used).toMatchObject({ turnCutOff: true, tokenCoverage: 'partial' });
+    expect(used.usage?.gaps).toEqual(['turn_cut_off']);
+  });
+
+  it('tells an open chat turn from an idle chat, a starting one, a terminal and no runtime', () => {
+    const midTurn = (kind: string, state: string) => { runtimes.helper = { kind, getState: () => state }; return isHelperMidTurn('helper'); };
+    expect([midTurn('chat', 'running'), midTurn('chat', 'waiting_permission')]).toEqual([true, true]);
+    expect([midTurn('chat', 'idle'), midTurn('chat', 'starting'), midTurn('pty', 'running'), isHelperMidTurn('nobody')]).toEqual([false, false, false, false]);
+    runtimes.helper = { kind: 'chat', getState: () => { throw new Error('gone'); } };
+    expect(isHelperMidTurn('helper')).toBe(false);
+  });
+
+  it('keeps the final reading when an older, slower one finishes after it', async () => {
+    await startHelper();
+    const startedAtMs = clock;
+    turn();
+    const final = await dispose();
+    await store.recordUsage('helper', { startedAtMs, finishedAtMs: clock + 5_000, records: [] });
+    await store.recordUsage('helper', { startedAtMs, finishedAtMs: clock + 5_000 });
+    expect((await store.read('helper'))!.execution).toEqual(final);
+  });
+
   it('adds nothing when repeated', async () => {
     await startHelper();
     turn();
     const once = await dispose();
     const again = await capture({ final: true });
-    expect({ ...again, usage: { ...again.usage, capturedAtMs: 0 } }).toEqual({ ...once, usage: { ...once.usage, capturedAtMs: 0 } });
+    const untimed = (used: typeof once) => ({ ...used, usage: { ...used.usage, capturedAtMs: 0, startedAtMs: 0 } });
+    expect(untimed(again)).toEqual(untimed(once));
   });
 
   it('takes in a line that arrives after the disposal', async () => {
@@ -288,12 +338,12 @@ describe('helper usage capture', () => {
 describe('pull requests in a hand-off note', () => {
   it('are recorded in the helper\'s own repository, also once it is disposed', async () => {
     await startHelper();
-    await store.handoff('helper', { how: 'pushed', at: new Date(clock).toISOString(), note: 'PR #12 https://github.com/other/repo/pull/7' });
+    await store.handoff('helper', { how: 'pushed', at: new Date(clock).toISOString(), note: 'Follows https://github.com/other/repo/pull/7. Pushed PR #12' });
     await store.dispose('helper', false, CHECKS);
     let added = false;
     const write = store.addArtifacts.bind(store);
     store.addArtifacts = async (...args) => { await write(...args); added = true; };
-    captureHelperPullRequests('helper', 'PR #12 https://github.com/other/repo/pull/7', base);
+    captureHelperPullRequests('helper', 'Follows https://github.com/other/repo/pull/7. Pushed PR #12', base);
     while (!added) await new Promise((resolve) => setImmediate(resolve));
     expect((await store.read('helper'))?.outcome.artifacts).toEqual([
       { kind: 'pr', ref: 'https://github.com/other/repo/pull/7' },

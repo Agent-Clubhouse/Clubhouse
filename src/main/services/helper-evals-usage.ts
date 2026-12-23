@@ -82,7 +82,10 @@ function lineGaps(lines: readonly unknown[], totals: UsageRollupTotals): HelperU
 export function applyHelperUsage(record: HelperLifecycleEvalRecord, reading: HelperUsageReading): void {
   const run = record.execution;
   const earlier = run.usage;
+  // It began before the one already here, so it may have missed what that one saw.
+  const older = !!earlier && (earlier.startedAtMs ?? earlier.capturedAtMs) > reading.startedAtMs;
   if (!reading.records) {
+    if (older) return;
     run.usage = {
       ...(earlier ?? { capturedAtMs: reading.finishedAtMs, lines: 0 }),
       gaps: [...new Set<HelperUsageGap>([...(earlier?.gaps ?? []), 'read_failed'])],
@@ -91,7 +94,7 @@ export function applyHelperUsage(record: HelperLifecycleEvalRecord, reading: Hel
     return;
   }
   const own = reading.records.filter((r) => isOwnTurn(r, record.helperId));
-  if (earlier && earlier.capturedAtMs > reading.finishedAtMs && rollupUsage(own).totals.turns <= earlier.lines) return;
+  if (older && rollupUsage(own).totals.turns <= earlier.lines) return;
   const at = (r: unknown): number => usageTurnTime(r) ?? 0;
   // The store no longer holds all the last reading counted: its folder was cleared, or a day aged out.
   const lost = !!earlier && rollupUsage(own.filter((r) => at(r) <= earlier.capturedAtMs)).totals.turns < earlier.lines;
@@ -108,11 +111,13 @@ export function applyHelperUsage(record: HelperLifecycleEvalRecord, reading: Hel
   // A living helper can still use more, and so can one disposed while this was being read.
   if (run.disposedAtMs === null || reading.startedAtMs < run.disposedAtMs) gaps.add('not_disposed');
   if (count === 0) gaps.add('no_turns');
-  // A terminal or headless run is one line, written once it has ended.
-  const runs = lines.filter((r) => metaOf(r).kind === 'run').length;
-  if (runs > 0 && !lost && count < run.runCount) gaps.add('run_missing');
-
+  if (run.turnCutOff) gaps.add('turn_cut_off');
+  // Each start should have left a run's line or a chat session. A resumed chat keeps its session's id, so a
+  // woken helper usually falls short here with nothing missing; more than there were starts can hide a missing one.
+  const starts = new Set(lines.map((r) => metaOf(r).sessionId));
+  if (count > 0 && !lost && (starts.has(undefined) || starts.size !== run.runCount)) gaps.add('run_missing');
   // A run's line doesn't say how many turns it had.
+  const runs = lines.filter((r) => metaOf(r).kind === 'run').length;
   const turnsKnown = count > 0 && runs === 0 && !(lost && run.turns === null);
   const turnsWithoutUsage = totals.turnsWithoutUsage + (lost ? run.turnsWithoutUsage ?? 0 : 0);
   const noneSupported = count > 0 && lines.every((r) => unsupported(metaOf(r))) && (!lost || run.tokenCoverage === 'not_supported');
@@ -126,6 +131,6 @@ export function applyHelperUsage(record: HelperLifecycleEvalRecord, reading: Hel
   run.usage = {
     // Never before a line it counted, should the clock have been set back.
     capturedAtMs: lines.reduce<number>((latest, r) => Math.max(latest, at(r)), reading.finishedAtMs),
-    lines: count, gaps: [...gaps], ...(byModel && { byModel }),
+    startedAtMs: reading.startedAtMs, lines: count, gaps: [...gaps], ...(byModel && { byModel }),
   };
 }

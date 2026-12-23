@@ -6,6 +6,8 @@
  * captureHelperEval and never reaches hand_off or a disposal. No network, no
  * model call and no timer.
  */
+import { getAgentRuntime } from './agent-runtime';
+import { isChatAgentMidTurn } from './agent-runtime/chat-busy';
 import { getGithubRepo } from './git-service';
 import { captureHelperEval } from './helper-evals-store';
 import type { HelperUsageReading } from './helper-evals-usage';
@@ -63,9 +65,25 @@ export function captureHelperUsage(helperId: string, options: { final?: boolean 
   });
 }
 
+/** Whether a chat helper has a turn open. Ask before stopping it. */
+export function isHelperMidTurn(helperId: string): boolean {
+  try {
+    const runtime = getAgentRuntime(helperId);
+    return runtime?.kind === 'chat' && isChatAgentMidTurn(runtime.getState());
+  } catch {
+    // telemetry-exempt: only a hint for the eval, and a disposal must not fail over it
+    return false;
+  }
+}
+
+/** Record that a disposal stopped the helper in the middle of a turn. */
+export function captureHelperTurnCutOff(helperId: string): void {
+  captureHelperEval((store) => store.turnCutOff(helperId));
+}
+
 /** Record the pull requests a hand-off note names in short form, in the repository at `projectPath`. */
 export function captureHelperPullRequests(helperId: string, note: string, projectPath: string): void {
-  if (!note.includes('#') && !/\b(?:PRs?|pull\s+requests?)\b/i.test(note)) return;
+  if (!/#\d+\s+as\b|\b(?:PRs?|pull\s+requests?)\b/i.test(note)) return;
   captureHelperEval(async (store) => {
     const repo = await getGithubRepo(projectPath);
     const refs = repo ? pullRequestRefs(note, repo) : [];

@@ -750,13 +750,24 @@ export class HelperEvalsStore {
     });
   }
 
+  turnCutOff(helperId: string): Promise<void> {
+    return this.update(helperId, (record) => { record.execution.turnCutOff = true; });
+  }
+
   handoff(helperId: string, handoff: HelperHandoff, branch?: string, review: HelperHandoffReview = {}): Promise<void> {
     return this.update(helperId, (record) => {
       if (review.reviewRounds !== undefined) {
         record.outcome.reviewRounds = review.reviewRounds;
         record.outcome.reviewRoundsFromParent = true;
       }
-      if (review.verdict !== undefined) record.outcome.verdict = review.verdict;
+      if (review.verdict !== undefined) {
+        record.outcome.verdict = review.verdict;
+        record.outcome.verdictWakeCount = record.execution.wakeCount;
+      } else if ((record.outcome.verdictWakeCount ?? 0) < record.execution.wakeCount) {
+        // Woken and handed off again: the verdict was on the earlier work.
+        delete record.outcome.verdict;
+        delete record.outcome.verdictWakeCount;
+      }
       const atMs = Date.parse(handoff.at);
       record.outcome.handoff = {
         how: handoff.how, atMs: Number.isFinite(atMs) ? atMs : this.now(), note: cleanText(handoff.note, 2_000),

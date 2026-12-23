@@ -12,6 +12,7 @@ const evalStore = {
   read: vi.fn(async (..._args: unknown[]): Promise<unknown> => undefined),
   recordUsage: vi.fn(async (..._args: unknown[]) => {}),
   addArtifacts: vi.fn(async (..._args: unknown[]) => {}),
+  turnCutOff: vi.fn(async (..._args: unknown[]) => {}),
 };
 
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
@@ -33,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   checksAfterStop: new Map<string, HelperDisposeChecks>(),
   control: 'hands-off' as string,
   running: new Set<string>(),
+  midTurn: new Set<string>(),
   broadcast: vi.fn(),
   mainWindowSend: vi.fn(),
   hasMainWindow: true,
@@ -97,6 +99,7 @@ vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {
   broadcastToAllWindows: (...args: unknown[]) => mocks.broadcast(...args),
 }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
+vi.mock('../../agent-runtime', () => ({ getAgentRuntime: (id: string) => ({ kind: 'chat', getState: () => (mocks.midTurn.has(id) ? 'running' : 'idle') }) }));
 vi.mock('../../git-service', () => ({ getGithubRepo: async () => 'acme/app' }));
 vi.mock('../../../telemetry/helper-usage', () => ({ recordHelperDisposed: (id: string) => mocks.recordDisposed(id) }));
 
@@ -145,6 +148,7 @@ beforeEach(() => {
   mocks.checksAfterStop.clear();
   mocks.control = 'hands-off';
   mocks.running.clear();
+  mocks.midTurn.clear();
   mocks.hasMainWindow = true;
   mocks.disposeHelper.mockImplementation(async (_p: string, id: string, opts: { force?: boolean } = {}) => {
     const checks = mocks.checksAfterStop.get(id) ?? mocks.checks.get(id) ?? clean();
@@ -576,6 +580,22 @@ describe('device-local lifecycle eval hooks (#5937)', () => {
     expect(result.isError).toBe(false);
     expect(json).toMatchObject({ status: 'disposed', forced: true });
     expect(evalStore.dispose).toHaveBeenCalledWith('helper', true, { dirty: 2, unpushed: 3, unmerged: 4 });
+  });
+
+  it.each([[true, 1], [false, 0]])('notes a turn the stop cut off (mid-turn: %s)', async (midTurn, times) => {
+    mocks.running.add('helper');
+    if (midTurn) mocks.midTurn.add('helper');
+    expect((await call('dispose_helper', { helper: 'helper' })).json?.status).toBe('disposed');
+    expect(evalStore.turnCutOff).toHaveBeenCalledTimes(times);
+  });
+
+  it('describes the optional review facts in the hand_off schema, and requires neither', () => {
+    const schema = getScopedToolList('orch').find((tool) => tool.name === 'hand_off')?.inputSchema;
+    expect(schema?.properties).toMatchObject({
+      reviewRounds: { type: 'number', minimum: 0, maximum: 1_000 },
+      verdict: { type: 'string', enum: ['accepted', 'accepted_with_changes', 'rejected'] },
+    });
+    expect(schema?.required).toEqual(['helper', 'how']);
   });
 
   it('keeps handoff and disposal successful when eval writes fail', async () => {

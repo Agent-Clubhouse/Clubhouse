@@ -260,6 +260,46 @@ describe('usage gaps, verdicts and mixed models', () => {
   });
 });
 
+describe('blinded token figures', () => {
+  const NONE: HelperEvalTokenTotals = { input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null };
+  const shapeOf = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(shapeOf);
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, shapeOf(inner)]));
+    return value === null ? 'null' : typeof value;
+  };
+  const packetFor = async (provider: string, tokens: HelperEvalTokenTotals, tokenCoverage: HelperLifecycleEvalRecord['execution']['tokenCoverage']) => {
+    const record = makeRecord({ helperId: 'h', provider });
+    Object.assign(record.execution, { tokens, tokenCoverage });
+    const store = { listAll: async () => [record] } as unknown as HelperEvalsStore;
+    return buildBlindedHelperEvalPacket(new ScribeBlindingSession(), { store, now: () => NOW });
+  };
+
+  it('have one shape for every CLI that reports, whatever else it reports', async () => {
+    const packets = await Promise.all([
+      packetFor('copilot-cli', { ...NONE, input: 10, cachedInput: 4, output: 2 }, 'complete'),
+      packetFor('claude-code', { ...NONE, input: 10, cachedInput: 4, cacheWrite: 3, output: 2 }, 'partial'),
+      packetFor('codex-cli', { ...NONE, input: 10, cachedInput: 4, output: 2, reasoning: 1 }, 'partial'),
+    ]);
+    expect(packets[1]).toEqual(packets[0]);
+    expect(packets[2]).toEqual(packets[0]);
+    expect(packets[0].records[0]).toMatchObject({ tokens: { input: 10, output: 2 }, tokenCoverage: 'known' });
+    expect(packets[0].buckets[0]).toMatchObject({ tokenCoverage: 'known', tokenCoverageCounts: { known: 1, unknown: 0 } });
+    for (const hidden of ['cachedInput', 'cacheWrite', 'reasoning', 'complete"', 'partial']) expect(JSON.stringify(packets[1])).not.toContain(hidden);
+  });
+
+  it('do not tell a CLI that never reports from one whose figures are missing', async () => {
+    const packets = await Promise.all([
+      packetFor('antigravity-cli', NONE, 'not_supported'), packetFor('codex-cli', NONE, 'none'),
+      packetFor('claude-code', { ...NONE, output: 5 }, 'partial'),
+    ]);
+    expect(packets[1]).toEqual(packets[0]);
+    expect(packets[2]).toEqual(packets[0]);
+    expect(packets[0].records[0]).toMatchObject({ tokens: { input: null, output: null }, tokenCoverage: 'unknown' });
+    const reporting = await packetFor('codex-cli', { ...NONE, input: 1, output: 1 }, 'partial');
+    expect(Object.keys(shapeOf(reporting.records[0]) as object)).toEqual(Object.keys(packets[0].records[0]));
+  });
+});
+
 describe('ScribeBlindingSession adapter, calibration bridge & zero-auto-burn invariant', () => {
   let baseDir: string;
   let store: HelperEvalsStore;

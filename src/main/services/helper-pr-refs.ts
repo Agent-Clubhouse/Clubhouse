@@ -1,22 +1,24 @@
 /**
- * The pull requests a hand-off note names in short form ("PR #12", "PR 12",
- * "merged #12"), as URLs in the helper's own repository (docs/helper-evals.md).
+ * The pull requests a hand-off note names in short form ("PR #12", "PRs 12 and
+ * 13", "#12 as <commit>"), as URLs in the helper's own repository
+ * (docs/helper-evals.md).
  *
- * A bare "#12" is as likely an issue, and "after PR #12" names someone else's
- * work, so a mention counts only when the words around it say it is the pull
- * request handed off. Anything unclear is left out. Full URLs are handled by
+ * A missed link is better than a wrong one. A number alone is as likely an
+ * issue, so the note must say it is a pull request, or give the commit it
+ * became. A sentence that names another repository, or someone else's work
+ * ("after PR #12"), counts for nothing. Full URLs are handled by
  * helperArtifactRefs, which keeps the repository they name.
  */
 import type { HelperArtifactRef } from '../../shared/helper-evals';
 import { cleanHelperEvalText, httpUrlSpans } from './helper-evals-store';
 
-/** What may not follow a number: more of a number, date or version, "of 3", or something being counted. */
-const END = String.raw`(?![\w]|[.,]\d|[-/]\d|\s+(?:of|out\s+of)\s+\d|\s+(?:files?|commits?|lines?|comments?|days?|hours?)\b)`;
+/** What may not follow a number: more of a number, date or version, "of 3", "part 2", or something being counted. */
+const END = String.raw`(?![\w]|[.,]\d|[-/]\d|\s+(?:of|out\s+of)\s+\d|\s+(?:part|phase|slice|step|stage)\b|\s+(?:files?|commits?|lines?|comments?|days?|hours?|tests?)\b)`;
 const NAMED = new RegExp(String.raw`(?<![\w/#-])(PRs?|pull\s+requests?)\s*[:=]?\s*(#?)(\d{1,7})${END}`, 'gi');
-const LISTED = new RegExp(String.raw`(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*[&+]\s*)#(\d{1,7})${END}`, 'y');
-const MERGED = new RegExp(String.raw`\b(?:squash[- ]?)?merged\s+(?:(?:as|in|via)\s+)?#(\d{1,7})${END}`, 'gi');
-const WAS_MERGED = /(?<![\w/#.-])#(\d{1,7})\s+(?:(?:is|was|has\s+been)\s+)?(?:squash[- ]?)?merged\b/gi;
-const WHOLE_NOTE = /^\s*#(\d{1,7})\s*[.!]?\s*$/;
+/** The rest of "PRs #12, #13 and #14". The number after "and" is the last one. */
+const LISTED = new RegExp(String.raw`(\s*,?\s*and\s+|\s*[&+]\s*|\s*,\s*|\s*/\s*)(#?)(\d{1,7})${END}`, 'y');
+/** "#12 as 3129b9b": the commit it was merged as. */
+const AS_COMMIT = /(?<![\w/#.-])#(\d{1,7})\s+as\s+`?(?=[0-9a-f]*\d)[0-9a-f]{7,64}\b/gi;
 
 /** Words just before a mention that make it another change, or an issue. */
 const OTHER_WORK = new RegExp(String.raw`\b(?:${[
@@ -25,17 +27,27 @@ const OTHER_WORK = new RegExp(String.raw`\b(?:${[
   'after', 'before', 'since', 'until', 'against', 'unlike', 'than', 'not', 'for', 'to', 'of', 'issues?', 'epic', 'part', 'refs?',
   'fix(?:es|ed|ing)?', 'clos(?:es?|ed|ing)', 'resolv(?:es?|ed|ing)', 'review(?:s|ed|ing)?', 'approv(?:es?|ed|ing)',
 ].join('|')})(?:\s+(?:the|my|your|their|our|an?|earlier|merged|open|original))*\s*[:(]?\s*$`, 'i');
-const REPOSITORY = /([\w.-]+\/[\w.-]+)\s*[:(]?\s*$/;
+const SENTENCE_END = /[.!?](?=\s)|[;\n]/g;
+/** "owner/name", not a path with more parts, and not a branch when the note calls it one. */
+const REPOSITORY = /(?<![\w./-])(?<!\bbranch(?:es)?\s+[`'"]?)(?=[\w.-]*[a-z])[\w.-]+\/(?=[\w.-]*[a-z])[\w.-]*[\w-](?![\w/-])/gi;
+const GITHUB_REPOSITORY = /github\.com\/([\w.-]+\/[\w.-]+)/gi;
 
 /** The pull requests `note` hands off, in `repo` ("owner/name"). */
 export function pullRequestRefs(note: string, repo: string): HelperArtifactRef[] {
-  let text = cleanHelperEvalText(note, 2_000).text;
+  const full = cleanHelperEvalText(note, 2_000).text;
+  let text = full;
   for (const { start, end } of httpUrlSpans(text)) text = text.slice(0, start) + ' '.repeat(end - start) + text.slice(end);
+  const ends = [...text.matchAll(SENTENCE_END)].map((match) => match.index);
   const numbers = new Set<number>();
   const own = (index: number): boolean => {
-    const before = text.slice(Math.max(0, index - 200), index);
-    const named = REPOSITORY.exec(before)?.[1];
-    return !OTHER_WORK.test(before) && (!named || named.toLowerCase() === repo.toLowerCase());
+    if (OTHER_WORK.test(text.slice(Math.max(0, index - 200), index))) return false;
+    const start = (ends.filter((end) => end < index).pop() ?? -1) + 1;
+    const end = ends.find((at) => at >= index) ?? text.length;
+    const named = [
+      ...[...text.slice(start, end).matchAll(REPOSITORY)].map((match) => match[0]),
+      ...[...full.slice(start, end).matchAll(GITHUB_REPOSITORY)].map((match) => match[1].replace(/\.git$/, '')),
+    ];
+    return named.every((name) => name.toLowerCase() === repo.toLowerCase());
   };
   for (const match of text.matchAll(NAMED)) {
     // "PR 2" without a "#" is usually the second of a series.
@@ -43,13 +55,12 @@ export function pullRequestRefs(note: string, repo: string): HelperArtifactRef[]
     numbers.add(Number(match[3]));
     if (!/s$/i.test(match[1])) continue;
     LISTED.lastIndex = match.index + match[0].length;
-    for (let next = LISTED.exec(text); next; next = LISTED.exec(text)) numbers.add(Number(next[1]));
+    for (let next = LISTED.exec(text); next && (next[2] || next[3].length > 1); next = LISTED.exec(text)) {
+      numbers.add(Number(next[3]));
+      if (next[1].includes('and')) break;
+    }
   }
-  for (const pattern of [MERGED, WAS_MERGED]) {
-    for (const match of text.matchAll(pattern)) if (own(match.index)) numbers.add(Number(match[1]));
-  }
-  const whole = WHOLE_NOTE.exec(text);
-  if (whole) numbers.add(Number(whole[1]));
+  for (const match of text.matchAll(AS_COMMIT)) if (own(match.index)) numbers.add(Number(match[1]));
   numbers.delete(0);
   return [...numbers].map((n) => ({ kind: 'pr', ref: `https://github.com/${repo}/pull/${n}` }));
 }
