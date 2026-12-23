@@ -144,10 +144,6 @@ export class ErrorTailSpanProcessor extends ForwardingSpanProcessor {
       for (const s of buffer) this.next.onEnd(s);
     }
   }
-
-  pendingTraceCount(): number {
-    return this.traces.size;
-  }
 }
 
 /** Hands every span to each destination's chain. */

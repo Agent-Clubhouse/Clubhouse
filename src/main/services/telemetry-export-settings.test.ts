@@ -15,7 +15,7 @@ vi.mock('../telemetry/control', () => ({ getStatus: h.get, saveAzureConnectionSt
 vi.mock('./log-service', () => ({ appLog: h.appLog, rendererLog: h.rendererLog }));
 vi.mock('../telemetry/facade', () => ({ tel: { exception: h.span, event: h.span, startSpan: h.span }, getRuntime: () => null }));
 
-import { applyTelemetryExport, exportHost, prepareTelemetryExport, projectExportStatus, readTelemetryExport, TelemetryExportError, validateExportChange } from './telemetry-export-settings';
+import { applyTelemetryExport, exportHost, prepareTelemetryExport, readTelemetryExport, TelemetryExportError, validateExportChange } from './telemetry-export-settings';
 import { TELEMETRY_SETTINGS } from '../../shared/settings-definitions';
 import { TELEMETRY_CONSENT_VERSION } from '../../shared/telemetry/settings-types';
 
@@ -50,8 +50,6 @@ describe('write-only telemetry settings', () => {
     expect(status.destinations[1]).toMatchObject({ kind: 'otlp', headers: 'set', endpoint_host: 'collector.example' });
     noEcho(status);
     for (const value of ['https://collector.example/path', 'collector.example/private', `user:${SENTINEL}@collector.example`, `collector.example?${SENTINEL}`]) expect(exportHost(value)).toBeNull();
-    h.status.destinations[1].host = `collector.example/${SENTINEL}`;
-    noEcho(projectExportStatus(h.status));
   });
   it.each(['http://remote.example', 'http://127.0.0.2', 'ftp://localhost', `https://user:${SENTINEL}@collector.example`])('reuses existing endpoint validation: %s', async endpoint => {
     await expect(prepareTelemetryExport(validateExportChange({ destination: 'otlp', endpoint }))).rejects.toThrow(TelemetryExportError);

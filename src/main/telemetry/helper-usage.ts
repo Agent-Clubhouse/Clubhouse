@@ -23,7 +23,6 @@ import { quotaWindowDelta, type QuotaReading, type QuotaWindowDelta } from '../s
  * - Event volume is capped per hour (HELPER_TELEMETRY_LIMITS), so a burst of
  *   starts cannot crowd out other signals.
  */
-import { randomUUID } from 'crypto';
 import { readAutoBurnPacingReceipt } from '../../shared/helper-quota-pacing';
 import { ATTR, levelAllows, type EventName, type TelAttr } from '../../shared/telemetry/attributes';
 import type { ChatEventDataMap } from '../../shared/chat/events';
@@ -114,11 +113,6 @@ const count = (n: number | undefined): number | undefined => (typeof n === 'numb
 
 // --- Decisions --------------------------------------------------------------------
 
-/** A fresh decision id, for routing to stamp on a decision, its reservation and its record. */
-export function newDecisionId(): string {
-  return randomUUID();
-}
-
 function quotaAttrs(q: NonNullable<DecisionCandidate['quota']>): Array<TelAttr | undefined> {
   const weekly = q.windows?.find((w) => w.name === 'weekly');
   const five = q.windows?.find((w) => w.name === 'fiveHour');
@@ -185,14 +179,6 @@ function bind(decisionId: string, helperId: string): void {
   if (!pending) return;
   pendingDecisions.delete(decisionId);
   ledger.putDecision({ ...pending, helperId });
-}
-
-/**
- * The helper id of a chosen decision now exists. Call it as soon as the helper
- * is created and before it launches, so its first session is joined.
- */
-export function bindHelperDecision(decisionId: string, helperId: string): void {
-  guarded(() => bind(decisionId, helperId));
 }
 
 /** One routing decision, accepted or refused: the receipt, then one event per provider it considered. */

@@ -20,7 +20,7 @@ vi.mock('electron', async () => {
   };
 });
 
-import { deleteSecrets, getSecretPath, getSecureStorageState, readSecrets, updateSecrets, writeSecrets } from './secret-store';
+import { getSecretPath, getSecureStorageState, readSecrets, updateSecrets, writeSecrets } from './secret-store';
 
 const CS = 'InstrumentationKey=abc;IngestionEndpoint=https://x';
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
@@ -76,7 +76,6 @@ describe.each(SHAPES)('telemetry secret store, %s', (_name, make) => {
     await writeSecrets({ connectionString: 'cs' });
     await updateSecrets((s) => ({ ...s, connectionString: undefined }));
     await expect(fsp.stat(getSecretPath())).rejects.toThrow();
-    await deleteSecrets();
   });
 
   it('treats an undecryptable file as empty', async () => {

@@ -250,7 +250,7 @@ Writer inventory for this operation:
   remote settings control actions, graduation and developer-rule migration,
   legacy-secret migration cleanup, startup host adoption,
   install identity save/reset/delete, and `recordAppSession` version metadata.
-- `telemetry/secret-store.ts:writeSecrets/updateSecrets/deleteSecrets`: UI/IPC
+- `telemetry/secret-store.ts:writeSecrets/updateSecrets`: UI/IPC
   credential changes and clears, legacy migration, direct main callers, and
   safeStorage key-rotation re-encryption. The same safeStorage file and 0600 mode
   remain in use.
