@@ -386,6 +386,25 @@ describe.each(MODES)('$mode keeps Clubhouse-generated session config out of stag
     expect(await agentRow()).toBeUndefined();
   });
 
+  it('keeps the user’s committed config when only Clubhouse’s entries are on disk, and says so', async () => {
+    const remote = setupRemote();
+    writeWt('.mcp.json', JSON.stringify({ mcpServers: { mine: USER_SERVER } }, null, 2));
+    git(['add', '.mcp.json'], wt);
+    git(['commit', '-q', '-m', 'mine'], wt);
+    writeWt('.mcp.json', JSON.stringify({ mcpServers: { clubhouse: BRIDGE_SERVER } }, null, 2));
+    writeWt('work.txt', 'work\n');
+
+    const result = await run(project, AGENT_ID);
+    await flushAllAgentConfigs();
+
+    expect(result).toMatchObject({ ok: true, message: expect.stringMatching(/deleted\. Kept your committed version of \.mcp\.json$/) });
+    expect(fs.existsSync(wt)).toBe(false);
+    const saved = `refs/heads/${branch}`;
+    expect(JSON.parse(git(['show', `${saved}:.mcp.json`], remote))).toEqual({ mcpServers: { mine: USER_SERVER } });
+    expect(git(['show', `${saved}:work.txt`], remote)).toBe('work');
+    assertRepoHasNoSessionBlobs(remote);
+  });
+
   it('preserves pure user-authored .mcp.json verbatim (control)', async () => {
     const remote = setupRemote();
     const pureUser = `${JSON.stringify({ mcpServers: { clubhouse: USER_CLUBHOUSE_NAMED } }, null, 2)}\n`;

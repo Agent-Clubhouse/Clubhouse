@@ -143,6 +143,64 @@ describe('what the save does with the user’s own changes to session config', (
   });
 });
 
+describe('a config file of the user’s own that Clubhouse wrote over', () => {
+  const NEXT = MINE.replace('user-mcp', 'next');
+  const inHead = () => git('ls-tree', '--name-only', 'HEAD').split('\n').includes('.mcp.json') ? git('show', 'HEAD:.mcp.json') : null;
+  const noneGenerated = () => expect(git('log', '--format=', '-p')).not.toContain('synthetic-token');
+
+  it.each([
+    ['after an unfinished edit', MINE],
+    ['because it starts with a byte order mark', `\ufeff${MINE}`],
+    ['because their only server is named clubhouse', JSON.stringify({ mcpServers: { clubhouse: { command: 'node', args: ['./mine.js'] } } }, null, 2)],
+  ])('is kept as committed %s', async (_why, own) => {
+    write('.mcp.json', own); commit('Mine');
+    const entry = git('ls-tree', 'HEAD', '.mcp.json');
+    write('.mcp.json', CLUBHOUSES); write('work.txt', 'work\n');
+    expect(await save()).toEqual({ committed: true, pushed: false, kept: ['.mcp.json'] });
+    expect(git('show', '--format=', '--name-only', 'HEAD')).toBe('work.txt');
+    expect(git('ls-tree', 'HEAD', '.mcp.json')).toBe(entry);
+    expect(await save()).toEqual({ committed: false, pushed: false, kept: ['.mcp.json'] });
+    noneGenerated();
+  });
+
+  it.each<[string, string | null, string, string]>([
+    ['the staged version over HEAD’s', MINE, NEXT, NEXT],
+    ['a new staged version', null, MINE, MINE],
+    ['the user’s part of a staged version', null, BOTH, MINE],
+    ['the user’s part of a staged change', MINE, BOTH.replace('user-mcp', 'next'), NEXT],
+    ['HEAD’s version when only Clubhouse’s entries are staged', MINE, CLUBHOUSES, MINE],
+  ])('saves %s', async (_what, head, index, saved) => {
+    if (head) { write('.mcp.json', head); commit('Mine'); }
+    write('.mcp.json', index); git('add', '.mcp.json'); write('.mcp.json', `${CLUBHOUSES}\n`); write('work.txt', 'work\n');
+    expect(await save()).toEqual({ committed: true, pushed: false, kept: ['.mcp.json'] });
+    expect(inHead()).toBe(saved);
+    noneGenerated();
+  });
+
+  it('saves a deletion the user staged', async () => {
+    write('.mcp.json', MINE); commit('Mine');
+    git('rm', '-q', '--cached', '.mcp.json'); write('.mcp.json', CLUBHOUSES);
+    expect(await save()).toEqual({ committed: true, pushed: false });
+    expect(inHead()).toBeNull();
+  });
+
+  it('is still refused in a merge conflict', async () => {
+    write('.mcp.json', MINE); commit('Mine');
+    git('checkout', '-q', '-b', 'other'); write('.mcp.json', MINE.replace('user-mcp', 'theirs')); commit('Theirs');
+    git('checkout', '-q', 'work'); write('.mcp.json', MINE.replace('user-mcp', 'ours')); commit('Ours');
+    expect(() => git('merge', '-q', 'other')).toThrow();
+    write('.mcp.json', CLUBHOUSES);
+    await refuses('session_config_conflicted', '.mcp.json');
+  });
+
+  it.skipIf(process.platform === 'win32').each([true, false])('is still refused with a link staged in its place (committed before: %s)', async (committed) => {
+    if (committed) { write('.mcp.json', MINE); commit('Mine'); fs.rmSync(path.join(wt, '.mcp.json')); }
+    fs.symlinkSync('elsewhere.json', path.join(wt, '.mcp.json')); git('add', '.mcp.json');
+    fs.rmSync(path.join(wt, '.mcp.json')); write('.mcp.json', CLUBHOUSES);
+    await refuses('session_config_unsupported_mode', '.mcp.json');
+  });
+});
+
 describe('a session config file that goes after git looked', () => {
   /** Removes `.mcp.json` when the save first looks at it on disk. */
   const goesWhenRead = () => {

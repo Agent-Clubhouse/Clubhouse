@@ -53,6 +53,8 @@ export interface SavedBeforeDelete {
   committed: boolean;
   /** The branch was pushed; false only when there is no remote to push to. */
   pushed: boolean;
+  /** Config files that had only Clubhouse's entries on disk, so the user's version in git was kept. */
+  kept?: string[];
 }
 
 /** Runs git, with `input` on its stdin if there is any. */
@@ -167,7 +169,7 @@ type SaveSessionConfigOp =
  * Fails closed (`SessionConfigRefusalError`) on any malformed, over-bound,
  * binary, symlinked, conflicted, or unclassifiable session config file.
  */
-export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: SaveSessionConfigOp[] }> {
+export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: SaveSessionConfigOp[]; kept: string[] }> {
   const [statusRaw, stagedListRaw, markedListRaw] = await Promise.all([
     execGitFileAsync(['status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none'], wt, SAVE_MAX_BUFFER),
     execGitFileAsync(['ls-files', '--stage', '-z', '--', ...SESSION_CONFIG_LIST_SPECS], wt, SAVE_MAX_BUFFER),
@@ -210,6 +212,7 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
   const markByPath = new Map(markedListRaw.split('\0').filter(Boolean).map((row) => [row.slice(2), indexMarkOptions(row)[0]]));
 
   const ops: SaveSessionConfigOp[] = [];
+  const kept: string[] = [];
   for (const rel of candidatePaths) {
     const statusRow = statusByPath.get(rel);
     if (statusRow && isConflicted(statusRow)) {
@@ -242,6 +245,16 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     let disk = gone || worktreeStatus === ' ' ? null : await readSessionConfigDiskFile(wt, rel);
     // Not on disk without a reported deletion: what would be committed is what the index has.
     if (disk === null && !gone) disk = staged;
+    // Clubhouse can write its file over the user's, so one with only generated entries doesn't say theirs were removed. Save what git has.
+    if (disk && stagedEntries.length === 1 && filterSessionConfigSideOrThrow(rel, disk.raw).kind === 'omit') {
+      const indexFile = await readWorktreeStagedSessionFile(wt, stagedEntries[0], rel);
+      const { kind } = filterSessionConfigSideOrThrow(rel, indexFile.raw);
+      if (kind !== 'omit') {
+        if (reconcileSessionConfigDiffOrThrow(rel, indexFile.raw, disk.raw).changed) kept.push(rel);
+        if (kind === 'unchanged') continue;
+        disk = indexFile;
+      }
+    }
     const reconciled = reconcileSessionConfigDiffOrThrow(rel, headEntry?.raw ?? null, disk?.raw ?? null);
 
     if (disk === null || (!reconciled.changed && headEntry === null)) {
@@ -258,7 +271,12 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     }
 
     if (!reconciled.afterPresent) {
-      ops.push({ kind: 'remove', path: rel });
+      if (stagedEntries.length === 0) {
+        ops.push({ kind: 'remove', path: rel });
+      } else {
+        ops.push({ kind: 'restore-head', path: rel, mode: headEntry.mode, oid: headEntry.oid });
+        kept.push(rel);
+      }
       continue;
     }
 
@@ -266,7 +284,7 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     ops.push({ kind: 'stage-sanitized', path: rel, mode, content: reconciled.modified });
   }
 
-  return { ops };
+  return { ops, kept };
 }
 
 /**
@@ -462,6 +480,8 @@ export async function saveWorktreeBeforeDelete(
       }
       const newHead = await readSessionConfigTreeBlob(sessionGit(wt), 'HEAD', entry.path);
       const newDisk = isGoneFromWorktree(entry.x, entry.y) ? null : await readSessionConfigDiskFile(wt, entry.path);
+      // Nothing of the user's is on disk, and their version was kept.
+      if (newDisk && filterSessionConfigSideOrThrow(entry.path, newDisk.raw).kind === 'omit') continue;
       if (reconcileSessionConfigDiffOrThrow(entry.path, newHead?.raw ?? null, newDisk?.raw ?? null).changed) {
         uncommittedCount++;
       }
@@ -471,7 +491,8 @@ export async function saveWorktreeBeforeDelete(
     }
   }
 
-  if (!hasRemote) return { committed, pushed: false };
+  const kept = plan.kept.length > 0 ? { kept: plan.kept } : {};
+  if (!hasRemote) return { committed, pushed: false, ...kept };
   // A branch read back from agents.json predates strict names; never let
   // one be read as an option, a src:dst refspec or a pattern.
   if (!isPushableBranchName(branch)) {
@@ -490,11 +511,16 @@ export async function saveWorktreeBeforeDelete(
     });
     throw new Error(`${committed ? `Committed to ${branch} locally, but the push failed` : `Pushing ${branch} failed`}: ${gitFailureText(pushErr)}`);
   }
-  return { committed, pushed: true };
+  return { committed, pushed: true, ...kept };
 }
 
 /** "Committed, pushed, and deleted" and its variants for what actually happened. */
 export function savedDeleteMessage(saved: SavedBeforeDelete, cleanupBranch?: string): string {
+  const kept = saved.kept?.length ? `. Kept your committed version of ${saved.kept.join(', ')}` : '';
+  return `${savedOutcome(saved, cleanupBranch)}${kept}`;
+}
+
+function savedOutcome(saved: SavedBeforeDelete, cleanupBranch?: string): string {
   if (cleanupBranch) {
     if (!saved.committed) return `Nothing new to commit; ${cleanupBranch} kept${saved.pushed ? ' and pushed' : ''}, agent deleted`;
     return `Saved to ${cleanupBranch}${saved.pushed ? '' : ' locally (no remote to push to)'} and deleted`;
