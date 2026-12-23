@@ -49,11 +49,7 @@ import { providerDescriptor } from '../../shared/providers/descriptors';
 import { VOICE_DISPATCHER_FLAG, VOICE_SPOKEN_APPROVALS_FLAG } from '../../shared/voice';
 import { appLog } from './log-service';
 import { containsSecretToken, isSecretKey, redactSecretValues } from '../telemetry/diag-redaction';
-import { onGrantRequestsChanged } from './grant-requests';
-import { onChange } from './annex-permission-queue';
-import { onDisposeRequestsChanged } from './helper-dispose-requests';
-import { onStartRequestsChanged } from './helper-start-requests';
-import { CLAUDE_EDIT_TOOLS, SPOKEN_DETAIL_MAX, agentLabel, agentRoots, listPersonAsks } from './person-asks';
+import { CLAUDE_EDIT_TOOLS, SPOKEN_DETAIL_MAX, agentLabel, agentRoots, listPersonAsks, onPersonAsksChanged } from './person-asks';
 
 const NS = 'voice:approve';
 
@@ -446,14 +442,7 @@ export function voiceCanApprove(agentId: string, requestId: string): boolean {
 
 /** Told when a permission is asked, answered or closed anywhere: the arbiter reads the list again. */
 export function onVoiceApprovalsChanged(listener: () => void): () => void {
-  const offChat = onChatEvent((event) => {
-    if (event.type === 'permission_request' || event.type === 'permission_resolved' || event.type === 'question' || event.type === 'question_resolved' || event.type === 'session_ended') listener();
-  });
-  const offGrants = onGrantRequestsChanged(() => listener());
-  const offTerminal = onChange(listener);
-  const offDispose = onDisposeRequestsChanged(() => listener());
-  const offStart = onStartRequestsChanged(() => listener());
-  return () => { offChat(); offGrants(); offTerminal(); offDispose(); offStart(); };
+  return onPersonAsksChanged(listener, ['permission_request', 'permission_resolved', 'question', 'question_resolved', 'session_ended']);
 }
 
 /**

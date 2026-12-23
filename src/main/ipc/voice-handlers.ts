@@ -32,9 +32,7 @@ import {
   isVoiceDisclosureBinding,
   type VoiceAzureConfigUpdate,
   type VoiceChoiceUpdate,
-  type VoiceDisclosureBinding,
   type VoiceDisclosurePrompt,
-  type VoiceMediaOffer,
   type VoiceMicStatus,
   type VoicePrepareResult,
   type VoiceSampleErrorCode,
@@ -171,6 +169,17 @@ function revokeTokenOnLeave(sender: WebContents): void {
 async function follow(sender: WebContents, sessionId: string, dataPortId: string | null): Promise<void> {
   const service = await voiceService();
   let offLeave: () => void = () => undefined;
+  const offLive = () => {
+    offMode();
+    offEnding();
+    offWords();
+  };
+  const offAll = () => {
+    offEnded();
+    offLive();
+    offLeave();
+    offHandedOver();
+  };
   // Active and standby, for this session only, to this window only, and nothing once it has ended.
   const offMode = service.onVoiceSessionMode((changed) => {
     if (changed.sessionId !== sessionId || sender.isDestroyed()) return;
@@ -190,25 +199,15 @@ async function follow(sender: WebContents, sessionId: string, dataPortId: string
   const offHandedOver = onVoiceSessionHandedOver((handed) => {
     if (handed !== sessionId) return;
     if (owner?.sessionId === sessionId) owner = null;
-    off();
-    offMode();
-    offEnding();
-    offWords();
-    offLeave();
-    offHandedOver();
+    offAll();
     if (dataPortId) noteHandedOverDataPort(sessionId, dataPortId);
   });
-  const off = service.onVoiceSessionEnded((ended) => {
+  const offEnded = service.onVoiceSessionEnded((ended) => {
     if (ended.sessionId !== sessionId) return;
-    offHandedOver();
     if (owner?.sessionId === sessionId) owner = null;
     // Mark the port ended first so backend teardown never races DATA_PORT_CLOSE ahead of SESSION_ENDED.
     if (dataPortId) markVoiceDataPortSessionEnded(dataPortId);
-    off();
-    offMode();
-    offEnding();
-    offWords();
-    offLeave();
+    offAll();
     // Sent on the next turn: an end can come from inside a navigation event of this same window.
     // Close the port after SESSION_ENDED is dispatched so the renderer always receives the real end reason.
     setImmediate(() => {
@@ -219,9 +218,7 @@ async function follow(sender: WebContents, sessionId: string, dataPortId: string
   // The page can already be gone if it left while main was still starting the session.
   offLeave = watchPageLeave(sender, () => {
     pageGone = true;
-    offMode();
-    offEnding();
-    offWords();
+    offLive();
     if (owner?.sessionId === sessionId) owner = null;
     // Stop the session first so 'window_closed' is recorded and final words flush, then close the port.
     void service.stopVoiceSession('window_closed', sessionId).finally(() => {
@@ -312,9 +309,7 @@ export function registerVoiceHandlers(): void {
       }
     }
     // A fresh object with only the known fields: nothing else the renderer sent rides along.
-    const media: VoiceMediaOffer = dataPortId
-      ? { transport: offer.transport, offerSdp: offer.offerSdp, dataPortId }
-      : { transport: offer.transport, offerSdp: offer.offerSdp };
+    const media = { transport: offer.transport, offerSdp: offer.offerSdp, ...(dataPortId && { dataPortId }) };
     // One session at a time, so one owner: a second start is refused as busy by the service.
     const claim = owner ? null : { senderId: event.sender.id, sessionId: null as string | null, dataPortId };
     if (claim) owner = claim;
@@ -449,27 +444,15 @@ export function registerVoiceHandlers(): void {
         return;
       }
       const { context } = await resolveCurrentContext();
-      if (context && context.provider !== 'gpt-live' && rawBinding === undefined) {
-        throw new Error('Voice disclosure binding is required for this provider.');
-      }
-      if (rawBinding !== undefined) {
-        if (!isVoiceDisclosureBinding(rawBinding)) {
-          throw new Error('Voice disclosure binding was invalid.');
-        }
-        const binding: VoiceDisclosureBinding = {
-          provider: rawBinding.provider,
-          version: rawBinding.version,
-          noticeHash: rawBinding.noticeHash,
-          intendedHost: rawBinding.intendedHost,
-          session: rawBinding.session,
-        };
-        const ok = await disc.acceptVoiceDisclosure(context, binding);
-        if (!ok) {
-          throw new Error('Voice provider or disclosure changed. Please review and accept again.');
-        }
+      if (rawBinding === undefined) {
+        if (context && context.provider !== 'gpt-live') throw new Error('Voice disclosure binding is required for this provider.');
+        await disc.acceptVoiceDisclosure(context);
         return;
       }
-      await disc.acceptVoiceDisclosure(context);
+      if (!isVoiceDisclosureBinding(rawBinding)) throw new Error('Voice disclosure binding was invalid.');
+      if (!await disc.acceptVoiceDisclosure(context, rawBinding)) {
+        throw new Error('Voice provider or disclosure changed. Please review and accept again.');
+      }
     },
     IPC.VOICE.ACCEPT_DISCLOSURE,
   ));
@@ -481,9 +464,7 @@ export function registerVoiceHandlers(): void {
     },
   })], async (update): Promise<VoiceSettingsState> => {
     preparedConsent.clear();
-    return (await voiceBackends()).saveVoiceSettingsChoice(
-      update.voice === undefined ? { provider: update.provider } : { provider: update.provider, voice: update.voice },
-    );
+    return (await voiceBackends()).saveVoiceSettingsChoice(update);
   });
   // Non-secret Azure Foundry resource endpoint and optional tenant ID only; refused (writes nothing) unless both flags are on.
   handle(IPC.VOICE.SAVE_AZURE_CONFIG, [objectArg<VoiceAzureConfigUpdate>({
@@ -492,9 +473,7 @@ export function registerVoiceHandlers(): void {
     },
   })], async (update): Promise<VoiceSettingsState> => {
     preparedConsent.clear();
-    return (await voiceBackends()).saveAzureVoiceSettingsConfig(
-      update.tenantId === undefined ? { endpoint: update.endpoint } : { endpoint: update.endpoint, tenantId: update.tenantId },
-    );
+    return (await voiceBackends()).saveAzureVoiceSettingsConfig(update);
   });
   // Per-call data-port IPC: sender, window and session checked on every message.
   handleWithEvent(IPC.VOICE.DATA_PORT_OPEN, [dataPortArg], (event, payload): boolean => {

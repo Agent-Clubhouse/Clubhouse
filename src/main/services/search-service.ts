@@ -11,7 +11,6 @@ import type { FileSearchOptions, FileSearchResult, FileSearchFileResult, FileSea
 const execFileAsync = promisify(execFile);
 
 const DEFAULT_MAX_RESULTS = 1_000;
-const DEFAULT_CONTEXT_LINES = 0;
 const MAX_LINE_CONTENT_LENGTH = 500;
 const IGNORED_DIRS = new Set([
   'node_modules', '.git', '.DS_Store', '.webpack', 'dist', '.next', '__pycache__',
@@ -88,117 +87,51 @@ export async function searchFiles(
 }
 
 /**
- * Build ripgrep arguments from search options.
+ * Build ripgrep arguments from search options. No context lines are asked for:
+ * only the matching lines are read from its output.
  */
 function buildRgArgs(query: string, rootPath: string, options?: FileSearchOptions): string[] {
-  const contextLines = options?.contextLines ?? DEFAULT_CONTEXT_LINES;
-
-  const args: string[] = [
+  return [
     '--json',                        // JSON output for structured parsing
     '--max-count', '100',            // max matches per file
     '--no-messages',                 // suppress file access error messages
+    options?.caseSensitive ? '--case-sensitive' : '--ignore-case',
+    ...(options?.wholeWord ? ['--word-regexp'] : []),
+    ...(options?.regex ? [] : ['--fixed-strings']),
+    ...(options?.includeGlobs ?? []).flatMap((glob) => ['--glob', glob]),
+    ...(options?.excludeGlobs ?? []).flatMap((glob) => ['--glob', `!${glob}`]),
+    // Always exclude common dirs
+    ...[...IGNORED_DIRS].flatMap((dir) => ['--glob', `!**/${dir}`, '--glob', `!**/${dir}/**`]),
+    '--', query, rootPath,
   ];
-
-  // Case sensitivity
-  if (!options?.caseSensitive) {
-    args.push('--ignore-case');
-  } else {
-    args.push('--case-sensitive');
-  }
-
-  // Whole word
-  if (options?.wholeWord) {
-    args.push('--word-regexp');
-  }
-
-  // Regex vs fixed string
-  if (!options?.regex) {
-    args.push('--fixed-strings');
-  }
-
-  // Context lines
-  if (contextLines > 0) {
-    args.push('--context', String(contextLines));
-  }
-
-  // Include globs
-  if (options?.includeGlobs?.length) {
-    for (const glob of options.includeGlobs) {
-      args.push('--glob', glob);
-    }
-  }
-
-  // Exclude globs
-  if (options?.excludeGlobs?.length) {
-    for (const glob of options.excludeGlobs) {
-      args.push('--glob', `!${glob}`);
-    }
-  }
-
-  // Always exclude common dirs
-  for (const ignoredDir of IGNORED_DIRS) {
-    args.push('--glob', `!**/${ignoredDir}`, '--glob', `!**/${ignoredDir}/**`);
-  }
-
-  // The search pattern and path
-  args.push('--', query, rootPath);
-
-  return args;
 }
 
+/** The fields read from a line of ripgrep's `--json` output. */
 interface RgJsonMatch {
   type: string;
   data: {
     path?: { text: string };
     lines?: { text: string };
     line_number?: number;
-    absolute_offset?: number;
-    submatches?: Array<{
-      match: { text: string };
-      start: number;
-      end: number;
-    }>;
+    submatches: Array<{ start: number; end: number }>;
   };
 }
 
-function searchWithRipgrep(
+async function searchWithRipgrep(
   rgPath: string,
   rootPath: string,
   query: string,
   options?: FileSearchOptions,
 ): Promise<FileSearchResult> {
-  const maxResults = options?.maxResults ?? DEFAULT_MAX_RESULTS;
-  const args = buildRgArgs(query, rootPath, options);
-
-  return new Promise((resolve, reject) => {
-    const child = execFile(
-      rgPath,
-      args,
-      { maxBuffer: 10 * 1024 * 1024, timeout: 30_000 },
-      (error, stdout, _stderr) => {
-        if (error) {
-          // ripgrep exits with code 1 when no matches found — not an error
-          const exitCode = (error as { code?: number }).code;
-          if (exitCode === 1) {
-            resolve({ results: [], totalMatches: 0, truncated: false });
-            return;
-          }
-          reject(error);
-          return;
-        }
-
-        try {
-          const result = parseRipgrepOutput(stdout, rootPath, maxResults);
-          resolve(result);
-        } catch (parseErr) {
-          reject(parseErr);
-        }
-      },
-    );
-
-    // Safety: kill if taking too long
-    child.on('error', reject);
-  });
+  let stdout: string;
+  try {
+    ({ stdout } = await execFileAsync(rgPath, buildRgArgs(query, rootPath, options), { maxBuffer: 10 * 1024 * 1024, timeout: 30_000 }));
+  } catch (error) {
+    // telemetry-exempt: ripgrep exits with code 1 when no matches found; anything else is thrown on.
+    if ((error as { code?: unknown }).code === 1) return { results: [], totalMatches: 0, truncated: false };
+    throw error;
+  }
+  return parseRipgrepOutput(stdout, rootPath, options?.maxResults ?? DEFAULT_MAX_RESULTS);
 }
 
 function parseRipgrepOutput(
@@ -206,12 +139,11 @@ function parseRipgrepOutput(
   rootPath: string,
   maxResults: number,
 ): FileSearchResult {
-  const lines = stdout.split('\n').filter(Boolean);
   const fileMap = new Map<string, FileSearchMatch[]>();
   let totalMatches = 0;
   let truncated = false;
 
-  for (const line of lines) {
+  for (const line of stdout.split('\n').filter(Boolean)) {
     if (truncated) break;
 
     let parsed: RgJsonMatch;
@@ -220,62 +152,30 @@ function parseRipgrepOutput(
     } catch {
       continue;
     }
+    const filePath = parsed.data?.path?.text;
+    if (parsed.type !== 'match' || !filePath) continue;
 
-    if (parsed.type !== 'match') continue;
+    const { lines, line_number: lineNumber = 0, submatches } = parsed.data;
+    const lineContent = truncateLineContent(lines?.text?.replace(/\n$/, '') ?? '');
+    const relPath = relativeTo(rootPath, filePath);
+    const matches = fileMap.get(relPath) ?? [];
+    fileMap.set(relPath, matches);
 
-    const data = parsed.data;
-    const filePath = data.path?.text;
-    const lineContent = truncateLineContent(data.lines?.text?.replace(/\n$/, '') ?? '');
-    const lineNumber = data.line_number ?? 0;
-
-    if (!filePath) continue;
-
-    // Compute relative path
-    const relPath = filePath.startsWith(rootPath)
-      ? filePath.slice(rootPath.length + 1)
-      : filePath;
-
-    if (!fileMap.has(relPath)) {
-      fileMap.set(relPath, []);
-    }
-
-    const matches = fileMap.get(relPath)!;
-
-    if (data.submatches) {
-      for (const sub of data.submatches) {
-        if (totalMatches >= maxResults) {
-          truncated = true;
-          break;
-        }
-        matches.push({
-          line: lineNumber,
-          column: sub.start + 1,
-          length: sub.end - sub.start,
-          lineContent,
-        });
-        totalMatches++;
-      }
-    } else {
+    for (const { start, end } of submatches) {
       if (totalMatches >= maxResults) {
         truncated = true;
         break;
       }
-      matches.push({
-        line: lineNumber,
-        column: 1,
-        length: lineContent.trimEnd().length || 1,
-        lineContent,
-      });
+      matches.push({ line: lineNumber, column: start + 1, length: end - start, lineContent });
       totalMatches++;
     }
   }
 
-  const results: FileSearchFileResult[] = [];
-  for (const [filePath, matches] of fileMap) {
-    results.push({ filePath, matches });
-  }
+  return { results: [...fileMap].map(([filePath, matches]) => ({ filePath, matches })), totalMatches, truncated };
+}
 
-  return { results, totalMatches, truncated };
+function relativeTo(rootPath: string, filePath: string): string {
+  return filePath.startsWith(rootPath) ? filePath.slice(rootPath.length + 1) : filePath;
 }
 
 // ── Node.js fallback implementation ────────────────────────────────────
@@ -286,22 +186,16 @@ async function searchWithNodeFs(
   options?: FileSearchOptions,
 ): Promise<FileSearchResult> {
   const maxResults = options?.maxResults ?? DEFAULT_MAX_RESULTS;
-  const caseSensitive = options?.caseSensitive ?? false;
-  const wholeWord = options?.wholeWord ?? false;
-  const useRegex = options?.regex ?? false;
 
   let pattern: RegExp;
   try {
-    let src = useRegex ? query : escapeRegex(query);
-    if (wholeWord) {
-      src = `\\b${src}\\b`;
-    }
-    pattern = new RegExp(src, caseSensitive ? 'g' : 'gi');
+    const src = options?.regex ? query : escapeRegex(query);
+    pattern = new RegExp(options?.wholeWord ? `\\b${src}\\b` : src, options?.caseSensitive ? 'g' : 'gi');
   } catch {
     return { results: [], totalMatches: 0, truncated: false };
   }
 
-  const files = await collectFiles(rootPath, options?.includeGlobs ?? undefined, options?.excludeGlobs ?? undefined);
+  const files = await collectFiles(rootPath, options?.includeGlobs, options?.excludeGlobs);
   const results: FileSearchFileResult[] = [];
   let totalMatches = 0;
   let truncated = false;
@@ -341,12 +235,7 @@ async function searchWithNodeFs(
         }
       }
 
-      if (matches.length > 0) {
-        const relPath = filePath.startsWith(rootPath)
-          ? filePath.slice(rootPath.length + 1)
-          : filePath;
-        results.push({ filePath: relPath, matches });
-      }
+      if (matches.length > 0) results.push({ filePath: relativeTo(rootPath, filePath), matches });
     } catch {
       // Skip unreadable files
     }

@@ -130,6 +130,12 @@ export type PendingCliApprovalRow = {
   createdAt: string;
 };
 
+/** A list_pending_approvals row with the time it is ordered by. */
+interface PendingRow {
+  createdAtMs: number;
+  row: PendingCliApprovalRow | Record<string, unknown>;
+}
+
 interface ChatRuntimeWithPermissions {
   agentId: string;
   isRunning(): boolean;
@@ -185,7 +191,7 @@ function safeToolName(raw: unknown): string | undefined {
 async function collectCliPermissionApprovals(
   places: GrantRequestPlaces,
   now: number,
-): Promise<Array<{ createdAtMs: number; row: PendingCliApprovalRow }>> {
+): Promise<PendingRow[]> {
   let chatRuntimes: ChatRuntimeWithPermissions[] = [];
   let getRuntime: ((agentId: string) => { isRunning(): boolean } | undefined) | undefined;
   let hasChat: ((agentId: string) => boolean) | undefined;
@@ -208,70 +214,53 @@ async function collectCliPermissionApprovals(
     // telemetry-exempt: isolated tests with partial agent-config mocks fall back to agentRegistry and agentNameOf
   }
 
-  const out: Array<{ createdAtMs: number; row: PendingCliApprovalRow }> = [];
-  const seenChatRequests = new Set<string>();
+  const out: PendingRow[] = [];
+  const seen = new Set<string>();
   const chatAgentIds = new Set<string>();
 
-  // 1. Live chat runtimes are authoritative for chat agents' CLI prompts.
-  for (const runtime of chatRuntimes) {
-    chatAgentIds.add(runtime.agentId);
-    if (!runtime.isRunning() || typeof runtime.listPendingPermissions !== 'function') continue;
-    const known = getKnownAgent?.(runtime.agentId);
-    if (!isCliAgentShown(places, runtime.agentId, known)) continue;
-    const pending = runtime.listPendingPermissions();
-    if (pending.length === 0) continue;
-    const agentName = await resolveCliAgentName(places, runtime.agentId, known, peekName);
-    for (const req of pending) {
-      if (!req.requestId) continue;
-      if (isQuestionStatus({ state: 'needs_permission', toolName: req.toolName, message: '' })) continue;
-      const dedupeKey = `${runtime.agentId}\0${req.requestId}`;
-      if (seenChatRequests.has(dedupeKey)) continue;
-      seenChatRequests.add(dedupeKey);
-      const toolName = safeToolName(req.toolName);
-      const createdAtMs = Number.isFinite(req.createdAt) ? req.createdAt : now;
+  /** List one agent's prompts, each once, if Needs you shows the agent. */
+  const addPrompts = async (agentId: string, prompts: ReadonlyArray<{ requestId: string; toolName?: string; message?: string; createdAt: number }>): Promise<void> => {
+    const known = getKnownAgent?.(agentId);
+    if (prompts.length === 0 || !isCliAgentShown(places, agentId, known)) return;
+    const agentName = await resolveCliAgentName(places, agentId, known, peekName);
+    for (const prompt of prompts) {
+      const key = `${agentId}\0${prompt.requestId}`;
+      if (!prompt.requestId || seen.has(key)) continue;
+      if (isQuestionStatus({ state: 'needs_permission', toolName: prompt.toolName, message: prompt.message ?? '' })) continue;
+      seen.add(key);
+      const toolName = safeToolName(prompt.toolName);
+      const createdAtMs = Number.isFinite(prompt.createdAt) ? prompt.createdAt : now;
       out.push({
         createdAtMs,
         row: {
           kind: 'cli_permission',
-          agentId: runtime.agentId,
+          agentId,
           agentName,
           ...(toolName !== undefined && { toolName }),
           createdAt: new Date(createdAtMs).toISOString(),
         },
       });
     }
+  };
+
+  // 1. Live chat runtimes are authoritative for chat agents' CLI prompts.
+  for (const runtime of chatRuntimes) {
+    chatAgentIds.add(runtime.agentId);
+    if (!runtime.isRunning() || typeof runtime.listPendingPermissions !== 'function') continue;
+    await addPrompts(runtime.agentId, runtime.listPendingPermissions());
   }
 
   // 2. Terminal permission queue (skip mirrored chat prompts and stopped/invisible agents).
-  const seenQueueRequests = new Set<string>();
   for (const perm of listPendingCliPermissions()) {
     if (!perm.requestId || !perm.agentId) continue;
     if (Number.isFinite(perm.createdAt) && Number.isFinite(perm.timeoutMs) && perm.createdAt + perm.timeoutMs <= now) continue;
     if (perm.chatRequestId) continue;
     if (chatAgentIds.has(perm.agentId) || hasChat?.(perm.agentId)) continue;
-    const queueKey = `${perm.agentId}\0${perm.requestId}`;
-    if (seenQueueRequests.has(queueKey)) continue;
-    seenQueueRequests.add(queueKey);
-    if (isQuestionStatus({ state: 'needs_permission', toolName: perm.toolName, message: perm.message ?? '' })) continue;
     if (getRuntime) {
       const runtime = getRuntime(perm.agentId);
       if (!runtime || !runtime.isRunning()) continue;
     }
-    const known = getKnownAgent?.(perm.agentId);
-    if (!isCliAgentShown(places, perm.agentId, known)) continue;
-    const agentName = await resolveCliAgentName(places, perm.agentId, known, peekName);
-    const toolName = safeToolName(perm.toolName);
-    const createdAtMs = Number.isFinite(perm.createdAt) ? perm.createdAt : now;
-    out.push({
-      createdAtMs,
-      row: {
-        kind: 'cli_permission',
-        agentId: perm.agentId,
-        agentName,
-        ...(toolName !== undefined && { toolName }),
-        createdAt: new Date(createdAtMs).toISOString(),
-      },
-    });
+    await addPrompts(perm.agentId, [perm]);
   }
 
   return out;
@@ -426,18 +415,15 @@ export function registerGrantRequestTools(): void {
         const widerRows = action === 'connection.read'
           ? explicitConnReads.map((c) => ({ action: c.action, target: c.target, mode: c.mode }))
           : grants.filter((g) => g.action === action).map((g) => ({ action: g.action, target: g.target, mode: g.mode as GrantChangeMode }));
-        const widerAllow = widerRows.find((other) => other.mode === 'allow'
-          && grantKey(other) !== key
-          && widerOrSame(other.target, checked.target)
-          && !widerOrSame(checked.target, other.target));
-        if (widerAllow) coveredByLabel = grantTargetLabel(widerAllow.target);
-        const widerAsk = afterMode === 'off'
-          ? widerRows.find((other) => other.mode === 'ask'
+        const widerLabel = (mode: GrantChangeMode): string | undefined => {
+          const wider = widerRows.find((other) => other.mode === mode
             && grantKey(other) !== key
             && widerOrSame(other.target, checked.target)
-            && !widerOrSame(checked.target, other.target))
-          : undefined;
-        widerAskLabel = widerAsk ? grantTargetLabel(widerAsk.target) : undefined;
+            && !widerOrSame(checked.target, other.target));
+          return wider && grantTargetLabel(wider.target);
+        };
+        coveredByLabel = widerLabel('allow');
+        if (afterMode === 'off') widerAskLabel = widerLabel('ask');
       }
       if (coveredByLabel) {
         return textResult(`A wider permission for ${action} (${coveredByLabel}) already allows this. Request a change on that wider scope instead.`, true);
@@ -560,20 +546,12 @@ export function registerGrantRequestTools(): void {
       const now = Date.now();
       // Only the requests Needs you shows, by the same rule as devices.
       const places = grantRequestPlaces(await projectStore.list());
-      const grantRows = listGrantRequests(now)
+      const grantRows: PendingRow[] = listGrantRequests(now)
         .filter((request) => grantRequestShown(places, request))
-        .map((request, index) => ({
-          createdAtMs: Date.parse(request.createdAt) || 0,
-          order: index,
-          row: pendingApprovalRow(request),
-        }));
-      const cliRows = (await collectCliPermissionApprovals(places, now)).map((entry, index) => ({
-        createdAtMs: entry.createdAtMs,
-        order: grantRows.length + index,
-        row: entry.row,
-      }));
-      const approvals = [...grantRows, ...cliRows]
-        .sort((a, b) => (a.createdAtMs - b.createdAtMs) || (a.order - b.order))
+        .map((request) => ({ createdAtMs: Date.parse(request.createdAt) || 0, row: pendingApprovalRow(request) }));
+      // The sort is stable: rows of the same moment keep this order.
+      const approvals = [...grantRows, ...await collectCliPermissionApprovals(places, now)]
+        .sort((a, b) => a.createdAtMs - b.createdAtMs)
         .map((entry) => entry.row);
       // Read for another computer's Dispatcher: only this computer's own requests (#4138).
       const others = currentRemoteCaller() ? [] : otherComputersApprovals(now);

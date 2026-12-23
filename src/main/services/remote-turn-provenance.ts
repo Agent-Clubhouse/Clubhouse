@@ -13,23 +13,7 @@ import { FEDERATED_REQUEST_LIMITS } from '../../shared/dispatcher-federation-req
 import { HOOK_TURN_STALE_MS, hookTurnActivity } from './app-event-bus';
 import { trackAgentTurns } from './turn-tracking';
 
-interface DirectRemoteTurnContext {
-  sessionId(): string | undefined;
-  ownSession(sessionId: string): void;
-  hasActiveOrPending(): boolean;
-  touch(at: number): void;
-  start(prompt?: boolean, via?: 'chat' | 'hook'): void;
-  startSystem(): void;
-  endSystem(): void;
-  end(): void;
-  clear(): void;
-  prepare(delivery?: MessageDelivery): {
-    accepted(delivered?: MessageDelivery | 'woke'): void;
-    notSubmitted(): void;
-  };
-}
-
-function createDirectRemoteTurnContext(now = () => Date.now()): DirectRemoteTurnContext {
+function createDirectRemoteTurnContext() {
   let open = false;
   let terminal = false;
   let system = false;
@@ -37,28 +21,32 @@ function createDirectRemoteTurnContext(now = () => Date.now()): DirectRemoteTurn
   let started = 0;
   let observedStarts = 0;
   let chatSession: string | undefined;
-  let activity = now();
-  const pending = new Map<symbol, { at: number; expiresAt: number }>();
-  const active = new Map<symbol, { expiresAt: number }>();
-  const systemActive = new Map<symbol, { expiresAt: number }>();
+  let activity = Date.now();
+  // Each input with the time it expires.
+  const pending = new Map<symbol, number>();
+  const active = new Map<symbol, number>();
+  const systemActive = new Map<symbol, number>();
 
   const prune = () => {
-    const t = now();
-    for (const [key, entry] of pending) if (entry.expiresAt <= t) pending.delete(key);
-    for (const [key, entry] of active) if (entry.expiresAt <= t) active.delete(key);
-    for (const [key, entry] of systemActive) if (entry.expiresAt <= t) systemActive.delete(key);
-    if (terminal && t - activity >= HOOK_TURN_STALE_MS) {
+    const now = Date.now();
+    for (const inputs of [pending, active, systemActive]) {
+      for (const [key, expiresAt] of inputs) if (expiresAt <= now) inputs.delete(key);
+    }
+    if (terminal && now - activity >= HOOK_TURN_STALE_MS) {
       open = false;
       active.clear();
     }
   };
 
   const capPending = () => {
-    while (pending.size > FEDERATED_REQUEST_LIMITS.queued) {
-      const oldest = pending.keys().next().value;
-      if (oldest === undefined) break;
-      pending.delete(oldest);
-    }
+    while (pending.size > FEDERATED_REQUEST_LIMITS.queued) pending.delete(pending.keys().next().value!);
+  };
+
+  /** The input belongs to the turn that is running now, if any. */
+  const carry = (key: symbol, expiresAt: number) => {
+    pending.delete(key);
+    if (system) systemActive.set(key, expiresAt);
+    else if (open) active.set(key, expiresAt);
   };
 
   const clear = () => {
@@ -90,12 +78,12 @@ function createDirectRemoteTurnContext(now = () => Date.now()): DirectRemoteTurn
       systemActive.clear();
       open = true;
       terminal = via === 'hook';
-      activity = now();
+      activity = Date.now();
       started++;
       observedStarts++;
       if (prompt || pending.size > 0) {
         active.clear();
-        for (const [key, entry] of pending) active.set(key, { expiresAt: entry.expiresAt });
+        for (const [key, expiresAt] of pending) active.set(key, expiresAt);
         pending.clear();
       }
     },
@@ -115,17 +103,14 @@ function createDirectRemoteTurnContext(now = () => Date.now()): DirectRemoteTurn
     clear,
     prepare(delivery: MessageDelivery = 'prompt') {
       prune();
-      const at = now();
-      const expiresAt = at + FEDERATED_REQUEST_LIMITS.ttl;
+      const expiresAt = Date.now() + FEDERATED_REQUEST_LIMITS.ttl;
       const atStart = started;
       const atGeneration = observedStarts;
       const atEpoch = epoch;
       const preparedDuringTurn = open || system;
       const key = Symbol();
-      const entry = { at, expiresAt };
-      pending.set(key, entry);
-      if (system && (delivery === 'steer' || delivery === 'prompt')) { systemActive.set(key, { expiresAt }); pending.delete(key); }
-      else if (!system && open && (delivery === 'steer' || delivery === 'prompt')) { active.set(key, { expiresAt }); pending.delete(key); }
+      if (preparedDuringTurn && (delivery === 'steer' || delivery === 'prompt')) carry(key, expiresAt);
+      else pending.set(key, expiresAt);
       capPending();
       return {
         accepted(delivered?: MessageDelivery | 'woke') {
@@ -133,12 +118,11 @@ function createDirectRemoteTurnContext(now = () => Date.now()): DirectRemoteTurn
           if (delivered === 'queued' && started === atStart) {
             active.delete(key);
             systemActive.delete(key);
-            pending.set(key, { at: now(), expiresAt });
+            pending.set(key, expiresAt);
           } else if (delivered === 'steer' || ((delivered === 'prompt' || delivered === undefined) && started === atStart && (open || system))) {
             const matches = observedStarts === atGeneration || (!preparedDuringTurn && observedStarts === atGeneration + 1);
-            pending.delete(key);
-            if (matches && system) systemActive.set(key, { expiresAt });
-            else if (matches && open) active.set(key, { expiresAt });
+            if (matches) carry(key, expiresAt);
+            else pending.delete(key);
           }
           prune();
           capPending();
@@ -153,6 +137,8 @@ function createDirectRemoteTurnContext(now = () => Date.now()): DirectRemoteTurn
     },
   };
 }
+
+type DirectRemoteTurnContext = ReturnType<typeof createDirectRemoteTurnContext>;
 
 const agents = new Map<string, { context: DirectRemoteTurnContext; stop: () => void }>();
 

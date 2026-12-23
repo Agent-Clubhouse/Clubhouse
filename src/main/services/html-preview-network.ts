@@ -198,13 +198,7 @@ export class HtmlPreviewProxy {
   ): Promise<Response> {
     if (signal.aborted || this.closed || !this.options.allowed() || !htmlPreviewNetworkUrl(value) || hops > 5)
       throw new Error('Resource denied');
-    const now = Date.now();
-    if (now - this.windowAt >= 60_000) {
-      this.windowAt = now;
-      this.requests = 0;
-      this.bytes = 0;
-    }
-    if (++this.requests > 256) {
+    if (!this.countRequest()) {
       this.options.exceeded();
       throw new Error('Request limit');
     }
@@ -336,20 +330,19 @@ export class HtmlPreviewProxy {
   private authenticated(req: http.IncomingMessage): boolean {
     return req.headers['proxy-authorization'] === 'Basic ' + Buffer.from('preview:' + this.token).toString('base64');
   }
-  private admit(req: http.IncomingMessage): boolean {
-    if (
-      this.closed ||
-      !this.options.allowed() ||
-      req.headers['proxy-authorization'] !== 'Basic ' + Buffer.from('preview:' + this.token).toString('base64')
-    )
-      return false;
+  /** Count one more request. False past the budget of the current minute. */
+  private countRequest(): boolean {
     const now = Date.now();
     if (now - this.windowAt >= 60_000) {
       this.windowAt = now;
       this.requests = 0;
       this.bytes = 0;
     }
-    if (++this.requests > 256 || this.active.size + this.pending >= 16) {
+    return ++this.requests <= 256;
+  }
+  private admit(req: http.IncomingMessage): boolean {
+    if (this.closed || !this.options.allowed() || !this.authenticated(req)) return false;
+    if (!this.countRequest() || this.active.size + this.pending >= 16) {
       this.options.exceeded();
       return false;
     }

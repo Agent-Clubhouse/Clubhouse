@@ -237,6 +237,15 @@ async function removeDisposed(projectPath: string, agentId: string): Promise<Del
   return result;
 }
 
+type RemoteRuns = typeof import('../services/annex-client')['remoteRunTranscript'];
+
+/** Reads a run's transcript here, or for a remote run (#4668) from the host's run records over the pinned connection. */
+async function readRun(agentId: string, remotely: (runs: RemoteRuns, machine: string, id: string) => unknown, locally: () => unknown): Promise<unknown> {
+  const remote = remoteRunTarget(agentId);
+  if (!remote) return locally();
+  return remotely((await import('../services/annex-client')).remoteRunTranscript, remote.machine, remote.agentId);
+}
+
 export function registerAgentHandlers(): void {
   forwardConfigChanges();
   handle(IPC.AGENT.LIST_DURABLE, [stringArg(), booleanArg({ optional: true })], async (projectPath, briefDisposed) => {
@@ -329,21 +338,15 @@ export function registerAgentHandlers(): void {
   handle(IPC.AGENT.UPDATE_DURABLE_CONFIG,
     [stringArg(), stringArg(), objectArg<DurableConfigUpdates>(), booleanArg({ optional: true })],
     async (projectPath, agentId, updates, typed) => {
-      if (typed !== true) {
+      const savedRemotely = async (): Promise<boolean> => {
         const remote = remoteDurableTarget(projectPath, agentId);
-        if (remote) {
-          await (await import('../services/annex-client')).remoteDurableConfig.update(remote.machine, remote.projectId, remote.agentId, updates as RemoteDurableConfigPatch);
-          return;
-        }
-        return agentConfig.updateDurableConfig(projectPath, agentId, updates);
-      }
-      const save = async (): Promise<DurableConfigUpdateResult> => {
-        const remote = remoteDurableTarget(projectPath, agentId);
-        if (!remote) return agentConfig.updateDurableConfigResult(projectPath, agentId, updates);
-        await (await import('../services/annex-client')).remoteDurableConfig.update(remote.machine, remote.projectId, remote.agentId, updates as RemoteDurableConfigPatch);
-        // The paired host's reply says nothing about its disk.
-        return { ok: true, persistence: 'unknown' };
+        if (remote) await (await import('../services/annex-client')).remoteDurableConfig.update(remote.machine, remote.projectId, remote.agentId, updates as RemoteDurableConfigPatch);
+        return !!remote;
       };
+      if (typed !== true) return await savedRemotely() ? undefined : agentConfig.updateDurableConfig(projectPath, agentId, updates);
+      // The paired host's reply says nothing about its disk.
+      const save = async (): Promise<DurableConfigUpdateResult> => await savedRemotely()
+        ? { ok: true, persistence: 'unknown' } : agentConfig.updateDurableConfigResult(projectPath, agentId, updates);
       // Returned to the caller, not swallowed. Remote and target failures carry no classification of their own.
       return save().catch((error: unknown): DurableConfigUpdateResult =>
         ({ ok: false, kind: 'unclassified', message: error instanceof Error ? error.message : String(error) }));
@@ -595,30 +598,17 @@ export function registerAgentHandlers(): void {
 
   handle(IPC.AGENT.GET_SUMMARY_INSTRUCTION, [stringArg()], async (agentId) => buildSummaryInstruction(agentId));
 
-  // A remote run (#4668) is read from the host's run records over the pinned connection.
-  handle(IPC.AGENT.READ_TRANSCRIPT, [stringArg()], async (agentId) => {
-    const remote = remoteRunTarget(agentId);
-    if (remote) return (await import('../services/annex-client')).remoteRunTranscript.full(remote.machine, remote.agentId);
-    return headlessManager.readTranscript(agentId);
-  });
+  handle(IPC.AGENT.READ_TRANSCRIPT, [stringArg()], (agentId) => readRun(agentId,
+    (runs, machine, id) => runs.full(machine, id), () => headlessManager.readTranscript(agentId)));
 
-  handle(IPC.AGENT.GET_TRANSCRIPT_INFO, [stringArg()], async (agentId) => {
-    const remote = remoteRunTarget(agentId);
-    if (remote) return (await import('../services/annex-client')).remoteRunTranscript.info(remote.machine, remote.agentId);
-    return headlessManager.getTranscriptInfo(agentId);
-  });
+  handle(IPC.AGENT.GET_TRANSCRIPT_INFO, [stringArg()], (agentId) => readRun(agentId,
+    (runs, machine, id) => runs.info(machine, id), () => headlessManager.getTranscriptInfo(agentId)));
 
-  handle(IPC.AGENT.READ_TRANSCRIPT_PAGE, [stringArg(), numberArg({ integer: true, min: 0 }), numberArg({ integer: true, min: 1 })], async (agentId, offset, limit) => {
-    const remote = remoteRunTarget(agentId);
-    if (remote) return (await import('../services/annex-client')).remoteRunTranscript.page(remote.machine, remote.agentId, offset, limit);
-    return headlessManager.readTranscriptPage(agentId, offset, limit);
-  });
+  handle(IPC.AGENT.READ_TRANSCRIPT_PAGE, [stringArg(), numberArg({ integer: true, min: 0 }), numberArg({ integer: true, min: 1 })], (agentId, offset, limit) => readRun(agentId,
+    (runs, machine, id) => runs.page(machine, id, offset, limit), () => headlessManager.readTranscriptPage(agentId, offset, limit)));
 
-  handle(IPC.AGENT.READ_TRANSCRIPT_FROM, [stringArg(), numberArg({ integer: true, min: 0 })], async (agentId, cursor) => {
-    const remote = remoteRunTarget(agentId);
-    if (remote) return (await import('../services/annex-client')).remoteRunTranscript.from(remote.machine, remote.agentId, cursor);
-    return headlessManager.readTranscriptFrom(agentId, cursor);
-  });
+  handle(IPC.AGENT.READ_TRANSCRIPT_FROM, [stringArg(), numberArg({ integer: true, min: 0 })], (agentId, cursor) => readRun(agentId,
+    (runs, machine, id) => runs.from(machine, id, cursor), () => headlessManager.readTranscriptFrom(agentId, cursor)));
 
   // --- Session management handlers ---
 

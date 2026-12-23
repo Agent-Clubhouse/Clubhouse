@@ -301,20 +301,15 @@ export async function saveWorktreeBeforeDelete(
   agent: DurableAgentConfig,
   options: { commitMessage: string; branch?: string },
 ): Promise<SavedBeforeDelete> {
-  const stage = async (args: string[], failure: string): Promise<string> => {
+  const explained = async (failure: string, run: () => Promise<string>): Promise<string> => {
     try {
-      return await execGitFileAsync(args, wt, SAVE_MAX_BUFFER);
+      return await run();
     } catch (err) {
       throw new Error(`${failure}: ${gitFailureText(err)}`);
     }
   };
-  const stageLiteral = async (args: string[], failure: string): Promise<string> => {
-    try {
-      return await execGitLiteralAsync(args, wt, SAVE_MAX_BUFFER);
-    } catch (err) {
-      throw new Error(`${failure}: ${gitFailureText(err)}`);
-    }
-  };
+  const stage = (args: string[], failure: string) => explained(failure, () => execGitFileAsync(args, wt, SAVE_MAX_BUFFER));
+  const stageFailure = "Couldn't stage the agent's changes";
 
   const branch = options.branch ?? agent.branch;
   const remoteOut = await stage(['remote'], "Couldn't list the worktree's remotes");
@@ -326,20 +321,15 @@ export async function saveWorktreeBeforeDelete(
     await assertNoUnpushedSessionConfigCommits(wt, 'HEAD');
   }
 
-  await stage(['add', '-A', '--', '.', ...SESSION_CONFIG_EXCLUDE_SPECS], "Couldn't stage the agent's changes");
+  await stage(['add', '-A', '--', '.', ...SESSION_CONFIG_EXCLUDE_SPECS], stageFailure);
   for (const op of plan.ops) {
     if (op.kind === 'remove') {
-      await stageLiteral(['update-index', '--force-remove', '--', op.path], "Couldn't stage the agent's changes");
-    } else if (op.kind === 'restore-head') {
-      await stage(['update-index', '--add', '--cacheinfo', `${op.mode},${op.oid},${op.path}`], "Couldn't stage the agent's changes");
+      await explained(stageFailure, () => execGitLiteralAsync(['update-index', '--force-remove', '--', op.path], wt, SAVE_MAX_BUFFER));
     } else {
-      let oid: string;
-      try {
-        oid = (await execGitStdinAsync(['hash-object', '-w', '--stdin'], wt, op.content)).trim();
-      } catch (err) {
-        throw new Error(`Couldn't stage the agent's changes: ${gitFailureText(err)}`);
-      }
-      await stage(['update-index', '--add', '--cacheinfo', `${op.mode},${oid},${op.path}`], "Couldn't stage the agent's changes");
+      const oid = op.kind === 'restore-head'
+        ? op.oid
+        : (await explained(stageFailure, () => execGitStdinAsync(['hash-object', '-w', '--stdin'], wt, op.content))).trim();
+      await stage(['update-index', '--add', '--cacheinfo', `${op.mode},${oid},${op.path}`], stageFailure);
     }
   }
 
@@ -373,11 +363,8 @@ export async function saveWorktreeBeforeDelete(
     const remaining = parseStatusZ(left);
     let uncommittedCount = 0;
     for (const entry of remaining) {
-      if (!isSessionConfigPath(entry.path) || (entry.origPath && !isSessionConfigPath(entry.origPath))) {
-        uncommittedCount++;
-        continue;
-      }
-      if (isConflicted(entry) || (entry.x !== ' ' && entry.x !== '?')) {
+      if (!isSessionConfigPath(entry.path) || (entry.origPath && !isSessionConfigPath(entry.origPath))
+        || isConflicted(entry) || (entry.x !== ' ' && entry.x !== '?')) {
         uncommittedCount++;
         continue;
       }

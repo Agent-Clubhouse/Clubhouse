@@ -112,7 +112,7 @@ import { _resetHelperDeliveryForTesting, deliverHelperUpdate, deliverNow } from 
 import { deliverToOwner, keepForOwner, resolveFrom } from '../../helper-ownership/owner-delivery';
 import { noteRerouteOnWake } from '../../helper-ownership/reroute-wake-notes';
 import { checkHelperEffort, checkHelperModel } from '../../model-check';
-import { AUTO_CLI, autoOffRefusal, decideAutoPlan, evaluateAutoHelperWake, planHelperStart, readHelperAuto, startDecisionRecord, type AutoLoad, type StartPlan } from '../../helper-routing';
+import { AUTO_CLI, autoOffRefusal, decideAutoPlan, evaluateAutoHelperWake, planHelperStart, readHelperAuto, startDecisionRecord, type AutoHelperWakeBeforeCommit, type AutoLoad, type StartPlan } from '../../helper-routing';
 import { commitAutoDecision, reservedLoad, settleAutoDecision } from '../../helper-auto-state';
 import { captureHelperEval } from '../../helper-evals-store';
 import { recordHelperDecision, recordHelperReuse, recordHelperSpawnResult } from '../../../telemetry/helper-usage';
@@ -722,12 +722,14 @@ function parseStartArgs(args: Record<string, unknown>): HelperStartArgs {
   return parsed;
 }
 
+interface StartWarnings { modelWarning?: string; effortWarning?: string; quotaWarning?: HelperStartWarning }
+
 type StartOutcome =
   /** `message` for the orchestrator's tool result; `reason` to follow "because" in an approval's answer. */
   | { kind: 'refused'; message: string; reason: string; code?: string; userReason?: string }
   | { kind: 'too_many'; waiting: number }
-  | { kind: 'needs_approval'; control: OrchestrationControl; request: HelperStartRequest; reused: boolean; modelWarning?: string; effortWarning?: string; quotaWarning?: HelperStartWarning }
-  | { kind: 'starting'; helperId: string; name: string; branch?: string; launch: HelperLaunch; project: TargetProject; effort?: string; routing?: HelperRouting; modelWarning?: string; effortWarning?: string; quotaWarning?: HelperStartWarning };
+  | { kind: 'needs_approval'; control: OrchestrationControl; request: HelperStartRequest; reused: boolean } & StartWarnings
+  | { kind: 'starting'; helperId: string; name: string; branch?: string; launch: HelperLaunch; project: TargetProject; effort?: string; routing?: HelperRouting } & StartWarnings;
 
 /** A sentence as the tail of "…because <reason>": its first letter lowered unless it starts an acronym or name. */
 function asReason(text: string): string {
@@ -918,8 +920,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
         meta: { agentId: orchestratorId, control, requestId: recorded.request.requestId, reused: recorded.reused, crossProject: target.cross },
       });
       return {
-        kind: 'needs_approval', control, request: recorded.request, reused: recorded.reused,
-        ...(modelWarning && { modelWarning }), ...(effortWarning && { effortWarning }), ...(quotaWarning && { quotaWarning }),
+        kind: 'needs_approval', control, request: recorded.request, reused: recorded.reused, modelWarning, effortWarning, quotaWarning,
       };
     };
 
@@ -1068,8 +1069,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     });
     return {
       kind: 'starting', helperId, name: config.name, ...(config.branch && { branch: config.branch }), launch, project: target,
-      ...(plan?.effort && { effort: plan.effort }), ...(plan && { routing: plan.routing }),
-      ...(modelWarning && { modelWarning }), ...(effortWarning && { effortWarning }), ...(quotaWarning && { quotaWarning }),
+      ...(plan?.effort && { effort: plan.effort }), ...(plan && { routing: plan.routing }), modelWarning, effortWarning, quotaWarning,
     };
   });
 }
@@ -1091,8 +1091,11 @@ export const HELPER_PERSONA_IGNORED = 'persona was ignored: helpers start from a
 
 async function startHelper(agentId: string, args: Record<string, unknown>): Promise<McpToolResult> {
   const parsed = parseStartArgs(args);
-  const personaNote = parsed.persona ? { personaNote: HELPER_PERSONA_IGNORED } : {};
   const outcome = await runHelperStart(agentId, parsed);
+  const notes = ({ modelWarning, effortWarning, quotaWarning }: StartWarnings) => ({
+    modelWarning, effortWarning, quotaWarning: quotaWarning?.message,
+    ...(parsed.persona && { personaNote: HELPER_PERSONA_IGNORED }),
+  });
   switch (outcome.kind) {
     case 'refused':
       return textResult(outcome.message, true);
@@ -1109,10 +1112,7 @@ async function startHelper(agentId: string, args: Record<string, unknown>): Prom
         control: outcome.control,
         ...(outcome.reused && { reused: true }),
         expiresAt: outcome.request.expiresAt,
-        ...(outcome.modelWarning && { modelWarning: outcome.modelWarning }),
-        ...(outcome.effortWarning && { effortWarning: outcome.effortWarning }),
-        ...(outcome.quotaWarning && { quotaWarning: outcome.quotaWarning.message }),
-        ...personaNote,
+        ...notes(outcome),
         message:
           (outcome.reused ? 'You already asked for this start, and it is still waiting. ' : '') +
           'This agent is set to ask the user before starting helpers, so nothing was created yet. ' +
@@ -1130,10 +1130,7 @@ async function startHelper(agentId: string, args: Record<string, unknown>): Prom
         access: outcome.launch.level,
         ...(outcome.effort && { effort: outcome.effort }),
         ...(outcome.routing && { routing: outcome.routing }),
-        ...(outcome.modelWarning && { modelWarning: outcome.modelWarning }),
-        ...(outcome.effortWarning && { effortWarning: outcome.effortWarning }),
-        ...(outcome.quotaWarning && { quotaWarning: outcome.quotaWarning.message }),
-        ...personaNote,
+        ...notes(outcome),
         ...(outcome.launch.clamped && { accessNote: `Access lowered to ${accessLabel(outcome.launch.access)}: a helper never gets more than you run with or than its CLI allows at that level.` }),
         message:
           `Helper "${outcome.name}" is being created${outcome.project.cross ? ` in ${outcome.project.name}` : ''}. Its worktree can take up to a minute; ` +
@@ -1190,14 +1187,10 @@ async function targetBlocker(request: HelperStartRequest): Promise<string | null
  */
 export async function approveHelperStart(projectPath: string, requestId: string): Promise<HelperStartDecisionResult> {
   const asked = peekStartRequest(projectPath, requestId);
-  if (!asked) return { ok: false, message: NOT_WAITING };
-  const early = approvalBlocker(asked);
+  const early = asked ? approvalBlocker(asked) ?? await targetBlocker(asked) : NOT_WAITING;
   if (early) return { ok: false, message: early };
-  const target = await targetBlocker(asked);
-  if (target) return { ok: false, message: target };
   const waiting = peekStartRequest(projectPath, requestId);
-  if (!waiting) return { ok: false, message: NOT_WAITING };
-  const blocker = approvalBlocker(waiting);
+  const blocker = waiting ? approvalBlocker(waiting) : NOT_WAITING;
   if (blocker) return { ok: false, message: blocker };
   const causalInputs = heldCausalInputs.get(requestId) ?? [];
   const binding = heldBindings.get(requestId);
@@ -1435,15 +1428,8 @@ function stillStopping(helper: DurableAgentConfig, message: string | undefined):
   });
 }
 
-export interface HelperWakeRerouteOutcome {
-  rerouted: boolean;
-  provider?: OrchestratorId;
-  model?: string;
-  effort?: string;
-  cliChanged?: boolean;
-  routing?: HelperRouting;
-  decisionId?: string;
-}
+/** `rerouted` says whether the rest is there. */
+export type HelperWakeRerouteOutcome = { rerouted: boolean; decisionId?: string } & Partial<AutoHelperWakeBeforeCommit>;
 
 /**
  * Re-run Smart routing ("auto") when waking a sleeping Auto-routed helper.
@@ -1470,38 +1456,20 @@ export async function rerouteAutoHelperOnWake(options: {
     beforeCommit: async (next) => {
       // Re-read under withStartLock so concurrent wakes or mid-probe Settings edits cannot be clobbered.
       const latest = await agentConfig.getDurableConfig(helperPath, helper.id, { forLaunch: true });
-      const norm = (value: string | null | undefined) => (value && value !== 'default' ? value : undefined);
-      const matchesSnapshot = (row: Readonly<DurableAgentConfig>) => (
-        !isDisposedAgent(row)
-        && row.parentAgentId === parent.id
-        && row.routing?.mode === 'auto'
-        && row.orchestrator === helper.orchestrator
-        && norm(row.model) === norm(helper.model)
-        && (row.effort || undefined) === (helper.effort || undefined)
-        && row.access === helper.access
-        && row.freeAgentMode === helper.freeAgentMode
-        && row.requestedAccess === helper.requestedAccess
-        && row.sandbox === helper.sandbox
-        && row.approvalPolicy === helper.approvalPolicy
-      );
-      if (!latest || agentSystem.isAgentRunning(helper.id) || !matchesSnapshot(latest)) {
-        return {
-          ok: false,
-          reason: 'stale_helper_state',
-          detail: 'Helper state changed while wake re-routing was being prepared.',
-        };
-      }
+      const matchesSnapshot = (row: Readonly<DurableAgentConfig>) => !isDisposedAgent(row) && row.parentAgentId === parent.id
+        && row.routing?.mode === 'auto' && helperLaunchFingerprint(row) === helperLaunchFingerprint(helper);
+      const stale = (step: string) => ({
+        ok: false as const, reason: 'stale_helper_state', detail: `Helper state changed while wake re-routing was being ${step}.`,
+      });
+      if (!latest || agentSystem.isAgentRunning(helper.id) || !matchesSnapshot(latest)) return stale('prepared');
       const parentPolicy = agentRegistry.get(parent.id)?.launchCap;
-      if (next.cliChanged) {
-        if (hasExecutionPolicy(latest) || (parentPolicy && hasExecutionPolicy(parentPolicy))) {
-          try {
-            const launch = await resolveLaunchFor(parentProjectPath, parent.id, next.provider, effectiveHelperRequestedAccess(latest));
-            const effectivePolicy = helperExecutionPolicy(latest, parentPolicy, launch.access);
-            assertExecutionPolicy(next.provider, 'chat', effectivePolicy);
-          } catch (err) {
-            // telemetry-exempt: returned as fallback reason and logged by rerouteAutoHelperOnWake
-            return { ok: false, reason: 'execution_policy_incompatible', detail: errorText(err) };
-          }
+      if (next.cliChanged && (hasExecutionPolicy(latest) || (parentPolicy && hasExecutionPolicy(parentPolicy)))) {
+        try {
+          const launch = await resolveLaunchFor(parentProjectPath, parent.id, next.provider, effectiveHelperRequestedAccess(latest));
+          assertExecutionPolicy(next.provider, 'chat', helperExecutionPolicy(latest, parentPolicy, launch.access));
+        } catch (err) {
+          // telemetry-exempt: returned as fallback reason and logged by rerouteAutoHelperOnWake
+          return { ok: false, reason: 'execution_policy_incompatible', detail: errorText(err) };
         }
       }
       const sameParentPolicy = () => {
@@ -1525,21 +1493,14 @@ export async function rerouteAutoHelperOnWake(options: {
           match: (row) => !agentSystem.isAgentRunning(helper.id) && matchesSnapshot(row) && sameParentPolicy(),
         },
       });
-      if (committed === false) {
-        return {
-          ok: false,
-          reason: 'stale_helper_state',
-          detail: 'Helper state changed while wake re-routing was being committed.',
-        };
-      }
-      return { ok: true };
+      return committed === false ? stale('committed') : { ok: true };
     },
   });
 
   if (result.action === 'rerouted') {
-    if (result.decision) {
-      recordHelperDecision({ ...result.decision, helperId: helper.id });
-      const decision = result.decision;
+    const { action: _action, decision, ...next } = result;
+    if (decision) {
+      recordHelperDecision({ ...decision, helperId: helper.id });
       captureHelperEval((store) => store.reroute(helper.id, decision));
     }
     helperRouted(result.routing);
@@ -1556,15 +1517,7 @@ export async function rerouteAutoHelperOnWake(options: {
         reason: result.routing.reason,
       },
     });
-    return {
-      rerouted: true,
-      provider: result.provider,
-      model: result.model,
-      effort: result.effort,
-      cliChanged: result.cliChanged,
-      routing: result.routing,
-      decisionId: result.decision?.decisionId,
-    };
+    return { rerouted: true, ...next, decisionId: decision?.decisionId };
   }
 
   if (result.action === 'fallback') {
@@ -1650,10 +1603,8 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
   const missionText = [helper.pendingTask, message].filter(Boolean).join('\n\n');
   let reroute: HelperWakeRerouteOutcome = { rerouted: false };
   let provider = helper.orchestrator ?? caller.config.orchestrator;
-  let model = helper.model;
-  let effort = helper.effort;
-  let resume = !!helper.lastSessionId;
-  let sessionId = resume ? helper.lastSessionId : undefined;
+  let resume: boolean;
+  let helperToRun: DurableAgentConfig;
   let launch: HelperLaunch;
   let spawnOutcome: agentSystem.SpawnOutcome | undefined;
   let actualLaunch: LaunchAccess | undefined;
@@ -1672,30 +1623,17 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
       parentProjectPath: caller.projectPath,
       parent: caller.config,
     });
-    if (reroute.rerouted && reroute.provider) {
-      provider = reroute.provider;
-      model = reroute.model;
-      effort = reroute.effort;
-      if (reroute.cliChanged) {
-        resume = false;
-        sessionId = undefined;
-      }
-    }
+    provider = reroute.provider ?? provider;
     // Re-read and revalidate across reroute/persist/launch resolution without
     // falling back to stale snapshots on deletion, disposal, reparenting, or
     // concurrent human edits to parent, sandbox, approvalPolicy, model, effort,
     // CLI, or access (#5260).
     const settled = await settleLaunch(caller, { path: helperPath, id: helper.id }, refusal, `${helper.name}'s settings changed while waking; try again.`);
     if ('refused' in settled) throw new HelperToolError(settled.refused);
-    const { config: helperToRun, fingerprint: finalFp } = settled;
-    launch = settled.launch;
-    if (settled.provider !== provider) {
-      resume = false;
-      sessionId = undefined;
-    }
+    ({ config: helperToRun, launch } = settled);
+    // A session belongs to one CLI.
+    resume = !!helper.lastSessionId && !reroute.cliChanged && settled.provider === provider;
     provider = settled.provider;
-    model = helperToRun.model;
-    effort = helperToRun.effort;
     if (helper.pendingTask) {
       // Atomically clear pendingTask under withAgentActivity only if ownership,
       // task, and launch-deciding fields still match (#5260).
@@ -1704,7 +1642,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
         guard: {
           parentAgentId: agentId,
           expectedPendingTask: helper.pendingTask,
-          match: (row) => helperLaunchFingerprint(row) === finalFp,
+          match: (row) => helperLaunchFingerprint(row) === settled.fingerprint,
         },
       });
       if (cleared === false) {
@@ -1720,15 +1658,15 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
       projectPath: helperPath,
       cwd: helperToRun.worktreePath || helperPath,
       kind: 'durable',
-      model,
-      ...(effort && { effort }),
+      model: helperToRun.model,
+      ...(helperToRun.effort && { effort: helperToRun.effort }),
       ...(mission && { mission, missionRouted: [{ sender: callerSender, text: missionText }] }),
       orchestrator: provider,
       freeAgentMode: launch.freeAgentMode,
       permissionMode: launch.permissionMode,
       access: launch.access,
       resume,
-      ...(resume && sessionId && { sessionId }),
+      ...(resume && { sessionId: helper.lastSessionId }),
       helperRoutingResolved: true,
       unattended: true,
       onOutcome: (o) => { spawnOutcome = o; },
@@ -1759,7 +1697,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
         helperId: helper.id,
         provider,
         result: wakeResult,
-        ...(wakeResult === 'spawn_failed' && { error: wakeError }),
+        error: wakeError,
       });
     }
   }
@@ -1787,8 +1725,8 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     ...(reroute.rerouted && {
       rerouted: true,
       provider,
-      ...(model && { model }),
-      ...(effort && { effort }),
+      ...(helperToRun.model && { model: helperToRun.model }),
+      ...(helperToRun.effort && { effort: helperToRun.effort }),
       ...(reroute.routing && { routing: reroute.routing }),
     }),
   });

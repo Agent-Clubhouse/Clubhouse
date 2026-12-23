@@ -106,6 +106,14 @@ function notifyOtherWindowsThemeChanged(senderId: number): void {
   }
 }
 
+/** Saves a whole settings object, then reports which settings changed. */
+function handleSave<T extends object>(channel: string, save: (settings: T) => Promise<void>, key: Parameters<typeof settingsChanged>[0]): void {
+  handle(channel, [objectArg<T>()], async (settings) => {
+    await save(settings);
+    settingsChanged(key);
+  });
+}
+
 export function registerAppHandlers(): void {
   handle(IPC.APP.OPEN_EXTERNAL_URL, [stringArg()], (url) => {
     let parsed: URL;
@@ -154,10 +162,7 @@ export function registerAppHandlers(): void {
 
   handleNoArgs(IPC.APP.GET_NOTIFICATION_SETTINGS, () => notificationService.getSettings());
 
-  handle(IPC.APP.SAVE_NOTIFICATION_SETTINGS, [objectArg<NotificationSettings>()], async (settings) => {
-    await notificationService.saveSettings(settings);
-    settingsChanged('notifications');
-  });
+  handleSave(IPC.APP.SAVE_NOTIFICATION_SETTINGS, (settings: NotificationSettings) => notificationService.saveSettings(settings), 'notifications');
 
   handle(IPC.APP.SEND_NOTIFICATION,
     [stringArg(), stringArg({ minLength: 0 }), booleanArg(), stringArg({ optional: true }), stringArg({ optional: true }), stringArg({ optional: true })],
@@ -237,10 +242,7 @@ export function registerAppHandlers(): void {
     if (!usesTitleBarOverlay(process.platform)) return;
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {
-        win.setTitleBarOverlay({
-          color: colors.color,
-          symbolColor: colors.symbolColor,
-        });
+        win.setTitleBarOverlay({ color: colors.color, symbolColor: colors.symbolColor });
       }
     }
   });
@@ -263,10 +265,7 @@ export function registerAppHandlers(): void {
 
   handleNoArgs(IPC.APP.GET_HEADLESS_SETTINGS, () => headlessSettings.getSettings());
 
-  handle(IPC.APP.SAVE_HEADLESS_SETTINGS, [objectArg<headlessSettings.HeadlessSettings>()], async (settings) => {
-    await headlessSettings.saveSettings(settings);
-    settingsChanged('headless');
-  });
+  handleSave(IPC.APP.SAVE_HEADLESS_SETTINGS, (settings: headlessSettings.HeadlessSettings) => headlessSettings.saveSettings(settings), 'headless');
 
   // Default access for new agents (#2761). The retired free agent permission mode isn't editable any more.
   handleNoArgs(IPC.APP.GET_DEFAULT_ACCESS, () => freeAgentSettings.getDefaultAccess());
@@ -314,10 +313,7 @@ export function registerAppHandlers(): void {
 
   handleNoArgs(IPC.APP.GET_BADGE_SETTINGS, () => badgeSettings.getSettings());
 
-  handle(IPC.APP.SAVE_BADGE_SETTINGS, [objectArg<BadgeSettings>()], async (settings) => {
-    await badgeSettings.saveSettings(settings);
-    settingsChanged('badge');
-  });
+  handleSave(IPC.APP.SAVE_BADGE_SETTINGS, (settings: BadgeSettings) => badgeSettings.saveSettings(settings), 'badge');
 
   // Read text from the system clipboard using Electron's native API.
   // Browser clipboard reads can return empty for some macOS pasteboard
@@ -402,10 +398,7 @@ export function registerAppHandlers(): void {
   // --- Notification sound switches ---
   handleNoArgs(IPC.APP.GET_SOUND_SETTINGS, () => soundService.getSettings());
 
-  handle(IPC.APP.SAVE_SOUND_SETTINGS, [objectArg<SoundSettings>()], async (settings) => {
-    await soundService.saveSettings(settings);
-    settingsChanged('sound');
-  });
+  handleSave(IPC.APP.SAVE_SOUND_SETTINGS, (settings: SoundSettings) => soundService.saveSettings(settings), 'sound');
 
   // --- App Restart ---
   // One restart at a time: another click or a remote retry joins it (#5641).

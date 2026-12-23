@@ -65,6 +65,7 @@ import {
   type FeedbackErrorClass,
 } from '../../telemetry/feedback-telemetry';
 import { FEEDBACK_MAX_PNG_BYTES, type FeedbackCaptureResult, type FeedbackConnectResult, type FeedbackCorrelationSummary, type FeedbackDiagnosticLine, type FeedbackDiagnostics, type FeedbackDiagnosticsOutcome, type FeedbackDisconnectResult, type FeedbackHeldClearResult, type FeedbackHeldReleaseResult, type FeedbackSendInput, type FeedbackSendResult, type FeedbackStatus } from '../../../shared/feedback-types';
+import { errorText } from '../../../shared/error-text';
 import { listenerSet } from '../../util/listener-set';
 
 export const FRAMEBRIAR_APP_ID = 'clubhouse';
@@ -77,7 +78,7 @@ const MAX_DRAFTS = 5;
 /** Framebriar's media limit (protocol LIMITS.media). */
 const MAX_PNG_BYTES = FEEDBACK_MAX_PNG_BYTES;
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
+const sha256 = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex');
 
 /** Width and height from a PNG's IHDR chunk, or null if the bytes aren't a PNG. */
 export function pngSize(png: Buffer): { width: number; height: number } | null {
@@ -133,9 +134,12 @@ export type FeedbackLogLevel = 'debug' | 'info' | 'warn' | 'error';
 /** Local diagnostics sink (appLog in the app). Never pass secrets or user text in meta. */
 export type FeedbackLog = (level: FeedbackLogLevel, msg: string, meta?: Record<string, unknown>) => void;
 
+const coded = (code: string, message: string): Error => Object.assign(new Error(message), { code });
+const errorCode = (err: unknown): unknown => (err as { code?: unknown } | null | undefined)?.code;
+
 const errorMeta = (err: unknown): Record<string, unknown> => ({
-  error: err instanceof Error ? err.message : String(err),
-  ...(typeof (err as { code?: unknown })?.code === 'string' ? { code: (err as { code: string }).code } : {}),
+  error: errorText(err),
+  ...(typeof errorCode(err) === 'string' && { code: errorCode(err) }),
 });
 
 /** SDK wording that reads as internals, by code. Electron passes only the message to the renderer. */
@@ -154,7 +158,7 @@ const USER_TEXT_BY_CODE: Readonly<Record<string, string>> = {
  */
 function withUserText(err: unknown): unknown {
   if (!(err instanceof Error)) return err;
-  const text = USER_TEXT_BY_CODE[String((err as { code?: unknown }).code)];
+  const text = USER_TEXT_BY_CODE[String(errorCode(err))];
   if (text) err.message = text;
   else if (/framebriar/i.test(err.message)) err.message = 'Feedback isn\'t available right now.';
   return err;
@@ -411,12 +415,17 @@ export class FeedbackService {
     if (fb && await this.probeStorage(fb)) this.emit();
   }
 
-  /** Explicit enrollment; the SDK retries transient failures twice with the same attempt id. */
-  async connect(invitation: string, assertAuthorized?: () => void): Promise<FeedbackConnectResult> {
+  /** The running SDK, with secure storage probed again and the caller still allowed. */
+  private async ready(assertAuthorized?: () => void): Promise<Framebriar> {
     await this.start();
     await this.recheckStorage();
     assertAuthorized?.();
-    const access = this.sdk().access;
+    return this.sdk();
+  }
+
+  /** Explicit enrollment; the SDK retries transient failures twice with the same attempt id. */
+  async connect(invitation: string, assertAuthorized?: () => void): Promise<FeedbackConnectResult> {
+    const { access } = await this.ready(assertAuthorized);
     const trimmed = invitation.trim();
     const before = access.status().state;
     this.log('info', 'Feedback connect started', { from: before });
@@ -447,10 +456,7 @@ export class FeedbackService {
 
   /** Forget locally (queued feedback stays and is delivered after a later enrollment) and revoke. */
   async disconnect(assertAuthorized?: () => void): Promise<FeedbackDisconnectResult> {
-    await this.start();
-    await this.recheckStorage();
-    assertAuthorized?.();
-    const result = await this.sdk().access.disconnect();
+    const result = await (await this.ready(assertAuthorized)).access.disconnect();
     this.log(result.forgotten ? 'info' : 'warn', 'Feedback disconnect', { forgotten: result.forgotten, revoked: result.revoked });
     return { ...result, status: this.status() };
   }
@@ -479,10 +485,10 @@ export class FeedbackService {
   private invalidShot(png: Buffer): Error | null {
     if (png.length > MAX_PNG_BYTES) {
       this.log('debug', 'Feedback screenshot too large', { bytes: png.length, maxBytes: MAX_PNG_BYTES });
-      return Object.assign(new Error('The screenshot is too large to send (8 MiB at most)'), { code: 'invalid-media' });
+      return coded('invalid-media', 'The screenshot is too large to send (8 MiB at most)');
     }
     if (png.length <= PNG_SIGNATURE.length || !png.subarray(0, 8).equals(PNG_SIGNATURE)) {
-      return Object.assign(new Error('The screenshot is not a PNG image'), { code: 'invalid-media' });
+      return coded('invalid-media', 'The screenshot is not a PNG image');
     }
     return null;
   }
@@ -492,14 +498,10 @@ export class FeedbackService {
     // deliberately has its own telemetry off and cannot supply this context.
     const correlation = (this.deps.captureCorrelation ?? captureFeedbackCorrelation)(this.now());
     const diagnostics = this.readDiagnostics();
-    await this.start();
-    await this.recheckStorage();
+    await this.ready();
     this.pruneDrafts();
     // open() checks eligibility and records the moment (and trace) feedback opened.
-    const opened = await this.sdk().feedback.open().catch((err: unknown) => {
-      if ((err as { code?: unknown } | null)?.code !== 'enrollment-changed') throw err;
-      throw Object.assign(new Error('Feedback access changed while this report was opening. Try again.'), { code: 'enrollment-changed' });
-    });
+    const opened = await this.openReport('Try again.');
     const queuedAtCapture = this.readQueued();
     const shots: Shot[] = [];
     for (const [i, source] of sources.entries()) {
@@ -508,7 +510,7 @@ export class FeedbackService {
         png = await source.grab();
       } catch {
         // telemetry-exempt: surfaced to the user as a capture failure (first window), else skipped
-        if (i === 0) throw Object.assign(new Error('Screenshot capture failed'), { code: 'capture-failed' });
+        if (i === 0) throw coded('capture-failed', 'Screenshot capture failed');
         this.log('debug', 'Feedback skipped a window that could not be captured', { index: i });
         continue;
       }
@@ -524,6 +526,13 @@ export class FeedbackService {
       shots.push({ shotId: `s${i}`, label: source.label, png, size: pngSize(png), captureSha: sha256(png) });
     }
     return this.addDraft(opened, correlation, diagnostics, queuedAtCapture, shots);
+  }
+
+  private openReport(next: string): Promise<FramebriarSnapshot> {
+    return this.sdk().feedback.open().catch((err: unknown) => {
+      if (errorCode(err) !== 'enrollment-changed') throw err;
+      throw coded('enrollment-changed', `Feedback access changed while this report was opening. ${next}`);
+    });
   }
 
   private addDraft(opened: FramebriarSnapshot, correlation: FeedbackCorrelationSnapshot, diagnostics: FeedbackDiagnostics, queuedAtCapture: number | undefined, shots: Shot[], carried: Partial<Pick<Draft, 'captureShas' | 'imageFixed' | 'context' | 'earlierMayDeliver'>> = {}, carriedFlattened: Buffer | null = null): FeedbackCaptureResult {
@@ -652,7 +661,7 @@ export class FeedbackService {
 
   /** Saved reports take up capacity, so a full queue can consist entirely of ones that can't go yet. Never throws. */
   private withQueueHint(err: unknown): unknown {
-    if (!(err instanceof Error) || (err as { code?: unknown }).code !== 'storage-full') return err;
+    if (!(err instanceof Error) || errorCode(err) !== 'storage-full') return err;
     let held = 0;
     let unreadable = 0;
     let saved = 0;
@@ -688,14 +697,12 @@ export class FeedbackService {
   }
 
   private async sendInner(input: FeedbackSendInput, inReport: boolean): Promise<FeedbackSendResult> {
-    await this.start();
-    await this.recheckStorage();
-    const fb = this.sdk();
-    if (!input.draftId) throw Object.assign(new Error('Open feedback again to send a report.'), { code: 'draft-required' });
+    const fb = await this.ready();
+    if (!input.draftId) throw coded('draft-required', 'Open feedback again to send a report.');
     const draft = this.drafts.get(input.draftId);
-    if (!draft && this.sentDrafts.has(input.draftId)) throw Object.assign(new Error('This report was already sent, so nothing more can be added to it. Open feedback again to send a screenshot.'), { code: 'screenshot-expired' });
-    if (!draft) throw Object.assign(new Error('This feedback draft expired. Open feedback again.'), { code: 'screenshot-expired' });
-    if (draft.sending) throw Object.assign(new Error('This report is already being sent.'), { code: 'busy' });
+    if (!draft && this.sentDrafts.has(input.draftId)) throw coded('screenshot-expired', 'This report was already sent, so nothing more can be added to it. Open feedback again to send a screenshot.');
+    if (!draft) throw coded('screenshot-expired', 'This feedback draft expired. Open feedback again.');
+    if (draft.sending) throw coded('busy', 'This report is already being sent.');
     draft.sending = true;
     try {
       return await this.sendDraft(fb, input, draft, inReport);
@@ -706,7 +713,7 @@ export class FeedbackService {
 
   private async sendDraft(fb: Framebriar, input: FeedbackSendInput, draft: Draft, inReport: boolean): Promise<FeedbackSendResult> {
     const notes = input.notes ?? '';
-    if (!input.includeScreenshot && notes.trim() === '') throw Object.assign(new Error('Add a note to send feedback without a screenshot.'), { code: 'notes-required' });
+    if (!input.includeScreenshot && notes.trim() === '') throw coded('notes-required', 'Add a note to send feedback without a screenshot.');
     const png = this.imageToSend(draft, input);
     draft.context ??= {
       scene: input.scene && SCENE.test(input.scene) ? input.scene : 'app',
@@ -716,7 +723,7 @@ export class FeedbackService {
     const includeDiagnostics = input.includeDiagnostics === true;
     // The hash is memory-only and never logged/exported, and leaves out the enrollment ref. Unchanged content retries
     // the prepared report under its id, so a possibly saved report isn't delivered twice.
-    const key = createHash('sha256').update(JSON.stringify({ notes, scene, includeCorrelation: input.includeCorrelation !== false, includeDiagnostics, png: png ? sha256(png) : null })).digest('hex');
+    const key = sha256(JSON.stringify({ notes, scene, includeCorrelation: input.includeCorrelation !== false, includeDiagnostics, png: png ? sha256(png) : null }));
     if (draft.prepared && draft.prepared.key !== key) {
       // Changed content is a new report with a new id. The old one can never send from here, but it may already be saved.
       draft.earlierMayDeliver ||= draft.prepared.mayBeSaved;
@@ -757,7 +764,7 @@ export class FeedbackService {
       // report carries: false rewrites it to left_out. The field already holds the user's choice.
       ack = await fb.feedback.submit(prepared, { includeDiagnostics: inReport });
     } catch (err) {
-      const code = (err as { code?: unknown } | null)?.code;
+      const code = errorCode(err);
       if (code === 'enrollment-changed') return this.reopenDraft(input.draftId, draft, png);
       if (prepared && !NOT_SAVED.has(String(code))) cached.mayBeSaved = true;
       throw err;
@@ -795,13 +802,7 @@ export class FeedbackService {
     draft.diagnosticsOutcome = undefined;
     const correlation = png ? null : (this.deps.captureCorrelation ?? captureFeedbackCorrelation)(this.now());
     const fresh = this.readDiagnostics();
-    let opened: FramebriarSnapshot;
-    try {
-      opened = await this.sdk().feedback.open();
-    } catch (err) {
-      if ((err as { code?: unknown } | null)?.code !== 'enrollment-changed') throw err;
-      throw Object.assign(new Error('Feedback access changed while this report was opening. Choose Send again.'), { code: 'enrollment-changed' });
-    }
+    const opened = await this.openReport('Choose Send again.');
     this.drafts.delete(draftId);
     const carried = { earlierMayDeliver: draft.earlierMayDeliver };
     if (!correlation) {
@@ -819,10 +820,7 @@ export class FeedbackService {
    * since, the SDK changes nothing and says stale-release.
    */
   async releaseHeldReports(releaseToken: string, assertAuthorized?: () => void): Promise<FeedbackHeldReleaseResult> {
-    await this.start();
-    await this.recheckStorage();
-    assertAuthorized?.();
-    const { released, remaining, failed, code } = await this.sdk().outbox.releaseHeldReports({ releaseToken });
+    const { released, remaining, failed, code } = await (await this.ready(assertAuthorized)).outbox.releaseHeldReports({ releaseToken });
     this.log(failed > 0 || code ? 'warn' : 'info', 'Feedback held reports release', { released, remaining, failed, code: code ?? null });
     return { released, remaining, failed, ...(code && { code }), status: this.status() };
   }
@@ -832,10 +830,7 @@ export class FeedbackService {
    * same reason as a release. Takes no access token and sends nothing, so it works unenrolled.
    */
   async clearHeldReports(clearToken: string, assertAuthorized?: () => void): Promise<FeedbackHeldClearResult> {
-    await this.start();
-    await this.recheckStorage();
-    assertAuthorized?.();
-    const { cleared, remaining, failed, code } = await this.sdk().outbox.clearHeldReports({ clearToken });
+    const { cleared, remaining, failed, code } = await (await this.ready(assertAuthorized)).outbox.clearHeldReports({ clearToken });
     this.log(failed > 0 || code ? 'warn' : 'info', 'Feedback held reports clear', { cleared, remaining, failed, code: code ?? null });
     return { cleared, remaining, failed, ...(code && { code }), status: this.status() };
   }
@@ -866,19 +861,19 @@ export class FeedbackService {
       else if (input.noEdits !== true || input.shotId === undefined || !shot) for (const each of draft.shots) each.png = null;
       return null;
     }
-    if (draft.shots.length === 0) throw Object.assign(new Error('This screenshot expired. Capture it again.'), { code: 'screenshot-expired' });
-    if (!shot) throw Object.assign(new Error('That screenshot is no longer available. Capture it again.'), { code: 'shot-unavailable' });
+    if (draft.shots.length === 0) throw coded('screenshot-expired', 'This screenshot expired. Capture it again.');
+    if (!shot) throw coded('shot-unavailable', 'That screenshot is no longer available. Capture it again.');
     draft.shots = [shot];
     draft.imageFixed = true;
     if (edited) return this.checkedFlattened(draft, shot, flattened);
-    if (!shot.png) throw Object.assign(new Error('This screenshot can\'t be sent from this report, because the original was dropped at your earlier Send. Send without it, or close this and open a new report.'), { code: 'flattened-required' });
+    if (!shot.png) throw coded('flattened-required', 'This screenshot can\'t be sent from this report, because the original was dropped at your earlier Send. Send without it, or close this and open a new report.');
     return shot.png;
   }
 
   /** Flattened bytes on a Send with no image: they fix what a later flatten must fit, or are refused and logged. Never throws. */
   private fixLeftOutImage(draft: Draft, shot: Shot | undefined, flattened: Buffer): void {
     try {
-      if (!shot) throw Object.assign(new Error('The flattened image is for another window'), { code: 'shot-unavailable' });
+      if (!shot) throw coded('shot-unavailable', 'The flattened image is for another window');
       this.checkedFlattened(draft, shot, flattened);
     } catch (err) { // telemetry-exempt: this report has no image, so its note still goes; logged for diagnosis
       this.log('warn', 'Feedback flattened image refused on a Send without it', errorMeta(err));
@@ -892,12 +887,12 @@ export class FeedbackService {
    */
   private checkedFlattened(draft: Draft, shot: Shot, flattened: Buffer): Buffer {
     if (flattened.length > MAX_PNG_BYTES) {
-      throw Object.assign(new Error('The screenshot with your drawing is too large to send (8 MiB at most)'), { code: 'invalid-media' });
+      throw coded('invalid-media', 'The screenshot with your drawing is too large to send (8 MiB at most)');
     }
     const size = pngSize(flattened);
-    if (!size) throw Object.assign(new Error('The screenshot with your drawing is not a PNG image'), { code: 'invalid-media' });
+    if (!size) throw coded('invalid-media', 'The screenshot with your drawing is not a PNG image');
     if (!shot.size || !fitsSource(size, shot.size) || draft.captureShas.has(sha256(flattened))) {
-      throw Object.assign(new Error("The screenshot with your drawing doesn't match the captured screenshot"), { code: 'invalid-media' });
+      throw coded('invalid-media', "The screenshot with your drawing doesn't match the captured screenshot");
     }
     shot.size = size;
     return flattened;
@@ -952,7 +947,7 @@ export class FeedbackService {
   }
 
   private sdk(): Framebriar {
-    if (!this.fb) throw Object.assign(new Error('Feedback is not running'), { code: 'not-running' });
+    if (!this.fb) throw coded('not-running', 'Feedback is not running');
     return this.fb;
   }
 
@@ -1035,8 +1030,8 @@ export function connectFailureClass(invitation: string, before: string, state: s
   return 'unknown';
 }
 
-/** The local log's wording for a connect failure class. */
-function connectFailureText(failure: ConnectFailureClass, invitation: string): string {
+/** The local log's wording for a connect failure class. Exported for tests. */
+export function connectFailureText(failure: ConnectFailureClass, invitation: string): string {
   switch (failure) {
     case 'invitation-malformed': return `invitation-malformed (length ${invitation.length}); nothing was sent`;
     case 'busy': return 'another connect or disconnect was in progress; nothing was sent';
@@ -1047,9 +1042,4 @@ function connectFailureText(failure: ConnectFailureClass, invitation: string): s
     case REJECTED: return 'the server replied, but the reply failed validation here; the invitation was probably used, see noticeReason';
     default: return 'unknown';
   }
-}
-
-/** Best guess at why a connect returned false, for the log. Exported for tests. */
-export function connectFailureReason(invitation: string, before: string, state: string, notice: string | null, durationMs: number): string {
-  return connectFailureText(connectFailureClass(invitation, before, state, notice, durationMs), invitation);
 }

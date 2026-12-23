@@ -247,19 +247,16 @@ export function registerChatHandlers(): void {
           if (!input.data.byteLength) throw new Error('The pasted image is empty');
           if (input.data.byteLength > CHAT_IMAGE_MAX_BYTES) throw new Error('Images must be 3.75 MB or smaller');
           if (!sniffImage(input.data)) throw new Error('Only PNG, JPEG, GIF or WebP images can be pasted');
-          const result = await (await import('../services/annex-client')).requestChatImageUpload(target.machine, target.agentId, input.data);
-          assertTopFrameOfAppWindow(event);
-          return { id: result.attachmentId, name: name || 'image', kind: 'image' as const, mimeType: result.mimeType, size: result.bytes, pasted: true };
         }
         // Disk files match local staging: raster images <= 3.75 MB with image capability go to /attachments;
         // everything else (including 0-byte files, disk images > 3.75 MB up to 20 MB, and disk images when
         // images are not allowed) goes to /file-attachments as kind 'file'.
-        if (input.data.byteLength <= CHAT_IMAGE_MAX_BYTES && input.imagesAllowed === true && sniffImage(input.data)) {
-          const result = await (await import('../services/annex-client')).requestChatImageUpload(target.machine, target.agentId, input.data);
-          assertTopFrameOfAppWindow(event);
-          return { id: result.attachmentId, name: name || 'image', kind: 'image' as const, mimeType: result.mimeType, size: result.bytes, pasted: false };
-        }
         const annexClient = await import('../services/annex-client');
+        if (pasted || (input.data.byteLength <= CHAT_IMAGE_MAX_BYTES && input.imagesAllowed === true && sniffImage(input.data))) {
+          const result = await annexClient.requestChatImageUpload(target.machine, target.agentId, input.data);
+          assertTopFrameOfAppWindow(event);
+          return { id: result.attachmentId, name: name || 'image', kind: 'image' as const, mimeType: result.mimeType, size: result.bytes, pasted };
+        }
         const result = name !== undefined
           ? await annexClient.requestChatFileUpload(target.machine, target.agentId, input.data, name)
           : await annexClient.requestChatFileUpload(target.machine, target.agentId, input.data);

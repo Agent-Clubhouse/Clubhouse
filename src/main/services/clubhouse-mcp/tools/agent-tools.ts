@@ -416,8 +416,10 @@ export function registerAgentTools(): void {
   }, async (targetId, agentId, _args): Promise<McpToolResult> => {
     const reg = agentRegistry.get(targetId);
     const running = !!reg;
-
-    const status: Record<string, unknown> = {
+    const status: Record<string, unknown> & {
+      pendingQuestions?: unknown[]; pendingPermissions?: unknown[];
+      pendingApprovalCount?: number; pendingQuestionCount?: number; queuedMessages?: number;
+    } = {
       status: running ? 'running' : 'sleeping',
       running,
       runtime: reg?.runtime || null,
@@ -430,10 +432,6 @@ export function registerAgentTools(): void {
           ? 'Agent is sleeping. Call its wake_agent tool to start it.'
           : 'Agent is sleeping. Start it from Clubhouse or a group project wake_agent tool.',
     };
-
-    let pendingQuestionCount: number | undefined;
-    let pendingPermissionCount: number | undefined;
-    let queuedMessageCount: number | undefined;
 
     if (running) {
       const runtime = getAgentRuntime(targetId);
@@ -452,28 +450,13 @@ export function registerAgentTools(): void {
           }
         }
         const pending = pendingOf(requests);
-        const pendingQuestions = summarizePendingQuestions(pending.pendingQuestions);
-        const pendingPermissions = summarizePendingPermissions(pending.pendingPermissions);
-        status.pendingQuestions = pendingQuestions;
-        status.pendingPermissions = pendingPermissions;
-        pendingQuestionCount = pendingQuestions.length;
-        pendingPermissionCount = pendingPermissions.length;
+        status.pendingQuestions = summarizePendingQuestions(pending.pendingQuestions);
+        status.pendingPermissions = summarizePendingPermissions(pending.pendingPermissions);
       }
-      const pendingSnapshot = runtime?.kind === 'chat' ? runtime.getPendingSnapshot?.() : undefined;
-      if (pendingSnapshot) {
-        if (pendingSnapshot.pendingPermissionIds.length > 0) {
-          status.pendingApprovalCount = pendingSnapshot.pendingPermissionIds.length;
-          pendingPermissionCount ??= pendingSnapshot.pendingPermissionIds.length;
-        }
-        if (pendingSnapshot.pendingQuestionIds.length > 0) {
-          status.pendingQuestionCount = pendingSnapshot.pendingQuestionIds.length;
-          pendingQuestionCount ??= pendingSnapshot.pendingQuestionIds.length;
-        }
-        if (pendingSnapshot.queuedMessages.length > 0) {
-          status.queuedMessages = pendingSnapshot.queuedMessages.length;
-          queuedMessageCount = pendingSnapshot.queuedMessages.length;
-        }
-      }
+      const snapshot = runtime?.kind === 'chat' ? runtime.getPendingSnapshot?.() : undefined;
+      if (snapshot?.pendingPermissionIds.length) status.pendingApprovalCount = snapshot.pendingPermissionIds.length;
+      if (snapshot?.pendingQuestionIds.length) status.pendingQuestionCount = snapshot.pendingQuestionIds.length;
+      if (snapshot?.queuedMessages.length) status.queuedMessages = snapshot.queuedMessages.length;
     }
 
     appLog('core:mcp', 'info', 'get_status: resolved', {
@@ -483,10 +466,10 @@ export function registerAgentTools(): void {
         status: status.status,
         running: status.running,
         runtime: status.runtime,
-        ...(status.turnState !== undefined && { turnState: status.turnState }),
-        ...(pendingQuestionCount !== undefined && { pendingQuestionCount }),
-        ...(pendingPermissionCount !== undefined && { pendingPermissionCount }),
-        ...(queuedMessageCount !== undefined && { queuedMessageCount }),
+        turnState: status.turnState,
+        pendingQuestionCount: status.pendingQuestions?.length ?? status.pendingQuestionCount,
+        pendingPermissionCount: status.pendingPermissions?.length ?? status.pendingApprovalCount,
+        queuedMessageCount: status.queuedMessages,
       },
     });
 
@@ -517,8 +500,7 @@ export function registerAgentTools(): void {
       return sleepingError(agentId, targetId, 'reading output');
     }
 
-    let lines = numberWithDefault(args, 'lines', 50);
-    lines = Math.min(lines, 500);
+    const lines = Math.min(numberWithDefault(args, 'lines', 50), 500);
 
     try {
       const runtime = getAgentRuntime(targetId);
@@ -567,28 +549,16 @@ export function registerAgentTools(): void {
     }
 
     // Check if the target has a binding back to the caller
-    const reverseBindings = bindingManager.getBindingsForAgent(targetId);
-    const reverseBinding = reverseBindings.find(b => b.targetId === agentId);
-    const hasBidirectional = !!reverseBinding;
+    const reverseBinding = bindingManager.getBindingsForAgent(targetId).find(b => b.targetId === agentId);
+    const direction = reverseBinding ? 'bidirectional' : 'unidirectional';
+    const throughWireTool = !!reverseBinding && prefersCallWireTool(targetId);
+    const replyTool = reverseBinding && (throughWireTool ? 'call_wire_tool' : buildToolName(reverseBinding, 'send_message'));
+    const replyArguments = throughWireTool ? ` with target="${agentId}" and tool="send_message"` : '';
 
-    const direction = hasBidirectional ? 'bidirectional' : 'unidirectional';
-
-    const targetPrefersCallWireTool = hasBidirectional && prefersCallWireTool(targetId);
-    let replyToolName: string | undefined;
-    if (hasBidirectional && reverseBinding) {
-      replyToolName = targetPrefersCallWireTool ? 'call_wire_tool' : buildToolName(reverseBinding, 'send_message');
-    }
-
-    const replyHint = targetPrefersCallWireTool
-      ? ` The target should use tool "call_wire_tool" with target="${agentId}" and tool="send_message" to reply.`
-      : replyToolName
-        ? ` The target should use tool "${replyToolName}" to reply.`
-        : '';
-
-    const guidance = hasBidirectional
+    const guidance = reverseBinding
       ? `The target agent can send messages back to you directly via send_message. ` +
         `Include a task_id in your message and the target can respond with a message tagged ` +
-        `TASK_RESULT:<task_id>. You may also poll read_output as a fallback.${replyHint}`
+        `TASK_RESULT:<task_id>. You may also poll read_output as a fallback. The target should use tool "${replyTool}"${replyArguments} to reply.`
       : 'The target agent CANNOT send messages back to you. You must poll read_output to find responses. ' +
         'Always include a task_id and instruct the target to print "TASK_RESULT:<task_id>: <answer>" ' +
         'in its output. Poll read_output periodically and search for your task_id marker. ' +
@@ -598,12 +568,7 @@ export function registerAgentTools(): void {
       meta: { sourceAgent: agentId, targetAgent: targetId, direction },
     });
 
-    const result: Record<string, unknown> = { direction, target: targetId, guidance };
-    if (replyToolName) {
-      result.replyTool = replyToolName;
-    }
-
-    return jsonResult(result);
+    return jsonResult({ direction, target: targetId, guidance, replyTool });
   }, { grant: { actions: ['agent.read'], target: 'bound' } });
 
   // clubhouse__<project>_<name>_<hash>__send_file
