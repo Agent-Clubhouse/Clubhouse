@@ -4,7 +4,7 @@ import { ANTIGRAVITY_PROVIDER_ID, antigravityHooksSupported } from '../../shared
 import { providerDescriptor } from '../../shared/providers/descriptors';
 import type { AgentDetailedStatus, TerminalPrompt, TerminalPromptKind } from '../../shared/types';
 import { listenerSet } from '../util/listener-set';
-import { isHookWaiting, onAppEvent, type AppEvent } from './app-event-bus';
+import { isHookAsking, onAppEvent, type AppEvent } from './app-event-bus';
 
 // Recognition is bounded to the current screen, never scrollback. Patterns are
 // deliberately provider-specific; labels never interpolate any terminal text.
@@ -15,7 +15,7 @@ type Patterns = ReadonlyArray<readonly [TerminalPromptKind, RegExp]>;
  * message typed to it, can say them too. They count only as part of a prompt.
  */
 interface PromptWords {
-  /** Beside a menu that offers Yes and No. */
+  /** Beside a menu that offers Yes, and No or a typed reply. */
   answer: Patterns;
   /** Beside a menu with other options. */
   choice?: Patterns;
@@ -29,9 +29,11 @@ const PROMPTS: Readonly<Record<string, PromptWords>> = {
   'claude-code': {
     answer: [
       ['trust', /(?:trust (?:this|the) (?:folder|directory)|(?:do you trust|trust the files in) this folder|is this a project you created or one you trust)/i],
-      ['permission', /(?:do you want to (?:proceed|allow)|allow (?:this|claude)|would you like to proceed)/i],
+      // Only the first of these is in a sample. The edit, create, overwrite and plan prompts are from memory.
+      ['permission', /(?:do you want to (?:proceed|allow|make|create|overwrite)|allow (?:this|claude)|would you like to proceed)/i],
     ],
-    choice: [['login', /select login method/i]],
+    // The question picker's key hint is from memory.
+    choice: [['login', /select login method/i], ['confirmation', /enter to select\b.*\besc to cancel/i]],
     line: [['login', /^\s?paste (?:code here|(?:the )?(?:authentication|authorization) code)/i], YES_NO_LINE],
   },
   // Codex starts its input line with the same mark as a chosen option, so its words are the narrowest.
@@ -46,7 +48,7 @@ const PROMPTS: Readonly<Record<string, PromptWords>> = {
   'copilot-cli': {
     answer: [
       ['trust', /(?:trust (?:this|the) (?:folder|directory)|do you trust the files in this folder)/i],
-      ['permission', /(?:do you want to (?:run|execute|allow|proceed)|allow (?:this|copilot)|approve (?:this|the) (?:command|tool))/i],
+      ['permission', /(?:do you want to (?:run|execute|allow|proceed|edit|create)|allow (?:this|copilot)|approve (?:this|the) (?:command|tool))/i],
     ],
     line: [
       ['login', /^\s?(?:sign in (?:to|with) github|login with github|enter (?:the |your )?(?:one-time|device) code|press enter to (?:open|continue).*browser)/i],
@@ -117,7 +119,7 @@ function menuOf(lines: string[]): { words: string; options: string[] } | undefin
 }
 
 const offersYesNo = (options: string[]) => options.some((option) => /^yes(?:$|[,(]|\s+\()/i.test(option))
-  && options.some((option) => /^no(?:$|[,(]|\s+\()/i.test(option));
+  && options.some((option) => /^(?:no(?:$|[,(]|\s+\()|type here to tell )/i.test(option));
 
 const find = (patterns: Patterns | undefined, text: string) => patterns?.find(([, pattern]) => pattern.test(text))?.[0];
 
@@ -193,8 +195,6 @@ export class TerminalPromptState {
   private readonly leaving = new Map<string, ReturnType<typeof setTimeout>>();
   /** A turn ended: words left on its last screen are output, not a prompt, until they go. */
   private readonly past = new Map<string, { until: number; kind?: TerminalPromptKind }>();
-  /** Agents whose hooks last reported a question tool, which draws its own picker. */
-  private readonly questions = new Set<string>();
 
   /**
    * A new status to report now: a prompt (with `terminalPrompt`) or Working.
@@ -277,12 +277,10 @@ export class TerminalPromptState {
     if (this.prompts.delete(agentId)) this.changed(agentId);
   }
 
-  /** What an agent's hooks say of its turn: a question waits; a finished turn or a new prompt means the last wait is over. */
+  /** What an agent's hooks say of its turn: a finished turn or a new prompt means the last wait is over. */
   follow(event: AppEvent): void {
     if (event.type === 'agent.waiting') {
-      if (event.via !== 'hook' || event.reason !== 'question') return;
-      this.questions.add(event.agentId);
-      this.changed(event.agentId);
+      if (event.via === 'hook' && event.reason === 'question') this.changed(event.agentId);
       return;
     }
     if (event.type !== 'turn.ended' && !(event.type === 'turn.started' && event.prompt)) return;
@@ -292,7 +290,6 @@ export class TerminalPromptState {
       const kind = this.seen.has(agentId) ? this.get(agentId)?.terminalPrompt?.kind : undefined;
       this.past.set(agentId, { until: Date.now() + IDLE_SETTLE_MS, kind });
     } else this.past.delete(agentId);
-    this.questions.delete(agentId);
     this.forgetPrompt(agentId);
   }
 
@@ -327,7 +324,7 @@ export class TerminalPromptState {
 
   /** Whether the CLI shows something only an answer in its terminal moves on: a recorded prompt or a question. */
   isWaiting(agentId: string): boolean {
-    return this.prompts.has(agentId) || (this.questions.has(agentId) && isHookWaiting(agentId));
+    return this.prompts.has(agentId) || isHookAsking(agentId);
   }
 
   // Elapsed time and input bytes are not proof that a prompt was answered.
@@ -338,7 +335,6 @@ export class TerminalPromptState {
     this.stay(agentId);
     this.seen.delete(agentId);
     this.past.delete(agentId);
-    this.questions.delete(agentId);
     this.prompts.delete(agentId);
     this.working.delete(agentId);
     this.unsettle(agentId);

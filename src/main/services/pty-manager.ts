@@ -25,6 +25,7 @@ import { PtyInputModeTracker } from '../../shared/pty-input-modes';
 import type { AgentDetailedStatus, AgentHookEvent } from '../../shared/types';
 import { errorText } from '../../shared/error-text';
 import { assertAgentWorkOpen } from './launch-gate';
+import { waitsForAnswer } from './agent-runtime/terminal-input-guard';
 import { registerShellSessionLookup } from './pty-shell-sessions';
 import { publishAgentInputReady } from './agent-input-ready';
 import { listenerSet } from '../util/listener-set';
@@ -861,15 +862,14 @@ export function gracefulKill(agentId: string, exitCommand: string = '/exit\r'): 
   session.killing = true;
   if (session.requireObservedExit) session.pendingCommand = undefined;
   agentKillRequested(agentId, 'other'); // no-op when the caller already named a trigger
-  agentKillStage(agentId, 'exit_command');
-
-  try {
-    session.process.write(exitCommand);
-  } catch {
-    // already dead
-  }
-
+  // Typed into the CLI's own prompt, the exit command would answer it: start at the next stage.
+  const ahead = waitsForAnswer(agentId) ? 3000 : 0;
   const proc = session.process;
+  const sendEof = () => { try { proc.write('\x04'); } catch { /* dead */ } };
+  agentKillStage(agentId, ahead ? 'eof' : 'exit_command');
+  if (ahead) sendEof();
+  else try { proc.write(exitCommand); } catch { /* already dead */ }
+
   const later = (delayMs: number, stage: 'eof' | 'sigterm' | 'sigkill', act: () => void) => setTimeout(() => {
     // A new spawn may have replaced the session.
     if (sessions.get(agentId) !== session) return;
@@ -879,11 +879,9 @@ export function gracefulKill(agentId: string, exitCommand: string = '/exit\r'): 
 
   // Clear any existing kill timers from a prior rapid kill call
   session.killTimers.forEach(clearTimeout);
-  session.killTimers = [later(3000, 'eof', () => {
-    try { proc.write('\x04'); } catch { /* dead */ }
-  }), later(6000, 'sigterm', () => {
+  session.killTimers = [...(ahead ? [] : [later(3000, 'eof', sendEof)]), later(6000 - ahead, 'sigterm', () => {
     try { proc.kill('SIGTERM'); } catch { /* dead */ }
-  }), later(9000, 'sigkill', () => {
+  }), later(9000 - ahead, 'sigkill', () => {
     try { proc.kill(); } catch (error) {
       // A failed signal is not an exit. Keep the process tracked so strict
       // callers time out instead of acknowledging/deleting a live runtime.
@@ -912,20 +910,37 @@ export function killAll(exitCommand: string = '/exit\r'): Promise<void> {
   const ids = [...sessions.keys()];
   if (ids.length === 0) return Promise.resolve();
 
+  const waiting: string[] = [];
   for (const id of ids) {
     const session = sessions.get(id);
     if (!session) continue;
     if (session.requireObservedExit) { session.pendingCommand = undefined; session.killing = true; }
     agentKillRequested(id, 'shutdown');
-    agentKillStage(id, 'exit_command');
+    // Typed into the CLI's own prompt, the exit command would answer it.
+    const waits = waitsForAnswer(id);
+    if (waits) {
+      waiting.push(id);
+      // An exit by SIGTERM is this stop, not a resume that failed, so the saved session stays.
+      session.killing = true;
+    }
+    agentKillStage(id, waits ? 'eof' : 'exit_command');
     try {
-      session.process.write(exitCommand);
+      session.process.write(waits ? '\x04' : exitCommand);
     } catch {
       // ignore
     }
   }
 
   return new Promise<void>((resolve) => {
+    // SIGTERM lets the CLI save its session, and leaves it time to before the end.
+    if (waiting.length) setTimeout(() => {
+      for (const id of waiting) {
+        const session = sessions.get(id);
+        if (!session) continue;
+        agentKillStage(id, 'sigterm');
+        try { session.process.kill('SIGTERM'); } catch { /* dead */ }
+      }
+    }, 1000);
     setTimeout(() => {
       for (const id of ids) {
         const session = sessions.get(id);

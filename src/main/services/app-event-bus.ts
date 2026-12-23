@@ -193,8 +193,15 @@ export function publishFromChatEvent(event: ChatEvent): void {
 /** Terminal agents whose turn is under way, as far as their hooks tell, and when they last reported. */
 const hookTurns = new Map<string, { lastAt: number; ended: boolean; turnId?: string }>();
 
-/** Terminal and headless agents whose hooks last said they wait on you. */
-const hookWaits = new Set<string>();
+/** The tool a hook speaks of, as far as the CLI names it. Claude names the subagent too. */
+export interface HookTool {
+  toolName?: string;
+  toolUseId?: string;
+  subagentId?: string;
+}
+
+/** What terminal and headless agents wait on you for, by their hooks. */
+const hookWaits = new Map<string, HookTool[]>();
 
 /** When their hooks last showed a turn ending or a new prompt: what was asked before then needs no answer. */
 const movedOnAt = new Map<string, number>();
@@ -248,12 +255,11 @@ const TURN_END_HOOKS: ReadonlySet<string> = new Set(['Stop', 'StopFailure', 'Int
 /** Tools that put a question to the person. */
 const QUESTION_TOOLS: ReadonlySet<string> = new Set(['AskUserQuestion']);
 
-export interface HookFacts {
+export interface HookFacts extends HookTool {
   /** The normalized kind. */
   kind: HookEventKind;
   /** The CLI's own hook name (e.g. Stop, UserPromptSubmit, sessionEnd). */
   rawName?: string;
-  toolName?: string;
   turnId?: string;
   outcome?: TurnOutcome;
   message?: string;
@@ -264,23 +270,47 @@ function startHookTurn(agentId: string, at: number, turnId?: string, continuatio
   publishAppEvent({ type: 'turn.started', agentId, via: 'hook', at, ...(continuation && { continuation: true }), ...(prompt && { prompt: true }) });
 }
 
+const sameTool = (a: HookTool, b: HookTool) => a.subagentId === b.subagentId
+  && (a.toolUseId && b.toolUseId ? a.toolUseId === b.toolUseId : !a.toolName || !b.toolName || a.toolName === b.toolName);
+
+function endHookWaits(agentId: string, over: (wait: HookTool) => boolean): void {
+  const open = hookWaits.get(agentId)?.filter((wait) => !over(wait));
+  if (open?.length) hookWaits.set(agentId, open);
+  else hookWaits.delete(agentId);
+}
+
+const addHookWait = (agentId: string, { toolName, toolUseId, subagentId }: HookTool) => {
+  hookWaits.set(agentId, [...hookWaits.get(agentId) ?? [], { toolName, toolUseId, subagentId }]);
+};
+
 /**
- * Whether a hook leaves the agent waiting on you. Any tool running, the turn
- * ending or a new prompt means it moved on; other hooks say nothing.
+ * Whether a hook leaves the agent waiting on you. The turn ending or a new
+ * prompt ends every wait. A tool that finished ends only its own, and one that
+ * starts ends those of the same agent or subagent: the others may still be open.
  */
-function noteHookWait(agentId: string, { kind, rawName, toolName }: HookFacts, now: number): void {
+function noteHookWait(agentId: string, facts: HookFacts, now: number): void {
+  const { kind, rawName, toolName, subagentId } = facts;
   const movedOn = (kind === 'stop' && (!rawName || TURN_END_HOOKS.has(rawName))) || (!!rawName && PROMPT_HOOKS.has(rawName));
   if (movedOn) movedOnAt.set(agentId, now);
-  if (kind === 'permission_request' || (kind === 'pre_tool' && toolName && QUESTION_TOOLS.has(toolName))) {
-    hookWaits.add(agentId);
-  } else if (movedOn || kind === 'pre_tool' || kind === 'post_tool' || kind === 'tool_error' || kind === 'permission_resolved') {
-    hookWaits.delete(agentId);
-  }
+  if (movedOn) hookWaits.delete(agentId);
+  else if (kind === 'pre_tool' || (kind === 'stop' && subagentId)) endHookWaits(agentId, (wait) => wait.subagentId === subagentId);
+  else if (kind === 'post_tool' || kind === 'tool_error' || kind === 'permission_resolved') endHookWaits(agentId, (wait) => sameTool(wait, facts));
+  if (kind === 'permission_request' || (kind === 'pre_tool' && toolName && QUESTION_TOOLS.has(toolName))) addHookWait(agentId, facts);
 }
 
 /** Whether a terminal agent's hooks say it still waits on you. A chat agent's session knows for itself. */
 export function isHookWaiting(agentId: string): boolean {
   return hookWaits.has(agentId);
+}
+
+/** Whether one of those waits is a question tool, which draws its own picker. */
+export function isHookAsking(agentId: string): boolean {
+  return hookWaits.get(agentId)?.some(({ toolName }) => !!toolName && QUESTION_TOOLS.has(toolName)) ?? false;
+}
+
+/** Whether what waits belongs to another agent or subagent than this one, so its tools don't end it. */
+export function hookWaitsElsewhere(agentId: string, subagentId?: string): boolean {
+  return hookWaits.get(agentId)?.every((wait) => wait.subagentId !== subagentId) ?? false;
 }
 
 /** Whether the turn that asked then is over: it ended, or a new prompt came, so nothing waits for that answer (#5482). */
@@ -292,13 +322,15 @@ export function hookMovedOnSince(agentId: string, askedAt: number): boolean {
  * A held request went to the CLI's own prompt: the agent waits on you again.
  * Not if its turn ended, or a new prompt arrived, since it was asked (#5482).
  */
-export function holdHookWait(agentId: string, askedAt: number): void {
-  if (!hookMovedOnSince(agentId, askedAt)) hookWaits.add(agentId);
+export function holdHookWait(agentId: string, askedAt: number, tool: HookTool = {}): void {
+  if (hookMovedOnSince(agentId, askedAt) || hookWaits.get(agentId)?.some((wait) => sameTool(wait, tool))) return;
+  addHookWait(agentId, tool);
 }
 
 /** The request was answered from Clubhouse, which no hook reports. */
-export function clearHookWait(agentId: string): void {
-  hookWaits.delete(agentId);
+export function clearHookWait(agentId: string, tool: HookTool = {}): void {
+  const answered = hookWaits.get(agentId)?.find((wait) => sameTool(wait, tool));
+  endHookWaits(agentId, (wait) => wait === answered);
 }
 
 /**

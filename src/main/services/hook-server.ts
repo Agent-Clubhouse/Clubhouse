@@ -14,7 +14,7 @@ import { CLI_ROUTE_PREFIX, handleCliRequest } from './cli-endpoint';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { nonceMatches } from '../util/nonce-match';
 import * as annexEventBus from './annex-event-bus';
-import { clearHookWait, holdHookWait, hookMovedOnSince, onHookTurnChange, publishFromHookEvent } from './app-event-bus';
+import { clearHookWait, holdHookWait, hookMovedOnSince, hookWaitsElsewhere, onHookTurnChange, publishFromHookEvent } from './app-event-bus';
 import { noteAgentToolCall } from './git-command-log';
 import { installationDelivery } from './mcp-installations/launch-plan';
 import * as permissionQueue from './annex-permission-queue';
@@ -215,10 +215,11 @@ function handlePermissionRequest(
   res: http.ServerResponse,
   admitted: () => boolean,
   orchestratorId?: string,
-  fromSubagent = false,
+  subagentId?: string,
 ): void {
   const toolName = normalized.toolName || 'unknown';
   const startedAt = Date.now();
+  const tool = { toolName: normalized.toolName, subagentId };
   const registration = agentRegistry.get(agentId);
   if (!admitted()) return refusePermission(res);
   const { requestId, decision } = permissionQueue.createPermission(
@@ -244,7 +245,7 @@ function handlePermissionRequest(
   });
 
   // Once the turn that asked is over, no answer is wanted. A subagent's request can outlast that turn.
-  const stopFollowing = fromSubagent ? undefined : onHookTurnChange((changedId) => {
+  const stopFollowing = subagentId ? undefined : onHookTurnChange((changedId) => {
     if (changedId === agentId && hookMovedOnSince(agentId, startedAt)) permissionQueue.cancelPermission(requestId, 'turn_moved_on', agentId);
   });
 
@@ -268,8 +269,8 @@ function handlePermissionRequest(
       && !hookMovedOnSince(agentId, startedAt);
     // On 'ask' the CLI puts the question to the person itself, so the wait goes on. A handoff
     // restores it, in case another request was answered from Clubhouse meanwhile.
-    if (permissionDecision !== 'ask') clearHookWait(agentId);
-    else if (handedToCli) holdHookWait(agentId, startedAt);
+    if (permissionDecision !== 'ask') clearHookWait(agentId, tool);
+    else if (handedToCli) holdHookWait(agentId, startedAt, tool);
     try {
       res.writeHead(200, {
         'Content-Type': 'application/json',
@@ -427,23 +428,28 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       agentRegistry.reportLaunchAccess(agentId, launchAccessForChatLevel(normalized.permissionLevel));
     }
 
-    if (normalized.kind === 'pre_tool' || normalized.kind === 'permission_request') terminalPromptState.clear(agentId);
+    // Claude names the subagent whose tool it is. A prompt that waits for another one stays open.
+    const subagentId = typeof raw?.agent_id === 'string' ? raw.agent_id : undefined;
+    const toolUseId = typeof raw?.tool_use_id === 'string' ? raw.tool_use_id : undefined;
+    if ((normalized.kind === 'pre_tool' || normalized.kind === 'permission_request') && !hookWaitsElsewhere(agentId, subagentId)) {
+      terminalPromptState.clear(agentId);
+    }
     const terminalPrompt = terminalPromptState.get(agentId)?.terminalPrompt;
     const hookEvent = { ...buildHookEvent(provider, normalized), ...(terminalPrompt && { terminalPrompt }) };
     broadcastToAllWindows(IPC.AGENT.HOOK_EVENT, agentId, hookEvent);
     annexEventBus.emitHookEvent(agentId, hookEvent as any);
-    publishFromHookEvent(agentId, { ...normalized, rawName: typeof raw?.hook_event_name === 'string' ? raw.hook_event_name : undefined });
+    publishFromHookEvent(agentId, { ...normalized, subagentId, toolUseId, rawName: typeof raw?.hook_event_name === 'string' ? raw.hook_event_name : undefined });
     // A shell git command, for the git watcher's attribution (#2955). The
     // hook payload's top-level cwd is where the shell ran (Claude sends it).
     if (normalized.kind === 'pre_tool' || normalized.kind === 'post_tool') {
       noteAgentToolCall(agentId, normalized.toolInput, {
         cwd: typeof raw?.cwd === 'string' ? raw.cwd : undefined,
-        callId: typeof raw?.tool_use_id === 'string' ? raw.tool_use_id : undefined,
+        callId: toolUseId,
       });
     }
 
     if (normalized.kind === 'permission_request') {
-      handlePermissionRequest(agentId, normalized, res, admitted, provider.id, typeof raw?.agent_id === 'string');
+      handlePermissionRequest(agentId, normalized, res, admitted, provider.id, subagentId);
       return; // Don't respond yet — the promise will handle it
     }
   } catch (err) {

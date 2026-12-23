@@ -1123,6 +1123,22 @@ describe('hook-server', () => {
       });
     });
 
+    it('keeps an open prompt while a subagent uses its tools, and ends it at the agent\'s next tool', async () => {
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
+      mockResolveOrchestrator.mockResolvedValue({
+        parseHookEvent: vi.fn((raw: { tool_name: string }) => ({ kind: 'pre_tool', toolName: raw.tool_name })), toolVerb: vi.fn(),
+      });
+      const tool = (body: Record<string, unknown>) => postToServerWithBody(port, '/hook/agent-1', { hook_event_name: 'PreToolUse', ...body }, { 'X-Clubhouse-Nonce': VALID_NONCE });
+      try {
+        await tool({ tool_name: 'AskUserQuestion', tool_use_id: 'q1' });
+        terminalPromptState.observe('agent-1', 'claude-code', 'Do you want to proceed?\n❯ 1. Yes\n  2. No');
+        await tool({ tool_name: 'Bash', tool_use_id: 'b1', agent_id: 'sub-1' });
+        expect(terminalPromptState.get('agent-1')).toBeDefined();
+        await tool({ tool_name: 'Bash', tool_use_id: 'b2' });
+        expect(terminalPromptState.isWaiting('agent-1')).toBe(false);
+      } finally { realRegistry.untrack('agent-1'); }
+    });
+
     it('does not treat withdrawal before the deadline as a CLI prompt', async () => {
       realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
       mockCreatePermission.mockReturnValue({ requestId: 'withdrawn', decision: Promise.resolve('timeout') });

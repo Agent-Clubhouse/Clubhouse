@@ -5,6 +5,8 @@ import {
   forgetHookTurn,
   HOOK_TURN_STALE_MS,
   hookTurnState,
+  hookWaitsElsewhere,
+  isHookAsking,
   isHookWaiting,
   clearHookWait,
   holdHookWait,
@@ -394,6 +396,26 @@ describe('whether a terminal agent still waits on you (#5482)', () => {
     asks();
     publishFromHookEvent('a1', facts);
     expect(isHookWaiting('a1')).toBe(false);
+  });
+
+  it('keeps waiting while another tool finishes, or a subagent works', () => {
+    publishFromHookEvent('a1', { kind: 'pre_tool', toolName: 'AskUserQuestion', toolUseId: 'q1' });
+    publishFromHookEvent('a1', { kind: 'post_tool', toolName: 'Read', toolUseId: 'r1' });
+    publishFromHookEvent('a1', { kind: 'pre_tool', toolName: 'Bash', toolUseId: 'b1', subagentId: 's1' });
+    publishFromHookEvent('a1', { kind: 'permission_request', toolName: 'Bash', subagentId: 's1' });
+    clearHookWait('a1', { toolName: 'Bash', subagentId: 's1' });
+    publishFromHookEvent('a1', { kind: 'post_tool', toolName: 'Bash', toolUseId: 'b1', subagentId: 's1' });
+    expect(isHookAsking('a1')).toBe(true);
+    expect(hookWaitsElsewhere('a1', 's1')).toBe(true);
+    expect(hookWaitsElsewhere('a1')).toBe(false);
+    publishFromHookEvent('a1', { kind: 'post_tool', toolName: 'AskUserQuestion', toolUseId: 'q1' });
+    expect(isHookWaiting('a1')).toBe(false);
+    expect(hookWaitsElsewhere('a1', 's1')).toBe(false);
+  });
+
+  it('does not take a permission request for a question', () => {
+    asks();
+    expect(isHookAsking('a1')).toBe(false);
   });
 
   it('keeps waiting through a notification and a subagent stopping', () => {

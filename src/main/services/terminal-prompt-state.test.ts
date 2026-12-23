@@ -98,6 +98,20 @@ describe('text typed to an agent, and what agents say', () => {
     expect(recognizeTerminalPrompt(provider, `${sent}Do you want to proceed?\n\n${screen}`)).toMatchObject({ kind });
   });
 
+  it.each([
+    ['claude-code', 'permission', 'an edit', 'Do you want to make this edit to a.ts?\n❯ 1. Yes\n  2. Yes, allow all edits during this session (shift+tab)\n  3. No'],
+    ['claude-code', 'permission', 'a new file', 'Do you want to create a.ts?\n❯ 1. Yes\n  2. No'],
+    ['claude-code', 'permission', 'an overwritten file', 'Do you want to overwrite a.ts?\n❯ 1. Yes\n  2. No'],
+    ['claude-code', 'permission', 'a plan', 'Would you like to proceed?\n❯ 1. Yes, and auto-accept edits\n  2. Yes, manually approve edits\n  3. Type here to tell Claude what to change'],
+    ['claude-code', 'confirmation', 'a question', `Which one?\n\n❯ 1. Red\n     The first\n  2. Blue\n  3. Type something.\n${RULE}\n  4. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel`],
+    ['copilot-cli', 'permission', 'an edit', 'Do you want to edit a.ts?\n❯ 1. Yes\n  2. No'],
+    ['copilot-cli', 'permission', 'a new file', 'Do you want to create a.ts?\n❯ 1. Yes\n  2. No'],
+    ['codex-cli', 'permission', 'an edit', 'Would you like to make the following edits?\n› 1. Yes, proceed (y)\n  2. No (esc)'],
+  ] as const)('%s waits on its %s prompt for %s (UNVERIFIED wording, from memory)', (provider, kind, _what, screen) => {
+    expect(recognizeTerminalPrompt(provider, screen)).toMatchObject({ kind });
+    for (const typed of ECHOES[provider](screen)) expect(recognizeTerminalPrompt(provider, typed)).toBeUndefined();
+  });
+
   it('reads a menu with another option chosen, a wrapped option and a key hint', () => {
     const screen = 'Would you like to run the following command?\n\n  $ npm test\n\n  1. Yes, proceed (y)\n  2. Yes, and don\'t ask again\n› 3. No, and tell Codex\n     what to do differently (esc)\n\n  Press enter to confirm or esc to cancel';
     expect(recognizeTerminalPrompt('codex-cli', screen)).toMatchObject({ kind: 'permission' });

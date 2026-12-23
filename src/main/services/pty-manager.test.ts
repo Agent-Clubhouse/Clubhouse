@@ -946,6 +946,24 @@ describe('pty-manager', () => {
       vi.useRealTimers();
     });
 
+    it('types no exit command into a prompt, and stops the agent sooner', async () => {
+      vi.useFakeTimers();
+      await spawn('agent_gk_prompt', '/test', '/usr/local/bin/claude', []);
+      mockProcess.write.mockClear();
+      mockProcess.kill.mockClear();
+      terminalPromptState.hookTimedOut('agent_gk_prompt');
+
+      gracefulKill('agent_gk_prompt');
+      expect(mockProcess.write.mock.calls).toEqual([['\x04']]);
+      vi.advanceTimersByTime(3000);
+      expect(mockProcess.kill).toHaveBeenCalledWith('SIGTERM');
+      vi.advanceTimersByTime(3000);
+      expect(mockProcess.kill).toHaveBeenCalledWith();
+      expect(mockProcess.write).toHaveBeenCalledTimes(1);
+
+      vi.useRealTimers();
+    });
+
     it('skips escalation if agent exits before timeout', async () => {
       vi.useFakeTimers();
       await spawn('agent_gk_fast', '/test', '/usr/local/bin/claude', []);
@@ -1166,6 +1184,35 @@ describe('pty-manager', () => {
 
       // Each session gets the exit command
       expect(mockProcess.write).toHaveBeenCalledWith('/exit\r');
+    });
+
+    it('types no exit command into a prompt, sends SIGTERM first, and takes no longer', async () => {
+      vi.useFakeTimers();
+      await spawnAndActivate('agent_ka_prompt');
+      mockProcess.write.mockClear();
+      mockProcess.kill.mockClear();
+      terminalPromptState.hookTimedOut('agent_ka_prompt');
+
+      const done = killAll('/exit\r');
+      expect(mockProcess.write.mock.calls).toEqual([['\x04']]);
+      vi.advanceTimersByTime(1000);
+      expect(mockProcess.kill.mock.calls).toEqual([['SIGTERM']]);
+      vi.advanceTimersByTime(1000);
+      await done;
+      vi.useRealTimers();
+    });
+
+    it('reports an agent that quits from a prompt as stopped, so its saved session stays', async () => {
+      vi.useFakeTimers();
+      const onExit = vi.fn();
+      await spawn('agent_ka_exit', '/test', '/usr/local/bin/claude', [], undefined, onExit);
+      terminalPromptState.hookTimedOut('agent_ka_exit');
+      const done = killAll('/exit\r');
+      mockProcess.onExit.mock.calls.at(-1)![0]({ exitCode: 143 });
+      expect(onExit.mock.calls[0][3]).toBe(true);
+      vi.advanceTimersByTime(2000);
+      await done;
+      vi.useRealTimers();
     });
 
     it('clears all sessions after kill timeout', async () => {
