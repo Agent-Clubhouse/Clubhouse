@@ -79,6 +79,12 @@ function workspaceFiles(root: string) {
 export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest): WorkspaceAPI {
   const workspaceRoot = computeWorkspaceRoot(ctx.pluginId);
   const files = workspaceFiles(workspaceRoot);
+  const watchUnder = (root: string, apiName: string): WorkspaceAPI['watch'] => (glob, cb) => {
+    if (!hasPermission(manifest, 'workspace.watch')) {
+      throw new Error(`Plugin '${ctx.pluginId}' requires 'workspace.watch' permission to use ${apiName}`);
+    }
+    return createWorkspaceWatch(ctx, root, glob, cb);
+  };
 
   return {
     get root(): string {
@@ -98,12 +104,7 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
       return window.clubhouse.file.readTree(fullPath, { depth: opts?.depth });
     },
 
-    watch(glob: string, cb: (events: import('../../shared/plugin-types').FileEvent[]) => void): Disposable {
-      if (!hasPermission(manifest, 'workspace.watch')) {
-        throw new Error(`Plugin '${ctx.pluginId}' requires 'workspace.watch' permission to use api.workspace.watch()`);
-      }
-      return createWorkspaceWatch(ctx, workspaceRoot, glob, cb);
-    },
+    watch: watchUnder(workspaceRoot, 'api.workspace.watch()'),
 
     forPlugin(targetPluginId: string): WorkspaceReadonlyAPI {
       if (!hasPermission(manifest, 'workspace.cross-plugin')) {
@@ -133,12 +134,7 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
         stat: targetFiles.stat,
         exists: targetFiles.exists,
         listDir: targetFiles.listDir,
-        watch(glob: string, cb: (events: import('../../shared/plugin-types').FileEvent[]) => void): Disposable {
-          if (!hasPermission(manifest, 'workspace.watch')) {
-            throw new Error(`Plugin '${ctx.pluginId}' requires 'workspace.watch' permission to use workspace.forPlugin().watch()`);
-          }
-          return createWorkspaceWatch(ctx, targetRoot, glob, cb);
-        },
+        watch: watchUnder(targetRoot, 'workspace.forPlugin().watch()'),
       };
     },
 
@@ -180,12 +176,7 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
         writeFile: projectFiles.writeFile,
         exists: projectFiles.exists,
         listDir: projectFiles.listDir,
-        watch(glob: string, cb: (events: import('../../shared/plugin-types').FileEvent[]) => void): Disposable {
-          if (!hasPermission(manifest, 'workspace.watch')) {
-            throw new Error(`Plugin '${ctx.pluginId}' requires 'workspace.watch' permission to use workspace.forProject().watch()`);
-          }
-          return createWorkspaceWatch(ctx, projectRoot, glob, cb);
-        },
+        watch: watchUnder(projectRoot, 'workspace.forProject().watch()'),
       };
     },
   };

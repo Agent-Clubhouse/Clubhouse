@@ -164,29 +164,20 @@ export function createWidgetsAPI(): WidgetsAPI {
   // Lazy imports to avoid circular deps — these are only needed when a plugin renders widgets.
   // Wrapped in try/catch for test environments where these modules may not be available.
 
-  let AgentTerminalComponent: React.ComponentType<any>;
-
-  let AgentViewComponent: React.ComponentType<any>;
-
-  let SleepingAgentComponent: React.ComponentType<any>;
-
-  let AgentAvatarComponent: React.ComponentType<any>;
-
-  let QuickAgentGhostComponent: React.ComponentType<any>;
-
-
-  let AgentAvatarWithRingComponent: React.ComponentType<any>;
-
-  let PopoutPlaceholderComponent: React.ComponentType<any>;
-
+  let parts: Record<
+    'AgentTerminal' | 'AgentView' | 'SleepingAgent' | 'AgentAvatar' | 'AgentAvatarWithRing' | 'QuickAgentGhost' | 'PoppedOutPlaceholder',
+    React.ComponentType<any>
+  >;
   try {
-    AgentTerminalComponent = require('../features/agents/AgentTerminal').AgentTerminal;
-    AgentViewComponent = require('../features/agents/chat/AgentView').AgentView;
-    SleepingAgentComponent = require('../features/agents/SleepingAgent').SleepingAgent;
-    AgentAvatarComponent = require('../features/agents/AgentAvatar').AgentAvatar;
-    AgentAvatarWithRingComponent = require('../features/agents/AgentAvatar').AgentAvatarWithRing;
-    QuickAgentGhostComponent = require('../features/agents/QuickAgentGhost').QuickAgentGhost;
-    PopoutPlaceholderComponent = require('../features/popout/PoppedOutPlaceholder').PoppedOutPlaceholder;
+    parts = {
+      AgentTerminal: require('../features/agents/AgentTerminal').AgentTerminal,
+      AgentView: require('../features/agents/chat/AgentView').AgentView,
+      SleepingAgent: require('../features/agents/SleepingAgent').SleepingAgent,
+      AgentAvatar: require('../features/agents/AgentAvatar').AgentAvatar,
+      AgentAvatarWithRing: require('../features/agents/AgentAvatar').AgentAvatarWithRing,
+      QuickAgentGhost: require('../features/agents/QuickAgentGhost').QuickAgentGhost,
+      PoppedOutPlaceholder: require('../features/popout/PoppedOutPlaceholder').PoppedOutPlaceholder,
+    };
   } catch {
     // In test environments, return stub components
     const stub = ((): null => null) as unknown as React.ComponentType<any>;
@@ -201,36 +192,35 @@ export function createWidgetsAPI(): WidgetsAPI {
     return _widgetsCache;
   }
 
-  // SleepingAgent adapter: plugin passes agentId, we resolve to Agent reactively.
-  // Checks both local and remote agent stores so remote canvas views work.
-  const SleepingAgentAdapter = ({ agentId }: { agentId: string }) => {
+  // The adapters take an agentId and resolve the agent reactively, in the local
+  // and the remote store, so remote canvas views work.
+  const useAgent = (agentId: string) => {
     const localAgent = useAgentStore((s) => s.agents[agentId]);
     const remoteAgent = useRemoteProjectStore((s) => s.remoteAgents[agentId]);
-    const agent = localAgent || remoteAgent;
-    if (!agent) return null;
-    return React.createElement(SleepingAgentComponent, { agent });
+    return localAgent || remoteAgent;
   };
 
-  // AgentAvatar adapter: when showStatusRing is true, use the ring variant with status colors.
-  // Checks both local and remote agent stores so remote canvas views work.
+  const SleepingAgentAdapter = ({ agentId }: { agentId: string }) => {
+    const agent = useAgent(agentId);
+    return agent ? React.createElement(parts.SleepingAgent, { agent }) : null;
+  };
+
+  // With showStatusRing, the ring variant with status colors.
   const AgentAvatarAdapter = ({ agentId, size, showStatusRing }: { agentId: string; size?: '2xs' | 'sm' | 'md'; showStatusRing?: boolean }) => {
-    const localAgent = useAgentStore((s) => s.agents[agentId]);
-    const remoteAgent = useRemoteProjectStore((s) => s.remoteAgents[agentId]);
-    const agent = localAgent || remoteAgent;
+    const agent = useAgent(agentId);
     if (!agent) return null;
-    if (showStatusRing && AgentAvatarWithRingComponent) {
-      return React.createElement(AgentAvatarWithRingComponent, { agent });
-    }
-    return React.createElement(AgentAvatarComponent, { agent, size });
+    return showStatusRing && parts.AgentAvatarWithRing
+      ? React.createElement(parts.AgentAvatarWithRing, { agent })
+      : React.createElement(parts.AgentAvatar, { agent, size });
   };
 
   _widgetsCache = {
-    AgentTerminal: AgentTerminalComponent,
-    AgentView: AgentViewComponent,
+    AgentTerminal: parts.AgentTerminal,
+    AgentView: parts.AgentView,
     SleepingAgent: SleepingAgentAdapter,
     AgentAvatar: AgentAvatarAdapter,
-    QuickAgentGhost: QuickAgentGhostComponent,
-    PopoutPlaceholder: PopoutPlaceholderComponent,
+    QuickAgentGhost: parts.QuickAgentGhost,
+    PopoutPlaceholder: parts.PoppedOutPlaceholder,
   };
   return _widgetsCache;
 }

@@ -106,37 +106,18 @@ class PluginHotkeyRegistry {
 
   /** Clear binding for a plugin command. */
   clearBinding(pluginId: string, commandId: string): void {
-    const fullId = `${pluginId}:${commandId}`;
-    const shortcut = this.shortcuts.get(fullId);
-    if (shortcut) {
-      shortcut.currentBinding = '';
-      this.overrides[fullId] = '';
-      savePluginOverrides(this.overrides);
-      this.notifyListeners();
-    }
+    this.setBinding(`${pluginId}:${commandId}`, '');
   }
 
   /** Set a new binding for a plugin command. */
   setBinding(fullCommandId: string, binding: string): void {
-    const shortcut = this.shortcuts.get(fullCommandId);
-    if (shortcut) {
-      shortcut.currentBinding = binding;
-      this.overrides[fullCommandId] = binding;
-      savePluginOverrides(this.overrides);
-      this.notifyListeners();
-    }
+    this.rebind(fullCommandId, () => binding, { ...this.overrides, [fullCommandId]: binding });
   }
 
   /** Reset a plugin shortcut to its default binding. */
   resetBinding(fullCommandId: string): void {
-    const shortcut = this.shortcuts.get(fullCommandId);
-    if (shortcut) {
-      const { [fullCommandId]: _, ...rest } = this.overrides;
-      this.overrides = rest;
-      shortcut.currentBinding = shortcut.defaultBinding;
-      savePluginOverrides(this.overrides);
-      this.notifyListeners();
-    }
+    const { [fullCommandId]: _, ...rest } = this.overrides;
+    this.rebind(fullCommandId, (shortcut) => shortcut.defaultBinding, rest);
   }
 
   /** Find a shortcut matching the given binding string. */
@@ -182,6 +163,15 @@ class PluginHotkeyRegistry {
   }
 
   // ── Private helpers ────────────────────────────────────────────────
+
+  private rebind(fullCommandId: string, bindingOf: (shortcut: PluginShortcut) => string, overrides: PluginOverrides): void {
+    const shortcut = this.shortcuts.get(fullCommandId);
+    if (!shortcut) return;
+    shortcut.currentBinding = bindingOf(shortcut);
+    this.overrides = overrides;
+    savePluginOverrides(overrides);
+    this.notifyListeners();
+  }
 
   private isSystemBinding(binding: string): boolean {
     // Lazy import to avoid circular deps

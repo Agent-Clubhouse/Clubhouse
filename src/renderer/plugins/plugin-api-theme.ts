@@ -1,8 +1,7 @@
 import type { PluginContext, ThemeAPI, ThemeInfo, Disposable } from '../../shared/plugin-types';
 import { useThemeStore } from '../stores/themeStore';
 
-export function buildThemeInfo(): ThemeInfo {
-  const state = useThemeStore.getState();
+export function buildThemeInfo(state = useThemeStore.getState()): ThemeInfo {
   const theme = state.theme;
   const info: ThemeInfo = {
     id: theme.id,
@@ -37,19 +36,7 @@ export function createThemeAPI(ctx: PluginContext): ThemeAPI {
         if (state.theme !== prev || state.experimentalGradients !== prevGradients) {
           prev = state.theme;
           prevGradients = state.experimentalGradients;
-          const info: ThemeInfo = {
-            id: state.theme.id,
-            name: state.theme.name,
-            type: state.theme.type,
-            colors: { ...state.theme.colors },
-            hljs: { ...state.theme.hljs },
-            terminal: { ...state.theme.terminal },
-          };
-          if (state.experimentalGradients) {
-            if (state.theme.fonts) info.fonts = { ...state.theme.fonts };
-            if (state.theme.gradients) info.gradients = { ...state.theme.gradients };
-          }
-          callback(info);
+          callback(buildThemeInfo(state));
         }
       });
       const disposable = { dispose: unsub };

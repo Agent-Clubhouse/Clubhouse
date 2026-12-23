@@ -67,17 +67,21 @@ export function resolvePath(projectPath: string, relativePath: string): string {
   return normalizedResolved;
 }
 
+/** ~/.clubhouse/plugin-data/{pluginId} */
+function pluginDataRoot(pluginId: string): string {
+  const home = typeof process !== 'undefined'
+    ? (process.env.HOME || process.env.USERPROFILE)
+    : undefined;
+  return joinHostPath(home || '/tmp', '.clubhouse', 'plugin-data', pluginId);
+}
+
 /**
  * Compute the stable, absolute data directory for a plugin.
  * App-scoped: ~/.clubhouse/plugin-data/{pluginId}/files
  * Project-scoped: ~/.clubhouse/plugin-data/{pluginId}/files/{projectId}
  */
 export function computeDataDir(pluginId: string, projectId?: string): string {
-  const home = typeof process !== 'undefined'
-    ? (process.env.HOME || process.env.USERPROFILE)
-    : undefined;
-  const root = home || '/tmp';
-  const base = joinHostPath(root, '.clubhouse', 'plugin-data', pluginId, 'files');
+  const base = joinHostPath(pluginDataRoot(pluginId), 'files');
   return projectId ? joinHostPath(base, projectId) : base;
 }
 
@@ -86,11 +90,7 @@ export function computeDataDir(pluginId: string, projectId?: string): string {
  * All plugins: ~/.clubhouse/plugin-data/{pluginId}/workspace
  */
 export function computeWorkspaceRoot(pluginId: string): string {
-  const home = typeof process !== 'undefined'
-    ? (process.env.HOME || process.env.USERPROFILE)
-    : undefined;
-  const root = home || '/tmp';
-  return joinHostPath(root, '.clubhouse', 'plugin-data', pluginId, 'workspace');
+  return joinHostPath(pluginDataRoot(pluginId), 'workspace');
 }
 
 /** The local file operations on paths under `root`. Every path is refused if it leaves `root`. */
