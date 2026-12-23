@@ -218,7 +218,7 @@ describe('plugin-handlers', () => {
     });
   });
 
-  it.each(['external-plugins-enabled', 'app-enabled', 'project-enabled-project-1', 'settings-app-p1'])('preserves host bootstrap/config KV reads and writes for %s', async (key) => {
+  it.each(['external-plugins-enabled', 'app-enabled', 'accepted-plugin-permissions', 'accepted-plugin-permissions-started', 'project-enabled-project-1', 'settings-app-p1'])('preserves host bootstrap/config KV reads and writes for %s', async (key) => {
     vi.mocked(pluginManifestRegistry.getManifest).mockReturnValue(undefined);
     const req = { pluginId: '_system', scope: 'global', key, value: [] };
     await handlers.get(IPC.PLUGIN.STORAGE_READ)!({}, req);

@@ -141,6 +141,16 @@ export const PERMISSION_RISK_LEVELS: Readonly<Record<PluginPermission, Permissio
   'workspace.cross-project': 'dangerous',
 };
 
+/** The permissions in `wanted` that need the person's approval and aren't in `accepted`. */
+export function permissionsNeedingApproval(wanted: readonly string[] | undefined, accepted: readonly string[] | undefined): PluginPermission[] {
+  return ((wanted ?? []) as PluginPermission[]).filter((p) => !accepted?.includes(p)
+    && (PERMISSION_RISK_LEVELS[p] === 'elevated' || PERMISSION_RISK_LEVELS[p] === 'dangerous'));
+}
+
+/** Host storage keys: the accepted permissions per plugin, and whether that record was ever started. */
+export const ACCEPTED_PERMISSIONS_KEY = 'accepted-plugin-permissions';
+export const ACCEPTED_PERMISSIONS_STARTED_KEY = 'accepted-plugin-permissions-started';
+
 /**
  * Return the parent permission required for a given permission, or null if it is a root permission.
  */

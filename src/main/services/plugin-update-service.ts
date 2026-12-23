@@ -19,7 +19,7 @@ import type {
   PluginUpdatesStatus,
   PluginUpdateResult,
 } from '../../shared/marketplace-types';
-import { SUPPORTED_PLUGIN_API_VERSIONS } from '../../shared/marketplace-types';
+import { isPermissionList, SUPPORTED_PLUGIN_API_VERSIONS } from '../../shared/marketplace-types';
 import { isValidPluginId } from '../../shared/manifest-validator';
 import { tel } from '../telemetry/facade';
 import { classifyFetchError } from '../telemetry/workspace';
@@ -162,7 +162,8 @@ async function checkForPluginUpdatesNow(): Promise<CheckAttempt> {
         continue;
       }
 
-      updates.push({ ...update, assetUrl: release.asset, sha256: release.sha256, size: release.size, api: release.api });
+      updates.push({ ...update, assetUrl: release.asset, sha256: release.sha256, size: release.size, api: release.api,
+        ...(isPermissionList(release.permissions) && { permissions: release.permissions }) });
     }
 
     const checkedAt = new Date().toISOString();

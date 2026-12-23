@@ -8,9 +8,11 @@ import { useProjectStore } from '../../stores/projectStore';
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
 
 // Mock plugin-loader to avoid side effects
+const mockAnswerByTurningOn = vi.fn(async (..._args: unknown[]) => {});
 const mockRefreshCommunityPlugins = vi.fn(async () => ({ discovered: [] as string[], refreshed: [] as string[], activated: [] as string[], incompatible: [] as string[] }));
 vi.mock('../../plugins/plugin-loader', () => ({
   activatePlugin: vi.fn(async () => {}),
+  answerByTurningOn: (...args: unknown[]) => mockAnswerByTurningOn(...args),
   deactivatePlugin: vi.fn(async () => {}),
   refreshCommunityPlugins: (...args: unknown[]) => mockRefreshCommunityPlugins(...args),
 }));
@@ -477,6 +479,42 @@ describe('PluginListSettings', () => {
       expect(screen.getByText('Version 2.0.0 is available.')).toBeInTheDocument();
     });
 
+    it('says when an update asks for permissions that need approval', () => {
+      usePluginStore.setState({
+        plugins: {
+          'updatable': {
+            manifest: { id: 'updatable', name: 'Updatable Plugin', version: '1.0.0', engine: { api: 0.9 }, scope: 'app', permissions: ['storage'] },
+            status: 'activated', source: 'marketplace', pluginPath: '/plugins/updatable',
+          },
+        },
+        appEnabled: ['updatable'],
+        externalPluginsEnabled: true,
+      } as any);
+      const update = { pluginId: 'updatable', pluginName: 'Updatable Plugin', currentVersion: '1.0.0', latestVersion: '2.0.0', assetUrl: '', sha256: '', size: 0, api: 0.9 };
+      usePluginUpdateStore.setState({ updates: [{ ...update, permissions: ['storage', 'commands', 'process'] }] });
+      render(<PluginListSettings />);
+      expect(screen.getByTestId('update-badge-updatable')).toHaveTextContent('Version 2.0.0 is available. It asks for more permissions: process.');
+    });
+
+    it.each(['app', 'proj-1'])('settles permissions before a plugin is turned on in %s settings', async (settingsContext) => {
+      mockAnswerByTurningOn.mockClear();
+      useUIStore.setState({ settingsContext } as any);
+      usePluginStore.setState({
+        plugins: {
+          'local-plug': {
+            manifest: { id: 'local-plug', name: 'Local Plugin', version: '1.0.0', engine: { api: 0.9 }, scope: 'dual', permissions: ['storage'] },
+            status: 'registered', source: 'community', pluginPath: '/plugins/local-plug',
+          },
+        },
+        appEnabled: settingsContext === 'app' ? [] : ['local-plug'],
+        projectEnabled: {},
+        externalPluginsEnabled: true,
+      } as any);
+      render(<PluginListSettings />);
+      await act(async () => { fireEvent.click(screen.getByRole('switch', { name: 'Local Plugin' })); });
+      expect(mockAnswerByTurningOn).toHaveBeenCalledExactlyOnceWith('local-plug');
+    });
+
     it('shows update phase line when plugin is being updated', () => {
       usePluginStore.setState({
         plugins: {
@@ -537,7 +575,7 @@ describe('PluginListSettings', () => {
       } as any);
       render(<PluginListSettings />);
       expect(screen.getByTestId('pending-approval-pending-plug')).toBeInTheDocument();
-      expect(screen.getByTestId('pending-approval-pending-plug')).toHaveTextContent('This update needs more permissions');
+      expect(screen.getByTestId('pending-approval-pending-plug')).toHaveTextContent('It needs your approval for: process');
       expect(screen.getByTestId('approve-btn-pending-plug')).toBeInTheDocument();
       expect(screen.getByTestId('reject-btn-pending-plug')).toBeInTheDocument();
       expect(screen.getByText('process')).toBeInTheDocument();

@@ -15,6 +15,7 @@ import { SUPPORTED_PLUGIN_API_VERSIONS, DEPRECATED_PLUGIN_API_VERSIONS } from '.
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useProjectStore } from '../../stores/projectStore';
 import { refreshCommunityPlugins } from '../../plugins/plugin-loader';
+import { acceptPermissions } from '../../plugins/accepted-permissions';
 import { PERMISSION_DESCRIPTIONS, PERMISSION_RISK_LEVELS } from '../../../shared/plugin-types';
 import type { PluginPermission, PermissionRiskLevel } from '../../../shared/plugin-types';
 import { Spinner } from '../../components/Spinner';
@@ -216,7 +217,11 @@ function useInstalls(onInstalled: () => unknown) {
         api: release.api,
         permissions: release.permissions,
       });
-      if (result.success) await onInstalled();
+      if (result.success) {
+        // The card or preview row listed these, so installing it accepts them.
+        await acceptPermissions(plugin.id, release.permissions);
+        await onInstalled();
+      }
       show(result.success ? {} : { error: result.error || 'Install failed' });
     } catch (err: unknown) {
       show({ error: err instanceof Error ? err.message : 'Install failed' });

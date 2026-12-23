@@ -53,7 +53,7 @@ A plugin's row in **Settings > Plugins** says why it isn't running, such as "Doe
 
 Clubhouse loads plugins built for API 0.7, 0.8 or 0.9. A plugin built for 0.5 or 0.6, which were removed in 1.0, doesn't load, and Clubhouse tells you once which plugins those are.
 
-An update that needs more permissions than the plugin has says so, with **Reject**.
+A plugin that asks for more permissions than you accepted doesn't start. Its row lists them, with **Reject** and **Approve and turn on**, and Clubhouse remembers your answer. You accept a plugin's permissions by installing it from the marketplace, approving them here, or turning on a local plugin for the first time. After **Reject**, turn the plugin off and then on to be asked again. An update that asks for more says so before you install it, when its listing includes that.
 
 ## Retired plugins
 

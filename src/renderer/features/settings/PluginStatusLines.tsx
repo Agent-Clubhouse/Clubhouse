@@ -1,7 +1,7 @@
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
 import { approvePluginPermissions, rejectPluginPermissions } from '../../plugins/plugin-loader';
 import type { PluginRegistryEntry } from '../../../shared/plugin-types';
-import { PERMISSION_RISK_LEVELS } from '../../../shared/plugin-types';
+import { PERMISSION_RISK_LEVELS, permissionsNeedingApproval } from '../../../shared/plugin-types';
 import { DEPRECATED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
 import { Button } from '../../components/Button';
 
@@ -29,6 +29,7 @@ export function PluginStatusLines({ entry }: { entry: PluginRegistryEntry }) {
   const isPendingApproval = entry.status === 'pending-approval';
   const isUpdating = !!updatePhase;
   const updateVersion = updateInfo?.latestVersion;
+  const updateAsksFor = permissionsNeedingApproval(updateInfo?.permissions, entry.manifest.permissions);
   const api = entry.manifest.engine?.api;
   const deprecatedRemoval = api !== undefined ? DEPRECATED_PLUGIN_API_VERSIONS[api] : undefined;
 
@@ -63,7 +64,7 @@ export function PluginStatusLines({ entry }: { entry: PluginRegistryEntry }) {
       {isPendingApproval && entry.pendingPermissions && (
         <div className="mt-1 flex items-center gap-3" data-testid={`pending-approval-${id}`}>
           <p className="flex-1 min-w-0 text-xs text-ctp-warning">
-            This update needs more permissions:{' '}
+            This plugin isn&apos;t running. It needs your approval for:{' '}
             {entry.pendingPermissions.map((perm, i) => (
               <span key={perm}>
                 {i > 0 && ', '}
@@ -89,7 +90,7 @@ export function PluginStatusLines({ entry }: { entry: PluginRegistryEntry }) {
       )}
       {updateVersion && !isUpdating && (
         <div className="mt-1 flex items-center gap-3" data-testid={`update-badge-${id}`}>
-          <p className="flex-1 min-w-0 text-xs text-ctp-success">Version {updateVersion} is available.</p>
+          <p className="flex-1 min-w-0 text-xs text-ctp-success">Version {updateVersion} is available.{updateAsksFor.length > 0 && ` It asks for more permissions: ${updateAsksFor.join(', ')}.`}</p>
           <Button
             onClick={() => updatePlugin(id)}
             kind="ghost"

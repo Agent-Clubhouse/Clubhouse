@@ -13,6 +13,7 @@ const mockDeactivatePlugin = vi.fn(async () => {});
 vi.mock('../../plugins/plugin-loader', () => ({
   getActiveContext: () => null,
   activatePlugin: (...args: unknown[]) => mockActivatePlugin(...args),
+  answerByTurningOn: vi.fn(async () => {}),
   deactivatePlugin: (...args: unknown[]) => mockDeactivatePlugin(...args),
   refreshCommunityPlugins: vi.fn(async () => ({ discovered: [], refreshed: [], activated: [], incompatible: [] })),
   approvePluginPermissions: vi.fn(),

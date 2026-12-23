@@ -441,6 +441,24 @@ describe('PluginMarketplaceDialog', () => {
       }));
     });
 
+    it('accepts the permissions the preview listed', async () => {
+      const storageWrite = vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+      fireEvent.click(await openWithPreview());
+      await waitFor(() => expect(storageWrite).toHaveBeenCalledWith(expect.objectContaining({
+        key: 'accepted-plugin-permissions',
+        value: expect.objectContaining({ plugins: expect.objectContaining({ 'hello-world': { accepted: ['storage', 'terminal'] } }) }),
+      })));
+    });
+
+    it('accepts nothing when the preview could not be installed', async () => {
+      const storageWrite = vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+      const button = await openWithPreview();
+      window.clubhouse.marketplace.installPlugin = vi.fn(async () => ({ success: false, error: 'Download failed' }));
+      fireEvent.click(button);
+      expect(await screen.findByText(/Download failed/)).toBeInTheDocument();
+      expect(storageWrite).not.toHaveBeenCalled();
+    });
+
     it('shows the permissions of the preview itself without a click, and which ones the listed release does not ask for', async () => {
       await openWithPreview();
       const rows = [...screen.getByTestId('preview-permissions-hello-world').children].map((row) => row.textContent);

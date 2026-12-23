@@ -79,6 +79,8 @@ export interface PluginUpdateInfo {
   sha256: string;
   size: number;
   api: number;
+  /** What the new version's listing says it asks for, when it says so. */
+  permissions?: string[];
 }
 
 /** An update exists but requires an API version the host app doesn't support. */

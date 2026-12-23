@@ -4,7 +4,8 @@ import { writeSystemValue } from '../../plugins/system-storage';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
-import { activatePlugin, deactivatePlugin, refreshCommunityPlugins } from '../../plugins/plugin-loader';
+import { activatePlugin, answerByTurningOn, deactivatePlugin, refreshCommunityPlugins } from '../../plugins/plugin-loader';
+import { forgetPlugin } from '../../plugins/accepted-permissions';
 import { CANVAS_SUB_PLUGIN_IDS } from '../../plugins/builtin';
 import type { ProjectPluginInjections } from '../../../shared/types';
 import type { PluginRegistryEntry } from '../../../shared/plugin-types';
@@ -50,6 +51,7 @@ async function uninstallPlugin(pluginId: string): Promise<void> {
     } catch { /* telemetry-exempt: best effort; the plugin is removed either way */ }
   }
   await window.clubhouse.plugin.uninstall(pluginId);
+  await forgetPlugin(pluginId);
   usePluginStore.getState().removePlugin(pluginId);
 }
 
@@ -119,6 +121,7 @@ export function usePluginEnableToggle() {
           if (entry?.status === 'disabled' || (entry?.status === 'errored' && id === pluginId)) {
             usePluginStore.getState().setPluginStatus(id, 'registered');
           }
+          await answerByTurningOn(id);
           enableApp(id);
           // Only activate app/dual plugins immediately — project-scoped plugins
           // need a project context and will be activated by handleProjectSwitch.
@@ -131,6 +134,7 @@ export function usePluginEnableToggle() {
         if (entry?.status === 'errored') {
           usePluginStore.getState().setPluginStatus(pluginId, 'registered');
         }
+        await answerByTurningOn(pluginId);
         enableForProject(projectId, pluginId);
         const projectPath = project?.path;
         await activatePlugin(pluginId, projectId, projectPath);

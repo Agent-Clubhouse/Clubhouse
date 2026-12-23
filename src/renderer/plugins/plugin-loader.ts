@@ -1,9 +1,12 @@
 import { initializeMarketplaceHostBridge } from './marketplace-host-bridge';
 import type { PluginContext, PluginModule, PluginManifest, PluginRegistryEntry, PluginSource, PluginThemeDeclaration } from '../../shared/plugin-types';
-import { PERMISSION_RISK_LEVELS } from '../../shared/plugin-types';
 import type { ThemeDefinition, ThemeColors, HljsColors, TerminalColors, ThemeFonts, ThemeGradients } from '../../shared/types';
 import { pluginIdConflict, usePluginStore } from './plugin-store';
 import { readSystemValue, saveAppEnabled } from './system-storage';
+import {
+  _resetAcceptedPermissions, acceptPermissions, declinePermissions, forgetDecline, hasAnswer,
+  permissionsToApprove, recordPluginsAlreadyOn, wereDeclined,
+} from './accepted-permissions';
 import { validateManifest } from './manifest-validator';
 import { createPluginAPI, computeWorkspaceRoot } from './plugin-api-factory';
 import { handlePermissionViolation } from './plugin-api-shared';
@@ -65,6 +68,67 @@ function incompatibleManifest(id: string, rawManifest: unknown): PluginManifest 
 /** Registers a manifest's canvas widgets, so they appear in the context menu before activation. */
 function preRegisterCanvasWidgets(manifest: PluginManifest): void {
   for (const widget of manifest.contributes?.canvasWidgets ?? []) preRegisterFromManifest(manifest.id, widget);
+}
+
+const PERMISSIONS_DECLINED = 'New permissions were not approved. To be asked again, turn the plugin off and then on.';
+
+/** Plugins whose main-process access is held while they wait for approval. */
+const heldInMain = new Set<string>();
+
+async function setHeldInMain(pluginId: string, held: boolean): Promise<void> {
+  if (!isPluginIsolationEnabled() || (!held && !heldInMain.has(pluginId))) return;
+  if (held) heldInMain.add(pluginId);
+  else heldInMain.delete(pluginId);
+  await window.clubhouse.plugin.setPendingApproval?.(pluginId, held);
+}
+
+/**
+ * Keeps an external plugin from starting while it asks for permissions the
+ * person hasn't accepted: it waits for approval, or stays off when they already
+ * said no to the same ones. Returns whether it was kept from starting.
+ */
+async function holdForApproval(pluginId: string, fence?: PluginEffectFence): Promise<boolean> {
+  const entry = usePluginStore.getState().plugins[pluginId];
+  if (!entry || entry.source === 'builtin') return false;
+  const missing = await permissionsToApprove(entry.manifest);
+  await checkPluginEffect(fence);
+  if (missing.length === 0) {
+    await setHeldInMain(pluginId, false);
+    return false;
+  }
+  const store = usePluginStore.getState();
+  if (wereDeclined(pluginId, missing)) {
+    store.setPendingPermissions(pluginId, undefined);
+    store.setPluginStatus(pluginId, 'disabled', PERMISSIONS_DECLINED);
+  } else {
+    store.setPluginStatus(pluginId, 'pending-approval');
+    store.setPendingPermissions(pluginId, missing);
+  }
+  rendererLog('core:plugins', 'info', `Not starting ${pluginId}: it asks for permissions that aren't approved`, {
+    meta: { pluginId, permissions: missing },
+  });
+  await setHeldInMain(pluginId, true);
+  return true;
+}
+
+/**
+ * The person is turning a plugin on. For a local plugin they never answered
+ * for, that accepts the permissions it asks for. Any other plugin asks first,
+ * including one whose permissions they turned down before.
+ */
+export async function answerByTurningOn(pluginId: string): Promise<void> {
+  const entry = usePluginStore.getState().plugins[pluginId];
+  if (!entry || entry.source === 'builtin' || entry.status === 'incompatible') return;
+  if (entry.source === 'community' && !await hasAnswer(pluginId)) {
+    await acceptPermissions(pluginId, entry.manifest.permissions ?? []);
+    if (entry.status === 'pending-approval') {
+      usePluginStore.getState().setPendingPermissions(pluginId, undefined);
+      usePluginStore.getState().setPluginStatus(pluginId, 'registered');
+    }
+  } else {
+    await forgetDecline(pluginId);
+  }
+  await holdForApproval(pluginId);
 }
 
 const activeContexts = new Map<string, PluginContext>();
@@ -331,6 +395,19 @@ async function readOr<T>(fallback: T, read: () => Promise<T>): Promise<T> {
   }
 }
 
+/** The manifests on disk of the external plugins among `enabledIds`; the first folder with an id has it. */
+async function externalPluginsOn(enabledIds: string[]): Promise<PluginManifest[]> {
+  const { plugins } = usePluginStore.getState();
+  if (enabledIds.every((id) => plugins[id]?.source === 'builtin')) return [];
+  const found = new Map<string, PluginManifest>();
+  for (const { manifest: raw, pluginPath } of await window.clubhouse.plugin.discoverCommunity()) {
+    const { valid, manifest } = validateManifest(raw);
+    if (!valid || !manifest || found.has(manifest.id) || !enabledIds.includes(manifest.id)) continue;
+    if (!pluginIdConflict(plugins, manifest.id, pluginPath)) found.set(manifest.id, manifest);
+  }
+  return [...found.values()];
+}
+
 export async function initializePluginSystem(): Promise<void> {
   initializeMarketplaceHostBridge();
   const store = usePluginStore.getState();
@@ -483,6 +560,11 @@ export async function initializePluginSystem(): Promise<void> {
       if (appEnabledSet.has(manifest.id)) preRegisterCanvasWidgets(manifest);
     }
 
+    // Settle permissions before anything starts. Also read when external plugins
+    // are off, so turning them on later doesn't ask about what they already had.
+    await recordPluginsAlreadyOn(() => externalPluginsOn(appEnabled));
+    for (const pluginId of appEnabled) await holdForApproval(pluginId);
+
     // Activate plugins — write startup marker after manifest pre-registration
     // succeeds (above) but before activation, so a crash during init triggers
     // safe mode on the next launch without false-positives from invalid manifests.
@@ -593,6 +675,8 @@ async function activatePluginNow(
     });
     return;
   }
+
+  if (entry.source !== 'builtin' && await holdForApproval(pluginId, fence)) return;
 
   // An errored plugin is retryable: activation failures are often transient
   // (busy main process during an app update). Skip only while a backoff is
@@ -1111,27 +1195,18 @@ export async function hotReloadPlugin(
     return;
   }
 
-  // 4. Check for permission escalation — new elevated/dangerous permissions
-  //    (including 'storage', #4939 / #1682) require user approval before
-  //    re-activation.
-  const escalatedPerms = (validation.manifest.permissions || []).filter((p) => !entry.manifest.permissions?.includes(p)
-    && (PERMISSION_RISK_LEVELS[p] === 'elevated' || PERMISSION_RISK_LEVELS[p] === 'dangerous'));
+  // 4. Re-register with updated manifest (preserve original source)
+  await checkPluginEffect(fence);
+  store.registerPlugin(validation.manifest, entry.source, entry.pluginPath, 'registered');
 
-  if (escalatedPerms.length > 0) {
-    await checkPluginEffect(fence);
-    store.registerPlugin(validation.manifest, entry.source, entry.pluginPath, 'pending-approval');
-    store.setPendingPermissions(pluginId, escalatedPerms);
-    if (isPluginIsolationEnabled()) {
-      await window.clubhouse.plugin.setPendingApproval?.(pluginId, true);
-    }
+  // 5. Elevated/dangerous permissions (including 'storage', #4939 / #1682) that
+  //    aren't accepted yet require user approval before re-activation.
+  if (await holdForApproval(pluginId, fence)) {
     // A remote refresh never admits or approves escalated permissions. Local approval controls own the next step.
     if (!fence) await window.clubhouse.plugin.refreshManifestFromDisk(pluginId);
     return;
   }
 
-  // 5. Re-register with updated manifest (preserve original source)
-  await checkPluginEffect(fence);
-  store.registerPlugin(validation.manifest, entry.source, entry.pluginPath, 'registered');
   // Refresh trusted manifest from disk (main process re-reads it)
   await checkPluginEffect(fence);
   if (fence) {
@@ -1199,9 +1274,9 @@ export async function hotReloadPlugin(
 }
 
 /**
- * Approve pending permissions for a plugin that was updated with new
- * elevated/dangerous permissions. This clears the pending-approval state
- * and activates the plugin in all enabled scopes.
+ * Approve the elevated/dangerous permissions a plugin waits for. This is
+ * remembered, clears the pending-approval state and activates the plugin in
+ * all enabled scopes.
  */
 export async function approvePluginPermissions(pluginId: string): Promise<void> {
   const store = usePluginStore.getState();
@@ -1214,6 +1289,8 @@ export async function approvePluginPermissions(pluginId: string): Promise<void> 
 
   store.setPendingPermissions(pluginId, undefined);
   store.setPluginStatus(pluginId, 'registered');
+  await acceptPermissions(pluginId, entry.manifest.permissions ?? []);
+  heldInMain.delete(pluginId);
   if (isPluginIsolationEnabled()) {
     await window.clubhouse.plugin.setPendingApproval?.(pluginId, false);
   }
@@ -1231,8 +1308,8 @@ export async function approvePluginPermissions(pluginId: string): Promise<void> 
 }
 
 /**
- * Reject pending permissions for a plugin that was updated with new
- * elevated/dangerous permissions. This disables the plugin.
+ * Reject the elevated/dangerous permissions a plugin waits for. This is
+ * remembered and disables the plugin.
  */
 export function rejectPluginPermissions(pluginId: string): void {
   const store = usePluginStore.getState();
@@ -1241,7 +1318,8 @@ export function rejectPluginPermissions(pluginId: string): void {
   if (!entry || entry.status !== 'pending-approval') return;
 
   store.setPendingPermissions(pluginId, undefined);
-  store.setPluginStatus(pluginId, 'disabled', 'New permissions were not approved');
+  store.setPluginStatus(pluginId, 'disabled', PERMISSIONS_DECLINED);
+  void declinePermissions(pluginId, entry.pendingPermissions ?? []);
 
   rendererLog('core:plugins', 'info', `Permissions rejected for ${pluginId}, plugin disabled`);
 }
@@ -1333,6 +1411,12 @@ export async function refreshCommunityPlugins(opts?: {
     }
 
     if (validation.valid && validation.manifest) {
+      // A running plugin that now asks for more stops until that is approved.
+      const asksForMore = (await permissionsToApprove(validation.manifest)).length > 0;
+      if (asksForMore) {
+        for (const key of activeContextKeys(id)) await deactivatePlugin(id, activeContexts.get(key)?.projectId);
+      }
+
       // Preserve activated status for plugins that are already running
       const isActive = usePluginStore.getState().plugins[id]?.status === 'activated';
       store.registerPlugin(validation.manifest, source, pluginPath, isActive ? 'activated' : 'registered');
@@ -1345,6 +1429,11 @@ export async function refreshCommunityPlugins(opts?: {
         rendererLog('core:plugins', 'info', `Discovered new plugin: ${id}`, {
           meta: { pluginPath, source },
         });
+      }
+
+      if (asksForMore && usePluginStore.getState().appEnabled.includes(id)) {
+        await holdForApproval(id);
+        continue;
       }
 
       // For already-active pack plugins, re-register themes so the
@@ -1418,6 +1507,8 @@ async function releaseMissingPlugin(pluginId: string, pluginPath: string): Promi
 /** @internal — only for tests */
 export function _resetActiveContexts(): void {
   activeContexts.clear();
+  heldInMain.clear();
+  _resetAcceptedPermissions();
   _resetActivationRetries();
   pluginFrameHost.reset();
 }
