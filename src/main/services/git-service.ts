@@ -254,17 +254,11 @@ async function classifyStatusSessionConfigRow(
   }
 
   const headRaw = await readSessionConfigTreeBlob(topRoot, 'HEAD', origRel ?? rel);
-  let hasRealChange = false;
-
-  if (x !== ' ' && x !== '?') {
-    const indexRaw = await readSessionConfigIndexBlob(topRoot, rel);
-    if (reconcileSessionConfigDiffOrThrow(rel, headRaw, indexRaw).changed) hasRealChange = true;
-  }
-  if (y !== ' ') {
-    const workingRaw = await readSessionConfigWorkingBlob(topRoot, rel);
-    if (reconcileSessionConfigDiffOrThrow(rel, headRaw, workingRaw).changed) hasRealChange = true;
-  }
-  return hasRealChange;
+  const differs = (raw: Buffer | null) => reconcileSessionConfigDiffOrThrow(rel, headRaw, raw).changed;
+  // Both sides are read even when the first differs: either may refuse.
+  const staged = x !== ' ' && x !== '?' && differs(await readSessionConfigIndexBlob(topRoot, rel));
+  const edited = y !== ' ' && differs(await readSessionConfigWorkingBlob(topRoot, rel));
+  return staged || edited;
 }
 
 function gitExec(
@@ -377,15 +371,15 @@ async function gitOp<T>(op: GitOp, fn: () => Promise<Attempt<T>>): Promise<T> {
 function opRun(op: GitOp, args: string[], cwd: string): Promise<GitOpResult> {
   return gitOp(op, () => runResultDetailed(args, cwd, undefined, op));
 }
-const noRemote = () => refused('No remote configured', 'no_remote');
-const unknownBranch = () => refused('Could not determine the current branch. Refresh git status and try again.');
-const detachedHead = (verb: string) => refused(`HEAD is detached. Check out a branch to ${verb} it.`);
 
 /** An operation that failed without a git command failing. */
 const refused = (message: string, errorType: GitFailure['errorType'] = 'validation'): Attempt<GitOpResult> => ({
   value: { ok: false, message },
   failure: { errorType, timedOut: false },
 });
+const noRemote = () => refused('No remote configured', 'no_remote');
+const unknownBranch = () => refused('Could not determine the current branch. Refresh git status and try again.');
+const detachedHead = (verb: string) => refused(`HEAD is detached. Check out a branch to ${verb} it.`);
 
 /**
  * Check whether a directory is inside a git work tree.
@@ -980,16 +974,8 @@ async function readWorktrees(dirPath: string): Promise<GitWorktreeEntry[]> {
       current.branch = ref.replace('refs/heads/', '');
     } else if (line === '') {
       // Empty line terminates a worktree block
-      if (current.path) {
-        const wtPath = current.path;
-        const segments = wtPath.replace(/\/+$/, '').split('/');
-        entries.push({
-          path: wtPath,
-          label: segments[segments.length - 1] || wtPath,
-          branch: current.branch || '',
-          isBare: current.isBare || false,
-        });
-      }
+      const { path: wtPath, branch = '', isBare = false } = current;
+      if (wtPath) entries.push({ path: wtPath, label: wtPath.replace(/\/+$/, '').split('/').pop() || wtPath, branch, isBare });
       current = {};
     }
   }
