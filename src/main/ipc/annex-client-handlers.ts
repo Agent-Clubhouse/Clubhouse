@@ -10,7 +10,7 @@ import { isLocalManagedSkillChange } from '../../shared/remote-managed-payloads'
 import { isManagedPartTarget, isManagedPartChange } from '../../shared/remote-managed-parts';
 import { isTemplateTarget, isTemplateChange } from '../../shared/remote-managed-templates';
 import { isManagedSetupTarget, isManagedSetupChange, type ManagedSetupTarget } from '../../shared/remote-managed-setup';
-import { humanRoleWindow } from '../services/human-role-window';
+import { humanRoleWindow, humanWindowScopes } from '../services/human-role-window';
 import { isAgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
 import { isCheckpointTarget, type CheckpointChange } from '../../shared/remote-checkpoint-operation';
 import { isUpdateRecoveryAction, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
@@ -54,7 +54,6 @@ import type { SelectedDispatcherPageQuery } from '../../shared/selected-dispatch
 import type { LaunchWrapperConfig } from '../../shared/types';
 import type { UsageSummaryOptions } from '../../shared/usage-summary';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
-import { randomBytes } from 'crypto';
 
 /**
  * After this machine pairs with a peer as its satellite, or forgets it, that peer
@@ -818,28 +817,7 @@ export function registerAnnexClientHandlers(): void {
     annexClient.stopRemoteFileWatch(window.id, watch);
   }, IPC.ANNEX_CLIENT.FILE_WATCH_STOP));
 
-  const instructionDocuments = new WeakMap<Electron.WebContents, annexClient.InstructionDocumentScope>();
-  const instructionDocument = (event: Electron.IpcMainInvokeEvent): annexClient.InstructionDocumentScope => {
-    const sender = event.sender, frame = event.senderFrame, window = BrowserWindow.fromWebContents(sender);
-    const refuse = () => { throw new Error('agent_instructions_human_window_required'); };
-    if (!window || window.isDestroyed() || sender.isDestroyed() || !frame || frame !== sender.mainFrame) return refuse();
-    const existing = instructionDocuments.get(sender);
-    if (existing) { existing.current(); return existing; }
-    const controller = new AbortController();
-    const scope: annexClient.InstructionDocumentScope = { nonce: randomBytes(16).toString('hex'), signal: controller.signal,
-      current() {
-        if (controller.signal.aborted || sender.isDestroyed() || window.isDestroyed() || frame !== sender.mainFrame
-          || BrowserWindow.fromWebContents(sender) !== window) refuse();
-      } };
-    const navigate = (_event: Electron.Event, _url: string, isSameDocument: boolean, isMainFrame: boolean) => { if (isMainFrame && !isSameDocument) retire(); };
-    const retire = () => {
-      controller.abort();
-      if (instructionDocuments.get(sender) === scope) instructionDocuments.delete(sender);
-      sender.off('destroyed', retire); sender.off('did-start-navigation', navigate);
-    };
-    sender.once('destroyed', retire); sender.on('did-start-navigation', navigate);
-    instructionDocuments.set(sender, scope); return scope;
-  };
+  const instructionDocument = humanWindowScopes(() => new Error('agent_instructions_human_window_required'), true);
   ipcMain.handle(IPC.ANNEX_CLIENT.GET_NOTIFICATION_SETTINGS, withHostSender(async (event, host: string) => {
     const document = instructionDocument(event);
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
