@@ -4510,6 +4510,23 @@ function answeredPreflight(req: http.IncomingMessage, res: http.ServerResponse, 
 // Pairing-port request handler (plain HTTP, unauthenticated)
 // ---------------------------------------------------------------------------
 
+/** This machine's public identity, the same on both ports. */
+function sendIdentity(res: http.ServerResponse): void {
+  const identity = annexIdentity.getPublicIdentity();
+  if (!identity) {
+    sendJson(res, 503, { error: 'identity_not_ready' });
+    return;
+  }
+  const settings = annexSettings.getSettings();
+  sendJson(res, 200, {
+    alias: settings.alias,
+    icon: settings.icon,
+    color: settings.color,
+    fingerprint: identity.fingerprint,
+    publicKey: identity.publicKey,
+  });
+}
+
 async function handlePairingRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const url = req.url || '/';
   const method = req.method || 'GET';
@@ -4517,19 +4534,7 @@ async function handlePairingRequest(req: http.IncomingMessage, res: http.ServerR
 
   // GET /api/v1/identity — public identity info
   if (method === 'GET' && url === '/api/v1/identity') {
-    const identity = annexIdentity.getPublicIdentity();
-    if (!identity) {
-      sendJson(res, 503, { error: 'identity_not_ready' });
-      return;
-    }
-    const settings = annexSettings.getSettings();
-    sendJson(res, 200, {
-      alias: settings.alias,
-      icon: settings.icon,
-      color: settings.color,
-      fingerprint: identity.fingerprint,
-      publicKey: identity.publicKey,
-    });
+    sendIdentity(res);
     return;
   }
 
@@ -5526,22 +5531,6 @@ async function handleStartupStatusRoute(ctx: AnnexRouteContext): Promise<void> {
   if (!current()) { sendJson(ctx.res, 403, { error: 'startup_status_unauthorized' }); return; }
   ctx.res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(encoded) });
   ctx.res.end(encoded);
-}
-
-async function handleIdentityRoute(ctx: AnnexRouteContext): Promise<void> {
-  const identity = annexIdentity.getPublicIdentity();
-  if (!identity) {
-    sendJson(ctx.res, 503, { error: 'identity_not_ready' });
-    return;
-  }
-  const settings = annexSettings.getSettings();
-  sendJson(ctx.res, 200, {
-    alias: settings.alias,
-    icon: settings.icon,
-    color: settings.color,
-    fingerprint: identity.fingerprint,
-    publicKey: identity.publicKey,
-  });
 }
 
 /** Reverse publication keeps the original request/host authority, without retaining its buffered response body. */
@@ -6779,6 +6768,22 @@ function agentCallPeer(ctx: AnnexRouteContext): string | null {
   return agentCalls.isNetworkComputer(fp) ? fp : null;
 }
 
+/** The computer that calls, before its body is read. Null when it isn't one, which is then answered. */
+function callingComputer(ctx: AnnexRouteContext): string | null {
+  if (ctx.requireMtls()) { ctx.req.resume(); return null; }
+  const machine = agentCallPeer(ctx);
+  if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer' }); }
+  return machine;
+}
+
+/** Whether it is still that computer calling, after a wait. If not, that is answered. */
+function stillCalling(ctx: AnnexRouteContext, machine: string): boolean {
+  if (ctx.requireMtls()) return false;
+  if (agentCallPeer(ctx) === machine) return true;
+  sendJson(ctx.res, 403, { error: 'not_a_computer' });
+  return false;
+}
+
 async function readAgentCallBody(ctx: AnnexRouteContext): Promise<unknown | undefined> {
   let raw: string;
   try { raw = (await readCappedBody(ctx.req, agentCalls.AGENT_CALL_MAX_BYTES)).toString(); } catch (err) {
@@ -6919,9 +6924,8 @@ const CONNECTION_DIRECTIONS_ROUTE: NetworkReplicaRoute = {
 
 /** Same pinned-member REST shape as delivery negotiation; no /network socket extension. */
 async function handleReplicaNetworkRoute(ctx: AnnexRouteContext, replica: NetworkReplicaRoute, capabilities: boolean): Promise<void> {
-  if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const machine = agentCallPeer(ctx);
-  if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  const machine = callingComputer(ctx);
+  if (!machine) return;
   const enabled = () => replica.allowWhenDirectionsPaused === true || annexSettings.networkEnabled();
   if (!enabled()) {
     ctx.req.resume(); sendJson(ctx.res, 403, { error: replica.paused ?? 'not_a_computer' }); return;
@@ -6997,45 +7001,26 @@ async function handleHeldMessageRoute(ctx: AnnexRouteContext): Promise<void> {
   }
 }
 
-async function handleNetworkCapacityRoute(ctx: AnnexRouteContext): Promise<void> {
-  if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const machine = agentCallPeer(ctx);
-  if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-  const body = await readAgentCallBody(ctx);
-  if (body === undefined || ctx.requireMtls()) return;
-  try {
-    const capacity = await receiveCapacityProbe(machine, body);
-    if (ctx.requireMtls()) return;
-    if (agentCallPeer(ctx) !== machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-    sendJson(ctx.res, 200, capacity);
-  }
-  catch {
-    // telemetry-exempt: bounded refusal without resource/OS/peer details
-    sendJson(ctx.res, 503, { error: 'capacity_unavailable' });
-  }
-}
-
-async function handleNetworkQuotaForecastRoute(ctx: AnnexRouteContext): Promise<void> {
-  if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const machine = agentCallPeer(ctx);
-  if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-  const body = await readAgentCallBody(ctx);
-  if (body === undefined || ctx.requireMtls()) return;
-  try {
-    const snapshot = await receiveQuotaForecastProbe(machine, body);
-    if (ctx.requireMtls()) return;
-    if (agentCallPeer(ctx) !== machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-    sendJson(ctx.res, 200, snapshot);
-  } catch {
-    // telemetry-exempt: bounded refusal without account/quota/peer details
-    sendJson(ctx.res, 503, { error: 'quota_forecast_unavailable' });
-  }
+/** A read-only question from another computer in the network. A failure says only that it failed: nothing about resources, accounts or the peer. */
+function networkProbeRoute(answer: (machine: string, body: unknown) => Promise<unknown>, unavailable: string) {
+  return async (ctx: AnnexRouteContext): Promise<void> => {
+    const machine = callingComputer(ctx);
+    if (!machine) return;
+    const body = await readAgentCallBody(ctx);
+    if (body === undefined || ctx.requireMtls()) return;
+    try {
+      const reply = await answer(machine, body);
+      if (stillCalling(ctx, machine)) sendJson(ctx.res, 200, reply);
+    } catch {
+      // telemetry-exempt: bounded refusal without resource/OS/account/peer details
+      sendJson(ctx.res, 503, { error: unavailable });
+    }
+  };
 }
 
 async function handleNetworkHandoffsRoute(ctx: AnnexRouteContext): Promise<void> {
-  if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const machine = agentCallPeer(ctx);
-  if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  const machine = callingComputer(ctx);
+  if (!machine) return;
   const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
   const trust = () => {
     const peer = annexPeers.getPeer(principal.fingerprint);
@@ -7050,17 +7035,10 @@ async function handleNetworkHandoffsRoute(ctx: AnnexRouteContext): Promise<void>
   } : undefined;
   const body = await readAgentCallBody(ctx);
   if (body === undefined) return;
-  if (!currentRequest) {
-    if (ctx.requireMtls()) return;
-    if (agentCallPeer(ctx) !== machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-  }
+  if (!currentRequest && !stillCalling(ctx, machine)) return;
   try {
     const record = await receiveNetworkHandoff(machine, body, ...(currentRequest ? [currentRequest] as const : []));
-    if (!currentRequest) {
-      if (ctx.requireMtls()) return;
-      if (agentCallPeer(ctx) !== machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-    }
-    sendJson(ctx.res, 200, record);
+    if (currentRequest || stillCalling(ctx, machine)) sendJson(ctx.res, 200, record);
   } catch { // telemetry-exempt: never return peer content, task text or storage diagnostics
     sendJson(ctx.res, 400, { error: 'handoff_refused' });
   }
@@ -7120,20 +7098,16 @@ async function handleGroupProjectNetworkRoute(ctx: AnnexRouteContext, kind: 'syn
 
 /** Content responses use their own route rather than the small agent-call envelope. */
 async function handleNetworkHandoffTransferRoute(ctx: AnnexRouteContext): Promise<void> {
-  if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const machine = agentCallPeer(ctx);
-  if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  const machine = callingComputer(ctx);
+  if (!machine) return;
   const body = await readAgentCallBody(ctx);
-  if (body === undefined || ctx.requireMtls()) return;
-  if (agentCallPeer(ctx) !== machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  if (body === undefined || !stillCalling(ctx, machine)) return;
   try {
     const beforeRead = () => {
       if (ctx.principal?.via === 'reverse' && !reverseRequestLive(ctx.req) || !stillAuthorized(ctx.principal, authorizerDeps) || agentCallPeer(ctx) !== machine) throw tagHandoffTransferError(new Error('authorization_revoked'), 'peer_or_link');
     };
     const reply = await receiveHandoffTransfer(machine, body, beforeRead);
-    if (ctx.requireMtls()) return;
-    if (agentCallPeer(ctx) !== machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-    sendJson(ctx.res, 200, reply);
+    if (stillCalling(ctx, machine)) sendJson(ctx.res, 200, reply);
   } catch (error) {
     const diagnostic = handoffTransferDiagnostic(error);
     appLog('core:annex', 'warn', 'Handoff transfer refused', { meta: { diagnostic, operation: (body as { op?: unknown })?.op === 'read' ? 'read' : 'manifest', via: ctx.principal.via } });
@@ -9316,8 +9290,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/network\/federation-controller$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, FEDERATION_CONTROLLER_ROUTE, false) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/connection-directions-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, CONNECTION_DIRECTIONS_ROUTE, true) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/connection-directions$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, CONNECTION_DIRECTIONS_ROUTE, false) },
-  { method: 'POST', pattern: /^\/api\/v1\/network\/handoff-capacity$/, handler: handleNetworkCapacityRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/network\/quota-forecast$/, handler: handleNetworkQuotaForecastRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/network\/handoff-capacity$/, handler: networkProbeRoute((machine, body) => receiveCapacityProbe(machine, body), 'capacity_unavailable') },
+  { method: 'POST', pattern: /^\/api\/v1\/network\/quota-forecast$/, handler: networkProbeRoute((machine, body) => receiveQuotaForecastProbe(machine, body), 'quota_forecast_unavailable') },
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoffs$/, handler: handleNetworkHandoffsRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoffs\/transfer$/, handler: handleNetworkHandoffTransferRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoffs\/artifacts\/offers$/, handler: Object.assign((ctx: AnnexRouteContext) => handleNetworkArtifactRoute(ctx, false), { privateRead: true as const }) },
@@ -9446,7 +9420,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/marketplace\/catalog$/, handler: handleMarketplaceRoute },
   { method: 'GET', pattern: /^\/api\/v1\/marketplace\/operations\/([^/?#]+)$/, handler: handleMarketplaceRoute },
   { method: 'POST', pattern: /^\/api\/v1\/marketplace\/operations$/, handler: handleMarketplaceRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/identity$/, handler: handleIdentityRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/identity$/, handler: async ctx => sendIdentity(ctx.res) },
   { method: 'GET', pattern: /^\/api\/v1\/annex\/status(\?.*)?$/, handler: handleAnnexStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/annex\/settings$/, handler: annexSettingsReadRoute((host, authorized) => host.readAnnexSettings(authorized), 'annex_settings_read_failed') },
   { method: 'GET', pattern: /^\/api\/v1\/annex\/network-members$/, handler: annexSettingsReadRoute((host, authorized) => host.listNetworkMembers(authorized), 'annex_network_members_read_failed') },
