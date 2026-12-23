@@ -1452,28 +1452,25 @@ export function initializeDurableProject(projectPath: string, turn?: Promise<voi
     // An already active project's local edits are authoritative until flush.
     // Initialization must not turn a passive waiter into a persistence barrier.
     if (pending?.dirty || pending?.pendingFlush) return;
-    let verified: VerifiedRecords | undefined;
-    if (!pending?.dirty && !pending?.pendingFlush) {
-      const signature = await agentsFileSignature(projectPath);
-      let raw: string;
-      try { raw = await fsp.readFile(agentsConfigPath(projectPath), 'utf-8'); }
-      catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
-        try { await fsp.readFile(agentsBackupPath(projectPath), 'utf-8'); }
-        catch (backupErr) { if ((backupErr as NodeJS.ErrnoException)?.code === 'ENOENT') return; throw backupErr; }
-        throw new Error('Cannot verify the saved execution policy. Restore saved backup in agent Settings.');
-      }
-      const parsed: unknown = JSON.parse(raw);
-      if (!Array.isArray(parsed) || !parsed.every(isAgentRecord)) throw new Error('Cannot verify saved agent settings for initialization.');
-      const policies = new Map<string, string>();
-      for (const agent of parsed) {
-        validateStoredExecutionPolicy(agent);
-        const policy = JSON.stringify([agent.sandbox, agent.approvalPolicy, agent.access, agent.freeAgentMode]);
-        if (policies.has(agent.id) && policies.get(agent.id) !== policy) throw new Error('Duplicate agent records disagree about access. Repair .clubhouse/agents.json before starting an agent.');
-        policies.set(agent.id, policy);
-      }
-      if (signature && signature !== 'missing') verified = { agents: parsed, signature };
+    const signature = await agentsFileSignature(projectPath);
+    let raw: string;
+    try { raw = await fsp.readFile(agentsConfigPath(projectPath), 'utf-8'); }
+    catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      try { await fsp.readFile(agentsBackupPath(projectPath), 'utf-8'); }
+      catch (backupErr) { if ((backupErr as NodeJS.ErrnoException)?.code === 'ENOENT') return; throw backupErr; }
+      throw new Error('Cannot verify the saved execution policy. Restore saved backup in agent Settings.');
     }
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed) || !parsed.every(isAgentRecord)) throw new Error('Cannot verify saved agent settings for initialization.');
+    const policies = new Map<string, string>();
+    for (const agent of parsed) {
+      validateStoredExecutionPolicy(agent);
+      const policy = JSON.stringify([agent.sandbox, agent.approvalPolicy, agent.access, agent.freeAgentMode]);
+      if (policies.has(agent.id) && policies.get(agent.id) !== policy) throw new Error('Duplicate agent records disagree about access. Repair .clubhouse/agents.json before starting an agent.');
+      policies.set(agent.id, policy);
+    }
+    const verified = signature && signature !== 'missing' ? { agents: parsed, signature } : undefined;
     await readAgents(projectPath, verified);
     await creationRecoveries.get(projectPath);
     await flushAgentConfig(projectPath);
