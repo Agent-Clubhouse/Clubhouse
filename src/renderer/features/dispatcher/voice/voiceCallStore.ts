@@ -9,7 +9,7 @@
  */
 import { create } from 'zustand';
 import type { VoiceDisclosureBinding, VoiceDisclosurePrompt } from '../../../../shared/voice';
-import { VoiceCall, type VoiceCallDeps, type VoiceCallState } from './voice-call';
+import { IDLE_CALL, VoiceCall, type VoiceCallDeps, type VoiceCallState } from './voice-call';
 import type { VoiceDisclosureStore } from './VoiceDisclosure';
 import { playReadyChime, readyChimeEnabled, setReadyChimeEnabled } from './ready-chime';
 
@@ -21,8 +21,6 @@ export const READY_FALLBACK_MS = 6_000;
  * hides it, hangs up, or closes it after the call ended some other way.
  */
 export type CallScreen = 'closed' | 'shown' | 'hidden' | 'ended';
-
-export const IDLE_CALL: VoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null, heard: [] };
 
 export interface VoiceCallShellState {
   call: VoiceCallState;

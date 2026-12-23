@@ -46,7 +46,6 @@ beforeEach(() => {
     peerState: () => 'connected',
     isVoiceEnabled: () => true,
     isDisclosureAccepted: () => true,
-    supportsPut: false,
     log,
     sendFrame: (_machine, frame) => { frames.push(frame); },
   };

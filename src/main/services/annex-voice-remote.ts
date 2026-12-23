@@ -22,9 +22,9 @@
  */
 import { randomUUID } from 'crypto';
 import {
-  REMOTE_VOICE_CATALOG_PATH, REMOTE_VOICE_RESUME_MAX, REMOTE_VOICE_SESSION_PATH, availabilityFromCatalog, groupAvailabilityFromCatalog, isRemoteVoiceRefusalCode, isRemoteVoiceRestartResponse,
-  isRemoteVoiceStartResponse, isSafeRemoteVoiceId, parseRemoteVoiceEvent, remoteVoiceGroupCuePath, remoteVoiceGroupDelegationPath, remoteVoiceGroupRelayPath, remoteVoiceOfferPath, remoteVoiceSessionPath,
-  type RemoteVoiceAvailabilityResult, type RemoteVoiceErrorCode, type RemoteVoiceEvent, type RemoteVoiceRestartResult, type RemoteVoiceStartRequest,
+  REMOTE_VOICE_CATALOG_PATH, REMOTE_VOICE_RESUME_MAX, REMOTE_VOICE_SESSION_PATH, availabilityFromCatalog, groupAvailabilityFromCatalog, isRemoteVoiceRefusalCode,
+  isRemoteVoiceStartResponse, isSafeRemoteVoiceId, parseRemoteVoiceEvent, remoteVoiceGroupCuePath, remoteVoiceGroupDelegationPath, remoteVoiceGroupRelayPath, remoteVoiceSessionPath,
+  type RemoteVoiceAvailabilityResult, type RemoteVoiceErrorCode, type RemoteVoiceEvent, type RemoteVoiceStartRequest,
   type RemoteVoiceStartResult,
 } from '../../shared/voice-remote';
 import { VOICE_DISCLOSURE_VERSION, VOICE_OFFER_MAX_CHARS } from '../../shared/voice';
@@ -33,7 +33,7 @@ import {
 } from '../../shared/voice-broker';
 
 export interface RemoteVoiceRequest {
-  method: 'GET' | 'POST' | 'DELETE' | 'PUT';
+  method: 'GET' | 'POST' | 'DELETE';
   path: string;
   body?: string;
   headers?: Record<string, string>;
@@ -50,8 +50,6 @@ export interface RemoteVoiceDeps {
   peerState(machine: string): 'connected' | 'offline' | 'unpaired';
   isVoiceEnabled(): boolean;
   isDisclosureAccepted(): boolean;
-  /** The paired connection carries PUT. Without it, an ICE restart is renegotiate_unsupported and the caller resumes. */
-  supportsPut: boolean;
   log(level: 'info' | 'warn', msg: string, meta: Record<string, string | number | boolean>): void;
   /** Sends a frame to the host on the paired event connection. Fire-and-forget; the host never answers a heartbeat. */
   sendFrame?(machine: string, frame: VoiceBrokerHeartbeat): void;
@@ -304,32 +302,6 @@ export class RemoteVoiceCaller {
     } catch {
       // telemetry-exempt: host's safety cap ends the call if the frame can't be sent.
     }
-  }
-
-  /** ICE restart: a new offer for the same session. */
-  async restart(owner: RemoteVoiceOwner, sessionId: string, offerSdp: string): Promise<RemoteVoiceRestartResult> {
-    const session = this.sessions.get(sessionId);
-    if (!session || session.owner !== owner || session.ended) return { ok: false, code: 'session_gone' };
-    if (typeof offerSdp !== 'string' || !offerSdp.startsWith('v=0') || offerSdp.length > VOICE_OFFER_MAX_CHARS) return { ok: false, code: 'failed' };
-    if (!this.deps.supportsPut) return { ok: false, code: 'renegotiate_unsupported' };
-    let response: { status: number; body: Buffer };
-    try {
-      response = await this.deps.request(session.machine, {
-        method: 'PUT', path: remoteVoiceOfferPath(sessionId), body: JSON.stringify({ sessionId, offerSdp }),
-        headers: { 'content-type': 'application/json' }, timeoutMs: START_TIMEOUT_MS, maxResponseBytes: MAX_RESPONSE,
-      });
-    } catch (err) {
-      // telemetry-exempt: answered as 'unreachable'; only the error's kind is logged.
-      this.deps.log('warn', 'Remote voice restart failed', { machine: session.machine, kind: errorKind(err) });
-      return { ok: false, code: 'unreachable' };
-    }
-    if (response.status < 200 || response.status >= 300) {
-      const code = refusalCode(response);
-      this.deps.log('info', 'Remote voice restart refused', { machine: session.machine, code, status: response.status });
-      return { ok: false, code };
-    }
-    const parsed = parseJson(response.body);
-    return isRemoteVoiceRestartResponse(parsed) ? { ok: true, answerSdp: parsed.answerSdp } : { ok: false, code: 'bad_answer' };
   }
 
   /** The window's page went away: hang up everything it owns. */

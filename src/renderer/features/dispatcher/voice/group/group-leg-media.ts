@@ -9,7 +9,7 @@
 import type { VoiceMediaOffer } from '../../../../../shared/voice';
 import type { GroupCallMediaPrep } from '../../../../../shared/voice-group';
 import { browserVoiceDeps } from '../useVoiceCall';
-import { VOICE_MIC_CONSTRAINTS } from '../voice-call';
+import { VOICE_MIC_CONSTRAINTS } from '../call-media';
 import { closeVoiceDataChannel, relayVoiceDataChannel, type VoiceDataChannelRelay } from '../voice-data-channel';
 import type { GroupLegRoute } from './group-media-route';
 

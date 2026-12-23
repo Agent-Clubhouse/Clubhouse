@@ -6,14 +6,14 @@
  *   the other computer. The answer is the SDP answer, a session id and when it
  *   expires, or a code: never a key.
  * - Each call belongs to the window that started it. Only that window can hang
- *   it up, restart or resume it, and only it hears the call's events. Its
+ *   it up or resume it, and only it hears the call's events. Its
  *   page going away (closed, reloaded, navigated, or its renderer gone) hangs
  *   up.
  */
 import { ipcMain, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { isVoiceMediaOffer, type VoiceMediaOffer } from '../../shared/voice';
-import type { RemoteVoiceAvailabilityResult, RemoteVoiceRestartResult, RemoteVoiceStartResult, RemoteVoiceEventNotice } from '../../shared/voice-remote';
+import type { RemoteVoiceAvailabilityResult, RemoteVoiceStartResult, RemoteVoiceEventNotice } from '../../shared/voice-remote';
 import type { RemoteVoiceCaller, RemoteVoiceDeps } from '../services/annex-voice-remote';
 import { loadRemoteVoice, loadVoiceDisclosure } from '../services/voice-loaders';
 import { appLog } from '../services/log-service';
@@ -42,7 +42,6 @@ async function productionDeps(): Promise<RemoteVoiceDeps> {
     peerState: annex.remoteVoicePeerState,
     isVoiceEnabled,
     isDisclosureAccepted: isVoiceDisclosureAccepted,
-    supportsPut: false,
     sendFrame: annex.sendRemoteVoiceFrame,
     log: (level, msg, meta) => appLog('voice:remote', level, msg, { meta }),
   };
@@ -148,11 +147,6 @@ export function registerVoiceRemoteHandlers(injectedCaller?: RemoteVoiceCaller):
       (await getCaller()).playbackDrained(event.sender.id, sessionId);
     },
     IPC.VOICE_REMOTE.PLAYBACK_DRAINED,
-  ));
-  ipcMain.handle(IPC.VOICE_REMOTE.RESTART, withHostValidatedArgs(
-    [stringArg({ maxLength: 128 }), offerArg()],
-    async (event, sessionId, offer): Promise<RemoteVoiceRestartResult> => (await getCaller()).restart(event.sender.id, sessionId, offer.offerSdp),
-    IPC.VOICE_REMOTE.RESTART,
   ));
 }
 

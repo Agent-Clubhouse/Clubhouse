@@ -1058,7 +1058,6 @@ export function createBridgeMock() {
       availability: async () => ({ ok: false as const, code: 'off' as const }),
       stop: asyncNoop,
       playbackDrained: asyncNoop,
-      restart: async () => ({ ok: false as const, code: 'session_gone' as const }),
       onEvent: () => () => {},
     },
     voiceGroup: {

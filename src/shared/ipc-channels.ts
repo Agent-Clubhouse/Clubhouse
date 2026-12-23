@@ -1074,8 +1074,6 @@ export const IPC = {
     STOP: 'voice-remote:stop',
     /** Renderer → main: (sessionId). Goodbye playback finished on this window's remote call; main sends the drained heartbeat. */
     PLAYBACK_DRAINED: 'voice-remote:playback-drained',
-    /** Renderer → main: (sessionId, { transport: 'webrtc', offerSdp }). An ICE restart; answers a RemoteVoiceRestartResult. */
-    RESTART: 'voice-remote:restart',
     /** Renderer → main: (machine). Whether that computer's Dispatcher would take a call now, read fresh from its catalog. */
     AVAILABILITY: 'voice-remote:availability',
     /** Main → the window that owns a call: a RemoteVoiceEventNotice. */

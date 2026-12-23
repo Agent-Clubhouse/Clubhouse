@@ -38,7 +38,6 @@ function caller(overrides: Partial<RemoteVoiceDeps> = {}, host = fakeHost()) {
     peerState: () => 'connected',
     isVoiceEnabled: () => true,
     isDisclosureAccepted: () => true,
-    supportsPut: false,
     log,
     newId: () => 'client_1',
     ...overrides,
@@ -206,30 +205,6 @@ describe('resuming a dropped call', () => {
     await c.start(WIN, MACHINE, OFFER);
     host.request.mockImplementationOnce(async () => ({ status: 409, body: Buffer.from(JSON.stringify({ code: 'resume_refused', message: 'x', reason: 'already_resumed' })) }));
     expect(await c.start(WIN, MACHINE, OFFER, 'vs_1')).toEqual({ ok: false, code: 'resume_refused' });
-  });
-});
-
-describe('ICE restart', () => {
-  it('is renegotiate_unsupported without PUT, and sends nothing', async () => {
-    const { c, host } = caller();
-    await c.start(WIN, MACHINE, OFFER);
-    expect(await c.restart(WIN, 'vs_1', OFFER)).toEqual({ ok: false, code: 'renegotiate_unsupported' });
-    expect(host.calls).toHaveLength(1);
-  });
-
-  it('with PUT, sends the new offer and passes the host\'s answer or refusal on', async () => {
-    const host = fakeHost({ PUT: { status: 409, body: { code: 'renegotiate_unsupported', message: 'no' } } });
-    const { c, log } = caller({ supportsPut: true }, host);
-    await c.start(WIN, MACHINE, OFFER);
-    expect(await c.restart(WIN, 'vs_1', OFFER)).toEqual({ ok: false, code: 'renegotiate_unsupported' });
-    expect(host.calls[1].input).toMatchObject({ method: 'PUT', path: '/api/v1/mobile/voice/session/vs_1/offer' });
-    expectCleanLogs(log);
-  });
-
-  it('only for the owner\'s live session', async () => {
-    const { c } = caller({ supportsPut: true });
-    await c.start(WIN, MACHINE, OFFER);
-    expect(await c.restart(WIN + 1, 'vs_1', OFFER)).toEqual({ ok: false, code: 'session_gone' });
   });
 });
 
