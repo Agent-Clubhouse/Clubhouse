@@ -97,7 +97,6 @@ const ISOLATED_GUEST_SANDBOX_CHANNELS = new Set([
  * subscribes via ipcRenderer.on(). No ipcMain handler is needed.
  */
 const MAIN_TO_RENDERER_ONLY_CHANNELS = new Set([
-  'IPC.CHAT.VIEW_TERMINAL',
   'IPC.MCP_BINDING.AGENT_CONNECTION_CHANGED',
   'IPC.PTY.DATA',
   'IPC.PANEL_BROWSER.STATE_CHANGED',

@@ -236,7 +236,6 @@ beforeEach(async () => {
   const driver = new ClaudeChatDriver({ createTransport: () => (transport = new ScriptedClaudeTransport()) });
   runtime = new ChatAgentRuntime({
     agentId: 'dispatcher', provider: driver.provider, driverId: driver.id, cwd: 'workspace', level: 'ask', idleTimeoutMs: 0,
-    permissionLaunch: { kind: 'ordinary', agentId: 'dispatcher' },
     startSession: (resumeNativeSessionId, signal) => driver.start({
       agentId: 'dispatcher', provider: driver.provider, cwd: 'workspace', binaryPath: 'provider-cli', level: 'ask', resumeNativeSessionId, signal,
     }),

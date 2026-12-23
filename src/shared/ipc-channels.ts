@@ -274,8 +274,6 @@ export const IPC = {
   },
   CHAT: {
     EVENT: 'chat:event',                                       // Main → Renderer
-    VIEW_MOUNT: 'chat:view-mount',
-    VIEW_TERMINAL: 'chat:view-terminal',
     READ_TRANSCRIPT: 'chat:read-transcript',
     LIST_SESSIONS: 'chat:list-sessions',
     SEND_MESSAGE: 'chat:send-message',

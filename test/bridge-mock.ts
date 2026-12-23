@@ -1178,7 +1178,6 @@ export function createBridgeMock() {
       resume: async () => ({ ok: false }),
     },
     chat: {
-      mountView: () => noop,
       readTranscript: async () => [],
       listSessions: async () => [],
       sendMessage: async () => ({ delivery: 'prompt' }),

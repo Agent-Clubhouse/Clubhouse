@@ -269,8 +269,6 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "agent:save-recovered-patch": { kind: 'host-only', reason: 'Explicit native Save on the original focused local main window using host-resolved retained bytes and a locally chosen destination.' },
   // CHAT
   "chat:event": {"kind":"host-only","reason":"Main-to-renderer chat event delivery; this IPC is not a chat control or approval answer."},
-  "chat:view-mount": { kind: 'host-only', reason: 'Binds a mounted local chat view to its own app window and main frame.' },
-  "chat:view-terminal": { kind: 'host-only', reason: 'Settles a retired session only in its mounted local chat views.' },
   "chat:read-transcript": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/mobile/agents/agent/chat' } }, reason: 'Pages the host chat transcript by session and sequence.' },
   "chat:list-sessions": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/mobile/agents/agent/chat/sessions"}},"reason":"Registered-agent host route returns sessions from the same listChatSessions reader in an epoch/agent envelope."},
   "chat:send-message": { kind: 'remote', equivalent: { command: 'chat.send' }, reason: 'Sends the message to the host chat session.' },

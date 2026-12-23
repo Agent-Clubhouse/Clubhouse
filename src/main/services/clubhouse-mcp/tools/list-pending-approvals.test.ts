@@ -155,15 +155,14 @@ describe('list_pending_approvals', () => {
       isRunning: () => true,
       listPendingPermissions: () => chatPending,
     });
-    const chatOrigin = permissionQueue.capturePermission({ kind: 'ordinary', agentId: 'chat-1' });
-    expect(chatOrigin).toBeDefined();
-    permissionQueue.createChatPermission(
-      chatOrigin!,
-      'chat-perm-1',
+    permissionQueue.createPermission(
+      'chat-1',
       'Bash',
       { command: 'SECRET-MIRROR-COMMAND' },
       'SECRET-MIRROR-TITLE',
       60_000,
+      undefined,
+      'chat-perm-1',
     );
     permissionQueue.createPermission('chat-1', 'Bash', { command: 'SECRET-HOOK-DUP' }, 'SECRET-HOOK-MSG', 60_000);
 

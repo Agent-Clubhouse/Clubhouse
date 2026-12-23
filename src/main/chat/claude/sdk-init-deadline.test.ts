@@ -108,6 +108,15 @@ describe('Claude SDK initialization deadline', () => {
     expect(closed).toBe(true);
   });
 
+  it('fails the start with the initialize error itself', async () => {
+    const error = new Error('initialize refused');
+    const q = fakeQuery(async () => { throw error; });
+    const transport = new ClaudeSdkTransport(OPTS, loaderFor([q]));
+    await expect(transport.start()).rejects.toBe(error);
+    q.close();
+    await transport.close();
+  });
+
   it('leaves a normal initialize alone', async () => {
     const q = fakeQuery(healthy);
     const transport = new ClaudeSdkTransport(OPTS, loaderFor([q]));

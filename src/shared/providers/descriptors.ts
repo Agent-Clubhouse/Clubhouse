@@ -156,8 +156,6 @@ export interface ProviderDescriptor {
   terminalActivityFromScreen?: true;
   /** A session's output files sit in the CLI's session-state folder. */
   sessionOutputInStateDir?: true;
-  /** MCP installations can be applied to its chat sessions. */
-  supportsMcpInstallations?: true;
   /** The Context control shows whether the saved tier was requested and confirmed. */
   supportsContextTierRequest?: true;
   /** Its chat sessions report the skills they loaded. */
@@ -223,7 +221,6 @@ const CLAUDE_CODE = {
   provenModelAliasMapping: true,
   legacyAccessMapping: 'standard',
   asksAtFullAccess: true,
-  supportsMcpInstallations: true,
   reportsSystemInitSkills: true,
   usesClaudeGitExcludes: true,
   supportsPreapprovedClubhouseTools: true,
