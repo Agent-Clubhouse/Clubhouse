@@ -9,7 +9,7 @@ import type {
 } from '../../shared/plugin-types';
 import type { FileNode } from '../../shared/types';
 import { hasPermission, handlePermissionViolation } from './plugin-api-shared';
-import { resolvePath, computeWorkspaceRoot } from './plugin-api-files';
+import { resolvePath, computeWorkspaceRoot, filesUnder } from './plugin-api-files';
 import { rendererLog } from './renderer-logger';
 import { pluginDiagNamespace } from '../../shared/telemetry/diag';
 import { usePluginStore } from './plugin-store';
@@ -50,43 +50,15 @@ function createWorkspaceWatch(
   };
 }
 
-export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest): WorkspaceAPI {
-  const workspaceRoot = computeWorkspaceRoot(ctx.pluginId);
-
+/** The file operations on a workspace folder. Each API picks the ones it offers, so another plugin's workspace stays read-only. */
+function workspaceFiles(root: string) {
+  const files = filesUnder(root);
   return {
-    get root(): string {
-      return workspaceRoot;
-    },
-
-    async readFile(relativePath: string): Promise<string> {
-      const fullPath = resolvePath(workspaceRoot, relativePath);
-      return window.clubhouse.file.read(fullPath);
-    },
-
-    async writeFile(relativePath: string, content: string): Promise<void> {
-      const fullPath = resolvePath(workspaceRoot, relativePath);
-      await window.clubhouse.file.write(fullPath, content);
-    },
-
-    async mkdir(relativePath: string): Promise<void> {
-      const fullPath = resolvePath(workspaceRoot, relativePath);
-      await window.clubhouse.file.mkdir(fullPath);
-    },
-
-    async delete(relativePath: string): Promise<void> {
-      const fullPath = resolvePath(workspaceRoot, relativePath);
-      await window.clubhouse.file.delete(fullPath);
-    },
-
-    async stat(relativePath: string): Promise<import('../../shared/plugin-types').FileStatInfo> {
-      const fullPath = resolvePath(workspaceRoot, relativePath);
-      return window.clubhouse.file.stat(fullPath);
-    },
+    ...files,
 
     async exists(relativePath: string): Promise<boolean> {
       try {
-        const fullPath = resolvePath(workspaceRoot, relativePath);
-        await window.clubhouse.file.stat(fullPath);
+        await files.stat(relativePath);
         return true;
       } catch {
         return false;
@@ -94,15 +66,32 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
     },
 
     async listDir(relativePath = '.'): Promise<DirectoryEntry[]> {
-      const fullPath = resolvePath(workspaceRoot, relativePath);
-      return window.clubhouse.file.readTree(fullPath, { depth: 1 }).then(
-        (nodes: FileNode[]) => nodes.map((n) => ({
-          name: n.name,
-          path: n.path,
-          isDirectory: n.isDirectory,
-        })),
-      );
+      const nodes = await files.readTree(relativePath, { depth: 1 });
+      return nodes.map((n) => ({
+        name: n.name,
+        path: n.path,
+        isDirectory: n.isDirectory,
+      }));
     },
+  };
+}
+
+export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest): WorkspaceAPI {
+  const workspaceRoot = computeWorkspaceRoot(ctx.pluginId);
+  const files = workspaceFiles(workspaceRoot);
+
+  return {
+    get root(): string {
+      return workspaceRoot;
+    },
+
+    readFile: files.readFile,
+    writeFile: files.writeFile,
+    mkdir: files.mkdir,
+    delete: files.delete,
+    stat: files.stat,
+    exists: files.exists,
+    listDir: files.listDir,
 
     async readTree(relativePath = '.', opts?: { depth?: number }): Promise<FileNode[]> {
       const fullPath = resolvePath(workspaceRoot, relativePath);
@@ -135,37 +124,15 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
       }
 
       const targetRoot = computeWorkspaceRoot(targetPluginId);
+      const targetFiles = workspaceFiles(targetRoot);
       return {
         get root(): string {
           return targetRoot;
         },
-        async readFile(relativePath: string): Promise<string> {
-          const fullPath = resolvePath(targetRoot, relativePath);
-          return window.clubhouse.file.read(fullPath);
-        },
-        async stat(relativePath: string): Promise<import('../../shared/plugin-types').FileStatInfo> {
-          const fullPath = resolvePath(targetRoot, relativePath);
-          return window.clubhouse.file.stat(fullPath);
-        },
-        async exists(relativePath: string): Promise<boolean> {
-          try {
-            const fullPath = resolvePath(targetRoot, relativePath);
-            await window.clubhouse.file.stat(fullPath);
-            return true;
-          } catch {
-            return false;
-          }
-        },
-        async listDir(relativePath = '.'): Promise<DirectoryEntry[]> {
-          const fullPath = resolvePath(targetRoot, relativePath);
-          return window.clubhouse.file.readTree(fullPath, { depth: 1 }).then(
-            (nodes: FileNode[]) => nodes.map((n) => ({
-              name: n.name,
-              path: n.path,
-              isDirectory: n.isDirectory,
-            })),
-          );
-        },
+        readFile: targetFiles.readFile,
+        stat: targetFiles.stat,
+        exists: targetFiles.exists,
+        listDir: targetFiles.listDir,
         watch(glob: string, cb: (events: import('../../shared/plugin-types').FileEvent[]) => void): Disposable {
           if (!hasPermission(manifest, 'workspace.watch')) {
             throw new Error(`Plugin '${ctx.pluginId}' requires 'workspace.watch' permission to use workspace.forPlugin().watch()`);
@@ -201,6 +168,7 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
       }
 
       const projectRoot = `${project.path}/.clubhouse/plugin-data/${ctx.pluginId}`;
+      const projectFiles = workspaceFiles(projectRoot);
       return {
         get projectPath(): string {
           return project.path;
@@ -208,33 +176,10 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
         get projectId(): string {
           return projectId;
         },
-        async readFile(relativePath: string): Promise<string> {
-          const fullPath = resolvePath(projectRoot, relativePath);
-          return window.clubhouse.file.read(fullPath);
-        },
-        async writeFile(relativePath: string, content: string): Promise<void> {
-          const fullPath = resolvePath(projectRoot, relativePath);
-          await window.clubhouse.file.write(fullPath, content);
-        },
-        async exists(relativePath: string): Promise<boolean> {
-          try {
-            const fullPath = resolvePath(projectRoot, relativePath);
-            await window.clubhouse.file.stat(fullPath);
-            return true;
-          } catch {
-            return false;
-          }
-        },
-        async listDir(relativePath = '.'): Promise<DirectoryEntry[]> {
-          const fullPath = resolvePath(projectRoot, relativePath);
-          return window.clubhouse.file.readTree(fullPath, { depth: 1 }).then(
-            (nodes: FileNode[]) => nodes.map((n) => ({
-              name: n.name,
-              path: n.path,
-              isDirectory: n.isDirectory,
-            })),
-          );
-        },
+        readFile: projectFiles.readFile,
+        writeFile: projectFiles.writeFile,
+        exists: projectFiles.exists,
+        listDir: projectFiles.listDir,
         watch(glob: string, cb: (events: import('../../shared/plugin-types').FileEvent[]) => void): Disposable {
           if (!hasPermission(manifest, 'workspace.watch')) {
             throw new Error(`Plugin '${ctx.pluginId}' requires 'workspace.watch' permission to use workspace.forProject().watch()`);
