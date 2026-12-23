@@ -59,8 +59,6 @@ export function createBridgeMock() {
     project: {
       onChanged: () => noop,
       list: async () => [],
-      reviewImportRetirement: async () => ({ ok: false, reason: 'import_not_found', message: 'No import was found.' }),
-      retireImport: async () => ({ ok: false, reason: 'import_not_found', message: 'No import was found.' }),
       onImportsChanged: () => noop,
       listImports: async () => ({ ok: true, value: [] }),
       cancelImport: async () => ({ ok: false, reason: 'import_not_found', message: 'No import was found.' }),
@@ -848,8 +846,6 @@ export function createBridgeMock() {
       projectWriteMcpCatalog: async () => ({ count: 0 }),
       projectWriteDefaultMcps: async () => [],
       projectReset: async () => false,
-      projectImportRetireReview: async () => ({ ok: false, reason: 'import_not_found', message: 'No import was found.' }),
-      projectImportRetire: async () => ({ ok: false, reason: 'import_not_found', message: 'No import was found.' }),
     },
     groupProject: {
       onDeleted: () => noop,

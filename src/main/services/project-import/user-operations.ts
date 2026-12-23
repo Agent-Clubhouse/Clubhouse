@@ -14,15 +14,3 @@ export async function importUserResult<T>(operation: () => Promise<T>): Promise<
 // Load the import singleton only for import operations, not unrelated Annex routes.
 export const listProjectImportsForUser = () => importUserResult(async () => (await import('./service')).projectImportService.listForUser());
 export const cancelProjectImportForUser = (importId: string, destination: string) => importUserResult(async () => (await import('./service')).projectImportService.cancelForUser(importId, destination));
-
-export const reviewProjectImportRetirementForUser = (agentId: string, importId: string, destination: string) => importUserResult(async () =>
-  (await import('./service')).projectImportService.reviewRetirementForUser(agentId, importId, destination));
-export const retireProjectImportForUser = (
-  reviewId: string,
-  hooks?: { precondition?: () => void; onCommitted?: () => void },
-) => importUserResult(async () => {
-  const { projectImportService } = await import('./service');
-  return hooks
-    ? projectImportService.retireForUser(reviewId, hooks)
-    : projectImportService.retireForUser(reviewId);
-});

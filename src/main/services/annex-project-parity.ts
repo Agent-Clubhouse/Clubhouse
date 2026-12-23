@@ -16,7 +16,6 @@ import { execFile } from 'child_process';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import type { LaunchWrapperConfig, McpCatalogEntry, Project } from '../../shared/types';
-import type { ImportUserResult } from '../../shared/project-import';
 import {
   parseProjectLinksOp,
   type ProjectLinksOp,
@@ -35,11 +34,6 @@ import type { ParityReply } from './annex-parity-routes';
 import * as agentSettingsService from './agent-settings-service';
 import { isInsideGitRepo } from './git-service';
 import { assertAllowedPath } from './path-sandbox';
-import { ImportError } from './project-import/types';
-import {
-  retireProjectImportForUser,
-  reviewProjectImportRetirementForUser,
-} from './project-import/user-operations';
 import { changeProjectLinksFromController } from './project-links-store';
 import { repoKeysFor } from './project-repo-keys';
 import { resetProjectDirectory } from './project-reset';
@@ -53,11 +47,6 @@ export interface ConfinedClubhouseFilesResult {
   truncated: boolean;
 }
 
-export interface ImportRetireCommitHooks {
-  precondition?: () => void;
-  onCommitted?: () => void;
-}
-
 export const MAX_PROJECT_IDS = 1000;
 export const MAX_CLUBHOUSE_FILES = 10_000;
 export const MAX_CLUBHOUSE_FILES_BYTES = 512 * 1024;
@@ -68,7 +57,6 @@ export const MAX_PROJECT_LINKS_REPLY_BYTES = 512 * 1024;
 export const MAX_LAUNCH_WRAPPER_BYTES = 256 * 1024;
 export const MAX_MCP_CATALOG_BYTES = 256 * 1024;
 export const MAX_DEFAULT_MCPS_BYTES = 256 * 1024;
-export const MAX_IMPORT_RETIRE_REPLY_BYTES = 128 * 1024;
 export const MAX_LAUNCH_WRAPPER_ENV_ENTRIES = 256;
 export const MAX_LAUNCH_WRAPPER_ENV_KEY_LENGTH = 256;
 export const MAX_LAUNCH_WRAPPER_TEXT_LENGTH = 65_536;
@@ -272,9 +260,6 @@ const defaults = {
   },
   resetProject: (projectPath: string, precondition?: () => void, onDeleteStarted?: () => void) =>
     resetProjectDirectory(projectPath, precondition, onDeleteStarted),
-  reviewImportRetirement: (agentId: string, importId: string, destination: string) =>
-    reviewProjectImportRetirementForUser(agentId, importId, destination),
-  retireImport: (reviewId: string, hooks?: ImportRetireCommitHooks) => retireProjectImportForUser(reviewId, hooks),
 };
 export type AnnexProjectParityDeps = typeof defaults & { broadcastSnapshotRefresh: () => void };
 
@@ -378,22 +363,11 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
     }, () => ok({ ok: false })); // Like Reset project on this computer, which says only that it didn't work.
   });
 
-  const importReply = (result: ImportUserResult<unknown>): ParityReply => (
-    jsonBytes(result) > MAX_IMPORT_RETIRE_REPLY_BYTES ? refuse(500, 'response_too_large') : ok(result)
-  );
-
-  const reviewImportRetirement = withBody(
-    (body) => textsFrom(body, { agentId: 200, importId: 200, destination: 4096 }),
-    async ({ step }, { agentId, importId, destination }) => importReply(await step(() => deps.reviewImportRetirement(agentId, importId, destination))),
-  );
-
-  const retireImport = withBody((body) => textsFrom(body, { reviewId: 200 }), (access, { reviewId }, authorized) => change(access, async ({ made }) => (
-    importReply(await deps.retireImport(reviewId, {
-      // The import service turns its own errors into a result, and access is checked again after it.
-      precondition: () => { if (!authorized()) throw new ImportError('authorization_revoked', 'This device is no longer authorized.'); },
-      onCommitted: made,
-    }))
-  )));
+  /** Desktops on v0.43.0 still offer to review a stopped import's retirement, and show this message. */
+  const refuseImportRetirement = withBody(() => undefined, async () => ok({
+    ok: false, reason: 'not_supported',
+    message: 'Clubhouse on this computer no longer asks to retire stopped imports. It drops the old ones that downloaded nothing by itself. Files and projects are kept.',
+  }));
 
   return {
     readRepoKeys,
@@ -407,8 +381,8 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
     writeDefaultMcps,
     applyProjectLinks,
     resetProject,
-    reviewImportRetirement,
-    retireImport,
+    reviewImportRetirement: refuseImportRetirement,
+    retireImport: refuseImportRetirement,
   };
 }
 

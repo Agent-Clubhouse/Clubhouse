@@ -22,10 +22,7 @@ vi.mock('../sound-service', () => ({ getSettings: () => ({}), saveSettings: vi.f
 import { ProjectImportService } from './service';
 import { decodeImportState, encodeImportState, ImportStore } from './store';
 import {
-  EXACT_DIRECTORY_IDENTITY_PREFIX,
   IMPORT_EFFECTS,
-  ImportError,
-  compareDirectoryIdentity,
   directoryIdentity,
   legacyDirectoryIdentity,
   matchesDirectoryIdentity,
@@ -34,7 +31,6 @@ import {
   type ImportState,
 } from './types';
 import * as projectStore from '../project-store';
-import { appLog } from '../log-service';
 
 // Simulated 64-bit NTFS file IDs (sequence number in upper 16 bits, record number in low 48).
 // Above 2^53, neighboring record numbers round to the exact same IEEE-754 Number.
@@ -42,7 +38,6 @@ const NTFS_DEV = 0x1234_abcdn;
 const COLLIDING_INO_A = (0x0040n << 48n) | 0x0000_0000_1000n;
 const COLLIDING_INO_B = (0x0040n << 48n) | 0x0000_0000_1001n;
 const DISTINCT_INO_C = (0x0040n << 48n) | 0x0000_0000_2000n;
-const DISTINCT_INO_D = (0x0040n << 48n) | 0x0000_0000_3000n;
 const PARENT_INO_A = (0x0080n << 48n) | 0x0000_0000_4000n;
 const PARENT_INO_B = (0x0080n << 48n) | 0x0000_0000_4001n;
 const PARENT_INO_C = (0x0080n << 48n) | 0x0000_0000_5000n;
@@ -50,8 +45,6 @@ const PARENT_INO_C = (0x0080n << 48n) | 0x0000_0000_5000n;
 // unsigned, Number Stats round that unsigned value, and bigint Stats hold it as negative int64.
 const HIGH_INO_A = (0x8001n << 48n) | 0x0000_0000_1000n;
 const HIGH_INO_C = (0x8001n << 48n) | 0x0000_0000_2000n;
-const HIGH_INO_D = (0x8001n << 48n) | 0x0000_0000_3000n;
-const HIGH_PARENT = (0x8002n << 48n) | 0x0000_0000_4000n;
 const asBigIntStat = (unsigned: bigint) => BigInt.asIntN(64, unsigned);
 /** The unmarked identity an older build wrote from Number Stats, independent of the helper under test. */
 const olderBuildIdentity = (dev: bigint, unsigned: bigint) => `${Number(dev)}:${Number(unsigned)}`;
@@ -187,48 +180,18 @@ describe('exact bigint directory identity helpers (#5008)', () => {
     const legacyA = legacyDirectoryIdentity(statA);
     const legacyB = legacyDirectoryIdentity(statB);
 
-    expect(exactA.startsWith(EXACT_DIRECTORY_IDENTITY_PREFIX)).toBe(true);
+    expect(exactA.startsWith('bigint:')).toBe(true);
     expect(exactA).not.toBe(exactB);
     expect(legacyA).toBe(legacyB);
 
     // New marked identity distinguishes the two colliding directories.
-    expect(compareDirectoryIdentity(statB, exactA)).toEqual({
-      valid: true,
-      markerPresent: true,
-      exactEqual: false,
-      numberEqual: true,
-      matches: false,
-    });
-    expect(compareDirectoryIdentity(statA, exactA)).toEqual({
-      valid: true,
-      markerPresent: true,
-      exactEqual: true,
-      numberEqual: true,
-      matches: true,
-    });
+    expect(matchesDirectoryIdentity(statB, exactA)).toBe(false);
+    expect(matchesDirectoryIdentity(statA, exactA)).toBe(true);
 
     // Legacy unmarked identity keeps legacy Number rounding behavior (collision still matches).
-    expect(compareDirectoryIdentity(statB, legacyA)).toEqual({
-      valid: true,
-      markerPresent: false,
-      exactEqual: false,
-      numberEqual: true,
-      matches: true,
-    });
-    expect(compareDirectoryIdentity(statA, legacyA)).toEqual({
-      valid: true,
-      markerPresent: false,
-      exactEqual: true,
-      numberEqual: true,
-      matches: true,
-    });
-    expect(compareDirectoryIdentity(statC, legacyA)).toEqual({
-      valid: true,
-      markerPresent: false,
-      exactEqual: false,
-      numberEqual: false,
-      matches: false,
-    });
+    expect(matchesDirectoryIdentity(statB, legacyA)).toBe(true);
+    expect(matchesDirectoryIdentity(statA, legacyA)).toBe(true);
+    expect(matchesDirectoryIdentity(statC, legacyA)).toBe(false);
   });
 
   it('handles 0n and negative dev/ino and rejects non-canonical bigint:-0:55', () => {
@@ -238,70 +201,32 @@ describe('exact bigint directory identity helpers (#5008)', () => {
 
     expect(directoryIdentity(zero)).toBe('bigint:0:0');
     expect(legacyDirectoryIdentity(zero)).toBe('0:0');
-    expect(compareDirectoryIdentity(zero, 'bigint:0:0')).toEqual({
-      valid: true,
-      markerPresent: true,
-      exactEqual: true,
-      numberEqual: true,
-      matches: true,
-    });
-    expect(compareDirectoryIdentity(zero, '0:0')).toEqual({
-      valid: true,
-      markerPresent: false,
-      exactEqual: true,
-      numberEqual: true,
-      matches: true,
-    });
+    expect(matchesDirectoryIdentity(zero, 'bigint:0:0')).toBe(true);
+    expect(matchesDirectoryIdentity(zero, '0:0')).toBe(true);
 
     // Bigint Stats hold libuv's unsigned IDs as signed int64; older builds recorded the unsigned Number.
     expect(directoryIdentity(negative)).toBe('bigint:-1:-2');
     expect(legacyDirectoryIdentity(negative)).toBe(`${2 ** 64}:${2 ** 64}`);
-    expect(compareDirectoryIdentity(negative, 'bigint:-1:-2')).toEqual({
-      valid: true,
-      markerPresent: true,
-      exactEqual: true,
-      numberEqual: true,
-      matches: true,
-    });
-    expect(compareDirectoryIdentity(negative, `${2 ** 64}:${2 ** 64}`)).toEqual({
-      valid: true,
-      markerPresent: false,
-      exactEqual: false,
-      numberEqual: true,
-      matches: true,
-    });
+    expect(matchesDirectoryIdentity(negative, 'bigint:-1:-2')).toBe(true);
+    expect(matchesDirectoryIdentity(negative, `${2 ** 64}:${2 ** 64}`)).toBe(true);
     // No older build could record a negative Number ID, so this unmarked value never matches.
-    expect(compareDirectoryIdentity(negative, '-1:-2')).toEqual({
-      valid: true,
-      markerPresent: false,
-      exactEqual: true,
-      numberEqual: false,
-      matches: false,
-    });
+    expect(matchesDirectoryIdentity(negative, '-1:-2')).toBe(false);
 
     expect(legacyDirectoryIdentity(zeroDev)).toBe('0:55');
-    expect(compareDirectoryIdentity(zeroDev, 'bigint:-0:55')).toEqual({
-      valid: false,
-      markerPresent: true,
-      exactEqual: false,
-      numberEqual: false,
-      matches: false,
-    });
-    expect(compareDirectoryIdentity(zeroDev, '-0:55')).toEqual({
-      valid: false,
-      markerPresent: false,
-      exactEqual: false,
-      numberEqual: false,
-      matches: false,
-    });
+    expect(matchesDirectoryIdentity(zeroDev, 'bigint:-0:55')).toBe(false);
+    expect(matchesDirectoryIdentity(zeroDev, '-0:55')).toBe(false);
+  });
+
+  it('matches what an older build recorded for an ID at or above 2^63, and no other directory', () => {
+    expect(asBigIntStat(HIGH_INO_A)).toBeLessThan(0n);
+    const recorded = olderBuildIdentity(NTFS_DEV, HIGH_INO_A);
+    expect(matchesDirectoryIdentity({ dev: NTFS_DEV, ino: asBigIntStat(HIGH_INO_A) }, recorded)).toBe(true);
+    expect(matchesDirectoryIdentity({ dev: NTFS_DEV, ino: asBigIntStat(HIGH_INO_C) }, recorded)).toBe(false);
   });
 
   it('fails closed on missing, empty, or malformed recorded identities', () => {
     const stat = { dev: 1n, ino: 55n };
     for (const recorded of [undefined, '', 'bigint:', 'bigint:1', 'bigint:01:55', 'bigint:-0:55', 'bigint:not:numbers', 'v2:1:55', '01:55', '-0:55', 'invalid']) {
-      const comparison = compareDirectoryIdentity(stat, recorded);
-      expect(comparison.valid).toBe(false);
-      expect(comparison.matches).toBe(false);
       expect(matchesDirectoryIdentity(stat, recorded)).toBe(false);
     }
   });
@@ -378,22 +303,6 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
     };
   }
 
-  function assertContentFreeRefusalLog(expected: { markerPresent: boolean; exactEqual: boolean; numberEqual: boolean }): void {
-    const calls = vi.mocked(appLog).mock.calls.filter(
-      ([ns, , msg]) => ns === 'core:project' && msg.includes('Import retirement refused'),
-    );
-    expect(calls).toHaveLength(1);
-    const [, level, msg, opts] = calls[0];
-    expect(level).toBe('warn');
-    expect(msg).not.toMatch(/[:/\\]\d+|bigint:/);
-    const meta = opts?.meta;
-    expect(meta).toEqual(expected);
-    expect(Object.keys(meta ?? {}).sort()).toEqual(['exactEqual', 'markerPresent', 'numberEqual']);
-    for (const value of Object.values(meta ?? {})) {
-      expect(typeof value).toBe('boolean');
-    }
-  }
-
   it('stores marked bigint parentIdentity in new previews', async () => {
     const { parent, destination, store } = makeCaseDirs();
     installStatOverrides({
@@ -424,335 +333,6 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
     });
     expect(authorize).not.toHaveBeenCalled();
     expect((await store.get()).receipts).toHaveLength(0);
-  });
-
-  it.each([
-    { label: 'bad bigint prefix', recordedIdentity: 'bigint:not:numbers', markerPresent: true },
-    { label: 'non-canonical bigint:-0', recordedIdentity: 'bigint:-0:55', markerPresent: true },
-    { label: 'unknown marker', recordedIdentity: 'v2:1:55', markerPresent: false },
-    { label: 'unparseable value', recordedIdentity: 'unparseable', markerPresent: false },
-  ])('refuses retirement at :626 with retirement_ineligible for malformed/unrecognized recordedIdentity ($label)', async ({ recordedIdentity, markerPresent }) => {
-    const { parent, destination, store } = makeCaseDirs();
-    fs.mkdirSync(destination);
-    installStatOverrides({
-      byPath: new Map([
-        [normalizePathKey(parent), { dev: NTFS_DEV, ino: PARENT_INO_A }],
-        [normalizePathKey(destination), { dev: NTFS_DEV, ino: DISTINCT_INO_C }],
-      ]),
-    });
-
-    const plan = makePlan(parent, destination, directoryIdentity({ dev: NTFS_DEV, ino: PARENT_INO_A }));
-    const receipt: ImportReceipt = {
-      id: randomUUID(),
-      plan,
-      phase: 'failed',
-      failedAt: 'initializing',
-      reason: 'git_failed',
-      updatedAt: 2_000,
-      directoryIdentity: recordedIdentity,
-      cloneCompleted: false,
-      agentCreated: false,
-      agentStarted: false,
-    };
-    await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
-    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
-
-    const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
-    await expect(service.reviewRetirementForUser('dispatcher', receipt.id, destination)).rejects.toMatchObject({
-      reason: 'retirement_ineligible',
-    });
-    assertContentFreeRefusalLog({ markerPresent, exactEqual: false, numberEqual: false });
-  });
-
-  it('allows retirement for a new receipt when destination collides in Number but differs in bigint', async () => {
-    const { parent, destination, store } = makeCaseDirs();
-    fs.mkdirSync(destination);
-    const overrides: StatOverrides = {
-      byPath: new Map([
-        [normalizePathKey(parent), { dev: NTFS_DEV, ino: PARENT_INO_A }],
-        [normalizePathKey(destination), { dev: NTFS_DEV, ino: COLLIDING_INO_B }],
-      ]),
-    };
-    installStatOverrides(overrides);
-
-    const plan = makePlan(parent, destination, directoryIdentity({ dev: NTFS_DEV, ino: PARENT_INO_A }));
-    const receipt: ImportReceipt = {
-      id: randomUUID(),
-      plan,
-      phase: 'failed',
-      failedAt: 'initializing',
-      reason: 'git_failed',
-      updatedAt: 2_000,
-      directoryIdentity: directoryIdentity({ dev: NTFS_DEV, ino: COLLIDING_INO_A }),
-      cloneCompleted: false,
-      agentCreated: false,
-      agentStarted: false,
-    };
-    await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
-    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
-
-    const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
-    const review = await service.reviewRetirementForUser('dispatcher', receipt.id, destination);
-    expect(review.directoryIdentity).toBe(directoryIdentity({ dev: NTFS_DEV, ino: COLLIDING_INO_B }));
-
-    const retired = await service.retireForUser(review.id);
-    expect(retired.retirement?.phase).toBe('completed');
-    expect(retired.directoryIdentity).toBe(directoryIdentity({ dev: NTFS_DEV, ino: COLLIDING_INO_A }));
-  });
-
-  describe('retirement finalization status (#5878)', () => {
-    async function reviewedFailedImport() {
-      const { parent, destination, store } = makeCaseDirs();
-      fs.mkdirSync(destination);
-      installStatOverrides({
-        byPath: new Map([
-          [normalizePathKey(parent), { dev: NTFS_DEV, ino: PARENT_INO_A }],
-          [normalizePathKey(destination), { dev: NTFS_DEV, ino: DISTINCT_INO_C }],
-        ]),
-      });
-      const plan = makePlan(parent, destination, directoryIdentity({ dev: NTFS_DEV, ino: PARENT_INO_A }));
-      const receipt: ImportReceipt = {
-        id: randomUUID(),
-        plan,
-        phase: 'failed',
-        failedAt: 'initializing',
-        reason: 'git_failed',
-        updatedAt: 2_000,
-        directoryIdentity: directoryIdentity({ dev: NTFS_DEV, ino: COLLIDING_INO_A }),
-        cloneCompleted: false,
-        agentCreated: false,
-        agentStarted: false,
-      };
-      await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
-      await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
-      const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
-      const review = await service.reviewRetirementForUser('dispatcher', receipt.id, destination);
-      return { service, store, review, receiptId: receipt.id };
-    }
-
-    it('reports a finished retirement as completed even when reading history back afterwards fails', async () => {
-      const { service, store, review, receiptId } = await reviewedFailedImport();
-      const realUpdate = store.update.bind(store);
-      let updates = 0;
-      let finalized = false;
-      vi.spyOn(store, 'update').mockImplementation(async (fn, hooks) => {
-        const state = await realUpdate(fn, hooks);
-        if (++updates === 2) finalized = true;
-        return state;
-      });
-      const realGet = store.get.bind(store);
-      vi.spyOn(store, 'get').mockImplementation(async () => {
-        if (finalized) throw new Error('EIO');
-        return realGet();
-      });
-
-      const retired = await service.retireForUser(review.id);
-
-      expect(updates).toBe(2);
-      expect(retired.id).toBe(receiptId);
-      expect(retired.retirement?.phase).toBe('completed');
-      expect(retired.recovery).toContain('Import claim retired.');
-
-      // The durable journal really is completed, and the consumed review cannot be replayed.
-      finalized = false;
-      expect((await store.get()).receipts.find((r) => r.id === receiptId)?.retirement?.phase).toBe('completed');
-      await expect(service.retireForUser(review.id)).rejects.toMatchObject({ reason: 'retirement_review_required' });
-    });
-
-    it('still reports failure when the finalizing save itself is not committed', async () => {
-      const { service, store, review, receiptId } = await reviewedFailedImport();
-      const realUpdate = store.update.bind(store);
-      let updates = 0;
-      vi.spyOn(store, 'update').mockImplementation((fn, hooks) => {
-        if (++updates === 2) return Promise.reject(new ImportError('history_unavailable', 'Import history could not be saved.'));
-        return realUpdate(fn, hooks);
-      });
-
-      await expect(service.retireForUser(review.id)).rejects.toMatchObject({ reason: 'history_unavailable' });
-      expect((await store.get()).receipts.find((r) => r.id === receiptId)?.retirement?.phase).toBe('pending');
-    });
-  });
-
-  it('refuses retirement for a new receipt when destination is the exact same directory and logs booleans only', async () => {
-    const { parent, destination, store } = makeCaseDirs();
-    fs.mkdirSync(destination);
-    installStatOverrides({
-      byPath: new Map([
-        [normalizePathKey(parent), { dev: NTFS_DEV, ino: PARENT_INO_A }],
-        [normalizePathKey(destination), { dev: NTFS_DEV, ino: COLLIDING_INO_A }],
-      ]),
-    });
-
-    const plan = makePlan(parent, destination, directoryIdentity({ dev: NTFS_DEV, ino: PARENT_INO_A }));
-    const receipt: ImportReceipt = {
-      id: randomUUID(),
-      plan,
-      phase: 'failed',
-      failedAt: 'initializing',
-      reason: 'git_failed',
-      updatedAt: 2_000,
-      directoryIdentity: directoryIdentity({ dev: NTFS_DEV, ino: COLLIDING_INO_A }),
-      cloneCompleted: false,
-      agentCreated: false,
-      agentStarted: false,
-    };
-    await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
-    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
-
-    const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
-    await expect(service.reviewRetirementForUser('dispatcher', receipt.id, destination)).rejects.toMatchObject({
-      reason: 'retirement_ineligible',
-    });
-    assertContentFreeRefusalLog({ markerPresent: true, exactEqual: true, numberEqual: true });
-  });
-
-  it('still refuses retirement for a legacy receipt on a Number collision and logs booleans only', async () => {
-    const { parent, destination, store } = makeCaseDirs();
-    fs.mkdirSync(destination);
-    installStatOverrides({
-      byPath: new Map([
-        [normalizePathKey(parent), { dev: NTFS_DEV, ino: PARENT_INO_A }],
-        [normalizePathKey(destination), { dev: NTFS_DEV, ino: COLLIDING_INO_B }],
-      ]),
-    });
-
-    const plan = makePlan(parent, destination, legacyDirectoryIdentity({ dev: NTFS_DEV, ino: PARENT_INO_A }));
-    const receipt: ImportReceipt = {
-      id: randomUUID(),
-      plan,
-      phase: 'failed',
-      failedAt: 'initializing',
-      reason: 'git_failed',
-      updatedAt: 2_000,
-      directoryIdentity: legacyDirectoryIdentity({ dev: NTFS_DEV, ino: COLLIDING_INO_A }),
-      cloneCompleted: false,
-      agentCreated: false,
-      agentStarted: false,
-    };
-    await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
-    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
-
-    const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
-    await expect(service.reviewRetirementForUser('dispatcher', receipt.id, destination)).rejects.toMatchObject({
-      reason: 'retirement_ineligible',
-    });
-    assertContentFreeRefusalLog({ markerPresent: false, exactEqual: false, numberEqual: true });
-  });
-
-  it('keeps legacy receipt retirement working for genuinely distinct non-colliding directories and legacy pending reconciliations', async () => {
-    const { parent, destination, store } = makeCaseDirs();
-    fs.mkdirSync(destination);
-    const overrides: StatOverrides = {
-      byPath: new Map([
-        [normalizePathKey(parent), { dev: NTFS_DEV, ino: PARENT_INO_A }],
-        [normalizePathKey(destination), { dev: NTFS_DEV, ino: DISTINCT_INO_C }],
-      ]),
-    };
-    installStatOverrides(overrides);
-
-    const plan = makePlan(parent, destination, legacyDirectoryIdentity({ dev: NTFS_DEV, ino: PARENT_INO_A }));
-    const receipt: ImportReceipt = {
-      id: randomUUID(),
-      plan,
-      phase: 'failed',
-      failedAt: 'initializing',
-      reason: 'git_failed',
-      updatedAt: 2_000,
-      directoryIdentity: legacyDirectoryIdentity({ dev: NTFS_DEV, ino: COLLIDING_INO_A }),
-      cloneCompleted: false,
-      agentCreated: false,
-      agentStarted: false,
-    };
-    await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
-    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
-
-    const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
-    const review = await service.reviewRetirementForUser('dispatcher', receipt.id, destination);
-    expect(review.directoryIdentity).toBe(directoryIdentity({ dev: NTFS_DEV, ino: DISTINCT_INO_C }));
-    const retired = await service.retireForUser(review.id);
-    expect(retired.retirement?.phase).toBe('completed');
-
-    // Legacy pending retirement reconciliation with unmarked retirement.directoryIdentity.
-    const second = makeCaseDirs();
-    fs.mkdirSync(second.destination);
-    overrides.byPath.set(normalizePathKey(second.parent), { dev: NTFS_DEV, ino: PARENT_INO_A });
-    overrides.byPath.set(normalizePathKey(second.destination), { dev: NTFS_DEV, ino: DISTINCT_INO_C });
-    const secondPlan = makePlan(second.parent, second.destination, legacyDirectoryIdentity({ dev: NTFS_DEV, ino: PARENT_INO_A }));
-    const secondId = randomUUID();
-    const pendingReceipt: ImportReceipt = {
-      id: secondId,
-      plan: secondPlan,
-      phase: 'failed',
-      failedAt: 'initializing',
-      reason: 'git_failed',
-      updatedAt: 2_000,
-      directoryIdentity: legacyDirectoryIdentity({ dev: NTFS_DEV, ino: COLLIDING_INO_A }),
-      cloneCompleted: false,
-      agentCreated: false,
-      agentStarted: false,
-      retirement: {
-        id: randomUUID(),
-        importId: secondId,
-        agentId: 'dispatcher',
-        destination: second.destination,
-        directoryIdentity: legacyDirectoryIdentity({ dev: NTFS_DEV, ino: DISTINCT_INO_C }),
-        outcome: { phase: 'failed', reason: 'git_failed', failedAt: 'initializing' },
-        reviewedAt: 3_000,
-        phase: 'pending',
-      },
-    };
-    await second.store.update((state) => { state.plans.push(secondPlan); state.receipts.push(pendingReceipt); });
-    await projectStore.reserveRepositoryImport(second.destination, secondId, 'dispatcher', () => 'live');
-    const secondService = new ProjectImportService({ store: second.store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
-    const reconcileReview = await secondService.reviewRetirementForUser('dispatcher', secondId, second.destination);
-
-    // Changing destination to a different directory must fail closed on legacy pending reconciliation.
-    overrides.byPath.set(normalizePathKey(second.destination), { dev: NTFS_DEV, ino: DISTINCT_INO_D });
-    await expect(secondService.retireForUser(reconcileReview.id)).rejects.toMatchObject({ reason: 'retirement_changed' });
-
-    // Restoring the matching destination allows reconciliation to finish.
-    overrides.byPath.set(normalizePathKey(second.destination), { dev: NTFS_DEV, ino: DISTINCT_INO_C });
-    const reconciled = await secondService.retireForUser(reconcileReview.id);
-    expect(reconciled.retirement?.phase).toBe('completed');
-  });
-
-  it('refuses retirement commit (:660) when destination changes to a Number-colliding directory or becomes unreadable', async () => {
-    const { parent, destination, store } = makeCaseDirs();
-    fs.mkdirSync(destination);
-    const overrides: StatOverrides = {
-      byPath: new Map([
-        [normalizePathKey(parent), { dev: NTFS_DEV, ino: PARENT_INO_A }],
-        [normalizePathKey(destination), { dev: NTFS_DEV, ino: COLLIDING_INO_B }],
-      ]),
-    };
-    installStatOverrides(overrides);
-
-    const plan = makePlan(parent, destination, directoryIdentity({ dev: NTFS_DEV, ino: PARENT_INO_A }));
-    const receipt: ImportReceipt = {
-      id: randomUUID(),
-      plan,
-      phase: 'failed',
-      failedAt: 'initializing',
-      reason: 'git_failed',
-      updatedAt: 2_000,
-      directoryIdentity: directoryIdentity({ dev: NTFS_DEV, ino: COLLIDING_INO_A }),
-      cloneCompleted: false,
-      agentCreated: false,
-      agentStarted: false,
-    };
-    await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
-    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
-
-    const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
-    const review = await service.reviewRetirementForUser('dispatcher', receipt.id, destination);
-
-    // Swap destination to a Number-colliding inode before commit -> must refuse.
-    overrides.byPath.set(normalizePathKey(destination), { dev: NTFS_DEV, ino: COLLIDING_INO_A });
-    await expect(service.retireForUser(review.id)).rejects.toMatchObject({ reason: 'retirement_changed' });
-
-    // Unreadable destination stat before commit -> must fail closed.
-    overrides.byPath.set(normalizePathKey(destination), Object.assign(new Error('EACCES'), { code: 'EACCES' }));
-    await expect(service.retireForUser(review.id)).rejects.toMatchObject({ reason: 'retirement_unavailable' });
   });
 
   it('fails closed on every same-directory check (:52, :318, :326, :336, :354) when identities change or stats fail', async () => {
@@ -873,85 +453,6 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
     overrides.byPath.set(normalizePathKey(destination), { dev: NTFS_DEV, ino: DISTINCT_INO_C });
     await expect(service.projectForAgent('dispatcher', legacyReceipt.id)).rejects.toMatchObject({ reason: 'owned_directory_changed' });
   });
-
-  it('matches a legacy receipt for an ID at or above 2^63, so the import-created directory stays ineligible', async () => {
-    const { parent, destination, store } = makeCaseDirs();
-    fs.mkdirSync(destination);
-    expect(asBigIntStat(HIGH_INO_A)).toBeLessThan(0n);
-    installStatOverrides({
-      byPath: new Map([
-        [normalizePathKey(parent), { dev: NTFS_DEV, ino: PARENT_INO_A }],
-        [normalizePathKey(destination), { dev: NTFS_DEV, ino: asBigIntStat(HIGH_INO_A) }],
-      ]),
-    });
-    const plan = makePlan(parent, destination, olderBuildIdentity(NTFS_DEV, PARENT_INO_A));
-    const receipt: ImportReceipt = {
-      id: randomUUID(),
-      plan,
-      phase: 'failed',
-      failedAt: 'initializing',
-      reason: 'git_failed',
-      updatedAt: 2_000,
-      directoryIdentity: olderBuildIdentity(NTFS_DEV, HIGH_INO_A),
-      cloneCompleted: false,
-      agentCreated: false,
-      agentStarted: false,
-    };
-    await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
-    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
-
-    const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
-    await expect(service.reviewRetirementForUser('dispatcher', receipt.id, destination)).rejects.toMatchObject({
-      reason: 'retirement_ineligible',
-    });
-    assertContentFreeRefusalLog({ markerPresent: false, exactEqual: false, numberEqual: true });
-  });
-
-  it('keeps legacy same-directory checks exact for IDs at or above 2^63: the same directory passes, a different one refuses', async () => {
-    const { parent, destination, store } = makeCaseDirs();
-    fs.mkdirSync(destination);
-    const overrides: StatOverrides = {
-      byPath: new Map([
-        [normalizePathKey(parent), { dev: NTFS_DEV, ino: asBigIntStat(HIGH_PARENT) }],
-        [normalizePathKey(destination), { dev: NTFS_DEV, ino: asBigIntStat(HIGH_INO_C) }],
-      ]),
-    };
-    installStatOverrides(overrides);
-    const importId = randomUUID();
-    const plan = makePlan(parent, destination, olderBuildIdentity(NTFS_DEV, HIGH_PARENT));
-    const pending: ImportReceipt = {
-      id: importId,
-      plan,
-      phase: 'failed',
-      failedAt: 'initializing',
-      reason: 'git_failed',
-      updatedAt: 2_000,
-      directoryIdentity: olderBuildIdentity(NTFS_DEV, HIGH_INO_A),
-      cloneCompleted: false,
-      agentCreated: false,
-      agentStarted: false,
-      retirement: {
-        id: randomUUID(),
-        importId,
-        agentId: 'dispatcher',
-        destination,
-        directoryIdentity: olderBuildIdentity(NTFS_DEV, HIGH_INO_C),
-        outcome: { phase: 'failed', reason: 'git_failed', failedAt: 'initializing' },
-        reviewedAt: 3_000,
-        phase: 'pending',
-      },
-    };
-    await store.update((state) => { state.plans.push(plan); state.receipts.push(pending); });
-    await projectStore.reserveRepositoryImport(destination, importId, 'dispatcher', () => 'live');
-    const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
-    const review = await service.reviewRetirementForUser('dispatcher', importId, destination);
-
-    overrides.byPath.set(normalizePathKey(destination), { dev: NTFS_DEV, ino: asBigIntStat(HIGH_INO_D) });
-    await expect(service.retireForUser(review.id)).rejects.toMatchObject({ reason: 'retirement_changed' });
-
-    overrides.byPath.set(normalizePathKey(destination), { dev: NTFS_DEV, ino: asBigIntStat(HIGH_INO_C) });
-    expect((await service.retireForUser(review.id)).retirement?.phase).toBe('completed');
-  });
 });
 
 describe('repository import provenance beside projects.json (#4523)', () => {
@@ -987,47 +488,43 @@ describe('repository import provenance beside projects.json (#4523)', () => {
     await expect(projectStore.reserveRepositoryImport(at('done-0'), randomUUID(), 'dispatcher', finished)).rejects.toThrow(/already belongs/);
   });
 
-  function writeRegistry(retired: number): Array<{ destination: string; importId: string; agentId: string; retiredBy?: string }> {
+  it('moves the oldest entries that are not live, including ones whose attempt was dropped or claim released', async () => {
     const entries = Array.from({ length: 32 }, (_, i) => ({ destination: at(`old-${i}`), importId: randomUUID(), agentId: 'dispatcher',
-      ...(i === retired && { retiredBy: randomUUID() }) }));
+      ...(i === 2 && { retiredBy: randomUUID() }) }));
     fs.mkdirSync(temp.base, { recursive: true });
     fs.writeFileSync(registry(), JSON.stringify({ version: 1, projects: [], repositoryImports: entries }));
-    return entries;
-  }
-
-  it('moves retired entries first, then the oldest finished ones', async () => {
-    const entries = writeRegistry(5);
-    // The ledger removed the retired import's receipt, which it does only after the retirement completed.
-    const outcome = (importId: string) => (importId === entries[5].importId ? undefined : 'finished' as const);
-    await projectStore.reserveRepositoryImport(at('new-1'), randomUUID(), 'dispatcher', outcome);
-    await projectStore.reserveRepositoryImport(at('new-2'), randomUUID(), 'dispatcher', outcome);
-    expect(onDisk(provenance())).toEqual([entries[5].importId, entries[0].importId]);
+    const outcomes = new Map([[entries[0].importId, 'live' as const], [entries[3].importId, 'finished' as const]]);
+    for (let i = 0; i < 3; i++) {
+      await projectStore.reserveRepositoryImport(at(`new-${i}`), randomUUID(), 'dispatcher', (importId) => outcomes.get(importId));
+    }
+    expect(onDisk(provenance())).toEqual([entries[1], entries[2], entries[3]].map((entry) => entry.importId));
+    expect(JSON.parse(fs.readFileSync(provenance(), 'utf8')).repositoryImports[1]).toEqual(entries[2]);
     expect(onDisk(registry())).toHaveLength(32);
+    // A claim a person released in an earlier version still refuses its destination.
+    await expect(projectStore.reserveRepositoryImport(at('old-2'), randomUUID(), 'dispatcher', () => undefined)).rejects.toThrow(/retired import history/);
   });
 
-  it('keeps a retirement the ledger has not finished in projects.json, so reviewing it again still reconciles', async () => {
-    const entries = writeRegistry(0);
-    const pending = entries[0];
-    const outcome = (importId: string) => (importId === pending.importId ? 'retirable' as const : 'finished' as const);
-    await projectStore.reserveRepositoryImport(at('new-1'), randomUUID(), 'dispatcher', outcome);
-    expect(onDisk(provenance())).toEqual([entries[1].importId]);
-    expect(onDisk(registry())).toContain(pending.importId);
-    const scope = { importId: pending.importId, agentId: pending.agentId, destination: pending.destination };
-    await expect(projectStore.reviewRepositoryImportRetirement(scope)).resolves.toMatchObject({ membership: { retiredBy: pending.retiredBy } });
-    const review = { ...scope, id: pending.retiredBy!, outcome: { phase: 'failed' as const } };
-    await expect(projectStore.retireRepositoryImport(review, async () => () => {}, () => {})).resolves.toBeUndefined();
-  });
-
-  it('never moves a live or still-retirable import: full of those, a new import is refused and nothing moves', async () => {
+  it('never moves a live import: full of those, a new import is refused and nothing moves', async () => {
     const ids: string[] = [];
-    const outcome = (importId: string) => (ids.indexOf(importId) % 2 ? 'live' : 'retirable') as 'live' | 'retirable';
     for (let i = 0; i < 32; i++) {
       ids.push(randomUUID());
-      await projectStore.reserveRepositoryImport(at(`held-${i}`), ids[i], 'dispatcher', outcome);
+      await projectStore.reserveRepositoryImport(at(`held-${i}`), ids[i], 'dispatcher', () => 'live');
     }
-    await expect(projectStore.reserveRepositoryImport(at('extra'), randomUUID(), 'dispatcher', outcome)).rejects.toThrow(/membership is full/);
+    await expect(projectStore.reserveRepositoryImport(at('extra'), randomUUID(), 'dispatcher', () => 'live')).rejects.toThrow(/membership is full/);
     expect(onDisk(registry())).toEqual(ids);
     expect(fs.existsSync(provenance())).toBe(false);
+  });
+
+  it('gives a dropped attempt\'s destination to a new import, wherever its entry is kept', async () => {
+    const ids = await reserveFinished(33);
+    expect(onDisk(provenance())).toEqual([ids[0]]);
+    const [again, moved] = [randomUUID(), randomUUID()];
+    const outcome = (importId: string) => ([ids[0], ids[5]].includes(importId) ? undefined : 'finished' as const);
+    await projectStore.reserveRepositoryImport(at('done-5'), again, 'dispatcher', outcome);
+    expect(onDisk(registry())).toEqual([...ids.slice(1).filter((id) => id !== ids[5]), again]);
+    await projectStore.reserveRepositoryImport(at('done-0'), moved, 'dispatcher', outcome);
+    expect(onDisk(registry())).toContain(moved);
+    expect(onDisk(provenance())).toEqual([ids[1]]);
   });
 
   it('a missing provenance file means no provenance for those imports; projects.json is unaffected', async () => {

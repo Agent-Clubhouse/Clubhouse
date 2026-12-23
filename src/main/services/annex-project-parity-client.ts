@@ -1,11 +1,10 @@
 /** Another computer's projects: what this computer's window asks of them (#4675). */
-import type { ImportRetirementReview, ImportStatus, ImportUserResult } from '../../shared/project-import';
 import { isValidParityId } from '../../shared/remote-agent-parity';
 import { isLaunchCatalog, isLaunchCatalogIds } from '../../shared/remote-agent-launch-catalog';
 import type { RemoteLaunchWrapperWriteResult } from '../../shared/remote-project-management';
 import type { LaunchWrapperConfig, McpCatalogEntry } from '../../shared/types';
 import {
-  absent, answer, anyRecord, bool, checked, count, hostCalls, listOf, need, oneOf, record, text, type HostSend, type Read,
+  absent, answer, bool, count, hostCalls, listOf, need, oneOf, record, text, type HostSend, type Read,
 } from './annex-host-call';
 
 function projectPath(projectId: string, rest: string): string {
@@ -22,12 +21,6 @@ const launchWrapper: Read<RemoteLaunchWrapperWriteResult> = value => {
     ? { configured: true, ...record({ binary: text, separator: text, envNames: listOf(text), hasEnv: bool })(value) }
     : { configured: false };
 };
-
-const importResult = <T>(read: Read<T>): Read<ImportUserResult<T>> => value => (
-  record({ ok: bool })(value).ok
-    ? { ok: true, value: record({ value: read })(value).value }
-    : { ok: false, ...record({ reason: text, message: text })(value) }
-);
 
 export function projectParityCalls(send: HostSend) {
   const host = hostCalls(send);
@@ -53,16 +46,6 @@ export function projectParityCalls(send: HostSend) {
       const path = projectPath(projectId, 'reset');
       need(isShortText(confirmName, 256) && !confirmName.includes('\0'), 'project reset confirmation');
       return (await host.post(machine, path, { confirmName }, answer('project reset', record({ ok: bool })))).ok;
-    },
-    async requestProjectImportRetireReview(machine: string, agentId: string, importId: string, destination: string): Promise<ImportUserResult<ImportRetirementReview>> {
-      need(isShortText(agentId, 200) && isShortText(importId, 200) && isShortText(destination, 4096), 'import retirement review request');
-      const review = checked<ImportRetirementReview>({ id: text, importId: text, agentId: text, destination: text, outcome: checked({ phase: text }) });
-      return host.post(machine, '/api/v1/projects/imports/retire-review', { agentId, importId, destination }, answer('project import-retire-review', importResult(review)));
-    },
-    async requestProjectImportRetire(machine: string, reviewId: string): Promise<ImportUserResult<ImportStatus>> {
-      need(isShortText(reviewId, 200), 'import retirement confirmation');
-      const status = checked<ImportStatus>({ id: text, plan: anyRecord, phase: text, recovery: text });
-      return host.post(machine, '/api/v1/projects/imports/retire', { reviewId }, answer('project import-retire', importResult(status)));
     },
   };
 }

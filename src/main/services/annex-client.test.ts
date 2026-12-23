@@ -598,23 +598,6 @@ describe('annex-client', () => {
         if (route === '/api/v1/projects/p1/mcp-catalog') return { ok: true, count: 1 };
         if (route === '/api/v1/projects/p1/default-mcps') return { ok: true, mcpIds: ['ado'] };
         if (route === '/api/v1/projects/p1/reset') return { ok: true };
-        if (route === '/api/v1/projects/imports/retire-review') {
-          return {
-            ok: true,
-            value: {
-              id: 'rev-1', importId: 'imp-1', agentId: 'dispatcher', destination: '/projects/repo',
-              outcome: { phase: 'failed', failedAt: 'initializing', reason: 'history_unavailable' },
-            },
-          };
-        }
-        if (route === '/api/v1/projects/imports/retire') {
-          return {
-            ok: true,
-            value: {
-              id: 'imp-1', plan: { destination: '/projects/repo' }, phase: 'failed', recovery: 'Retired.',
-            },
-          };
-        }
         return {};
       }, async (asked) => {
         await expect(annexClient.requestProjectWriteLaunchWrapper(fingerprint, 'p1', {
@@ -623,14 +606,11 @@ describe('annex-client', () => {
         await expect(annexClient.requestProjectWriteMcpCatalog(fingerprint, 'p1', [{ id: 'ado', name: 'ADO', description: 'Boards' }])).resolves.toEqual({ count: 1 });
         await expect(annexClient.requestProjectWriteDefaultMcps(fingerprint, 'p1', ['ado'])).resolves.toEqual(['ado']);
         await expect(annexClient.requestProjectReset(fingerprint, 'p1', 'Project One')).resolves.toBe(true);
-        await expect(annexClient.requestProjectImportRetireReview(fingerprint, 'dispatcher', 'imp-1', '/projects/repo')).resolves.toMatchObject({ ok: true, value: { id: 'rev-1' } });
-        await expect(annexClient.requestProjectImportRetire(fingerprint, 'rev-1')).resolves.toMatchObject({ ok: true, value: { id: 'imp-1' } });
 
         // Client-side validation rejects malformed inputs before dialling.
         await expect(annexClient.requestProjectWriteLaunchWrapper(fingerprint, '../bad', null)).rejects.toThrow(/invalid/i);
         await expect(annexClient.requestProjectReset(fingerprint, 'p1', '')).rejects.toThrow(/invalid project reset confirmation/i);
-        await expect(annexClient.requestProjectImportRetire(fingerprint, '')).rejects.toThrow(/invalid import retirement confirmation/i);
-        expect(asked).toHaveLength(6);
+        expect(asked).toHaveLength(4);
       });
 
       // Rejects malformed responses and any response echoing an `env` field.
@@ -641,8 +621,6 @@ describe('annex-client', () => {
         await expect(annexClient.requestProjectWriteMcpCatalog(fingerprint, 'p1', [])).rejects.toThrow(/invalid project write-mcp-catalog/i);
         await expect(annexClient.requestProjectWriteDefaultMcps(fingerprint, 'p1', [])).rejects.toThrow(/invalid project write-default-mcps/i);
         await expect(annexClient.requestProjectReset(fingerprint, 'p1', 'Alpha')).rejects.toThrow(/invalid project reset/i);
-        await expect(annexClient.requestProjectImportRetireReview(fingerprint, 'dispatcher', 'imp-1', '/p')).rejects.toThrow(/invalid project import-retire-review/i);
-        await expect(annexClient.requestProjectImportRetire(fingerprint, 'rev-1')).rejects.toThrow(/invalid project import-retire/i);
       });
     });
 

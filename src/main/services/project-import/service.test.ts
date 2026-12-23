@@ -403,7 +403,7 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     }
   }
 
-  function earlier(kind: 'completed' | 'failed' | 'retired', updatedAt: number): ImportReceipt {
+  function earlier(kind: 'completed' | 'failed', updatedAt: number): ImportReceipt {
     const id = randomUUID();
     const parent = path.join(f.work, `earlier-${id}`);
     const plan = {
@@ -412,16 +412,15 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     };
     const receipt: ImportReceipt = { id, plan, phase: 'completed', updatedAt, cloneCompleted: true, projectId: `proj_${id}`, agentCreated: false, agentStarted: false };
     if (kind === 'completed') return receipt;
-    const failed: ImportReceipt = { ...receipt, phase: 'failed', failedAt: 'reserved', reason: 'git_failed', cloneCompleted: false, projectId: undefined };
-    if (kind === 'failed') return failed;
-    return { ...failed, retirement: { id: randomUUID(), importId: id, agentId: 'dispatcher', destination: plan.destination,
-      outcome: { phase: 'failed', reason: 'git_failed', failedAt: 'reserved' }, reviewedAt: 1, phase: 'completed' } };
+    return { ...receipt, phase: 'failed', failedAt: 'reserved', reason: 'git_failed', cloneCompleted: false, projectId: undefined };
   }
+
+  const recent = Date.now() - 60_000;
 
   it(`previews and starts after ${IMPORT_HISTORY_MAX} earlier imports that completed, failed or were cancelled`, async () => {
     await f.store.update((state) => {
       for (let i = 0; i < IMPORT_HISTORY_MAX; i++) {
-        const r = earlier(i % 2 ? 'completed' : 'failed', i);
+        const r = earlier(i % 2 ? 'completed' : 'failed', recent + i);
         state.receipts.push(r);
         state.plans.push(structuredClone(r.plan));
       }
@@ -434,11 +433,11 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     expect(state.plans.map((p) => p.id)).toEqual([receipt.plan.id]);
   }, 10_000); // Complete real Git checkout and guarded registration.
 
-  it('a ledger near its byte cap with retired receipts still starts, keeping every other receipt', async () => {
+  it('a ledger near its byte cap with stopped attempts still starts, keeping every other receipt', async () => {
     const completed = earlier('completed', 0);
     await f.store.update((state) => {
       state.receipts.push(completed);
-      fill(state, (i) => earlier('retired', i));
+      fill(state, (i) => earlier('failed', recent + i));
     });
     const before = (await f.store.get()).receipts;
     const { receipt } = await start(f);
@@ -446,19 +445,30 @@ describe('finished imports never use up import capacity (#4523)', { timeout: REA
     const after = (await f.store.get()).receipts;
     expect(after.map((r) => r.id)).toContain(completed.id);
     expect(after.map((r) => r.id)).toContain(receipt.id);
-    // Only the oldest retirements made room.
-    const retired = before.filter((r) => r.retirement);
-    const kept = after.filter((r) => r.retirement);
-    expect(kept.length).toBeLessThan(retired.length);
-    expect(kept.map((r) => r.id)).toEqual(retired.slice(retired.length - kept.length).map((r) => r.id));
+    // Only the oldest stopped attempts made room.
+    const stopped = before.filter((r) => r.phase === 'failed');
+    const kept = after.filter((r) => r.phase === 'failed');
+    expect(kept.length).toBeGreaterThan(0);
+    expect(kept.length).toBeLessThan(stopped.length);
+    expect(kept.map((r) => r.id)).toEqual(stopped.slice(stopped.length - kept.length).map((r) => r.id));
   }, 10_000); // Complete real Git checkout and guarded registration.
 
-  it('a ledger full of outcomes that are not retired still refuses, and keeps them all', async () => {
+  it('a ledger full of completed imports still refuses, and keeps them all', async () => {
     await f.store.update((state) => fill(state, (i) => earlier('completed', i)));
     const before = (await f.store.get()).receipts.map((r) => r.id);
     await expect(start(f)).rejects.toMatchObject({ reason: 'history_limit' });
     expect((await f.store.get()).receipts.map((r) => r.id)).toEqual(before);
     expect(fs.existsSync(f.destination)).toBe(false);
+  });
+
+  it('still lists old stopped attempts when their records cannot be dropped, and drops them at a later read', async () => {
+    const old = earlier('failed', 1);
+    const completed = earlier('completed', 1);
+    await f.store.update((state) => { state.receipts.push(old, completed); });
+    vi.mocked(f.store.update).mockRejectedValueOnce(new ImportError('history_unavailable', 'not saved'));
+    expect((await f.service.listForUser()).map((r) => r.id)).toEqual([old.id, completed.id]);
+    expect((await f.service.listForUser()).map((r) => r.id)).toEqual([completed.id]);
+    expect((await f.store.get()).receipts.map((r) => r.id)).toEqual([completed.id]);
   });
 });
 

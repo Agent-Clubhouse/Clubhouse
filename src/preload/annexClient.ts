@@ -323,7 +323,5 @@ export const annexClient = {
   projectWriteMcpCatalog: forward<Projects['requestProjectWriteMcpCatalog']>(IPC.ANNEX_CLIENT.PROJECT_WRITE_MCP_CATALOG),
   projectWriteDefaultMcps: forward<Projects['requestProjectWriteDefaultMcps']>(IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS),
   projectReset: forward<Projects['requestProjectReset']>(IPC.ANNEX_CLIENT.PROJECT_RESET),
-  projectImportRetireReview: forward<Projects['requestProjectImportRetireReview']>(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW),
-  projectImportRetire: forward<Projects['requestProjectImportRetire']>(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE),
   },
 };

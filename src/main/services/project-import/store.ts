@@ -6,7 +6,6 @@ import { getBaseDirPath } from '../base-dir';
 import { appLog } from '../log-service';
 import { markImportsChanged } from './change-signal';
 import { SAFE_OPEN, fileSignature } from './checkout';
-import { retirementFileWitness } from './retirement-witness';
 import { ACTIVE_PHASES, IMPORT_EFFECTS, ImportError, containsControlCharacters, validateGithubUrl, validateImportBranch, type ImportPlan, type ImportReceipt, type ImportState } from './types';
 import { isRecord, onlyKeys } from '../../../shared/records';
 import { fillBuffer, fillBufferSync } from '../../util/fill-buffer';
@@ -109,27 +108,35 @@ function encodedBytes(state: ImportState): number {
   return Buffer.byteLength(`${JSON.stringify(state, null, 2)}\n`, 'utf8');
 }
 
+/** How long a stopped attempt that downloaded nothing stays listed. */
+export const STOPPED_ATTEMPT_KEPT_MS = 7 * 24 * 60 * 60_000;
+
+/** An attempt whose history ends before its first download: no checkout, project or agent came of it. */
+function neverDownloaded(r: ImportReceipt): boolean {
+  return !r.cloneCompleted && !r.projectId && !r.agentCreation
+    && (['reserved', 'initializing'].includes(r.phase)
+      || (['failed', 'cancelled'].includes(r.phase) && ['reserved', 'initializing'].includes(r.failedAt ?? '')));
+}
+
 /**
- * Makes room near the byte limit by dropping the oldest receipts whose retirement completed and
- * that name no project, with their plans (#4523). Their provenance stays retired in the project
- * registry, which no longer reads them. Any other receipt is kept, so the write can still refuse.
+ * Forgets stopped attempts that never downloaded anything, with their plans: old ones, and the
+ * oldest others while the history is over its byte limit (#4523). Only the record goes. A folder
+ * the attempt made, a project registered there since and the registry's entry all stay. Any
+ * other receipt is kept, so the write can still refuse.
  */
-export function compactRetiredReceipts(state: ImportState): void {
-  if (encodedBytes(state) <= IMPORT_STATE_MAX_BYTES) return;
-  const retired = state.receipts
-    .filter((r) => r.retirement?.phase === 'completed' && !r.retirement.project && !r.projectId)
-    .sort((a, b) => a.updatedAt - b.updatedAt);
-  for (const receipt of retired) {
+export function dropStoppedAttempts(state: ImportState, now: number, running: (importId: string) => boolean): void {
+  const stopped = state.receipts.filter((r) => neverDownloaded(r) && !running(r.id)).sort((a, b) => a.updatedAt - b.updatedAt);
+  for (const receipt of stopped) {
+    if (now - receipt.updatedAt < STOPPED_ATTEMPT_KEPT_MS && encodedBytes(state) <= IMPORT_STATE_MAX_BYTES) return;
     state.receipts = state.receipts.filter((r) => r !== receipt);
     state.plans = state.plans.filter((p) => p.id !== receipt.plan.id);
-    if (encodedBytes(state) <= IMPORT_STATE_MAX_BYTES) return;
   }
 }
 
 export function encodeImportState(state: ImportState): string {
   const body = `${JSON.stringify(state, null, 2)}\n`;
   if (Buffer.byteLength(body, 'utf8') > IMPORT_STATE_MAX_BYTES) {
-    throw new ImportError('history_limit', 'Import history reached its byte limit. Existing imports are preserved; no new filesystem operation was started. Retiring stopped imports in Repository imports frees room; completed imports are kept.');
+    throw new ImportError('history_limit', 'Import history reached its byte limit. Existing imports are preserved; no new filesystem operation was started. Clubhouse drops only stopped attempts that downloaded nothing; other outcomes are kept.');
   }
   return body;
 }
@@ -307,33 +314,17 @@ export class ImportStore {
     return result!;
   }
 
-  /** Seal the exact journal committed by this operation; never adopt a later valid ledger. */
-  retirementCommitWitness(expected: ImportState): () => void {
-    const witness = retirementFileWitness(this.file, IMPORT_STATE_MAX_BYTES);
-    decodeImportState(witness.bytes.toString('utf8'));
-    if (!witness.bytes.equals(Buffer.from(encodeImportState(expected), 'utf8'))) {
-      throw new ImportError('retirement_changed', 'The durable retirement intent changed before provenance commit.');
-    }
-    return witness.check;
-  }
-
   async get(): Promise<ImportState> {
     await this.queue;
     return (await this.read()).state;
   }
 
-  update(
-    fn: (state: ImportState) => void,
-    hooks?: { precondition?: () => void; onCommitted?: () => void },
-  ): Promise<ImportState> {
+  update(fn: (state: ImportState) => void): Promise<ImportState> {
     const operation = this.queue.then(async () => {
-      hooks?.precondition?.();
       const { state, seal: original } = await this.read();
-      hooks?.precondition?.();
       fn(state);
       const body = encodeImportState(state);
       decodeImportState(body);
-      hooks?.precondition?.();
       try { await fsp.mkdir(path.dirname(this.file), { recursive: true }); } catch {
         // telemetry-exempt: parent creation diagnostics remain private.
         throw historyUnavailable('temp_seal', 'parent');
@@ -399,12 +390,10 @@ export class ImportStore {
           if (fileSignature(current) === fileSignature(verifiedOriginal!.stat)) break;
           if (attempt === 1) throw historyUnavailable(category, 'final_churn', ['ctimeNs']);
         }
-        hooks?.precondition?.();
         stage = 'rename';
         await fsp.rename(temp, this.file);
         committed = true;
         markImportsChanged();
-        hooks?.onCommitted?.();
       } catch (error) {
         // telemetry-exempt: cleanup only the exact owned staged bytes; preserve unexpected state.
         failure = error instanceof ImportError ? error : historyUnavailable(category, `${stage}_io`);
