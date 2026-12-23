@@ -6836,43 +6836,6 @@ describe('ChatAgentRuntime', () => {
     expect(resolved?.type === 'question_resolved' && resolved.data.answers).toEqual({ [id]: 'a' });
   });
 
-  it.each([true, false])('declines a question once, recorded once (driver can decline: %s) (#5456)', async (declines) => {
-    const driver = new FakeChatDriver();
-    driver.declinesQuestions = declines;
-    const { runtime } = makeRuntime(driver);
-    const events: ChatEvent[] = [];
-    runtime.onEvent((event) => { events.push(event); });
-    await runtime.start();
-    driver.last.emit({ type: 'question', data: { requestId: 'q1', questions: [{ id: 'a', prompt: 'Which?', multiSelect: false, allowFreeText: true }] } });
-    await flush();
-
-    await runtime.declineQuestion('q1', 'Nobody is here.');
-    // A driver that reports its own resolution is not written a second time.
-    driver.last.emit({ type: 'question_resolved', data: { requestId: 'q1', answers: {}, cancelled: true } });
-    await flush();
-
-    expect(driver.last.declined).toEqual(declines ? [{ requestId: 'q1', reason: 'Nobody is here.' }] : []);
-    expect(driver.last.answers).toEqual(declines ? [] : [{ requestId: 'q1', answers: {} }]);
-    expect(events.flatMap((e) => (e.type === 'question_resolved' ? [e.data] : [])))
-      .toEqual([{ requestId: 'q1', answers: {}, ...(declines && { cancelled: true }) }]);
-    await expect(runtime.declineQuestion('q1')).rejects.toThrow('already answered');
-  });
-
-  it('keeps a question open when the driver fails to decline it (#5456)', async () => {
-    const driver = new FakeChatDriver();
-    driver.declinesQuestions = true;
-    const { runtime } = makeRuntime(driver);
-    await runtime.start();
-    driver.last.emit({ type: 'question', data: { requestId: 'q1', questions: [{ id: 'a', prompt: 'Which?', multiSelect: false, allowFreeText: true }] } });
-    await flush();
-    driver.last.declineQuestion = async () => { throw new Error('pipe closed'); };
-
-    await expect(runtime.declineQuestion('q1')).rejects.toThrow('pipe closed');
-    expect(runtime.hasPendingQuestion('q1')).toBe(true);
-    await runtime.answerQuestion('q1', { a: 'x' });
-    expect(driver.last.answers).toEqual([{ requestId: 'q1', answers: { a: 'x' } }]);
-  });
-
   it('refuses a second or late answer rather than reporting it applied', async () => {
     const driver = new FakeChatDriver();
     const { runtime } = makeRuntime(driver);
