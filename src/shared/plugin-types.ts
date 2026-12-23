@@ -466,8 +466,9 @@ export interface StorageAPI {
 }
 
 /**
- * Files of the plugin's project. Every path is relative to the project folder. A path outside it, or one with a
- * leading slash, is refused: the call rejects, and so does `fileExists` rather than answering false.
+ * Files of the plugin's project. Paths are relative to the project folder. A full path is taken too when it is inside
+ * that folder, so `/src/a.ts` is a path on the disk and not one in the project. A path outside the folder is refused:
+ * the call rejects, and so does `fileExists` rather than answering false.
  */
 export interface ProjectAPI {
   readFile(relativePath: string): Promise<string>;
