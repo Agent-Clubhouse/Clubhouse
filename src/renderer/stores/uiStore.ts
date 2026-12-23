@@ -5,10 +5,9 @@ import { rendererLog } from '../plugins/renderer-logger';
 import { usePluginStore } from '../plugins/plugin-store';
 import { migrateRetiredExplorerTab } from '../plugins/retired-plugins';
 import { isRetiredTitleTab } from '../chrome/retiredTitleTabs';
-import { panelScopeKey, useAgentPanelStore } from '../chrome/agentPanelStore';
+import { panelScopeFor, panelScopeKey, useAgentPanelStore } from '../chrome/agentPanelStore';
 import { useAgentStore } from './agentStore';
 import { useProjectStore } from './projectStore';
-import { parseNamespacedId } from './remoteProjectStore';
 import { useAnnexClientStore } from './annexClientStore';
 
 const ACTIVE_HOST_KEY = 'clubhouse_active_host';
@@ -88,12 +87,9 @@ function closeFallbackPanel(projectId = useProjectStore.getState().activeProject
   const agents = useAgentStore.getState();
   const agentId = agents.projectActiveAgent[projectId] ?? agents.activeAgentId;
   if (!agentId) return;
-  const remote = parseNamespacedId(projectId);
-  const remoteAgent = parseNamespacedId(agentId);
-  const fingerprint = remote ? useAnnexClientStore.getState().satellites.find(host => host.id === remote.satelliteId)?.fingerprint : null;
-  if (remote && (!fingerprint || remoteAgent?.satelliteId !== remote.satelliteId)) return;
-  const key = panelScopeKey({ hostId: remote ? `remote:${fingerprint!.toLowerCase()}` : 'local',
-    projectId: remote?.agentId ?? projectId, agentId: remoteAgent?.agentId ?? agentId });
+  const scope = panelScopeFor(projectId, agentId, useAnnexClientStore.getState().satellites);
+  if (!scope) return;
+  const key = panelScopeKey(scope);
   const current = useAgentPanelStore.getState().panels[key];
   if (current?.open) useAgentPanelStore.setState(state => ({ panels: { ...state.panels, [key]: { ...current, open: false } } }));
 }

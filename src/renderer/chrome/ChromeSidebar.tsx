@@ -1,5 +1,5 @@
 import { useLegacyPluginTabs } from './pluginTabSurfaces';
-import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
+import { DEFAULT_PANEL, panelScopeFor, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 import { RemoteProjectDialog } from '../features/projects/RemoteProjectDialog';
 import { useSettingsHostStore } from '../features/settings/settingsHostStore';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -694,12 +694,8 @@ export function ChromeSidebar() {
   const openTerminal = useCallback((agent: Agent) => {
     if (agent.kind !== 'durable') return;
     openAgent(agent, () => {
-      const remote = parseNamespacedId(agent.projectId);
-      const remoteAgent = parseNamespacedId(agent.id);
-      const fingerprint = remote ? useAnnexClientStore.getState().satellites.find(host => host.id === remote.satelliteId)?.fingerprint : null;
-      if (remote && (!fingerprint || remoteAgent?.satelliteId !== remote.satelliteId)) return;
-      const scope = { hostId: remote ? `remote:${fingerprint!.toLowerCase()}` : 'local',
-        projectId: remote?.agentId ?? agent.projectId, agentId: remoteAgent?.agentId ?? agent.id };
+      const scope = panelScopeFor(agent.projectId, agent.id, useAnnexClientStore.getState().satellites);
+      if (!scope) return;
       const store = useAgentPanelStore.getState();
       const panel = store.panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
       const tabs = panel.innerTabs.terminal;
