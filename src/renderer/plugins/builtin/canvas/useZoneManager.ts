@@ -77,13 +77,24 @@ export function useZoneManager({
 
     const cleanup = () => {
       stopDrag();
-      window.removeEventListener('blur', handleBlur);
+      window.removeEventListener('blur', endDrag);
       zoneDragCleanupRef.current = null;
     };
 
+    const endDrag = () => {
+      onSingleDragPosChange(new Map());
+      setZoneDrag(null);
+      setZoneDragDelta({ dx: 0, dy: 0 });
+      cleanup();
+    };
+
+    const deltaTo = (ev: MouseEvent) => ({
+      dx: (ev.clientX - startMouseX) / viewport.zoom,
+      dy: (ev.clientY - startMouseY) / viewport.zoom,
+    });
+
     const handleMove = (ev: MouseEvent) => {
-      const dx = (ev.clientX - startMouseX) / viewport.zoom;
-      const dy = (ev.clientY - startMouseY) / viewport.zoom;
+      const { dx, dy } = deltaTo(ev);
       setZoneDragDelta({ dx, dy });
       const dragPositions = new Map<string, Position>();
       for (const [id, pos] of startPositions) {
@@ -93,29 +104,18 @@ export function useZoneManager({
     };
 
     const handleUp = (ev: MouseEvent) => {
-      const dx = (ev.clientX - startMouseX) / viewport.zoom;
-      const dy = (ev.clientY - startMouseY) / viewport.zoom;
+      const { dx, dy } = deltaTo(ev);
       const positions = new Map<string, Position>();
       for (const [id, pos] of startPositions) {
         positions.set(id, snapPosition({ x: pos.x + dx, y: pos.y + dy }));
       }
       onMoveViews(positions);
-      onSingleDragPosChange(new Map());
-      setZoneDrag(null);
-      setZoneDragDelta({ dx: 0, dy: 0 });
-      cleanup();
-    };
-
-    const handleBlur = () => {
-      onSingleDragPosChange(new Map());
-      setZoneDrag(null);
-      setZoneDragDelta({ dx: 0, dy: 0 });
-      cleanup();
+      endDrag();
     };
 
     zoneDragCleanupRef.current = cleanup;
     const stopDrag = trackWindowDrag(handleMove, handleUp);
-    window.addEventListener('blur', handleBlur);
+    window.addEventListener('blur', endDrag);
   }, [zones, views, viewport.zoom, onMoveViews, onSingleDragPosChange]);
 
   // Clean up zone drag listeners on unmount

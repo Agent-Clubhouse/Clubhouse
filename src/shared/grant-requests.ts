@@ -1,5 +1,5 @@
-import { GRANT_ACTION_LABELS, type GrantChangeMode } from './agent-grant-changes';
-import type { GrantAction, GrantTarget } from './agent-grants';
+import type { GrantChangeMode } from './agent-grant-changes';
+import { GRANT_ACTION_LABELS, type GrantAction, type GrantTarget } from './agent-grants';
 
 /** Host-derived provenance for an exact foreign call; not part of a remote pending reply. */
 export interface RemoteGrantCallerContext {

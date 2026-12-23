@@ -1,32 +1,23 @@
-# Provider descriptors and the effective feature contract
+# Provider descriptors
 
 Issues: #3787 (descriptor), #3803 (Auto policy). Epic #3785.
 
 Clubhouse keeps each provider's own integration: the Claude Agent SDK, the Codex app-server, the Copilot SDK, and each CLI in a
 terminal. They are not moved onto one protocol. What is shared is the
-app-facing contract. A surface asks what a provider offers and gets an answer
-that says where it came from.
+app-facing contract.
 
 ## Layers
 
 | Layer | Where | Decides |
 |---|---|---|
-| Static policy | `src/shared/providers/descriptors.ts` | Names, glyph, badge, install link, telemetry code, Access levels per runtime, helper presets, Auto policy and quota kind, capacity tracking, state folder, declared features |
+| Static policy | `src/shared/providers/descriptors.ts` | Names, glyph, badge, install link, telemetry code, Access levels per runtime, helper presets, Auto policy and quota kind, capacity tracking, state folder, session history |
 | Negotiated session | each driver's `ChatCapabilities` in `session_started` | What a running chat session offers |
-| Effective feature | `resolveEffectiveFeature` in `src/shared/providers/features.ts` | What a surface may offer, with a source and reason |
 
-Resolution order:
-
-1. A declaration with `policy: 'forbidden'` is a Clubhouse decision. It is unsupported whatever a session reports.
-2. With a live session, a feature that maps directly onto a capability field (steering, cancellation, images, questions, session resume, usage, model switch, effort switch) follows the session. Tools, MCP, managed instructions, skills, permissions and session history are never inferred from those fields.
-3. A `conditional` declaration lists conditions (platform, version, auth, setting). Each needs evidence from the caller. One unmet condition makes the feature unsupported with that condition's description, and a condition with no evidence leaves it `conditional`. Neither case is treated as met.
-4. Otherwise the declaration applies. A feature the provider doesn't declare is `unknown`. Clubhouse doesn't treat it as unsupported or as supported.
-
-Only `supported` offers the feature.
+What a running chat session offers comes from its negotiated capabilities alone.
 
 ## Existing providers
 
-Chat features, as each driver publishes them. `provider-feature-mapping.test.ts` checks this table against the drivers' exported capability records. Descriptor features are declarations, not proof from a live session. Behaviour still lives in each driver, and this table claims no parity beyond what it lists.
+Chat features, as each driver publishes them. Behaviour still lives in each driver, and this table claims no parity beyond what it lists.
 
 | Feature | Claude Code (Agent SDK) | Codex (app-server) | Copilot (SDK) |
 |---|---|---|---|
@@ -39,7 +30,7 @@ Chat features, as each driver publishes them. `provider-feature-mapping.test.ts`
 | Model switch | live | from the next message | live |
 | Effort switch | live | from the next message | live |
 
-Every provider declares session history for remote Details. Features not in the table are undeclared, so they resolve to `unknown`.
+Every descriptor says whether Clubhouse reads the provider's session history for remote Details.
 
 | Policy | Claude Code | Codex | Copilot |
 |---|---|---|---|

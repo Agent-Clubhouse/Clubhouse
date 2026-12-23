@@ -13,10 +13,10 @@
  *   recording audit + lossless undo history, and notifying the user.
  */
 
-import { evaluateGrant, GRANT_ACTIONS, GRANT_REFUSAL_MESSAGES, widerOrSame, type GrantAction, type GrantTarget } from '../../../../shared/agent-grants';
+import { GRANT_ACTION_LABELS, evaluateGrant, GRANT_ACTIONS, GRANT_REFUSAL_MESSAGES, widerOrSame, type GrantAction, type GrantTarget } from '../../../../shared/agent-grants';
 import { isQuestionStatus } from '../../../../shared/chat-agent-status';
 import {
-  GRANT_ACTION_LABELS, GRANT_MODE_RANK, connectionReadScope, grantKey, grantTargetLabel,
+  GRANT_MODE_RANK, connectionReadScope, grantKey, grantTargetLabel,
   isExplicitDefaultGrantChoice, isFixedGrant, normalizeGrantChanges,
   type GrantChangeMode,
 } from '../../../../shared/agent-grant-changes';

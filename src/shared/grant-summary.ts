@@ -1,5 +1,5 @@
-import { GRANT_ACTION_LABELS, connectionReadSummary, type AgentGrantChanges, grantTargetLabel, targetKey, templateBase, type TemplateGrant } from './agent-grant-changes';
-import type { Grant, GrantAction } from './agent-grants';
+import { connectionReadSummary, type AgentGrantChanges, grantTargetLabel, targetKey, templateBase, type TemplateGrant } from './agent-grant-changes';
+import { GRANT_ACTION_LABELS, type Grant, type GrantAction } from './agent-grants';
 import { defaultGrants, type GrantCallerFacts } from './default-grants';
 import type { OrchestrationPolicyConfig } from './orchestration-policy';
 

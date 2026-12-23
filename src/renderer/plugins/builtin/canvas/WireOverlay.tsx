@@ -8,7 +8,7 @@
 import React, { useMemo } from 'react';
 import type { CanvasView } from './canvas-types';
 import type { McpBindingEntry } from '../../../stores/mcpBindingStore';
-import { computeWirePath, bezierPathWithOffsets, viewRect, closestEdgeMidpoint } from './wire-utils';
+import { computeWirePath, bezierPathWithOffsets, viewRect } from './wire-utils';
 import type { EdgeMidpoint } from './wire-utils';
 import { WireFlowDots } from './WireFlowDots';
 import { useWirePhysics } from './useWirePhysics';
@@ -22,10 +22,7 @@ import { buildViewIndex, resolveBindingWireViews, resolveZoneWireViews, bindingW
  * flow dots.
  */
 const WIRE_WIDTH = 1.5;
-/** Unidirectional wire color */
-const UNI_COLOR = 'rgb(var(--ctp-overlay0))';
-/** Bidirectional wire color */
-const BIDIR_COLOR = 'rgb(var(--ctp-overlay0))';
+const WIRE_COLOR = 'rgb(var(--ctp-overlay0))';
 
 /** Check whether a reverse binding exists (agent→target has a matching target→agent). */
 function isBidirectional(binding: McpBindingEntry, allBindings: McpBindingEntry[]): boolean {
@@ -33,6 +30,11 @@ function isBidirectional(binding: McpBindingEntry, allBindings: McpBindingEntry[
   return allBindings.some(
     (b) => b.agentId === binding.targetId && b.targetId === binding.agentId,
   );
+}
+
+/** A card's rect where it is now, also while it's dragged. */
+function currentRect(view: CanvasView, viewPositions: WireOverlayProps['viewPositions']) {
+  return viewRect(viewPositions?.get(view.id) ?? view.position, view.size);
 }
 
 interface WireOverlayProps {
@@ -127,7 +129,6 @@ const WireGroup = React.memo(function WireGroup({
     ? sleepingAgentIds.has(binding.agentId) || sleepingAgentIds.has(binding.targetId)
     : false;
 
-  const wireColor = bidir ? BIDIR_COLOR : UNI_COLOR;
   const fwdMarker = bidir ? 'url(#wire-arrow-fwd-bidir)' : 'url(#wire-arrow-fwd)';
   const revMarker = 'url(#wire-arrow-rev-bidir)';
 
@@ -158,7 +159,7 @@ const WireGroup = React.memo(function WireGroup({
         markerEnd={fwdMarker}
         markerStart={bidir ? revMarker : undefined}
         style={{
-          stroke: wireColor,
+          stroke: WIRE_COLOR,
           pointerEvents: 'none',
           opacity: isDimmed ? 0.35 : 1,
           transition: 'opacity 0.5s ease',
@@ -186,15 +187,11 @@ export const WireOverlay = React.memo(function WireOverlay({
 
   // Zone wires render as a single bundled wire to the zone.
   const zoneWires = useMemo(() => {
-    if (!zoneWireDefinitions || zoneWireDefinitions.length === 0) return [];
     const result: Array<{ id: string; path: string }> = [];
-    for (const wire of zoneWireDefinitions) {
+    for (const wire of zoneWireDefinitions ?? []) {
       const resolved = resolveZoneWireViews(wire, viewIndex);
       if (!resolved) continue;
-      const { source, target } = resolved;
-      const srcPos = viewPositions?.get(source.id) ?? source.position;
-      const tgtPos = viewPositions?.get(target.id) ?? target.position;
-      const { path } = computeWirePath(viewRect(srcPos, source.size), viewRect(tgtPos, target.size));
+      const { path } = computeWirePath(currentRect(resolved.source, viewPositions), currentRect(resolved.target, viewPositions));
       result.push({ id: wire.id, path });
     }
     return result;
@@ -217,15 +214,14 @@ export const WireOverlay = React.memo(function WireOverlay({
     }> = [];
 
     for (const binding of bindings) {
+      const realBidir = isBidirectional(binding, bindings);
       // Force all agent-to-agent wires bidirectional when the setting is on
-      const bidir = (forceBidirectional && binding.targetKind === 'agent')
-        || isBidirectional(binding, bindings);
+      const bidir = (forceBidirectional && binding.targetKind === 'agent') || realBidir;
 
       // For bidirectional pairs, render only one wire per pair.
       // When both directions exist as real bindings, prefer the one
       // where agentId < targetId for deterministic rendering order.
       if (bidir) {
-        const realBidir = isBidirectional(binding, bindings);
         if (realBidir && binding.agentId > binding.targetId) continue;
         const pairKey = [binding.agentId, binding.targetId].sort().join('--');
         if (rendered.has(pairKey)) continue;
@@ -236,28 +232,22 @@ export const WireOverlay = React.memo(function WireOverlay({
       // shows the wire on each of them, not only the last (#2415).
       resolveBindingWireViews(binding, viewIndex).forEach((pair, i) => {
         const { source, target } = pair;
-        const srcPos = viewPositions?.get(source.id) ?? source.position;
-        const tgtPos = viewPositions?.get(target.id) ?? target.position;
-
-        const srcRect = viewRect(srcPos, source.size);
-        const tgtRect = viewRect(tgtPos, target.size);
+        const direct = computeWirePath(currentRect(source, viewPositions), currentRect(target, viewPositions));
         // Use ELK-routed path when available, otherwise compute direct bezier.
         // A routed path was laid out for one card, so other cards get a bezier.
-        const { path, from, to } = binding.routedPath && i === 0
-          ? { path: binding.routedPath, from: closestEdgeMidpoint(srcRect, tgtRect), to: closestEdgeMidpoint(tgtRect, srcRect) }
-          : computeWirePath(srcRect, tgtRect);
+        const routedPath = i === 0 ? binding.routedPath : undefined;
 
         result.push({
           key: bindingWireKey(binding, pair, i),
           activityKey: bindingWireKey(binding, pair, 0),
-          path,
-          from,
-          to,
+          path: routedPath || direct.path,
+          from: direct.from,
+          to: direct.to,
           fromViewId: source.id,
           toViewId: target.id,
           binding,
           bidir,
-          routed: !!binding.routedPath && i === 0,
+          routed: !!routedPath,
         });
       });
     }
@@ -310,10 +300,10 @@ export const WireOverlay = React.memo(function WireOverlay({
     >
       <defs>
         {/* Unidirectional arrowhead */}
-        <ArrowMarker id="wire-arrow-fwd" color={UNI_COLOR} />
+        <ArrowMarker id="wire-arrow-fwd" color={WIRE_COLOR} />
         {/* Bidirectional arrowheads */}
-        <ArrowMarker id="wire-arrow-fwd-bidir" color={BIDIR_COLOR} />
-        <ArrowMarker id="wire-arrow-rev-bidir" color={BIDIR_COLOR} reversed />
+        <ArrowMarker id="wire-arrow-fwd-bidir" color={WIRE_COLOR} />
+        <ArrowMarker id="wire-arrow-rev-bidir" color={WIRE_COLOR} reversed />
         {/* Zone wire arrowhead (mauve) */}
         <ArrowMarker id="zone-wire-arrow" color={ZONE_WIRE_COLOR} />
         {/* Wire path definitions (referenced by flow dots via <mpath>) */}

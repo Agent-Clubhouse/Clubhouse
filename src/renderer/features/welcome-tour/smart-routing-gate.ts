@@ -44,9 +44,8 @@ export function smartRoutingClis(clis: readonly CliReadiness[], options: { copil
     .filter((cli) => {
       if (!isAutoCandidateProvider(cli.id) || !cli.installed || !cli.turnedOn) return false;
       const routing = providerDescriptor(cli.id)?.helperRouting;
-      if (!routing || routing.auto !== 'candidate') return false;
       // Copilot can be turned off for Smart routing alone.
-      return routing.allowSetting !== 'copilotAuto' || options.copilotAllowed;
+      return routing?.allowSetting !== 'copilotAuto' || options.copilotAllowed;
     })
     .map((cli) => cli.id)
     .sort((a, b) => Number(hasQuotaReader(b)) - Number(hasQuotaReader(a)) || rank(a) - rank(b));

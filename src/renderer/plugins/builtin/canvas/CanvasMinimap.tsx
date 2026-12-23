@@ -33,10 +33,11 @@ interface CanvasMinimapProps {
 
 // ── Tiny SVG icons for minimap view type badges ─────────────────────
 
-function BadgeIcon({ children }: { children: React.ReactNode }) {
-  return (
+function BadgeIcon({ view }: { view: CanvasView }) {
+  const shape = badgeShape(view);
+  return shape && (
     <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-      {children}
+      {BADGE_SHAPES[shape]}
     </svg>
   );
 }
@@ -79,19 +80,15 @@ const BADGE_SHAPES = {
   plugin: <rect x="4" y="4" width="16" height="16" rx="2" />,
 };
 
-function viewIcon(view: CanvasView): React.ReactNode {
-  if (view.type === 'anchor') return <AnchorIcon size={10} strokeWidth={2.5} />;
-  if (view.type === 'agent') return <BadgeIcon>{BADGE_SHAPES.agent}</BadgeIcon>;
-  if (view.type === 'plugin') {
-    const pv = view as PluginCanvasView;
-    const wt = pv.pluginWidgetType;
-    if (wt.includes('file')) return <BadgeIcon>{BADGE_SHAPES.file}</BadgeIcon>;
-    if (wt.includes('terminal') || wt.includes('shell')) return <BadgeIcon>{BADGE_SHAPES.terminal}</BadgeIcon>;
-    if (wt.includes('browser') || wt.includes('webview')) return <BadgeIcon>{BADGE_SHAPES.browser}</BadgeIcon>;
-    if (wt.includes('git')) return <BadgeIcon>{BADGE_SHAPES.git}</BadgeIcon>;
-    return <BadgeIcon>{BADGE_SHAPES.plugin}</BadgeIcon>;
-  }
-  return null;
+function badgeShape(view: CanvasView): keyof typeof BADGE_SHAPES | null {
+  if (view.type === 'agent') return 'agent';
+  if (view.type !== 'plugin') return null;
+  const wt = (view as PluginCanvasView).pluginWidgetType;
+  if (wt.includes('file')) return 'file';
+  if (wt.includes('terminal') || wt.includes('shell')) return 'terminal';
+  if (wt.includes('browser') || wt.includes('webview')) return 'browser';
+  if (wt.includes('git')) return 'git';
+  return 'plugin';
 }
 
 // ── Component ────────────────────────────────────────────────────────
@@ -204,16 +201,11 @@ export function CanvasMinimap({
       // Convert pixel delta on minimap to canvas-space delta
       const { scale } = fitToMinimap(worldBounds, minimapSize);
 
-      const dxMinimap = e.clientX - start.mx;
-      const dyMinimap = e.clientY - start.my;
-      const dxCanvas = dxMinimap / scale;
-      const dyCanvas = dyMinimap / scale;
-
       // Dragging the viewport box right means the viewport moves right in
       // canvas-space, which means panX decreases.
       onViewportChange({
-        panX: start.panX - dxCanvas,
-        panY: start.panY - dyCanvas,
+        panX: start.panX - (e.clientX - start.mx) / scale,
+        panY: start.panY - (e.clientY - start.my) / scale,
         zoom: viewport.zoom,
       });
     };
@@ -252,18 +244,9 @@ export function CanvasMinimap({
         // Determine highlight color
         const isSelected = view.id === selectedViewId || selectedViewIds.includes(view.id);
         const attention = attentionMap.get(view.id);
-        let borderColor = 'rgb(var(--ctp-surface2) / 0.8)';
-        let bgColor = 'rgb(var(--ctp-mantle) / 0.3)';
-        if (attention?.level === 'warning') {
-          borderColor = 'rgb(var(--ctp-warning) / 0.9)';
-          bgColor = 'rgb(var(--ctp-warning) / 0.15)';
-        } else if (attention?.level === 'error') {
-          borderColor = 'rgb(var(--ctp-error) / 0.9)';
-          bgColor = 'rgb(var(--ctp-error) / 0.15)';
-        } else if (isSelected) {
-          borderColor = 'rgb(var(--ctp-accent) / 0.9)';
-          bgColor = 'rgb(var(--ctp-accent) / 0.15)';
-        }
+        const highlight = attention?.level ?? (isSelected ? 'accent' : null);
+        const borderColor = highlight ? `rgb(var(--ctp-${highlight}) / 0.9)` : 'rgb(var(--ctp-surface2) / 0.8)';
+        const bgColor = highlight ? `rgb(var(--ctp-${highlight}) / 0.15)` : 'rgb(var(--ctp-mantle) / 0.3)';
 
         // Anchors render as small icons instead of boxes
         if (view.type === 'anchor') {
@@ -306,7 +289,7 @@ export function CanvasMinimap({
             {/* Show icon only if the box is large enough */}
             {rect.width >= 12 && rect.height >= 12 && (
               <span className="text-ctp-overlay1 opacity-70">
-                {viewIcon(view)}
+                <BadgeIcon view={view} />
               </span>
             )}
           </div>

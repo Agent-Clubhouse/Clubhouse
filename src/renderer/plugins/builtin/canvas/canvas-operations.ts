@@ -361,7 +361,7 @@ export function zoomTowardPoint(
 // ── Viewport helpers ──────────────────────────────────────────────────
 
 /** Compute the bounding box of all views. Returns null if no views. */
-export function computeBoundingBox(views: CanvasView[]): { x: number; y: number; width: number; height: number } | null {
+export function computeBoundingBox(views: CanvasView[]): Rect | null {
   if (views.length === 0) return null;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const v of views) {
@@ -389,12 +389,15 @@ export function viewportToFitViews(
   const scaleY = availH / bbox.height;
   const zoom = clampZoom(Math.min(scaleX, scaleY, 1)); // don't zoom above 1
 
-  const centerX = bbox.x + bbox.width / 2;
-  const centerY = bbox.y + bbox.height / 2;
-  const panX = (containerWidth / 2) / zoom - centerX;
-  const panY = (containerHeight / 2) / zoom - centerY;
+  return centeredOn(bbox, containerWidth, containerHeight, zoom);
+}
 
-  return { panX, panY, zoom };
+function centeredOn(rect: Rect, containerWidth: number, containerHeight: number, zoom: number): Viewport {
+  return {
+    panX: (containerWidth / 2) / zoom - (rect.x + rect.width / 2),
+    panY: (containerHeight / 2) / zoom - (rect.y + rect.height / 2),
+    zoom,
+  };
 }
 
 /** Return a viewport centered on a specific view. */
@@ -404,11 +407,7 @@ export function viewportToCenterView(
   containerHeight: number,
   zoom: number,
 ): Viewport {
-  const centerX = view.position.x + view.size.width / 2;
-  const centerY = view.position.y + view.size.height / 2;
-  const panX = (containerWidth / 2) / zoom - centerX;
-  const panY = (containerHeight / 2) / zoom - centerY;
-  return { panX, panY, zoom };
+  return centeredOn(viewToRect(view), containerWidth, containerHeight, zoom);
 }
 
 // ── Overlap detection & reflow ───────────────────────────────────────

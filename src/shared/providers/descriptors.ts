@@ -4,8 +4,7 @@
  * instead of keeping their own lists of provider ids.
  *
  * A descriptor is static policy only. What a running session can do is the
- * driver's negotiated `ChatCapabilities`, and what a surface may offer is the
- * resolution of both (`./features`). Provider-specific behaviour (Codex TOML,
+ * driver's negotiated `ChatCapabilities`. Provider-specific behaviour (Codex TOML,
  * Copilot hooks, SDK options) stays with the provider and its driver.
  *
  * Every value here reproduces what the former per-file lists said, exactly;
@@ -16,7 +15,6 @@
  */
 
 import type { PermissionLevel } from '../chat/capabilities';
-import type { ProviderFeatureDeclarations } from './features';
 import { ANTIGRAVITY_PROVIDER_ID } from './antigravity';
 
 /**
@@ -196,8 +194,8 @@ export interface ProviderDescriptor {
   suppressesScopedUsagePools?: true;
   /** The wire contract its skill and tool reports are validated against: Claude's `system/init`. */
   reportedSkillsContract?: 'claude_system_init';
-  /** Static feature policy; see `./features`. */
-  features: ProviderFeatureDeclarations;
+  /** Whether Clubhouse reads the provider's own session transcripts, as a remote client sees it. */
+  sessionHistory: 'supported' | 'unsupported';
   /**
    * Opt-in only: never enabled by first-run detection, so it is only ever
    * chosen explicitly. Antigravity is always listed since v1.0; this still
@@ -245,19 +243,7 @@ const CLAUDE_CODE = {
   voiceApprovalProtocol: 'claude',
   suppressesScopedUsagePools: true,
   reportedSkillsContract: 'claude_system_init',
-  features: {
-    common: { session_history: { support: 'supported' } },
-    chat: {
-      steering: { support: 'supported' },
-      cancellation: { support: 'supported' },
-      images: { support: 'supported' },
-      questions: { support: 'supported' },
-      session_resume: { support: 'supported' },
-      usage: { support: 'supported', note: 'Cost and tokens.' },
-      model_switch: { support: 'supported', note: 'Applies live.' },
-      effort_switch: { support: 'supported', note: 'Applies live.' },
-    },
-  },
+  sessionHistory: 'supported',
 } as const satisfies ProviderDescriptor;
 
 const CODEX_CLI = {
@@ -292,19 +278,7 @@ const CODEX_CLI = {
   voiceApprovalProtocol: 'codex',
   legacyAccessMapping: 'standard',
   hookEnableHint: 'Approve once with /hooks in a Codex agent.',
-  features: {
-    common: { session_history: { support: 'supported' } },
-    chat: {
-      steering: { support: 'supported' },
-      cancellation: { support: 'supported' },
-      images: { support: 'supported' },
-      questions: { support: 'unsupported', reason: 'The Codex app-server driver does not surface structured questions.' },
-      session_resume: { support: 'supported' },
-      usage: { support: 'supported', note: 'Tokens only.' },
-      model_switch: { support: 'supported', note: 'Applies from the next message.' },
-      effort_switch: { support: 'supported', note: 'Applies from the next message.' },
-    },
-  },
+  sessionHistory: 'supported',
 } as const satisfies ProviderDescriptor;
 
 const COPILOT_CLI = {
@@ -348,19 +322,7 @@ const COPILOT_CLI = {
   sessionOutputInStateDir: true,
   supportsContextTierRequest: true,
   usageNote: 'Terminal runs and plan limits are not reported by the CLI.',
-  features: {
-    common: { session_history: { support: 'supported' } },
-    chat: {
-      steering: { support: 'supported' },
-      cancellation: { support: 'supported' },
-      images: { support: 'supported' },
-      questions: { support: 'supported' },
-      session_resume: { support: 'supported' },
-      usage: { support: 'supported', note: 'Tokens only; credits are not reported.' },
-      model_switch: { support: 'supported', note: 'Applies live.' },
-      effort_switch: { support: 'supported', note: 'Applies live.' },
-    },
-  },
+  sessionHistory: 'supported',
 } as const satisfies ProviderDescriptor;
 
 const ANTIGRAVITY_DOCS = 'https://antigravity.google/docs';
@@ -425,29 +387,8 @@ const ANTIGRAVITY_CLI = {
   hasManagedInstructionsByteBudget: true,
   managedMcpMergeModel: 'shared_user_file',
   usesAgentsMdInstructions: true,
-  features: {
-    common: {
-      managed_instructions: {
-        support: 'conditional',
-        conditions: [{ kind: 'setting', id: 'antigravity:instructions_within_limit', description: 'AGENTS.md, including your own text, must be 24,000 bytes or less.' }],
-        note: 'Your global Antigravity rules also count toward its rules budget.',
-      },
-      mcp: {
-        support: 'conditional',
-        conditions: [{ kind: 'setting', id: 'antigravity:bridge_authenticated', description: 'The Clubhouse MCP counts as connected only after it authenticates for this launch.' }],
-      },
-      session_history: { support: 'unsupported', reason: 'Antigravity does not document its transcript format, so Clubhouse does not read it.' },
-    },
-    chat: {
-      cancellation: { support: 'supported' },
-      model_switch: { support: 'unknown', note: 'Models are whatever the session offers.' },
-      effort_switch: { support: 'unknown', note: 'Thinking level, when the session offers it.' },
-      steering: { support: 'unknown', note: 'Documented; settlement on the real server is unverified.' },
-    },
-    terminal: {
-      session_resume: { support: 'supported', note: 'By conversation id from hooks, else the most recent in the folder.' },
-    },
-  },
+  // Antigravity does not document its transcript format, so Clubhouse does not read it.
+  sessionHistory: 'unsupported',
 } as const satisfies ProviderDescriptor;
 
 export const PROVIDER_DESCRIPTORS = {
@@ -486,14 +427,9 @@ export function providerDescriptor(id: string | null | undefined): ProviderDescr
   return isBuiltinProviderId(id) ? PROVIDER_DESCRIPTORS[id] : undefined;
 }
 
-/**
- * Whether Clubhouse reads a provider's own session transcripts (`features.common.session_history`),
- * as a remote client sees it: `supported` or `unsupported`, or undefined when the provider is
- * unknown or its support is conditional or unknown.
- */
-export function providerSessionHistory(id: string | null | undefined): 'supported' | 'unsupported' | undefined {
-  const support = providerDescriptor(id)?.features.common?.session_history?.support;
-  return support === 'supported' || support === 'unsupported' ? support : undefined;
+/** A provider's `sessionHistory`, or undefined when the provider is unknown. */
+export function providerSessionHistory(id: string | null | undefined): ProviderDescriptor['sessionHistory'] | undefined {
+  return providerDescriptor(id)?.sessionHistory;
 }
 
 /** Built-in ids whose descriptor matches, in `BUILTIN_PROVIDER_IDS` order. */

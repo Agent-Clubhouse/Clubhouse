@@ -7,6 +7,7 @@
 
 import type { AccessLevel } from '../agent-access';
 import type { HelperDifficulty, HelperRouting } from '../helper-routing';
+import type { EVENT_LABELS } from './describe';
 
 // ── Triggers ────────────────────────────────────────────────────────────────
 
@@ -41,38 +42,7 @@ export interface OnceTrigger {
 }
 
 /** Events an action can wait for. Grouped in the form as Agent, Git, App and Device. */
-export type ActionEventKind =
-  // Agent
-  | 'agent.woke'
-  | 'agent.slept'
-  | 'agent.created'
-  | 'agent.deleted'
-  | 'agent.turn_ended'
-  | 'agent.turn_failed'
-  | 'agent.idle'
-  | 'agent.no_progress'
-  | 'agent.message_queued'
-  | 'agent.waiting'
-  | 'agent.error'
-  | 'agent.compacted'
-  | 'agent.quick_finished'
-  | 'helper.finished'
-  | 'group_project.message_posted'
-  | 'group_project.member_joined'
-  | 'group_project.member_left'
-  | 'group_project.board_idle'
-  // Git
-  | 'git.commit'
-  | 'git.branch_switched'
-  | 'git.remote_updated'
-  // Device
-  | 'device.online'
-  | 'device.offline'
-  // App
-  | 'app.started'
-  | 'app.returned'
-  | 'project.added'
-  | 'project.removed';
+export type ActionEventKind = keyof typeof EVENT_LABELS;
 
 export const AGENT_EVENT_KINDS: readonly ActionEventKind[] = [
   'agent.woke', 'agent.slept', 'agent.created', 'agent.deleted', 'agent.turn_ended', 'agent.turn_failed',

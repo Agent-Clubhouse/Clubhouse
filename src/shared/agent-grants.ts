@@ -18,66 +18,71 @@ import { ACCESS_LEVELS, type AccessLevel } from './agent-access';
  * its own (fixed rule 2).
  */
 
-/** One verb on one kind of thing. A tool that does two things needs both. */
-export const GRANT_ACTIONS = [
-  'handoff.send_file', // one local file offered to a paired computer's person
+/**
+ * One verb on one kind of thing, and what it lets an agent do, in plain words,
+ * for the permissions page. A tool that does two things needs both.
+ */
+export const GRANT_ACTION_LABELS = {
+  'handoff.send_file': 'Send a file to another computer', // one local file offered to a paired computer's person
   // Agents
-  'agent.read', // status, output, settings, helper state
-  'agent.observe', // host event streams, snapshots, queue/pickup telemetry, pending interactions, execution metadata, and Scribe reads
-  'agent.watch', // coalesced turn activity across readable agents; also needs agent.read on each
-  'agent.message', // put text in front of an agent
-  'agent.wake',
-  'agent.sleep',
-  'agent.reset', // clear or compact its context
-  'agent.restart', // stop and start again, possibly mid-turn (#2855): not the same as wake or sleep
-  'agent.display', // name, color, icon
-  'agent.configure', // how it runs: provider, model, effort, auto-sleep
-  'agent.create', // the target is the project it's created in
-  'agent.dispose', // remove an agent and its worktree
-  'agent.grant', // what an agent can do or reach: Access, helper policy, MCP servers, skills, instructions, its grants
-  'memory.write', // the Dispatcher's controller writes its own memory through write_memory
+  'agent.read': 'See status, output and settings', // status, output, settings, helper state
+  'agent.observe': 'Observe activity, snapshots and Scribe records', // host event streams, snapshots, queue/pickup telemetry, pending interactions, execution metadata, and Scribe reads
+  'agent.watch': 'Watch activity across readable agents', // coalesced turn activity across readable agents; also needs agent.read on each
+  'agent.message': 'Send messages and files', // put text in front of an agent
+  'agent.wake': 'Wake',
+  'agent.sleep': 'Put to sleep',
+  'agent.reset': 'Clear or compact its context', // clear or compact its context
+  'agent.restart': 'Restart', // stop and start again, possibly mid-turn (#2855): not the same as wake or sleep
+  'agent.display': 'Change name, color and icon', // name, color, icon
+  'agent.configure': 'Change CLI, model and effort', // how it runs: provider, model, effort, auto-sleep
+  'agent.create': 'Create agents', // the target is the project it's created in
+  'agent.dispose': 'Delete agents and remove helpers', // remove an agent and its worktree
+  'agent.grant': 'Change setup, Access and permissions', // what an agent can do or reach: Access, helper policy, MCP servers, skills, instructions, its grants
+  'memory.write': 'Write memory', // the Dispatcher's controller writes its own memory through write_memory
   // Connections and group projects
-  'connection.read',
-  'connection.manage',
-  'connection.bootstrap',
-  'group_project.read',
-  'group_project.post',
-  'group_project.lead', // wake/sleep/reset members and board curation (#3360)
-  'group_project.admin', // name, instructions, scope, members, its own grants and Actions (#3360)
+  'connection.read': 'View connections',
+  'connection.manage': 'Make and remove connections',
+  'connection.bootstrap': 'Connect a newly created agent to the Dispatcher',
+  'group_project.read': 'Read the board',
+  'group_project.post': 'Post to the board',
+  'group_project.lead': 'Lead the group project', // wake/sleep/reset members and board curation (#3360)
+  'group_project.admin': 'Manage the group project', // name, instructions, scope, members, its own grants and Actions (#3360)
   // Projects
-  'project.read',
-  'project.add', // add or open a project (#3050): the target is the folder, which may not be a project yet
-  'project.remove', // close registration only
-  'project.display',
-  'project.link', // shared project link and keep-separate metadata; never moves files or agents
-  'project.configure', // how agents in it run: defaults
+  'project.read': 'See project settings',
+  'project.add': 'Add or open projects', // add or open a project (#3050): the target is the folder, which may not be a project yet
+  'project.remove': 'Close projects', // close registration only
+  'project.display': 'Change project name, color and icon',
+  'project.link': 'Link or separate projects', // shared project link and keep-separate metadata; never moves files or agents
+  'project.configure': 'Change project defaults', // how agents in it run: defaults
   // The managed agents library (#2819): shared parts and templates. Edits reach every agent using them.
-  'library.read',
-  'library.write',
-  'template.write',
-  'template.push',
+  'library.read': 'See parts and templates',
+  'library.write': 'Edit shared parts',
+  'template.write': 'Edit templates',
+  'template.push': 'Push templates to agents',
   // The app
-  'settings.app.read',
-  'settings.app.write',
-  'app.update', // request an update; applying always needs a person's one-time approval
-  'action.read', // Actions (#2918)
-  'action.write',
-  'action.run',
-  'user.notify',
-  'models.read',
-  'browser.read',
-  'browser.act',
-  'grant.request', // ask for a grant for itself
-  'grant.self.write', // change its own Clubhouse permissions (never, ask first, always)
+  'settings.app.read': 'See app settings',
+  'settings.app.write': 'Change app settings',
+  'app.update': 'Update Clubhouse', // request an update; applying always needs a person's one-time approval
+  'action.read': 'See Actions', // Actions (#2918)
+  'action.write': 'Change Actions',
+  'action.run': 'Run Actions',
+  'user.notify': 'Send you notifications',
+  'models.read': 'See model lists',
+  'browser.read': 'Read canvas browsers',
+  'browser.act': 'Use canvas browsers',
+  'grant.request': 'Ask for permissions', // ask for a grant for itself
+  'grant.self.write': 'Change own permissions', // change its own Clubhouse permissions (never, ask first, always)
   // Annex Network (#3068): this machine's devices. No action lets an agent finish a pairing.
-  'annex.read', // strictly local status; never probes or contacts a peer
-  'device.read', // names, and whether each is online
-  'handoff.offer', // offer work to a connected agent or a computer's Dispatcher
-  'handoff.accept', // agree to receive and automatically apply the offered work
-  'device.manage', // rename, reconnect, remove, and start adding one (a person finishes it)
-] as const;
+  'annex.read': 'Read local Annex status', // strictly local status; never probes or contacts a peer
+  'device.read': 'See devices', // names, and whether each is online
+  'handoff.offer': 'Offer handoffs', // offer work to a connected agent or a computer's Dispatcher
+  'handoff.accept': 'Accept handoffs and apply work', // agree to receive and automatically apply the offered work
+  'device.manage': 'Manage devices', // rename, reconnect, remove, and start adding one (a person finishes it)
+} as const;
 
-export type GrantAction = (typeof GRANT_ACTIONS)[number];
+export type GrantAction = keyof typeof GRANT_ACTION_LABELS;
+
+export const GRANT_ACTIONS = Object.keys(GRANT_ACTION_LABELS) as readonly GrantAction[];
 
 /** The only grant actions a Scribe helper may hold (#4750): observe and read only, never act. */
 export const SCRIBE_ALLOWED_ACTIONS: ReadonlySet<GrantAction> = new Set(['agent.observe', 'agent.read']);

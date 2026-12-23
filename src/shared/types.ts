@@ -1098,30 +1098,7 @@ export interface NotificationSettings {
 
 // ── Notification sounds ───────────────────────────────────────────────
 
-export type SoundEvent =
-  | 'agent-done'
-  | 'error'
-  | 'permission'
-  | 'permission-granted'
-  | 'permission-denied'
-  | 'agent-wake'
-  | 'agent-sleep'
-  | 'agent-focus'
-  | 'notification';
-
-export const ALL_SOUND_EVENTS: readonly SoundEvent[] = [
-  'agent-done',
-  'error',
-  'permission',
-  'permission-granted',
-  'permission-denied',
-  'agent-wake',
-  'agent-sleep',
-  'agent-focus',
-  'notification',
-] as const;
-
-export const SOUND_EVENT_LABELS: Record<SoundEvent, string> = {
+export const SOUND_EVENT_LABELS = {
   'agent-done': 'Agent Finished',
   'error': 'Error',
   'permission': 'Permission Request',
@@ -1132,6 +1109,10 @@ export const SOUND_EVENT_LABELS: Record<SoundEvent, string> = {
   'agent-focus': 'Agent Focus',
   'notification': 'General Notification',
 };
+
+export type SoundEvent = keyof typeof SOUND_EVENT_LABELS;
+
+export const ALL_SOUND_EVENTS = Object.keys(SOUND_EVENT_LABELS) as readonly SoundEvent[];
 
 export interface SoundEventSettings {
   enabled: boolean;
@@ -1740,58 +1721,21 @@ export interface LoggingSettings {
 
 export type LocalTelemetryLevel = 'standard' | 'detailed';
 
-/** Built-in theme IDs. Plugin themes use arbitrary string IDs prefixed with `plugin:`. */
-export type BuiltinThemeId =
-  | 'catppuccin-mocha'
-  | 'catppuccin-latte'
-  | 'solarized-dark'
-  | 'terminal'
-  | 'nord'
-  | 'dracula'
-  | 'tokyo-night'
-  | 'gruvbox-dark'
-  | 'cyberpunk'
+/** Built-in theme IDs; telemetry reports any other theme as `other`. Plugin themes use arbitrary string IDs prefixed with `plugin:`. */
+export const BUILTIN_THEME_IDS = [
+  'catppuccin-mocha', 'catppuccin-latte', 'solarized-dark', 'terminal', 'nord', 'dracula', 'tokyo-night', 'gruvbox-dark', 'cyberpunk',
   // Designed around their gradients (#2916), in src/renderer/themes/gradient-themes.ts.
-  | 'aurora'
-  | 'canyon'
-  | 'daybreak'
-  | 'mist'
+  'aurora', 'canyon', 'daybreak', 'mist',
   // The seven Workshop packs (#2753), in src/renderer/themes/packs.
-| 'maple'
-| 'harvest'
-| 'pumpkin-spice'
-| 'amber-forest'
-| 'twilight-ember'
-| 'frost'
-| 'evergreen'
-| 'northern-lights'
-| 'snowfall'
-| 'polar-night'
-| 'cherry-blossom'
-| 'spring-meadow'
-| 'wisteria'
-| 'daffodil'
-| 'moonlit-garden'
-| 'sunset-beach'
-| 'ocean-breeze'
-| 'tropical'
-| 'golden-hour'
-| 'midnight-swim'
-| 'coral-reef'
-| 'tide-pool'
-| 'pacific'
-| 'deep-sea'
-| 'abyssal'
-| 'redmond'
-| 'mountain-view'
-| 'cupertino'
-| 'ai-lab'
-| 'seattle'
-| 'neon-cyberpunk'
-| 'synthwave'
-| 'neon-tokyo'
-| 'electric'
-| 'vaporwave';
+  'maple', 'harvest', 'pumpkin-spice', 'amber-forest', 'twilight-ember', 'frost',
+  'evergreen', 'northern-lights', 'snowfall', 'polar-night', 'cherry-blossom', 'spring-meadow',
+  'wisteria', 'daffodil', 'moonlit-garden', 'sunset-beach', 'ocean-breeze', 'tropical',
+  'golden-hour', 'midnight-swim', 'coral-reef', 'tide-pool', 'pacific', 'deep-sea',
+  'abyssal', 'redmond', 'mountain-view', 'cupertino', 'ai-lab', 'seattle',
+  'neon-cyberpunk', 'synthwave', 'neon-tokyo', 'electric', 'vaporwave',
+] as const;
+
+export type BuiltinThemeId = (typeof BUILTIN_THEME_IDS)[number];
 
 /** Theme IDs — builtin themes plus any plugin-contributed themes. */
 export type ThemeId = BuiltinThemeId | (string & {});

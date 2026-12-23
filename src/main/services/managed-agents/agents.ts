@@ -49,6 +49,7 @@ import { backupMcpFile, hasMcpFileToKeep, MCP_BACKUP_DIR, mcpBackupPath } from '
 import { appLog } from '../log-service';
 import { skillsFolderOf } from '../../../shared/skills-folder';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
+import { errorText } from '../../../shared/error-text';
 import { joinNames } from '../../../shared/join-names';
 import { pickTruthy } from '../../../shared/records';
 import { applyTemplateGrants, type TemplateGrantCap } from '../agent-grants-service';
@@ -92,6 +93,12 @@ function newAgentLevel(projectPath: string, access: boolean | AccessLevel | unde
 }
 
 const namesAccess = (s: ManagedTemplateSettings | undefined) => s?.access !== undefined || s?.freeAgentMode !== undefined || (s?.sandbox !== undefined || s?.approvalPolicy !== undefined);
+
+/** An unknown level or a flag that isn't on/off is refused, never read as some level. */
+function refuseUnknownAccess(settings: ManagedTemplateSettings | undefined): void {
+  if (settings?.access !== undefined && !isAccessLevel(settings.access)) throw new ManagedError('invalid', 'access must be plan, ask, auto_edit, auto or full_access.');
+  if (settings?.freeAgentMode !== undefined && typeof settings.freeAgentMode !== 'boolean') throw new ManagedError('invalid', 'freeAgentMode must be true or false.');
+}
 
 async function availableOrchestrator(projectPath: string, orchestrator: ManagedTemplateSettings['orchestrator']) {
   const provider = await resolveOrchestrator(projectPath, orchestrator);
@@ -162,8 +169,9 @@ export async function applyManagedSettings(
   }
   // The template's Clubhouse permissions (#2971), under the person's own changes.
   if (settings.grants?.length) {
+    let grantsPrecondition = precondition;
     if (agentPrecondition) {
-      const grantsPrecondition: import('../settings-store').SettingsCommitPrecondition = {
+      grantsPrecondition = {
         ...(precondition?.atomicCommitted && { atomicCommitted: precondition.atomicCommitted }),
         prepare: async () => {
           await precondition?.prepare();
@@ -177,10 +185,8 @@ export async function applyManagedSettings(
           agentPrecondition.check(current);
         },
       };
-      await applyTemplateGrants(agentId, settings.grants, grantsPrecondition, capGrants);
-    } else if (capGrants) await applyTemplateGrants(agentId, settings.grants, precondition, capGrants);
-    else if (precondition) await applyTemplateGrants(agentId, settings.grants, precondition);
-    else await applyTemplateGrants(agentId, settings.grants);
+    }
+    await applyTemplateGrants(agentId, settings.grants, grantsPrecondition, capGrants);
   }
 }
 
@@ -189,9 +195,7 @@ export async function prepareManagedAgentCreation(projectPath: string, input: Cr
   const base = input.templateId ? await service.setupFromTemplate(input.templateId) : null;
   // The caller's own Access wins over the template's (#2761): a level it names, or a legacy on/off that keeps
   // the template's level (else the Default access) when it is already on that side.
-  // An unknown level or a flag that isn't on/off is refused, never read as some level.
-  if (input.settings?.access !== undefined && !isAccessLevel(input.settings.access)) throw new ManagedError('invalid', 'access must be plan, ask, auto_edit, auto or full_access.');
-  if (input.settings?.freeAgentMode !== undefined && typeof input.settings.freeAgentMode !== 'boolean') throw new ManagedError('invalid', 'freeAgentMode must be true or false.');
+  refuseUnknownAccess(input.settings);
   const from = (base?.settings ? withAccess(base.settings, getPermissionMode(projectPath)).access : undefined) ?? getDefaultAccess();
   const own = input.settings ? callerAccess(input.settings, from, getPermissionMode(projectPath)) : {};
   const settings: ManagedTemplateSettings = { ...(base?.settings ?? {}), ...own };
@@ -269,9 +273,7 @@ export async function createManagedAgent(
   commitHooks?.assertBeforeWrite?.();
   // Managed agents always get their own folder: a worktree in a git project, a plain folder otherwise.
   // Only the setup goes in it, delivered at start: never the project's legacy agent defaults (#3243).
-  const config = commitHooks?.writePrecondition
-    ? await createAgentRecord(projectPath, input, settings, commitHooks.writePrecondition)
-    : await createAgentRecord(projectPath, input, settings);
+  const config = await createAgentRecord(projectPath, input, settings, commitHooks?.writePrecondition);
   commitHooks?.onCommitted?.();
   try {
     await service.saveSetup(projectPath, config.id, setup);
@@ -302,8 +304,7 @@ async function createPlainAgent(projectPath: string, input: CreateManagedAgentIn
   if (input.templateId || input.setup) throw new ManagedError('invalid', 'A plain agent has no template or parts.');
   const settings = input.settings ?? {};
   validateExecutionPolicy(settings);
-  if (settings.access !== undefined && !isAccessLevel(settings.access)) throw new ManagedError('invalid', 'access must be plan, ask, auto_edit, auto or full_access.');
-  if (settings.freeAgentMode !== undefined && typeof settings.freeAgentMode !== 'boolean') throw new ManagedError('invalid', 'freeAgentMode must be true or false.');
+  refuseUnknownAccess(settings);
   checkAccess?.(accessWithResolvedExecutionPolicy(newAgentLevel(projectPath, settings.access ?? settings.freeAgentMode), settings), namesAccess(settings) ? 'settings' : 'default');
   const orchestrator = await availableOrchestrator(projectPath, settings.orchestrator);
   await validateCreationContext(projectPath, { ...settings, orchestrator });
@@ -432,7 +433,7 @@ async function instructionsToKeep(projectPath: string, agent: DurableAgentConfig
     return (await materializedInstructions(projectPath, agent)) ?? onDisk;
   } catch (err) {
     // telemetry-exempt: falls back to the file in its folder, and the preview lists any wildcards left in it.
-    appLog('core:managed', 'warn', 'Could not resolve the Clubhouse Mode instructions for the switch to managed', { meta: { agentId: agent.id, error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:managed', 'warn', 'Could not resolve the Clubhouse Mode instructions for the switch to managed', { meta: { agentId: agent.id, error: errorText(err) } });
     return onDisk;
   }
 }
@@ -578,7 +579,7 @@ async function defaultsToKeep(projectPath: string, agent: DurableAgentConfig): P
     return await materializedDefaults(projectPath, agent);
   } catch (err) {
     // telemetry-exempt: the switch keeps what is in its folder.
-    appLog('core:managed', 'warn', 'Could not resolve the Clubhouse Mode skills and MCP servers for the switch to managed', { meta: { agentId: agent.id, error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:managed', 'warn', 'Could not resolve the Clubhouse Mode skills and MCP servers for the switch to managed', { meta: { agentId: agent.id, error: errorText(err) } });
     return null;
   }
 }
@@ -695,6 +696,10 @@ export async function convertToManaged(
   if (!options.keep && !options.templateId) throw new ManagedError('invalid', 'Choose a template, or keep what the agent has now.');
   const provider = await resolveOrchestrator(projectPath, agent.orchestrator);
   const projectId = await service.projectIdForPath?.(projectPath);
+  const save = async (setup: Omit<ManagedAgentSetup, 'version'>) => {
+    await stillUnmanaged(projectPath, agentId);
+    return service.saveSetup(projectPath, agentId, setup, commitHooks?.setupPrecondition && { precondition: commitHooks.setupPrecondition });
+  };
   if (!options.keep && options.templateId) {
     const { setup, settings } = await service.setupFromTemplate(options.templateId);
     if (typeof service.checkSetup === 'function') {
@@ -704,12 +709,7 @@ export async function convertToManaged(
         ...measuredInstructions(provider.id, agent, projectPath),
       });
     }
-    return switchWith(projectPath, agent, provider, await readInstructionsOf(provider, agent.worktreePath), async () => {
-      await stillUnmanaged(projectPath, agentId);
-      return commitHooks?.setupPrecondition
-        ? service.saveSetup(projectPath, agentId, setup, { precondition: commitHooks.setupPrecondition })
-        : service.saveSetup(projectPath, agentId, setup);
-    }, {
+    return switchWith(projectPath, agent, provider, await readInstructionsOf(provider, agent.worktreePath), () => save(setup), {
       after: () => {
         const applied = settingsForConvert(provider.id, settings, agent.model);
         if (settings.effort && applied.effort === undefined) {
@@ -717,7 +717,7 @@ export async function convertToManaged(
         }
         return applyManagedSettings(projectPath, agentId, applied);
       },
-      ...(commitHooks && { commitHooks }),
+      commitHooks,
     });
   }
   const plan = await planConvert(projectPath, agent, agent.worktreePath, provider);
@@ -751,11 +751,8 @@ export async function convertToManaged(
         ? `The ${mcp.serverKey} MCP server Clubhouse Mode gave ${agent.name} from the project's defaults before it was managed.`
         : `The ${mcp.serverKey} MCP server ${agent.name} had before it was managed.`, mcp.content));
     }
-    await stillUnmanaged(projectPath, agentId);
-    return commitHooks?.setupPrecondition
-      ? service.saveSetup(projectPath, agentId, { blocks, skills, mcps }, { precondition: commitHooks.setupPrecondition })
-      : service.saveSetup(projectPath, agentId, { blocks, skills, mcps });
-  }, commitHooks ? { commitHooks } : {});
+    return save({ blocks, skills, mcps });
+  }, { commitHooks });
 }
 
 /** Right before the save: another switch of this agent may have finished meanwhile. Its parts stay, these go. */
@@ -767,6 +764,26 @@ async function stillUnmanaged(projectPath: string, agentId: string): Promise<voi
 
 type MakePart = (name: string, description: string, content: ManagedPartContent) => Promise<string>;
 
+/** Remove the parts a switch made and return the ones that couldn't be. Only parts from an interrupted switch may be in use since, or gone. */
+async function removeMadeParts(agentId: string, made: string[], by: 'interrupted' | 'failed'): Promise<string[]> {
+  const service = managedAgents();
+  const left: string[] = [];
+  for (const id of made) {
+    try {
+      const part = await service.getPart(id);
+      if (by === 'interrupted' && (part.usedBy.length > 0 || part.templates.length > 0)) continue;
+      await service.deletePart({ id, expectedRevision: part.revision, mode: 'remove' });
+    } catch (err) {
+      if (by === 'interrupted' && err instanceof ManagedError && err.code === 'not_found') continue;
+      left.push(id);
+      // telemetry-exempt: logged; the part stays in the library, unused, and the next switch tries again.
+      appLog('core:managed', 'warn', by === 'failed' ? 'Could not remove a part a failed switch to managed made' : 'Could not remove a part an interrupted switch to managed made',
+        { meta: { agentId, partId: id, error: errorText(err) } });
+    }
+  }
+  return left;
+}
+
 /**
  * A switch cut short (the app quit or crashed) left parts it made: remove
  * them before this switch makes its own, so the library has no duplicates.
@@ -777,22 +794,7 @@ async function removeLeftoverParts(agent: DurableAgentConfig): Promise<void> {
   const pending = await readPendingSwitch(agent.id);
   if (!pending) return;
   const saved = !!agent.switchedToManagedAt && !!pending.startedAt && agent.switchedToManagedAt >= pending.startedAt;
-  const left: string[] = [];
-  if (!saved) {
-    const service = managedAgents();
-    for (const id of pending.parts) {
-      try {
-        const part = await service.getPart(id);
-        if (part.usedBy.length > 0 || part.templates.length > 0) continue;
-        await service.deletePart({ id, expectedRevision: part.revision, mode: 'remove' });
-      } catch (err) {
-        if (err instanceof ManagedError && err.code === 'not_found') continue;
-        left.push(id);
-        // telemetry-exempt: logged; the next switch tries again.
-        appLog('core:managed', 'warn', 'Could not remove a part an interrupted switch to managed made', { meta: { agentId: agent.id, partId: id, error: err instanceof Error ? err.message : String(err) } });
-      }
-    }
-  }
+  const left = saved ? [] : await removeMadeParts(agent.id, pending.parts, 'interrupted');
   if (left.length > 0) await writePendingSwitch(agent.id, { ...pending, parts: left });
   else await clearPendingSwitch(agent.id);
 }
@@ -840,29 +842,18 @@ async function switchWith(
   commitHooks?.onCommitted?.();
   await clearPendingSwitch(agent.id).catch((err) => {
     // telemetry-exempt: the switch stands; the next switch of this agent sees it was saved and keeps the parts.
-    appLog('core:managed', 'warn', 'Could not clear the switch-in-progress record', { meta: { agentId: agent.id, error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:managed', 'warn', 'Could not clear the switch-in-progress record', { meta: { agentId: agent.id, error: errorText(err) } });
   });
   await markAwaitingFirstStart(agent.id, backup).catch((err) => {
     // telemetry-exempt: the switch stands; the first start just doesn't check the file again.
-    appLog('core:managed', 'warn', 'Could not mark the agent for a last instructions check at its first managed start', { meta: { agentId: agent.id, error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:managed', 'warn', 'Could not mark the agent for a last instructions check at its first managed start', { meta: { agentId: agent.id, error: errorText(err) } });
   });
   if (after) await after();
   return saved;
 }
 
 async function undoSwitch(agent: DurableAgentConfig, made: string[], backup: string | null): Promise<void> {
-  const service = managedAgents();
-  const left: string[] = [];
-  for (const id of made) {
-    try {
-      const part = await service.getPart(id);
-      await service.deletePart({ id, expectedRevision: part.revision, mode: 'remove' });
-    } catch (err) {
-      left.push(id);
-      // telemetry-exempt: logged; the part stays in the library, unused, and the next switch tries again.
-      appLog('core:managed', 'warn', 'Could not remove a part a failed switch to managed made', { meta: { agentId: agent.id, partId: id, error: err instanceof Error ? err.message : String(err) } });
-    }
-  }
+  const left = await removeMadeParts(agent.id, made, 'failed');
   await clearAwaitingFirstStart(agent.id).catch(() => { /* telemetry-exempt: nothing was marked */ });
   // Nothing changed, so the file it copied is still in its folder: a failed switch leaves no backup behind.
   await discardBackup(agent.id, backup).catch(() => { /* telemetry-exempt: the copy stays, harmless */ });
@@ -900,6 +891,6 @@ async function keepMcpFile(projectPath: string, worktree: string, provider: Orch
     await gitExclude.addExclusions(projectPath, `clubhouse-managed-${provider.id}`, [`/${MCP_BACKUP_DIR}/`]);
   } catch (err) {
     // telemetry-exempt: not a git project, or the exclude file is read-only; the copy is kept either way.
-    appLog('core:managed', 'warn', 'Could not add the kept MCP file to git excludes', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:managed', 'warn', 'Could not add the kept MCP file to git excludes', { meta: { error: errorText(err) } });
   }
 }

@@ -156,28 +156,28 @@ export function normalizeSavedPresets(raw: unknown): SavedPresets {
 }
 
 // ── Codes ────────────────────────────────────────────────────────────────
+// The lists are what the desktop advertises at this stage. A client keys on these, so nothing is listed before it works.
 
-export type HelperRoutingMode = 'explicit' | 'preset' | 'auto';
+export const HELPER_ROUTING_MODES = ['explicit', 'preset', 'auto'] as const;
+export type HelperRoutingMode = (typeof HELPER_ROUTING_MODES)[number];
 /** `sticky` and `default_order` are policy 1's, and `persona_pinned` is from before personas were retired (#2901), kept so an older saved decision still reads. */
-export type HelperRoutingReason = 'explicit_request' | 'persona_pinned' | 'preset_on_cli' | 'only_candidate' | 'lower_pressure' | 'lower_load' | 'fair_rotation' | 'better_quota_tier' | 'unknown_fallback' | 'last_resort_unmeasured' | 'sticky' | 'default_order' | 'reset_urgency' | 'scheduled_provider' | 'pacing_end_of_week' | 'rerouted_on_wake';
-export type HelperRoutingFallback = 'none' | 'builtin_preset' | 'candidate_skipped' | 'model_unverified';
+export const HELPER_ROUTING_REASONS = ['explicit_request', 'persona_pinned', 'preset_on_cli', 'only_candidate', 'lower_pressure', 'lower_load', 'fair_rotation', 'better_quota_tier', 'unknown_fallback', 'last_resort_unmeasured', 'sticky', 'default_order', 'reset_urgency', 'scheduled_provider', 'pacing_end_of_week', 'rerouted_on_wake'] as const;
+export type HelperRoutingReason = (typeof HELPER_ROUTING_REASONS)[number];
+export const HELPER_ROUTING_FALLBACKS = ['none', 'builtin_preset', 'candidate_skipped', 'model_unverified'] as const;
+export type HelperRoutingFallback = (typeof HELPER_ROUTING_FALLBACKS)[number];
 /** `persona` is from before personas were retired (#2901), kept so an older saved decision still reads. */
 export type HelperRoutingFieldSource = 'request' | 'persona' | 'orchestrator' | 'auto' | 'custom_mapping' | 'builtin_mapping' | 'cli_default';
-export type HelperRoutingSkip = 'cli_disabled' | 'cli_unavailable' | 'auto_disabled' | 'auto_not_supported' | 'no_valid_mapping' | 'mapping_changed' | 'cooling_down' | 'quota_near_limit' | 'quota_exhausted' | 'auto_reserve' | 'quota_incomplete' | 'auto_budget_invalid';
+export const HELPER_ROUTING_SKIPS = ['cli_disabled', 'cli_unavailable', 'auto_disabled', 'auto_not_supported', 'no_valid_mapping', 'mapping_changed', 'cooling_down', 'quota_near_limit', 'quota_exhausted', 'auto_reserve', 'quota_incomplete', 'auto_budget_invalid'] as const;
+export type HelperRoutingSkip = (typeof HELPER_ROUTING_SKIPS)[number];
 export const QUOTA_COOLDOWN_CLEAR_REASONS = ['below_ceiling', 'later_reset', 'lower_usage'] as const;
 export type QuotaCooldownClearReason = (typeof QUOTA_COOLDOWN_CLEAR_REASONS)[number];
 export type { HelperAutoOffReason, HelperAutoSource } from './orchestration-policy';
-export type PresetCellState = 'valid' | 'unverified' | 'stale';
+export const PRESET_CELL_STATES = ['valid', 'unverified', 'stale'] as const;
+export type PresetCellState = (typeof PRESET_CELL_STATES)[number];
 export type PresetStaleReason = 'model_unavailable' | 'effort_unavailable';
 export type HelperContextStatus = 'none' | 'applied' | 'reset' | 'not_applied';
 
-/** What the desktop advertises at this stage. A client keys on these, so nothing is listed before it works. */
-export const HELPER_ROUTING_MODES: readonly HelperRoutingMode[] = ['explicit', 'preset', 'auto'];
-export const HELPER_ROUTING_REASONS: readonly HelperRoutingReason[] = ['explicit_request', 'persona_pinned', 'preset_on_cli', 'only_candidate', 'lower_pressure', 'lower_load', 'fair_rotation', 'better_quota_tier', 'unknown_fallback', 'last_resort_unmeasured', 'sticky', 'default_order', 'reset_urgency', 'scheduled_provider', 'pacing_end_of_week', 'rerouted_on_wake'];
-export const HELPER_ROUTING_FALLBACKS: readonly HelperRoutingFallback[] = ['none', 'builtin_preset', 'candidate_skipped', 'model_unverified'];
-export const HELPER_ROUTING_SKIPS: readonly HelperRoutingSkip[] = ['cli_disabled', 'cli_unavailable', 'auto_disabled', 'auto_not_supported', 'no_valid_mapping', 'mapping_changed', 'cooling_down', 'quota_near_limit', 'quota_exhausted', 'auto_reserve', 'quota_incomplete', 'auto_budget_invalid'];
 export const HELPER_AUTO_OFF_REASONS: readonly HelperAutoOffReason[] = ['not_enabled', 'project_off', 'orchestration_off', 'mcp_off', 'dispatcher_locked'];
-export const PRESET_CELL_STATES: readonly PresetCellState[] = ['valid', 'unverified', 'stale'];
 
 /**
  * The words for every code, by family, including codes for later stages, so a

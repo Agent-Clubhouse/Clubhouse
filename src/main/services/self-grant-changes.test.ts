@@ -64,9 +64,9 @@ vi.mock('./annex-agent-calls', async (importOriginal) => {
   };
 });
 
-import { GRANT_ACTIONS } from '../../shared/agent-grants';
+import { GRANT_ACTION_LABELS, GRANT_ACTIONS } from '../../shared/agent-grants';
 import {
-  GRANT_ACTION_LABELS, applyGrantChanges, carriedGrants, grantKey, grantRows, normalizeGrantChanges,
+  applyGrantChanges, carriedGrants, grantKey, grantRows, normalizeGrantChanges,
 } from '../../shared/agent-grant-changes';
 import { GRANT_CHANGE_REVIEW_MODE } from '../../shared/approval-features';
 import { reviewApprovalView } from '../../shared/approval-routing';

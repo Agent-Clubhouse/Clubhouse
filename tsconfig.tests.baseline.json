@@ -37,7 +37,6 @@
   "src/main/services/agent-runtime/chat-status-bridge.test.ts": 1,
   "src/main/services/agent-runtime/chat-transcript-removal.test.ts": 1,
   "src/main/services/agent-runtime/handshake-retry.test.ts": 1,
-  "src/main/services/agent-runtime/provider-feature-mapping.test.ts": 1,
   "src/main/services/agent-runtime/sleep-reason.test.ts": 1,
   "src/main/services/agent-runtime/stale-session.test.ts": 1,
   "src/main/services/agent-runtime/usage-attribution-rollup.test.ts": 1,

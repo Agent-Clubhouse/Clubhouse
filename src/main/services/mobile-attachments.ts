@@ -16,7 +16,6 @@
 import type * as http from 'http';
 import type { ChatCapabilities, ContentBlock } from '../../shared/chat';
 import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_TYPES, mediaDimensions } from '../../shared/chat';
-import { isFeatureOffered, resolveEffectiveFeature } from '../../shared/providers/features';
 import {
   AttachmentValidationError,
   discardStagedAttachment,
@@ -193,7 +192,7 @@ export class MobileAttachmentService {
       if (!o || o.principal !== principal || o.agentId !== agentId) throw new Error('Unknown attachment');
       if (o.kind === 'image') hasImage = true;
     }
-    if (hasImage && !isFeatureOffered(resolveEffectiveFeature({ declarations: undefined, runtime: 'chat', feature: 'images', session: caps }))) {
+    if (hasImage && !caps?.images) {
       throw new MobileControlError('images_not_supported');
     }
     return this.resolve(agentId, ids, caps);

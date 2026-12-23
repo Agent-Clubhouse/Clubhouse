@@ -138,7 +138,7 @@ export function eventPhrase(kind: ActionEventKind): string {
 }
 
 /** Labels for the grouped event menu. */
-export const EVENT_LABELS: Record<ActionEventKind, string> = {
+export const EVENT_LABELS = {
   'agent.woke': 'Wakes',
   'agent.slept': 'Goes to sleep',
   'agent.created': 'Is created',
