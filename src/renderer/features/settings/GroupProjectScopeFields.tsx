@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRead } from '../../hooks/useRead';
+import { useBusy } from '../../hooks/useSaving';
 import type { GroupProject, GroupProjectMemberView, GroupProjectScope, GroupProjectScopeOptions } from '../../../shared/group-project-types';
 import type { Project } from '../../../shared/types';
 import { groupProjectLabel } from '../../../shared/group-project-labels';
@@ -136,6 +137,18 @@ async function applyFailureText(id: string, before: GroupProjectScope | undefine
   return `Couldn't confirm whether the scope changed. ${reason}`;
 }
 
+/** The members a scope change moves, under the line that says so. */
+function MovedMembers({ says, label, members, nameOf }: { says: string; label: string; members: GroupProjectMemberView[]; nameOf: (member: GroupProjectMemberView) => string }) {
+  return (
+    <>
+      <p className={settingsHelp}>{says}</p>
+      <ul aria-label={label} className="list-disc pl-5 text-xs text-ctp-text">
+        {members.map((member) => <li key={member.address}>{nameOf(member)}</li>)}
+      </ul>
+    </>
+  );
+}
+
 /**
  * Change a group project's scope. A person reviews who would leave before it
  * applies; the host refuses if that list changed meanwhile.
@@ -150,10 +163,8 @@ export function GroupProjectScopeEditor({ project }: { project: GroupProject }) 
   const [baseline, setBaseline] = useState<GroupProjectScope>(saved);
   const [leaving, setLeaving] = useState<GroupProjectMemberView[] | null>(null);
   const [returning, setReturning] = useState<GroupProjectMemberView[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useBusy();
   const [applied, setApplied] = useState(false);
-  const pending = useRef(false);
   const unchanged = sameGroupProjectScope(project.scope, draft);
   const memberLabel = (member: GroupProjectMemberView) => {
     const from = projects.find((p) => p.id === member.projectId);
@@ -174,29 +185,11 @@ export function GroupProjectScopeEditor({ project }: { project: GroupProject }) 
     setApplied(false);
   };
 
-  const run = async (step: () => Promise<void>) => {
-    if (pending.current) return;
-    pending.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      await step();
-    } finally {
-      pending.current = false;
-      setBusy(false);
-    }
-  };
-
   const review = () => run(async () => {
-    try {
-      const preview = await previewScope(project.id, draft);
-      setReturning(preview.returning);
-      setLeaving(preview.leaving);
-    } catch (err) {
-      // telemetry-exempt: shown inline; nothing changed
-      setError(`Could not review this change. ${ipcErrorMessage(err)}`);
-    }
-  });
+    const preview = await previewScope(project.id, draft);
+    setReturning(preview.returning);
+    setLeaving(preview.leaving);
+  }, (err) => `Could not review this change. ${ipcErrorMessage(err)}`);
 
   const apply = () => run(async () => {
     if (!leaving) return;
@@ -205,9 +198,9 @@ export function GroupProjectScopeEditor({ project }: { project: GroupProject }) 
       setLeaving(null);
       setApplied(true);
     } catch (err) {
-      // telemetry-exempt: shown inline, with whether the scope changed; a failure can follow the save
+      // Shown inline, with whether the scope changed: a failure can follow the save.
       setLeaving(null);
-      setError(await applyFailureText(project.id, project.scope, draft, ipcErrorMessage(err)));
+      throw new Error(await applyFailureText(project.id, project.scope, draft, ipcErrorMessage(err)));
     }
   });
 
@@ -226,24 +219,12 @@ export function GroupProjectScopeEditor({ project }: { project: GroupProject }) 
               {leaving.length === 0 ? (
                 <p className={settingsHelp}>No members leave.</p>
               ) : (
-                <>
-                  <p className={settingsHelp}>
-                    {leaving.length === 1 ? 'This member leaves' : `These ${leaving.length} members leave`} when the scope changes:
-                  </p>
-                  <ul aria-label="Members who would leave" className="list-disc pl-5 text-xs text-ctp-text">
-                    {leaving.map((member) => <li key={member.address}>{memberLabel(member)}</li>)}
-                  </ul>
-                </>
+                <MovedMembers label="Members who would leave" members={leaving} nameOf={memberLabel}
+                  says={`${leaving.length === 1 ? 'This member leaves' : `These ${leaving.length} members leave`} when the scope changes:`} />
               )}
               {returning.length > 0 && (
-                <>
-                  <p className={settingsHelp}>
-                    {returning.length === 1 ? 'This agent, moved out by an earlier scope, can join again:' : `These ${returning.length} agents, moved out by an earlier scope, can join again:`}
-                  </p>
-                  <ul aria-label="Agents who can join again" className="list-disc pl-5 text-xs text-ctp-text">
-                    {returning.map((member) => <li key={member.address}>{memberLabel(member)}</li>)}
-                  </ul>
-                </>
+                <MovedMembers label="Agents who can join again" members={returning} nameOf={memberLabel}
+                  says={returning.length === 1 ? 'This agent, moved out by an earlier scope, can join again:' : `These ${returning.length} agents, moved out by an earlier scope, can join again:`} />
               )}
               <div className="flex gap-2">
                 <Button kind="primary" onClick={apply} disabled={busy}>
@@ -279,22 +260,11 @@ export function RemoteGroupProjectScopePreview({ project, host }: { project: Gro
   const saved: GroupProjectScope = project.scope ?? { level: 'app', reach: 'local' };
   const [draft, setDraft] = useState<GroupProjectScope>(saved);
   const [preview, setPreview] = useState<{ leaving: GroupProjectMemberView[]; returning: GroupProjectMemberView[] } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const pending = useRef(false);
+  const { busy, error, setError, run } = useBusy();
   const projectIds = saved.level === 'project' ? [saved.projectId] : [];
   const labels = new Map(projectIds.map((id) => [id, 'Its current project']));
   const change = (next: GroupProjectScope) => { setDraft(next); setPreview(null); setError(null); };
-  const review = async () => {
-    if (pending.current) return;
-    pending.current = true; setBusy(true); setError(null);
-    try { setPreview(await remotePreviewScope(host, project.id, draft)); }
-    catch (err) {
-      // telemetry-exempt: shown inline; a preview changes nothing on either computer
-      setError(remoteScopeErrorText(err));
-    } finally { pending.current = false; setBusy(false); }
-  };
-  const names = (members: GroupProjectMemberView[]) => members.map((member) => <li key={member.address}>{member.name}</li>);
+  const review = () => run(async () => setPreview(await remotePreviewScope(host, project.id, draft)), remoteScopeErrorText);
   return (
     <div role="region" aria-label="Scope preview on the other computer" className="mt-2 flex flex-col items-start gap-2">
       <GroupProjectScopeFields idPrefix={`remote-scope-${project.id}`} value={draft} onChange={change}
@@ -303,16 +273,12 @@ export function RemoteGroupProjectScopePreview({ project, host }: { project: Gro
       {preview && (
         <div role="status" className="flex flex-col items-start gap-1">
           {preview.leaving.length === 0 ? <p className={settingsHelp}>No members would leave.</p> : (
-            <>
-              <p className={settingsHelp}>{preview.leaving.length === 1 ? 'This member would leave:' : `These ${preview.leaving.length} members would leave:`}</p>
-              <ul aria-label="Members who would leave" className="list-disc pl-5 text-xs text-ctp-text">{names(preview.leaving)}</ul>
-            </>
+            <MovedMembers label="Members who would leave" members={preview.leaving} nameOf={(member) => member.name}
+              says={preview.leaving.length === 1 ? 'This member would leave:' : `These ${preview.leaving.length} members would leave:`} />
           )}
           {preview.returning.length > 0 && (
-            <>
-              <p className={settingsHelp}>{preview.returning.length === 1 ? 'This agent could join again:' : `These ${preview.returning.length} agents could join again:`}</p>
-              <ul aria-label="Agents who can join again" className="list-disc pl-5 text-xs text-ctp-text">{names(preview.returning)}</ul>
-            </>
+            <MovedMembers label="Agents who can join again" members={preview.returning} nameOf={(member) => member.name}
+              says={preview.returning.length === 1 ? 'This agent could join again:' : `These ${preview.returning.length} agents could join again:`} />
           )}
           <p className={settingsHelp}>Nothing was changed.</p>
         </div>
