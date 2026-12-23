@@ -220,7 +220,6 @@ export function registerAnnexClientHandlers(): void {
   });
 
   // Chat across desktops (#2390): a satellite's chat agents through its phone routes and commands
-  handle(IPC.ANNEX_CLIENT.AGENT_SETTINGS, [host, id], annexClient.requestAgentSettings);
   handle(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS,
     [id, objectArg({ optional: true }), stringArg({ maxLength: 2048, optional: true })],
     (machine, query, expectedAgentId) => query === undefined ? annexClient.requestDispatcherDetails(machine)

@@ -5,7 +5,6 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { HELPER_TELEMETRY_LIMITS } from '../../shared/telemetry/helper-usage-contract';
 import * as ledger from './helper-decision-ledger';
-import { predictHelperBurn } from '../services/helper-auto-forecast';
 
 let dir: string;
 let file: string;
@@ -30,42 +29,32 @@ afterEach(async () => {
 });
 
 describe('join ledger', () => {
-  it('preserves closed cell/canonical identities and empirical bands on restart while legacy records remain cold', async () => {
+  it('preserves closed cell/canonical identities on restart and drops anything else a file carries, such as an old forecast', async () => {
     const calibration = { revision: '11111111-1111-4111-8111-111111111111', model: 'claude-sonnet-5-5' };
     const e = { ...entry('calibrated'), calibration };
-    const forecast = predictHelperBurn(e, [], clock);
-    forecast.weekly = {
-      samples: 5, effectiveSamples: 4.9, expectedBp: 100,
-      interval: { method: 'weighted_empirical', nominalCoverageBp: 8000, lowerBp: 0, upperBp: 200 },
-    };
-    ledger.putDecision({ ...e, calibrationIdentityReason: 'cached_catalog', forecast });
-    ledger.putDecision(entry('legacy'));
+    ledger.putDecision({ ...e, calibrationIdentityReason: 'cached_catalog' });
     await ledger.flushLedger();
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
     raw.entries[0].calibration.prompt = 'never retain content';
-    raw.entries[0].forecast.weekly.interval.path = path.join(os.tmpdir(), 'private-path');
+    raw.entries[0].forecast = { key: 'old', weekly: { samples: 0 }, fiveHour: { samples: 0 } };
+    raw.entries[0].burnObservation = { atMs: clock, attribution: 'whole_login_unknown', reason: 'observed' };
     fs.writeFileSync(file, JSON.stringify(raw));
     ledger.configureLedger({ file, now: () => clock + 1 });
-    expect(ledger.getEntry('calibrated')).toMatchObject({ calibration, calibrationIdentityReason: 'cached_catalog', forecast });
+    expect(ledger.getEntry('calibrated')).toMatchObject({ calibration, calibrationIdentityReason: 'cached_catalog' });
     expect(ledger.getEntry('calibrated')?.calibration).toEqual(calibration);
-    expect(ledger.getEntry('calibrated')?.forecast?.weekly.interval).toEqual(forecast.weekly.interval);
-    expect(predictHelperBurn(ledger.getEntry('legacy')!, ledger.forecastHistory(), clock + 1).weekly)
-      .toEqual({ samples: 0, unavailableReason: 'missing_calibration_identity' });
+    expect(ledger.getEntry('calibrated')).not.toHaveProperty('forecast');
+    expect(ledger.getEntry('calibrated')).not.toHaveProperty('burnObservation');
     expect(JSON.stringify(ledger.forecastHistory())).not.toContain('never retain content');
-    expect(JSON.stringify(ledger.forecastHistory())).not.toContain(path.join(os.tmpdir(), 'private-path'));
   });
 
-  it('keeps old entries readable and preserves completed forecast history without evaluating interrupted intervals after restart', async () => {
+  it('ends an interrupted run as unusable after a restart', async () => {
     const e = { ...entry('shadow'), mappingRevision: 'r1.0' };
-    const forecast = predictHelperBurn(e, [], clock);
-    ledger.putDecision({ ...e, forecast });
+    ledger.putDecision(e);
     ledger.beginRun('shadow', clock, false);
     ledger.setForecastRun('shadow', { startedMs: clock, usageSamples: 0, usable: true });
     await ledger.flushLedger();
     ledger.configureLedger({ file, now: () => clock + 1 });
     expect(ledger.getEntry('shadow')).toMatchObject({
-      forecast,
-      burnObservation: { reason: 'restart', attribution: 'whole_login_unknown' },
       forecastRun: { usable: false, endedMs: clock + 1 },
     });
   });

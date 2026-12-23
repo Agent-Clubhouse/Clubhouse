@@ -62,7 +62,6 @@ export const IPC = {
     IS_WORKING: 'managed:is-working',
     RESTART: 'managed:restart',
     SET_CLUBHOUSE_FEATURES: 'managed:set-clubhouse-features',
-    DISMISS_MIGRATION_NOTICE: 'managed:dismiss-migration-notice',
     /** Blocks in an agent's setup that repeat a built-in persona (#3579), removing the copies, and Undo. */
     PERSONA_COPIES: 'managed:persona-copies',
     REMOVE_PERSONA_COPIES: 'managed:remove-persona-copies',
@@ -608,7 +607,6 @@ export const IPC = {
     GIT_OPERATION: 'annex-client:git-operation',
     OPERATION_RECEIPT: 'annex-client:operation-receipt',
     CHAT_PAGE: 'annex-client:chat-page',
-    AGENT_SETTINGS: 'annex-client:agent-settings',
     AGENT_DETAILS: 'annex-client:agent-details',
     DISPATCHER_DETAILS: 'annex-client:dispatcher-details',
     AGENT_CHANGES: 'annex-client:agent-changes',

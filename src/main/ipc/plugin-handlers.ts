@@ -2,6 +2,7 @@ import { app, ipcMain } from 'electron';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { IPC } from '../../shared/ipc-channels';
+import { DISABLED_BUILTINS_KEY } from '../../shared/builtin-plugin-defaults';
 import type {
   PluginPermission,
   PluginStorageDeleteRequest,
@@ -60,7 +61,7 @@ const storageKeyArg = <T extends PluginStorageReadRequest>() => objectArg<T>({
 /** Host configuration uses this existing KV namespace, including before plugins load. */
 function isHostStorageKey(key: string | undefined): boolean {
   if (!key || /[/\\\0]/.test(key) || key === '.' || key === '..') return false;
-  return key === 'external-plugins-enabled' || key === 'app-enabled' ||
+  return key === 'external-plugins-enabled' || key === 'app-enabled' || key === DISABLED_BUILTINS_KEY ||
     key === ACCEPTED_PERMISSIONS_KEY || key === ACCEPTED_PERMISSIONS_STARTED_KEY ||
     !!key && (key.startsWith('project-enabled-') || key.startsWith('settings-'));
 }

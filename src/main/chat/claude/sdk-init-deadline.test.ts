@@ -38,44 +38,6 @@ afterEach(() => {
   clearDriverHealth();
 });
 
-describe('Claude SDK session persistence (#5456)', () => {
-  it.each([
-    { persistSession: false, forwarded: true },
-    { persistSession: true, forwarded: false },
-    { persistSession: undefined, forwarded: false },
-  ])('persistSession $persistSession: sent to the SDK only when false', async ({ persistSession, forwarded }) => {
-    const q = fakeQuery(healthy);
-    const query = vi.fn((_args: { options: Record<string, unknown> }) => q);
-    const transport = new ClaudeSdkTransport({ ...OPTS, persistSession }, async () => ({ query: query as unknown as (a: unknown) => Query }));
-    await transport.start();
-    const { options } = query.mock.calls[0][0];
-    if (forwarded) expect(options.persistSession).toBe(false);
-    else expect(options).not.toHaveProperty('persistSession');
-    // close() waits for the event stream on a timer this file fakes, so end it first.
-    q.close();
-    await transport.close();
-  });
-});
-
-describe('Claude SDK continue latest session (#5456)', () => {
-  it.each([
-    { continueLatest: true, resume: undefined, forwarded: true },
-    { continueLatest: true, resume: 'native-1', forwarded: false },
-    { continueLatest: false, resume: undefined, forwarded: false },
-    { continueLatest: undefined, resume: undefined, forwarded: false },
-  ])('continueLatest $continueLatest with resume $resume: continue sent is $forwarded', async ({ continueLatest, resume, forwarded }) => {
-    const q = fakeQuery(healthy);
-    const query = vi.fn((_args: { options: Record<string, unknown> }) => q);
-    const transport = new ClaudeSdkTransport({ ...OPTS, continueLatest, resume }, async () => ({ query: query as unknown as (a: unknown) => Query }));
-    await transport.start();
-    const { options } = query.mock.calls[0][0];
-    if (forwarded) expect(options.continue).toBe(true);
-    else expect(options).not.toHaveProperty('continue');
-    q.close();
-    await transport.close();
-  });
-});
-
 describe('Claude SDK initialization deadline', () => {
   it('scrubs planted turn/system prompts from SDK stream errors (#1919)', async () => {
     const prompt = 'SDK-STREAM-PRIVATE-TURN-1919';

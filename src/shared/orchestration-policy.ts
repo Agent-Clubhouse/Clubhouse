@@ -207,9 +207,6 @@ export function applyOrchestrationPatch(
 
 /**
  * Resolve a policy: the agent's own fields, then ORCHESTRATION_DEFAULTS.
- * (The persona layer that sat between them was retired in #2901: the switch
- * to managed and the startup pass wrote what it decided to agents' own fields
- * first, see managed-agents/legacy-migration.)
  *
  * An unset `connectToDispatcher` follows the resolved `orchestrate` (#2578),
  * with `default` as its source, so agents that orchestrate connect without a

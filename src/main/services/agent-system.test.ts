@@ -169,11 +169,6 @@ vi.mock('./managed-agents', () => ({
   deliverForSpawn: (...args: unknown[]) => mockDeliverForSpawn(...(args as [])),
   quickLaunchFor: (...args: unknown[]) => mockQuickLaunchFor(...args),
 }));
-// The automatic switch to managed (D59): null starts the agent as it is. auto-migrate.test covers the switch.
-const mockMigrateAtSpawn = vi.fn(async (..._args: unknown[]): Promise<unknown> => null);
-vi.mock('./managed-agents/auto-migrate', () => ({
-  migrateAtSpawn: (...args: unknown[]) => mockMigrateAtSpawn(...args),
-}));
 
 vi.mock('./agent-mcp-servers', () => ({
   resolveProjectMcpServers: vi.fn(async () => ({})),
@@ -4458,51 +4453,12 @@ describe('agent-system', () => {
       expect(mockDeliverForSpawn).toHaveBeenCalledTimes(1);
     });
 
-    it('switches a legacy-configured agent to managed before anything is written, and starts it as managed (D59)', async () => {
-      mockDeliverForSpawn.mockClear();
-      mockMigrateAtSpawn.mockClear();
-      const legacy = { id: 'agent-1', name: 'agent-1', worktreePath: '/project/.clubhouse/agents/agent-1' };
-      const managedConfig = { ...legacy, managed: { version: 1, blocks: ['agent-1-notes'], skills: [], mcps: [] } };
-      mockGetDurableConfig.mockReturnValue(legacy);
-      mockMigrateAtSpawn.mockImplementationOnce(async () => {
-        // Nothing has been written into its folder yet.
-        expect(mockDeliverForSpawn).not.toHaveBeenCalled();
-        mockGetDurableConfig.mockReturnValue(managedConfig);
-        return managedConfig;
-      });
-      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
-      expect(mockMigrateAtSpawn).toHaveBeenCalledWith('/project', expect.objectContaining({ id: 'agent-1' }));
-      expect(mockDeliverForSpawn).toHaveBeenCalledWith('/project', managedConfig, expect.objectContaining({ id: 'claude-code' }));
-
-      // The next start is an ordinary managed one: no switch.
-      mockMigrateAtSpawn.mockClear();
-      mockDeliverForSpawn.mockClear();
-      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
-      expect(mockMigrateAtSpawn).not.toHaveBeenCalled();
-      expect(mockDeliverForSpawn).toHaveBeenCalledTimes(1);
-    });
-
-    it('starts the agent on the files in its folder when the switch fails or does not apply (D59, #2901)', async () => {
-      mockDeliverForSpawn.mockClear();
-      mockMigrateAtSpawn.mockClear();
-      mockGetDurableConfig.mockReturnValue({ id: 'agent-1', name: 'agent-1', worktreePath: '/project/.clubhouse/agents/agent-1' });
-      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
-      expect(mockMigrateAtSpawn).toHaveBeenCalledTimes(1);
-      expect(mockDeliverForSpawn).not.toHaveBeenCalled();
-      expect(mockPtySpawn).toHaveBeenCalled();
-    });
-
-    it('never asks to switch a quick agent', async () => {
-      mockMigrateAtSpawn.mockClear();
-      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'quick' });
-      expect(mockMigrateAtSpawn).not.toHaveBeenCalled();
-    });
-
     it('does nothing for an agent that is not managed', async () => {
       mockDeliverForSpawn.mockClear();
       mockGetDurableConfig.mockReturnValue({ id: 'agent-1', name: 'agent-1', worktreePath: '/project/.clubhouse/agents/agent-1' });
       await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
       expect(mockDeliverForSpawn).not.toHaveBeenCalled();
+      expect(mockPtySpawn).toHaveBeenCalled();
     });
   });
 

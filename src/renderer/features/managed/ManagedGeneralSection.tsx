@@ -4,16 +4,14 @@ import { Modal } from '../../components/Modal';
 import { Toggle } from '../../components/Toggle';
 import { Field, SectionHeading, inputClass, selectClass } from '../agents/agentSettingsUi';
 import { isListed, type ManagedAgentSetup, type ManagedConvertPreview, type ManagedPlainPreview } from '../../../shared/managed-agents-types';
-import { errorText, isStale, managed, unwrap, useConvertPreview, useManagedAction, useManagedStatus, useManagedTemplates } from './managedApi';
-import { legacyLine, migratedLine, migrationFailedLine, type LegacyUse } from './legacy';
+import { errorText, isStale, managed, unwrap, useConvertPreview, useManagedAction, useManagedTemplates } from './managedApi';
+import { legacyLine, type LegacyUse } from './legacy';
 
 /**
  * General › Setup for an agent (#2893). Managed: which template it came from,
  * Save as template, Switch to plain (#2927). Unmanaged: the switch to managed, and the
  * Clubhouse features opt-out, which turns off hooks only. An unmanaged agent that still
- * names a persona says so, as the offer to switch (#2901), and one whose
- * automatic switch failed gives the reason. An agent Clubhouse switched on
- * its own says so until the notice is dismissed (D59).
+ * names a persona says so, as the offer to switch (#2901).
  */
 export function ManagedGeneralSection({ projectPath, agentId, agentName, setup, clubhouseFeatures, onClubhouseFeaturesChange, isRunning, legacy }: {
   projectPath: string;
@@ -28,7 +26,6 @@ export function ManagedGeneralSection({ projectPath, agentId, agentName, setup, 
   legacy?: LegacyUse | null;
 }) {
   const templates = useManagedTemplates();
-  const { value: status } = useManagedStatus(projectPath, agentId);
   const [convertOpen, setConvertOpen] = useState(false);
   const [saveAsOpen, setSaveAsOpen] = useState(false);
   const [plainOpen, setPlainOpen] = useState(false);
@@ -44,23 +41,14 @@ export function ManagedGeneralSection({ projectPath, agentId, agentName, setup, 
             <Button onClick={() => setSaveAsOpen(true)} disabled={busy}>Save as template…</Button>
             <Button kind="quiet" onClick={() => setPlainOpen(true)} disabled={busy}>Switch to plain…</Button>
           </Field>
-          {status?.migrated && (
-            <div className="flex items-center gap-6 py-2 border-t border-surface-0" data-testid="managed-general-migrated">
-              <p className="flex-1 min-w-0 text-xs text-ctp-subtext1">{migratedLine(status.migrated.backup)}</p>
-              <Button kind="quiet" onClick={() => void run(() => unwrap(managed().dismissMigrationNotice(projectPath, agentId)))} disabled={busy}>Dismiss</Button>
-            </div>
-          )}
         </>
       ) : (
         <>
           <Field
             label="Clubhouse managed"
-            help={<>
-              {legacy
-                ? <span data-testid="managed-general-legacy">{legacyLine(agentName, legacy)} Switch to managed keeps what it has now.</span>
-                : `Off. ${agentName} uses the instructions, skills and MCP config in its folder, and Clubhouse doesn't change them.`}
-              {status?.migrationFailed && <span className="block mt-px" data-testid="managed-general-migration-failed">{migrationFailedLine(status.migrationFailed)}</span>}
-            </>}
+            help={legacy
+              ? <span data-testid="managed-general-legacy">{legacyLine(agentName, legacy)} Switch to managed keeps what it has now.</span>
+              : `Off. ${agentName} uses the instructions, skills and MCP config in its folder, and Clubhouse doesn't change them.`}
             testId="managed-general-off"
           >
             <Button onClick={() => setConvertOpen(true)} disabled={busy}>Switch to managed…</Button>

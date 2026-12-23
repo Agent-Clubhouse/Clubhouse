@@ -1,7 +1,6 @@
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import { useAgentStore } from '../../../stores/agentStore';
-import { useEffect, useState, type ReactNode } from 'react';
-import { readThen } from '../../../hooks/useRead';
+import type { ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteAgentSettings } from '../../../../shared/remote-agent-settings';
 import type { ControllerReadResult } from '../../../../shared/controller-chat';
@@ -17,8 +16,7 @@ import { CardNote, CardRow, DetailsCard } from './DetailsCard';
 import { useAgentDetailsStore } from './detailsStore';
 
 export type RemoteSettingsResult = ControllerReadResult<RemoteAgentSettings> | { status: 'loading' };
-type Result = RemoteSettingsResult;
-const message = (result: Result): string | null => {
+const message = (result: RemoteSettingsResult): string | null => {
   switch (result.status) {
     case 'loading': return 'Loading settings from the other machine…';
     case 'unavailable': return 'This host doesn’t share these settings. It may need an update, or the agent is no longer available.';
@@ -31,33 +29,13 @@ const message = (result: Result): string | null => {
 };
 
 /** A separate remote surface keeps every local setup, filesystem and editing hook out of this path. */
-export function RemoteSettingsCard({ agent, chat, result: supplied, onRetry, runtimeUnconfirmed, currentProvider, children }: { agent: Agent; chat?: ChatSessionView; result?: Result; onRetry?: () => void; runtimeUnconfirmed?: boolean; currentProvider?: { id: string; label: string }; children?: ReactNode }) {
+export function RemoteSettingsCard({ agent, chat, result, onRetry, runtimeUnconfirmed, currentProvider, children }: { agent: Agent; chat?: ChatSessionView; result: RemoteSettingsResult; onRetry: () => void; runtimeUnconfirmed?: boolean; currentProvider?: { id: string; label: string }; children?: ReactNode }) {
   const open = useAgentDetailsStore((s) => s.settingsOpen);
   const setOpen = useAgentDetailsStore((s) => s.setSettingsOpen);
   const address = parseNamespacedId(agent.id);
   const satellite = useAnnexClientStore((s) => s.satellites.find((sat) => sat.id === address?.satelliteId));
   const projectHost = useRemoteProjectStore((s) => Object.values(s.satelliteProjects).flat().find((p) => p.id === agent.projectId)?.satelliteName);
   const host = satellite?.alias || satellite?.snapshot?.machine?.name || projectHost || 'the other machine';
-  const connected = satellite?.state === 'connected';
-  const snapshot = satellite?.snapshot;
-  const [retry, setRetry] = useState(0);
-  const key = `${agent.id}:${agent.status}:${retry}`;
-  const [read, setRead] = useState<{ key: string; snapshot: typeof snapshot; result: Result } | null>(null);
-  const satelliteId = address?.satelliteId;
-  const agentId = address?.agentId;
-  useEffect(() => {
-    if (supplied) return;
-    if (!connected) { setRead(null); return; }
-    if (!open || !satelliteId || !agentId || agent.kind !== 'durable') return;
-    // A snapshot is sent on reconnect and host config changes. Wake/sleep also changes the key.
-    return readThen(() => window.clubhouse.annexClient.agentSettings(satelliteId, agentId),
-      (result) => setRead({ key, snapshot, result }),
-      // The card shows a bounded retryable error.
-      () => setRead({ key, snapshot, result: { status: 'error' } }));
-  }, [open, connected, satelliteId, agentId, agent.kind, key, snapshot, supplied]);
-  const result: Result = supplied ?? (agent.kind !== 'durable' ? { status: 'unavailable' }
-    : !connected ? { status: 'offline' }
-      : read?.key === key && read.snapshot === snapshot ? read.result : { status: 'loading' });
   const value = result.status === 'ok' ? result.value : null;
   const asleep = agent.status === 'sleeping' || agent.status === 'error';
   const session = asleep ? undefined : chat;
@@ -105,7 +83,7 @@ export function RemoteSettingsCard({ agent, chat, result: supplied, onRetry, run
       </>}
       {message(result) && <CardNote><span role="status">{message(result)}</span></CardNote>}
       {children}
-      {['error', 'rate_limited'].includes(result.status) && <Button kind="ghost" onClick={() => supplied ? onRetry?.() : setRetry((n) => n + 1)}>Try again</Button>}
+      {['error', 'rate_limited'].includes(result.status) && <Button kind="ghost" onClick={onRetry}>Try again</Button>}
       <Button kind="ghost" data-testid="details-settings-remote" onClick={() => useAgentStore.getState().openAgentSettings(agent.id)}>Edit settings on {host}</Button>
     </DetailsCard>
   );

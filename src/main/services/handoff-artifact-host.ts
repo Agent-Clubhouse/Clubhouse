@@ -13,6 +13,7 @@ import { verifyWindowsQuarantineRoot } from './handoff-quarantine-windows';
 import { HumanArtifactService } from './handoff-artifact-service';
 import { HandoffArtifactError } from './handoff-artifact-errors';
 import { attachFileOfferRequests } from './file-offer-requests';
+import { makePrivateFolder } from './handoff-private-folder';
 
 /** Paired devices refetch their snapshot when a file offer's outcome changes (#5167). Loaded lazily: the server imports this module. */
 function refreshDevices(): void {
@@ -46,9 +47,7 @@ export function artifactHost(): HumanArtifactService {
   };
   const roots = async () => {
     const base = await fs.promises.realpath(userData); currentApp();
-    const root = path.join(base, 'artifact-handoff-data'); let created = false;
-    try { await fs.promises.mkdir(root, { mode: 0o700 }); created = true; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    const root = path.join(base, 'artifact-handoff-data'), created = await makePrivateFolder(root);
     if (process.platform === 'win32') await verifyWindowsQuarantineRoot(root, created);
     const pin = (name: string, requirePrivate: boolean) => {
       const value = fs.lstatSync(name, { bigint: true });
@@ -63,8 +62,7 @@ export function artifactHost(): HumanArtifactService {
     pin(root, true); currentApp();
     for (const name of ['sent', 'received']) {
       currentApp(); const child = path.join(root, name);
-      try { await fs.promises.mkdir(child, { mode: 0o700 }); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      await makePrivateFolder(child);
       currentApp(); pin(child, true);
     }
     currentApp(); return { sent: path.join(root, 'sent'), received: path.join(root, 'received') };

@@ -376,7 +376,6 @@ describe('annex-server', () => {
         model: 'opus',
         effort: 'medium',
         persona: 'legacy-qa',
-        clubhouseModeOverride: false,
         freeAgentMode: true,
         mission: 'legacy-mission',
         buildCommand: 'npm run build',
@@ -444,7 +443,6 @@ describe('annex-server', () => {
       expect(patchJson.config.buildCommand).toBe('pnpm build');
       expect(patchJson.config.sourceControlProvider).toBe('azure-devops');
       expect(patchJson.config.persona).toBe('legacy-qa');
-      expect(patchJson.config.clubhouseModeOverride).toBe(false);
       expect(patchJson.config.quickAgentDefaults).toMatchObject({ systemPrompt: 'Updated', defaultModel: 'sonnet', freeAgentMode: true });
       expect(patchJson.config.mcpConfigs.ado['--org']).toBe('fabrikam');
       expect(patchJson.config.mcpConfigs.ado['--token']).toBe('<redacted>');

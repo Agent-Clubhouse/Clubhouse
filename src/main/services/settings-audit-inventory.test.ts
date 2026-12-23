@@ -60,6 +60,8 @@ const NOT_SETTINGS = new Set([
   'project-imports.json',
   // How far the welcome tour got (#2814): the tour's own place, never a setting.
   'welcome-tour.json',
+  // Project groups an older build saved, still honored: nothing writes them now.
+  'handoff-project-links.json',
   // Recent plan-limit readings for the Usage page's projection (#4788): measurements, not choices.
   'usage-quota-history.json',
   // Scribe inactivity alert rules and pending waits (#4753): registered by Scribes at runtime, not a person's choices.
@@ -76,7 +78,6 @@ const NOT_SETTINGS = new Set([
 const MANUALLY_AUDITED = new Map([
   [path.join('services', 'html-preview-permissions.ts'), "auditChanged('app', 'html_preview')"],
   ['network-project-links.json', "auditChanged('app', 'annex.project_links')"],
-  ['handoff-project-links.json', "auditChanged('app', 'handoff.project_links')"],
   ['handoff-transfer-settings.json', "auditChanged('project', 'handoff.transfer_bounds', projectId)"],
   ['handoff-secret-settings.json', "auditChanged('project', 'handoff.not_secret_paths', projectId)"],
 ]);
@@ -139,7 +140,5 @@ describe('settings audit inventory', () => {
     expect(read('services/mobile-control.ts')).toContain('withSettingsSurface(surface, principal');
     expect(read('services/annex-server.ts')).toContain('controllerSurface(peer)');
     expect(read('services/cli-endpoint.ts')).toContain("withSettingsSurface('cli'");
-    // Personas were retired (#2901): the 'persona' surface stays for the orchestration fields carried from the old persona layer.
-    expect(read('services/orchestration-policy.ts')).toContain("surface: 'persona'");
   });
 });

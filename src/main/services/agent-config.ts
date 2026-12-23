@@ -40,12 +40,11 @@ import { uncommittedPorcelain } from './clubhouse-owned-files';
 import { assertSameWorktree, forgetDeliveredFiles, witnessWorktree, type WorktreeWitness } from './clubhouse-delivered-files';
 import { branchesDisposedWith, commitsLostWith, hasWorkAtRisk, LANDING_COMMIT_PATTERN, probeGitWorkTree, removeScratchWorktrees, SHA_PATTERN, workLostWith } from './agent-loss-checks';
 import { isDispatcherHelpersPath, isDispatcherPath } from './dispatcher/dispatcher-paths';
-import { CLUBHOUSE_MCP_PART_ID, managedPluginSelections, type ManagedAgentSetup, type ManagedMigration, type ManagedMigrationFailure } from '../../shared/managed-agents-types';
+import { CLUBHOUSE_MCP_PART_ID, managedPluginSelections, type ManagedAgentSetup } from '../../shared/managed-agents-types';
 import { noteManagedSettingsChanged } from './managed-agents/changed-notice';
 import { forgetDelivery } from './managed-agents/delivery-records';
 import { removeAgentChatMedia } from './agent-runtime/chat-media-retention';
 import { removeAgentTranscripts } from './agent-runtime/chat-transcript';
-import { legacyClubhouseModeEnabled } from './managed-agents/legacy-migration';
 import { trackOperation } from './main-stall-monitor';
 import { dropGrantRequestsFor } from './grant-requests';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -3167,8 +3166,6 @@ export async function beginDurableCreation(
       ? { worktreePath: plan.wtPath }
       : plan ? { branch: plan.branch, worktreePath: plan.wtPath, branchOwned: false } : {}),
     createdAt: startedAt,
-    // A new agent never had the retired persona layer, so there is nothing to carry onto it (D62).
-    personaLayerCarriedAt: startedAt,
     ...(options.connectToDispatcher === false && { orchestration: { connectToDispatcher: false } }),
     ...(model && model !== 'default' ? { model } : {}),
     ...(effort ? { effort } : {}),
@@ -3190,9 +3187,6 @@ export async function beginDurableCreation(
     ...(params.scribe ? { scribe: true as const } : {}),
     ...(params.scribeJudge ? { scribeJudge: true as const } : {}),
     ...(params.scribe && params.scribeTargets ? { scribeTargets: [...params.scribeTargets] } : {}),
-    // Clubhouse Mode was retired (#2901). A new agent never used it, so the switch to managed
-    // must not take it for one that did where the old setting is still on for the project (D59).
-    ...(legacyClubhouseModeEnabled(projectPath) ? { clubhouseModeOverride: true } : {}),
     creation: {
       ...(params.creationRequestId && { requestId: params.creationRequestId }),
       state: 'creating',
@@ -4561,7 +4555,7 @@ export interface ManagedSetupCommitPrecondition {
 
 async function setManagedSetupInner(projectPath: string, agentId: string, setup: ManagedAgentSetup | null, precondition?: ManagedSetupCommitPrecondition): Promise<void> {
   let managedBefore!: ReturnType<typeof managedAuditFields>;
-  const fields = ['managed', 'switchedToManagedAt', 'managedMigrationFailure'] as const;
+  const fields = ['managed', 'switchedToManagedAt'] as const;
   const agent = await mutateGuardedRecord(projectPath, agentId, precondition, fields, (agent) => {
     managedBefore = managedAuditFields(agent);
     if (setup) {
@@ -4569,7 +4563,7 @@ async function setManagedSetupInner(projectPath: string, agentId: string, setup:
       if (agent.managed && agent.managed.version !== 1 && agent.managed.version !== 2) throw new Error('Saved managed setup version is unsupported.');
       if (agent.managed?.plugins?.length && setup.plugins === undefined) throw new Error('Explicitly preserve or clear managed plugin selections.');
       const plugins = managedPluginSelections(setup.plugins);
-      // Switched once, by hand or on its own: never switched automatically again, even after Stop managing (D59).
+      // When it was first switched: tells a saved switch from one that was cut short.
       if (!agent.managed && !agent.switchedToManagedAt) agent.switchedToManagedAt = new Date().toISOString();
       // The Clubhouse MCP part is in every managed setup and can't be left out: the Clubhouse MCP always runs.
       const mcps = setup.mcps.includes(CLUBHOUSE_MCP_PART_ID) ? [...setup.mcps] : [CLUBHOUSE_MCP_PART_ID, ...setup.mcps];
@@ -4584,41 +4578,11 @@ async function setManagedSetupInner(projectPath: string, agentId: string, setup:
       };
       // A saved persona or Clubhouse features off stays in the record (saved legacy values are never deleted):
       // nothing reads them while the agent is managed, and Switch to plain finds them as they were.
-      // Switched, by hand or on its own: an earlier automatic switch's failure no longer applies (D59).
-      delete agent.managedMigrationFailure;
     } else {
       delete agent.managed;
     }
   }, () => activeCreations.get(agentId)?.deferWritesUntilReady);
   await auditChanges('agent', 'agent', agentId, managedBefore, managedAuditFields(agent), MANAGED_AUDIT_CATALOG);
-}
-
-/**
- * The automatic switch to managed (D59): record that it happened, that it
- * failed, or that the person dismissed the notice. Bookkeeping, not a
- * setting: the switch itself is audited by setManagedSetup. Written only by
- * services/managed-agents. A missing agent is a no-op.
- */
-async function setManagedMigrationInner(
-  projectPath: string,
-  agentId: string,
-  change: { migrated: ManagedMigration } | { failed: ManagedMigrationFailure } | { dismissed: true } | { layerCarriedAt: string },
-): Promise<void> {
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
-  if (!agent) return;
-  if ('layerCarriedAt' in change) {
-    agent.personaLayerCarriedAt = change.layerCarriedAt;
-  } else if ('migrated' in change) {
-    agent.managedMigration = { ...change.migrated };
-    delete agent.managedMigrationFailure;
-  } else if ('failed' in change) {
-    agent.managedMigrationFailure = { ...change.failed };
-  } else {
-    if (!agent.managedMigration || agent.managedMigration.dismissed) return;
-    agent.managedMigration = { ...agent.managedMigration, dismissed: true };
-  }
-  await writeAgents(projectPath, agents);
 }
 
 /**
@@ -5176,7 +5140,6 @@ function asAgentActivity<Args extends [projectPath: string, agentId: string, ...
 export const updateDurable = asAgentActivity(updateDurableInner);
 export const setOrchestrationConfig = asAgentActivity(setOrchestrationConfigInner);
 export const setManagedSetup = asAgentActivity(setManagedSetupInner);
-export const setManagedMigration = asAgentActivity(setManagedMigrationInner);
 export const setClubhouseFeatures = asAgentActivity(setClubhouseFeaturesInner);
 export const setHelperStartFields = asAgentActivity(setHelperStartFieldsInner);
 export const renameDurable = asAgentActivity(renameDurableGuardedInner);

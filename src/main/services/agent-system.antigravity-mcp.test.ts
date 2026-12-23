@@ -153,11 +153,6 @@ vi.mock('./managed-agents', () => ({
   deliverForSpawn: (...args: unknown[]) => mockDeliverForSpawn(...(args as [])),
   quickLaunchFor: (...args: unknown[]) => mockQuickLaunchFor(...args),
 }));
-// The automatic switch to managed (D59): null starts the agent as it is. auto-migrate.test covers the switch.
-const mockMigrateAtSpawn = vi.fn(async (..._args: unknown[]): Promise<unknown> => null);
-vi.mock('./managed-agents/auto-migrate', () => ({
-  migrateAtSpawn: (...args: unknown[]) => mockMigrateAtSpawn(...args),
-}));
 
 vi.mock('./agent-mcp-servers', () => ({
   resolveProjectMcpServers: vi.fn(async () => ({})),

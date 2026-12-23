@@ -60,7 +60,7 @@ import { readRemoteCliConfigScopes } from './annex-agent-reads-client';
 import {
   readRemoteMcpServers,
   readRemoteProjectConfigBreakdown,
-  } from './annex-agent-config-parity-client';
+} from './annex-agent-config-parity-client';
 import {
   deleteRemoteSourceAgentTemplate,
   deleteRemoteSourceSkill,
@@ -72,7 +72,6 @@ import {
 } from './annex-plugin-agent-config-client';
 import { isSelectedDispatcherDetails, isSelectedDispatcherPage, isSelectedDispatcherPageQuery, type SelectedDispatcherDetails, type SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteDetailsQuery, type RemoteDetailsQuery } from '../../shared/remote-details-query';
-import { isRemoteAgentSettings, REMOTE_SETTINGS_MAX_BYTES, type RemoteAgentSettings } from '../../shared/remote-agent-settings';
 import { REMOTE_DETAILS_MAX_BYTES, type RemoteAgentDetails } from '../../shared/remote-agent-details';
 import { isRemoteAgentChanges, isRemoteChangesQuery, REMOTE_CHANGES_MAX_BYTES, type RemoteAgentChanges } from '../../shared/remote-agent-changes';
 /**
@@ -3291,10 +3290,6 @@ const agentRead = async <T>(machine: string, agentId: string, resource: string, 
   const connection = captureConnection(machine);
   return connection ? checkedRead(connection, () => `/api/v1/agents/${encodeURIComponent(agentId)}/${resource}`, maxResponseBytes, answerIf(accept)) : { status: 'offline' };
 };
-
-export const requestAgentSettings = (machine: string, agentId: string): Promise<ControllerReadResult<RemoteAgentSettings>> => (
-  agentRead(machine, agentId, 'settings-details', REMOTE_SETTINGS_MAX_BYTES, (body) => isRemoteAgentSettings(body, agentId))
-);
 
 export async function requestAgentChanges(machine: string, agentId: string, query: unknown): Promise<ControllerReadResult<RemoteAgentChanges>> {
   if (!isRemoteChangesQuery(query)) return { status: 'error' };

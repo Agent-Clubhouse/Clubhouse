@@ -2,7 +2,7 @@ import { initializeMarketplaceHostBridge } from './marketplace-host-bridge';
 import type { PluginContext, PluginModule, PluginManifest, PluginRegistryEntry, PluginSource, PluginThemeDeclaration } from '../../shared/plugin-types';
 import type { ThemeDefinition, ThemeColors, HljsColors, TerminalColors, ThemeFonts, ThemeGradients } from '../../shared/types';
 import { pluginIdConflict, usePluginStore } from './plugin-store';
-import { readSystemValue, saveAppEnabled } from './system-storage';
+import { readDisabledBuiltins, readSystemValue, saveAppEnabled } from './system-storage';
 import {
   _resetAcceptedPermissions, acceptPermissions, declinePermissions, forgetDecline, hasAnswer,
   permissionsToApprove, recordPluginsAlreadyOn, wereDeclined,
@@ -429,13 +429,15 @@ export async function initializePluginSystem(): Promise<void> {
     // Register built-in plugins
     const builtins = getBuiltinPlugins();
     const defaults = getDefaultEnabledIds();
+    const turnedOff = await readOr<ReadonlySet<unknown>>(new Set(), readDisabledBuiltins);
     for (const { manifest, module: mod } of builtins) {
       store.registerPlugin(manifest, 'builtin', '', 'registered');
       // Built-in manifests are loaded by initializeTrustedManifests in the main
       // process at startup — no IPC registration needed.
       store.setPluginModule(manifest.id, mod);
-      // Only auto-enable default plugins at app level (app-level acts as availability gate for all scopes)
-      if (defaults.has(manifest.id)) {
+      // Only auto-enable default plugins at app level (app-level acts as availability gate for all scopes),
+      // and leave the ones the person turned off as they are
+      if (defaults.has(manifest.id) && !turnedOff.has(manifest.id)) {
         store.enableApp(manifest.id);
       }
     }

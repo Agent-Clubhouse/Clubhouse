@@ -91,8 +91,6 @@ const managed = {
   status: (projectPath: string, agentId: string) => call<ManagedAgentStatus>(IPC.MANAGED.STATUS, projectPath, agentId),
   /** `status` for many agents in one call, answered in the same order (#5445). */
   statusBatch: (agents: Array<{ projectPath: string; agentId: string }>) => call<Array<ManagedResult<ManagedAgentStatus>>>(IPC.MANAGED.STATUS_BATCH, agents),
-  /** Hide "Switched to managed when Clubhouse updated" for this agent (D59). */
-  dismissMigrationNotice: (projectPath: string, agentId: string) => call<void>(IPC.MANAGED.DISMISS_MIGRATION_NOTICE, projectPath, agentId),
   /** The root-file names git ignores for the whole repository while the project has managed agents (D97). */
   projectGitExcludes: (projectPath: string) => call<string[]>(IPC.MANAGED.PROJECT_GIT_EXCLUDES, projectPath),
   isWorking: (agentId: string) => call<boolean>(IPC.MANAGED.IS_WORKING, agentId),

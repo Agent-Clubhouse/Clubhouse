@@ -88,6 +88,16 @@ function worstLimit(limits: UsageLimit[]): UsageLimit | undefined {
   return [...limits].sort((a, b) => rank(b) - rank(a) || (b.utilization ?? -1) - (a.utilization ?? -1))[0];
 }
 
+/** How full a session's context is, and the plan limits of the model it runs. Empty without a session, or when its CLI reports neither. */
+export function contextAndLimits(state: ChatSessionView | null | undefined, fallbackModel?: string | null, fallbackProvider?: string | null) {
+  const ctx = state?.capabilities && state.capabilities.usage !== 'none' ? state.usage.context : null;
+  const ctxPct = ctx && ctx.size > 0 ? Math.min(100, Math.round((ctx.used / ctx.size) * 100)) : null;
+  const limits = state?.capabilities?.limits
+    ? relevantUsageLimits(state.usage.limits, { model: resolveActiveChatModel(state.model, fallbackModel), provider: state.provider ?? fallbackProvider })
+    : [];
+  return { ctx, ctxPct, limits };
+}
+
 /**
  * The toolbar's meter. The ring shows context fill; a plan limit takes over
  * when one is at warning or above (amber, red once reached), or when there is
@@ -96,13 +106,7 @@ function worstLimit(limits: UsageLimit[]): UsageLimit | undefined {
  * Claude's `week_opus` while running Sonnet) never overrides this agent's meter.
  */
 export function chatUsage(state: ChatSessionView, fallbackModel?: string | null, fallbackProvider?: string | null): PaneUsage | null {
-  const caps = state.capabilities;
-  const ctx = caps && caps.usage !== 'none' ? state.usage.context : null;
-  const activeModel = resolveActiveChatModel(state.model, fallbackModel);
-  const limits = caps?.limits
-    ? relevantUsageLimits(state.usage.limits, { model: activeModel, provider: state.provider ?? fallbackProvider })
-    : [];
-  const ctxPct = ctx && ctx.size > 0 ? Math.min(100, Math.round((ctx.used / ctx.size) * 100)) : null;
+  const { ctx, ctxPct, limits } = contextAndLimits(state, fallbackModel, fallbackProvider);
   if (ctxPct === null && limits.length === 0) return null;
   const lines: string[] = [];
   if (ctxPct !== null && ctx) lines.push(`Context ${ctxPct}%: ${formatTokens(ctx.used)} of ${formatTokens(ctx.size)} ${ctx.window === 'input' ? 'input ' : ''}tokens`);

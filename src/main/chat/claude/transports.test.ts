@@ -280,14 +280,12 @@ describe('Claude transport (fake claude)', () => {
     }
   });
 
-  it('passes the working window, no persistence and continue as flags, and none of them unasked', async () => {
+  it('passes the working window as a flag, and only when asked', async () => {
     await start();
-    for (const flag of ['--autocompact', '--no-session-persistence', '--continue']) expect(hasFlag(flag)).toBe(false);
+    expect(hasFlag('--autocompact')).toBe(false);
     await transport?.close();
-    await start({ autocompact: '300000', persistSession: false, continueLatest: true });
+    await start({ autocompact: '300000' });
     expect(hasFlag('--autocompact', '300000')).toBe(true);
-    expect(hasFlag('--no-session-persistence')).toBe(true);
-    expect(hasFlag('--continue')).toBe(true);
   });
 
   it('close() ends the session and finishes the event stream', async () => {

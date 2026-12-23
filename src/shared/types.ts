@@ -263,12 +263,11 @@ export interface ProjectAgentDefaults {
   helperAuto?: 'off';
   /** Shell command prefix prepended before the CLI binary (e.g. ". ./init.ps1 &&") */
   commandPrefix?: string;
-  /** Default mission ID. Only Clubhouse Mode filled @@Mission with it; retired (#2901), read only by the switch to managed. */
+  /** Default mission ID. Only Clubhouse Mode filled @@Mission with it; retired (#2901), and nothing reads it. */
   mission?: string;
   /**
    * @deprecated Personas were retired (#2901). A project default persona id
-   * saved before then. Only the switch to managed reads it (managed-agents/
-   * legacy-migration); nothing writes or applies it.
+   * saved before then. Nothing writes or applies it.
    */
   persona?: string;
 }
@@ -368,8 +367,6 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   freeAgentMode?: boolean;
   /** Access (#2761): the level its CLI starts at. `freeAgentMode` is still written beside it, derived, for older phones and a rollback. */
   access?: import('./agent-access').AccessLevel;
-  /** Clubhouse Mode turned off for this agent. Clubhouse Mode was retired (#2901); read only by the switch to managed. */
-  clubhouseModeOverride?: boolean;
   /** Last CLI session ID, used to resume previous session on wake */
   lastSessionId?: string;
   /**
@@ -398,15 +395,13 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   mcpConfigs?: Record<string, Record<string, string>>;
   /**
    * @deprecated Personas were retired (#2901). The persona id an agent had
-   * before then, kept as a legacy field: the switch to managed reads it
-   * (managed-agents/legacy-migration) and drops it. Nothing writes it, and an
-   * old Dispatcher's `persona: 'dispatcher'` means nothing.
+   * before then, kept as a legacy field: settings name it where they offer the
+   * switch to managed. Nothing writes or applies it, and an old Dispatcher's `persona: 'dispatcher'` means nothing.
    */
   persona?: string;
   /**
    * @deprecated Clubhouse Mode was retired (#2901). The mission id overriding
-   * the project default; only the switch to managed (managed-agents/legacy-migration)
-   * reads it, with `.clubhouse/missions/<id>.md`, to fill @@Mission.
+   * the project default. Nothing reads it.
    */
   mission?: string;
   /** Per-agent override for @@BuildCommand (falls back to project default when unset). */
@@ -513,26 +508,11 @@ export interface DurableAgentConfig extends ExecutionPolicy {
    */
   clubhouseFeatures?: false;
   /**
-   * Set when Clubhouse switched this agent to managed on its own (D59). Kept
-   * after the notice is dismissed, so it is never switched automatically
-   * again. Written only through services/managed-agents.
-   */
-  managedMigration?: import('./managed-agents-types').ManagedMigration;
-  /**
-   * When this agent first went from unmanaged to managed, by hand or on its
-   * own (D59). Written in the same save as its first setup, and kept after
-   * Stop managing, so Clubhouse never switches it on its own again.
+   * When this agent first went from unmanaged to managed. Written in the same
+   * save as its first setup, so a switch that was cut short can be told from a
+   * saved one. Kept after Switch to plain.
    */
   switchedToManagedAt?: string;
-  /** The last automatic switch to managed failed (D59). Cleared when it switches. */
-  managedMigrationFailure?: import('./managed-agents-types').ManagedMigrationFailure;
-  /**
-   * When the orchestration fields the retired persona layer (a project or
-   * user `orchestrator.md`, or its persona) decided for this unmanaged agent
-   * were kept as its own (D62). Set once, so it isn't done again. A new
-   * agent gets it at creation: it never had that layer.
-   */
-  personaLayerCarriedAt?: string;
 }
 
 /** How an orchestrator took a helper's work (#2229). */

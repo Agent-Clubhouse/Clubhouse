@@ -36,6 +36,9 @@ const terminal = (value: HandoffArtifactOffer) => ['saved', 'cancelled', 'declin
 /** Received states that still take Save or Decline. */
 export const pendingReceivedState = (state: HandoffArtifactOffer['state']) => ['offered', 'transferring', 'verified'].includes(state);
 const immutable = ({ state: _state, result: _result, ...value }: HandoffArtifactOffer) => value;
+/** One offer with one owner, whatever has become of it since. */
+const sameRecord = (a: StoredHandoffArtifact, b: StoredHandoffArtifact) => a.direction === b.direction && a.owner === b.owner
+  && isDeepStrictEqual(immutable(a.offer), immutable(b.offer));
 
 export class HumanArtifactService {
   private readonly store: HandoffArtifactStore;
@@ -107,8 +110,7 @@ export class HumanArtifactService {
     document.current(); await this.init(); document.current(); await this.maintain(); document.current(); return this.selections.pick(document, chooseFile);
   }
   async retire(document: ArtifactHumanDocument): Promise<void> {
-    for (const value of this.offering.values()) if (value.document === document) value.controller.abort();
-    for (const value of this.saving.values()) if (value.document === document) value.controller.abort();
+    for (const value of [...this.offering.values(), ...this.saving.values()]) if (value.document === document) value.controller.abort();
     if (this.initialized) { await this.initialized; await this.selections.retire(document); }
   }
   private validateReply(raw: unknown, original: HandoffArtifactOffer): HandoffArtifactOffer {
@@ -187,30 +189,24 @@ export class HumanArtifactService {
       if (!active.posted) return;
       return this.cancel(document, { id: active.offer.id });
     }
-    const record = this.store.get(target.id);
+    return this.askReceiver(document, target.id, offer => ({ op: 'cancel', offer: { ...offer, state: 'offered', result: undefined } }));
+  }
+  /** Ask the computer a file was offered to, and keep what it says became of the offer. */
+  private async askReceiver(document: ArtifactHumanDocument, id: string, question: (offer: HandoffArtifactOffer) => Record<string, unknown>): Promise<HandoffArtifactOffer> {
+    const record = this.store.get(id);
     if (!record || record.direction !== 'sent') return fail('refused');
     const controller = new AbortController(), check = this.guard(record, () => document.current());
     check(); const transport = this.options.captureTransport(record.offer.to.machine, check, controller.signal);
-    const response = await transport.post(HANDOFF_ARTIFACT_ROUTES.offers, { op: 'cancel', offer: { ...record.offer, state: 'offered', result: undefined } }); check();
+    const response = await transport.post(HANDOFF_ARTIFACT_ROUTES.offers, question(record.offer)); check();
     if (response.status !== 200) return fail('outcome_unknown');
     const reply = this.validateReply(response.body, record.offer);
-    await this.store.transact(record.offer.id, check, old => ({ ...old!, offer: reply }));
-    if (terminal(reply)) await this.cleanupSource(record.offer.id);
+    await this.store.transact(id, check, old => ({ ...old!, offer: reply }));
+    if (terminal(reply)) await this.cleanupSource(id);
     return reply;
   }
   async list(document: ArtifactHumanDocument, refresh?: string): Promise<Array<{ direction: StoredHandoffArtifact['direction']; offer: HandoffArtifactOffer }>> {
     document.current(); await this.init(); document.current(); await this.maintain(); document.current();
-    if (refresh) {
-      const record = this.store.get(refresh);
-      if (!record || record.direction !== 'sent') return fail('refused');
-      const check = this.guard(record, () => document.current()), controller = new AbortController();
-      check(); const transport = this.options.captureTransport(record.offer.to.machine, check, controller.signal);
-      const response = await transport.post(HANDOFF_ARTIFACT_ROUTES.offers, { op: 'status', id: refresh }); check();
-      if (response.status !== 200) return fail('outcome_unknown');
-      const reply = this.validateReply(response.body, record.offer);
-      await this.store.transact(refresh, check, old => ({ ...old!, offer: reply }));
-      if (terminal(reply)) await this.cleanupSource(refresh);
-    }
+    if (refresh) await this.askReceiver(document, refresh, () => ({ op: 'status', id: refresh }));
     return this.store.list().map(({ direction, offer }) => ({ direction, offer: { ...offer, ...((offer.state === 'sending' || offer.state === 'saving' && !this.saving.has(offer.id)) && { state: 'unknown' as const }) } }));
   }
   async network(authority: ArtifactNetworkAuthority, raw: unknown): Promise<unknown> {
@@ -234,7 +230,7 @@ export class HumanArtifactService {
     let requireAdmission = raw.op === 'offer';
     const check = this.guard(value, () => { authority.current(); if (requireAdmission && !this.options.incomingAllowed()) return fail('refused'); });
     const result = await this.store.transact(incoming.id, check, old => {
-      if (old && (old.direction !== 'received' || old.owner !== authority.owner || !isDeepStrictEqual(immutable(old.offer), immutable(incoming)))) return fail('refused');
+      if (old && !sameRecord(old, value)) return fail('refused');
       if (!old) { requireAdmission = true; check(); }
       const offer = old?.offer ?? incoming;
       return { ...value, offer: raw.op === 'cancel' && !terminal(offer) && !['saving', 'unknown'].includes(offer.state) ? { ...offer, state: 'cancelled' } : offer };
@@ -259,20 +255,18 @@ export class HumanArtifactService {
     document.current(); await this.init(); document.current();
     if (this.saving.has(id)) return fail('busy');
     const record = this.store.get(id);
-    const pending = (value: StoredHandoffArtifact) => ['offered', 'transferring', 'verified', 'declined'].includes(value.offer.state);
+    const pending = (value: StoredHandoffArtifact) => pendingReceivedState(value.offer.state) || value.offer.state === 'declined';
     if (!record || record.direction !== 'received' || !pending(record)) return fail('refused');
     // Share the Save exclusion through journal publication and safe staging cleanup.
     const active = { document, controller: new AbortController() }; this.saving.set(id, active);
     const check = this.guard(record, () => {
       document.current(); if (active.controller.signal.aborted) return fail('cancelled');
       const original = this.store.get(id);
-      if (!original || original.direction !== 'received' || original.owner !== record.owner
-        || !isDeepStrictEqual(immutable(original.offer), immutable(record.offer)) || !pending(original)) return fail('refused');
+      if (!original || !sameRecord(original, record) || !pending(original)) return fail('refused');
     });
     try {
       const declined = await this.store.transact(id, check, old => {
-        if (!old || old.direction !== record.direction || old.owner !== record.owner
-          || !isDeepStrictEqual(immutable(old.offer), immutable(record.offer)) || !pending(old)) return fail('refused');
+        if (!old || !sameRecord(old, record) || !pending(old)) return fail('refused');
         return { ...old, offer: { ...old.offer, state: 'declined' } };
       });
       let cleanupFailed = false;
@@ -288,7 +282,7 @@ export class HumanArtifactService {
     const cached = this.previews.get(id);
     if (!cached) return fail('refused');
     const record = this.previewRecord(id, () => document.current());
-    if (record.owner !== cached.record.owner || !isDeepStrictEqual(immutable(record.offer), immutable(cached.record.offer))) return fail('refused');
+    if (!sameRecord(record, cached.record)) return fail('refused');
     return this.cleanupReceived(id).catch(error => { const failure = artifactFailure(error); failure.cleanupFailed = true; throw failure; });
   }
   async transfer(authority: ArtifactNetworkAuthority, raw: unknown): Promise<{ body: unknown; current(): void }> {
@@ -322,16 +316,14 @@ export class HumanArtifactService {
     current(); this.options.currentApp();
     if (!isArtifactId(id)) return fail('invalid');
     const record = this.store.get(id);
-    if (!record || record.direction !== 'received' || !['offered', 'transferring', 'verified'].includes(record.offer.state)) return fail('refused');
+    if (!record || record.direction !== 'received' || !pendingReceivedState(record.offer.state)) return fail('refused');
     this.previewCheck(record, current)(); return record;
   }
   private previewCheck(record: StoredHandoffArtifact, current: () => void): () => void {
     return this.guard(record, () => {
       current(); if (!this.options.incomingAllowed()) return fail('refused');
       const latest = this.store.get(record.offer.id);
-      if (!latest || latest.direction !== 'received' || latest.owner !== record.owner
-        || !isDeepStrictEqual(immutable(latest.offer), immutable(record.offer))
-        || !['offered', 'transferring', 'verified'].includes(latest.offer.state)) return fail('refused');
+      if (!latest || !sameRecord(latest, record) || !pendingReceivedState(latest.offer.state)) return fail('refused');
     });
   }
   private rememberPreview(record: StoredHandoffArtifact, artifact: FrozenHandoffArtifact): PreviewStage {
@@ -346,8 +338,7 @@ export class HumanArtifactService {
   }
   private verifiedPreview(record: StoredHandoffArtifact): PreviewStage | undefined {
     const value = this.previews.get(record.offer.id);
-    if (value && (value.retired || value.record.owner !== record.owner || value.record.direction !== record.direction
-      || !isDeepStrictEqual(immutable(value.record.offer), immutable(record.offer)))) return fail('refused');
+    if (value && (value.retired || !sameRecord(value.record, record))) return fail('refused');
     value?.artifact.assertCurrent(); return value;
   }
   private async cleanupReceived(id: string, artifact?: FrozenHandoffArtifact): Promise<void> {
@@ -367,7 +358,7 @@ export class HumanArtifactService {
     current(); await this.init(); current(); await this.maintain(); current();
     const artifacts: ReceivedArtifactsView['artifacts'] = [];
     for (const record of this.store.list()) {
-      if (record.direction !== 'received' || !['offered', 'transferring', 'verified'].includes(record.offer.state)) continue;
+      if (record.direction !== 'received' || !pendingReceivedState(record.offer.state)) continue;
       try { this.previewCheck(record, current)(); } catch (error) { if (error instanceof HandoffArtifactError && error.code === 'refused') continue; throw error; }
       const tooLarge = record.offer.manifest.file.size > RECEIVED_ARTIFACT_PREVIEW_LIMITS.stagingBytes;
       let ready = false;
@@ -513,7 +504,7 @@ export class HumanArtifactService {
     document.current(); await this.init(); document.current();
     if (this.saving.has(id)) return fail('busy');
     const record = this.store.get(id);
-    if (!record || record.direction !== 'received' || !['offered', 'transferring', 'verified'].includes(record.offer.state)) return fail('refused');
+    if (!record || record.direction !== 'received' || !pendingReceivedState(record.offer.state)) return fail('refused');
     const active = { document, controller: new AbortController() }; this.saving.set(id, active);
     let applied = false;
     const check = this.guard(record, () => {

@@ -1,9 +1,11 @@
 /** Aggregate remaining subscription pressure. No token conversion, prompts, probes or model inference. */
-import { QUOTA_STALE_MS, type QuotaView } from '../../shared/helper-routing';
-import type { DecisionQuota } from '../../shared/telemetry/helper-usage-contract';
+import { QUOTA_STALE_MS, isPresetModel, type HelperDifficulty, type QuotaView } from '../../shared/helper-routing';
+import type { DecisionQuota, HelperCalibrationIdentity, HelperTaskProfile } from '../../shared/telemetry/helper-usage-contract';
 import { QUOTA_CALIBRATION_PLANS, type QuotaCalibrationIdentity, type PressureBand, type PressureDecision, type PressureOutcome } from '../../shared/helper-burn-pressure';
 import { sameReset } from '../../shared/quota-pace';
-import { burnForecastKey, AUTO_FORECAST_HALF_LIFE_MS, AUTO_FORECAST_RETENTION_MS, type ForecastEntry } from './helper-auto-forecast';
+
+const HALF_LIFE_MS = 7 * 24 * 60 * 60_000;
+const RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 /** Predeclared activation AND rollback gates; evaluated again at every decision. */
 export const PRESSURE_POLICY = Object.freeze({
@@ -17,6 +19,46 @@ export const PRESSURE_POLICY = Object.freeze({
  * would add a label to the cohort that pressure bands are calibrated from.
  */
 const PRESSURE_RESET_TOLERANCE_MS = 0;
+
+/** What a helper's first run left behind; pressure only counts a run that is `usable`. */
+export interface ForecastRun {
+  runId?: string;
+  startedMs: number;
+  endedMs?: number;
+  usageSamples: number;
+  usable: boolean;
+  outcomeHandled?: boolean;
+}
+
+/** The content-free fields already joined by the decision and usage ledger. */
+export interface ForecastEntry {
+  decisionId: string;
+  decidedAtMs: number;
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+  difficulty: HelperDifficulty | null;
+  mappingRevision?: string;
+  calibration?: HelperCalibrationIdentity;
+  taskProfile?: HelperTaskProfile;
+  spawn?: string;
+  forecastRun?: ForecastRun;
+}
+
+export function burnForecastKey(entry: ForecastEntry): string | null {
+  const calibration = readBurnCalibrationIdentity(entry.calibration);
+  if (!entry.provider || !entry.model || !entry.difficulty || !calibration) return null;
+  return JSON.stringify(['cell-v1', entry.provider, entry.model, calibration.model, entry.effort, entry.difficulty, calibration.revision, entry.taskProfile ?? 'unspecified']);
+}
+
+export function readBurnCalibrationIdentity(value: unknown): HelperCalibrationIdentity | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const c = value as Partial<HelperCalibrationIdentity>;
+  if (!isPresetModel(c.model) || typeof c.revision !== 'string'
+    || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(c.revision)) return undefined;
+  return { model: c.model, revision: c.revision };
+}
+
 export interface PressureEntry extends ForecastEntry {
   pressure?: PressureDecision;
   pressureOutcome?: PressureOutcome;
@@ -26,10 +68,22 @@ const time = (n: unknown): n is number => typeof n === 'number' && Number.isFini
 const text = (s: unknown, max = 1024): s is string => typeof s === 'string' && s.length > 0 && s.length <= max;
 const ageBucket = (ms: number) => ms <= 0 ? 0 : ms <= 60_000 ? 1 : ms <= 5 * 60_000 ? 2 : ms <= 15 * 60_000 ? 3 : ms <= 60 * 60_000 ? 4 : 5;
 
+export function readForecastRun(value: unknown): ForecastRun | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const r = value as Partial<ForecastRun>;
+  if (!time(r.startedMs) || (r.endedMs !== undefined && (!time(r.endedMs) || r.endedMs < r.startedMs))
+    || typeof r.usageSamples !== 'number' || !Number.isInteger(r.usageSamples) || r.usageSamples < 0 || r.usageSamples > 200
+    || (r.outcomeHandled !== undefined && typeof r.outcomeHandled !== 'boolean')
+    || typeof r.usable !== 'boolean' || (r.runId !== undefined && (typeof r.runId !== 'string' || r.runId.length === 0 || r.runId.length > 200))) return undefined;
+  return { startedMs: r.startedMs, ...(r.endedMs !== undefined && { endedMs: r.endedMs }), usageSamples: r.usageSamples, usable: r.usable,
+    ...(r.outcomeHandled !== undefined && { outcomeHandled: r.outcomeHandled }),
+    ...(r.runId && { runId: r.runId }) };
+}
+
 function mean(samples: Array<{ value: number; at: number }>, at: number, weighted: boolean): number {
   let sum = 0, weights = 0;
   for (const s of samples) {
-    const w = weighted ? 2 ** (-(at - s.at) / AUTO_FORECAST_HALF_LIFE_MS) : 1;
+    const w = weighted ? 2 ** (-(at - s.at) / HALF_LIFE_MS) : 1;
     sum += s.value * w; weights += w;
   }
   return sum / weights;
@@ -42,7 +96,7 @@ export function qualifyPressure(history: readonly PressureEntry[], key: string, 
     const p = e.pressure, o = e.pressureOutcome;
     const value = o?.windows.find((w) => w.name === window)?.remainingBp;
     if (!p || p.key !== key || !o || o.reason !== 'observed' || !bp(value)
-      || o.atMs >= now || o.availableAtMs >= now || now - o.availableAtMs > AUTO_FORECAST_RETENTION_MS
+      || o.atMs >= now || o.availableAtMs >= now || now - o.availableAtMs > RETENTION_MS
       || o.atMs < p.atMs || o.availableAtMs < o.atMs || seen.has(e.decisionId)) return [];
     seen.add(e.decisionId);
     return [{ value, at: o.availableAtMs, decisionAt: p.atMs, horizon: o.atMs - p.asOfMs, reset: p.windows.find((w) => w.name === window)?.resetsAtMs ?? 0 }];
@@ -61,7 +115,7 @@ export function qualifyPressure(history: readonly PressureEntry[], key: string, 
     uniformErrors.push(Math.abs(row.value - Math.round(mean(train, row.decisionAt, false))));
   }
   if (errors.length < PRESSURE_POLICY.minHeldOut) return undefined;
-  const weights = rows.map((r) => 2 ** (-(now - r.at) / AUTO_FORECAST_HALF_LIFE_MS));
+  const weights = rows.map((r) => 2 ** (-(now - r.at) / HALF_LIFE_MS));
   const effectiveSamples = weights.reduce((a, b) => a + b, 0) ** 2 / weights.reduce((a, b) => a + b * b, 0);
   const maeBp = residuals.reduce((a, b) => a + b, 0) / residuals.length;
   const biasBp = errors.reduce((a, b) => a + b, 0) / errors.length;

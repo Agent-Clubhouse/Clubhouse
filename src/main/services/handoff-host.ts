@@ -10,7 +10,7 @@ import { localDirectionTools, localWakeOn, WAKE_TOOL } from '../../shared/connec
 import { deliverNow } from './clubhouse-mcp/tools/helper-delivery';
 import { handoffProjectsLinked, inspectHandoffProjectsLinked } from './handoff-project-links';
 import { recoverPendingHandoffApply } from './handoff-apply';
-import { app } from 'electron';
+import { handoffDataFolder } from './handoff-private-folder';
 import * as fs from 'fs';
 import * as path from 'path';
 import { normalizeGitRemote } from '../../shared/git-remote';
@@ -55,6 +55,7 @@ import type { MobileHandoffChoice, MobileHandoffTargets, MobileHandoffTargetReas
 import { inspectHandoffTransferBounds } from './handoff-transfer-settings';
 import { readAgentAccessForDisplay } from './free-agent-settings';
 import { CallWindow } from '../util/call-window';
+import { isRecord } from '../../shared/records';
 
 const MAX_REFERENCE = 256;
 function ownMachine(): string { return getOrCreateIdentity().fingerprint.toLowerCase(); }
@@ -65,6 +66,9 @@ export function localHandoffAgent(agentId: string): HandoffAgent {
 }
 const relative = (agent: HandoffAgent) => ({ agentId: agent.agentId, ...(agent.machine !== ownMachine() && { machineId: agent.machine }) });
 const addressText = (agent: HandoffAgent) => agent.machine === ownMachine() ? agent.agentId : `${agent.agentId}@${agent.machine}`;
+
+/** An agent as another computer lists it. */
+const isNamedAgent = (raw: unknown): raw is { id: string; name: string } => isRecord(raw) && typeof raw.id === 'string' && typeof raw.name === 'string';
 
 async function localAgent(ref: string) {
   const dispatcher = getDispatcherState();
@@ -130,10 +134,7 @@ export async function readHandoffTargets(agentId: string, id: string | undefined
     if (peer.kind === 'phone' || peer.role !== 'member') continue;
     candidates.set(`machine:${peer.fingerprint.toLowerCase()}`, `Dispatcher on ${peer.alias}`);
     for (const agents of Object.values(annexClient.getSatellite(peer.fingerprint)?.snapshot?.agents ?? {})) {
-      for (const raw of agents) {
-        if (!raw || typeof raw !== 'object' || !('id' in raw) || typeof raw.id !== 'string' || !('name' in raw) || typeof raw.name !== 'string') continue;
-        candidates.set(`${raw.id}@${peer.fingerprint.toLowerCase()}`, raw.name);
-      }
+      for (const agent of agents.filter(isNamedAgent)) candidates.set(`${agent.id}@${peer.fingerprint.toLowerCase()}`, agent.name);
     }
   }
   const choice = (value: string, label: string, reason?: MobileHandoffTargetReason, requiresApproval = false): MobileHandoffChoice =>
@@ -148,7 +149,7 @@ export async function readHandoffTargets(agentId: string, id: string | undefined
       }
       if (target.machine !== ownMachine() && !isNetworkComputer(target.machine)) { offers.push(choice(value, label, 'target_unavailable')); continue; }
       if ('agentId' in target && !inspectedConnection(actor.address, target)) { offers.push(choice(value, label, 'connection_required')); continue; }
-      const decision = evaluateGrant({ caller, action: 'handoff.offer', target: await inspectedPeerTarget(actor.address, target) }, grants);
+      const decision = evaluateGrant({ caller, action: 'handoff.offer', target: await peerTarget(actor.address, target, inspectedConnection) }, grants);
       offers.push(choice(value, label, decision.outcome === 'refuse' ? 'permission_denied' : undefined, decision.outcome === 'ask'));
     } catch { offers.push(choice(value, label, 'target_unavailable')); /* telemetry-exempt: bounded advisory reason only */ }
     current();
@@ -163,11 +164,8 @@ export async function readHandoffTargets(agentId: string, id: string | undefined
   if (!reason && 'agentId' in record.to && !isDispatcherAgentId(agentId) && !inspectedConnection(record.from, actor.address)) reason = 'connection_required';
   if (!reason) {
     const receiver = 'agentId' in record.to ? record.to : actor.address;
-    const original = await inspectedPeerTarget(record.from, receiver);
-    const sender = record.from.machine === ownMachine() ? await localAgent(record.from.agentId) : undefined;
-    const target: GrantCallTarget = { kind: 'agent', agentId: addressText(record.from), relations: original.relations,
-      isDispatcher: record.from.machine === ownMachine() && isDispatcherAgentId(record.from.agentId), ...(sender && { projectPath: sender.projectPath }) };
-    const decision = evaluateGrant({ caller, action: 'handoff.accept', target }, grants);
+    const original = await peerTarget(record.from, receiver, inspectedConnection);
+    const decision = evaluateGrant({ caller, action: 'handoff.accept', target: senderTarget(record, await senderHere(record), original.relations) }, grants);
     if (decision.outcome === 'refuse') reason = 'permission_denied';
     requiresApproval = decision.outcome === 'ask';
   }
@@ -191,13 +189,9 @@ export async function readHandoffTargets(agentId: string, id: string | undefined
         try {
           const repository = await openHandoffRepository(project.path);
           const localSource = record.from.machine === ownMachine();
-          const sourceProject = localSource ? projects.find(p => configs.get(p.id)?.some(c => c.id === record.from.agentId))?.id
-            : Object.entries(annexClient.getSatellite(record.from.machine)?.snapshot?.agents ?? {}).find(([, agents]) => agents.some(a =>
-              !!a && typeof a === 'object' && 'id' in a && a.id === record.from.agentId))?.[0];
+          const sourceProject = localSource ? projects.find(p => configs.get(p.id)?.some(c => c.id === record.from.agentId))?.id : remoteSourceProject(record);
           const linked = sourceProject && inspectHandoffProjectsLinked(project.id, record.from.machine, sourceProject, localSource);
-          const remote = normalizeGitRemote(manifest.repo.remote);
-          if (!linked && !(remote ? normalizeGitRemote(repository.repo.remote) === remote
-            : (await repository.read(['cat-file', '-t', manifest.repo.base]))?.toString('ascii').trim() === 'commit')) projectReason = 'project_mismatch';
+          if (!linked && !await isRepositoryOf(repository, manifest)) projectReason = 'project_mismatch';
         } catch { projectReason = 'project_mismatch'; /* telemetry-exempt: no native Git or routing metadata */ }
       }
       if (!projectReason && record.manifest) {
@@ -214,13 +208,11 @@ export async function readHandoffTargets(agentId: string, id: string | undefined
             const binding = bindingManager.getBindingsForAgent(agentId).find(w => w.targetKind === 'agent' && w.targetId === agent.id);
             const switches = localDirectionTools(direction, binding?.disabledTools, binding?.enabledTools);
             const targetGrants = await effectiveAgentGrantsForInspection(agent.id, agent);
-            const sender = record.from.machine === ownMachine() ? await localAgent(record.from.agentId) : undefined;
-            const senderTarget: GrantCallTarget = { kind: 'agent', agentId: addressText(record.from), relations: inspectedConnection(record.from, target) ? ['connected'] : [],
-              isDispatcher: record.from.machine === ownMachine() && isDispatcherAgentId(record.from.agentId), ...(sender && { projectPath: sender.projectPath }) };
+            const from = senderTarget(record, await senderHere(record), inspectedConnection(record.from, target) ? ['connected'] : []);
             const peer: GrantCallTarget = { kind: 'agent', agentId: agent.id, projectPath: project.path, relations: ['connected'], isDispatcher: false };
             if (!inspectedConnection(actor.address, target) || !localWakeOn(direction, binding?.enabledTools)
               || !direction && connectionToolOff(binding, WAKE_TOOL) || !switches.allowed.includes('send_message')
-              || evaluateGrant({ caller: { kind: 'agent', agentId: agent.id, projectPath: project.path }, action: 'handoff.accept', target: senderTarget }, targetGrants).outcome !== 'allow'
+              || evaluateGrant({ caller: { kind: 'agent', agentId: agent.id, projectPath: project.path }, action: 'handoff.accept', target: from }, targetGrants).outcome !== 'allow'
               || !(['agent.wake', 'agent.message'] as const).every(action => evaluateGrant({ caller, action, target: peer }, grants).outcome === 'allow')) agentReason = 'permission_denied';
           }
           catch { agentReason = 'permission_denied'; /* telemetry-exempt: no grant internals */ }
@@ -253,15 +245,6 @@ function inspectedConnection(from: HandoffAgent, to: HandoffAgent): boolean {
   return !!inspectedDirection(from, to)?.link || from.machine === ownMachine()
     && bindingManager.getBindingsForAgent(from.agentId).some(w => w.targetKind === 'agent' && w.targetId === addressText(to));
 }
-async function inspectedPeerTarget(actor: HandoffAgent, peer: HandoffTarget): Promise<GrantCallTarget> {
-  const dispatcher = 'via' in peer || peer.machine === ownMachine() && isDispatcherAgentId(peer.agentId);
-  const connected = 'agentId' in peer && inspectedConnection(actor, peer);
-  if (!connected && !dispatcher) throw new Error('Connection unavailable.');
-  const local = 'agentId' in peer && peer.machine === ownMachine() ? await localAgent(peer.agentId) : undefined;
-  return { kind: 'agent', agentId: 'agentId' in peer ? addressText(peer) : `dispatcher@${peer.machine}`, relations: connected ? ['connected'] : [], isDispatcher: dispatcher,
-    ...('via' in peer && peer.machine !== ownMachine() && { remoteDispatcher: true }), ...(local && { projectPath: local.projectPath }) };
-}
-
 function resolveMachine(ref: string): string {
   const self = ownMachine();
   if (ref.toLowerCase() === self || ref.toLowerCase() === getSettings().alias.toLowerCase() || ref === 'local') return self;
@@ -284,8 +267,7 @@ export async function resolveHandoffTarget(reference: string): Promise<HandoffTa
   const snapshot = annexClient.getSatellite(machine)?.snapshot;
   const remoteDispatcher = (snapshot?.dispatcher as { agent?: { id?: string; name?: string } } | undefined)?.agent;
   if (ref.toLowerCase() === 'dispatcher' || remoteDispatcher && [remoteDispatcher.id, remoteDispatcher.name].some((value) => typeof value === 'string' && value.toLowerCase() === ref.toLowerCase())) return { machine, via: 'dispatcher' };
-  const candidates = Object.values(snapshot?.agents ?? {}).flat().filter((raw): raw is { id: string; name: string } => !!raw && typeof raw === 'object'
-    && 'id' in raw && typeof raw.id === 'string' && 'name' in raw && typeof raw.name === 'string');
+  const candidates = Object.values(snapshot?.agents ?? {}).flat().filter(isNamedAgent);
   const matches = candidates.filter((candidate) => candidate.id === ref || candidate.name.toLowerCase() === ref.toLowerCase());
   if (matches.length > 1) throw new Error('Handoff agent is ambiguous; use its id.');
   const wires = bindingManager.getAllBindings().filter((wire) => wire.targetKind === 'agent' && parseAgentAddress(wire.targetId).machine === machine
@@ -305,9 +287,9 @@ function hasConnection(from: HandoffAgent, to: HandoffAgent): boolean {
     || from.machine === ownMachine() && bindingManager.getBindingsForAgent(from.agentId).some((wire) => wire.targetKind === 'agent' && wire.targetId === addressText(to));
 }
 
-async function peerTarget(actor: HandoffAgent, peer: HandoffTarget): Promise<GrantCallTarget> {
+async function peerTarget(actor: HandoffAgent, peer: HandoffTarget, connects = hasConnection): Promise<GrantCallTarget> {
   const dispatcher = 'via' in peer || peer.machine === ownMachine() && isDispatcherAgentId(peer.agentId);
-  const connected = 'agentId' in peer && hasConnection(actor, peer);
+  const connected = 'agentId' in peer && connects(actor, peer);
   if (!connected && !dispatcher) throw new Error('A handoff needs an existing connection or a receiving Dispatcher.');
   const local = 'agentId' in peer && peer.machine === ownMachine() ? await localAgent(peer.agentId) : undefined;
   return {
@@ -318,6 +300,14 @@ async function peerTarget(actor: HandoffAgent, peer: HandoffTarget): Promise<Gra
   };
 }
 
+const senderHere = async (record: Handoff) => record.from.machine === ownMachine() ? localAgent(record.from.agentId) : undefined;
+
+/** The sender as a grant check sees it: with its project only when it is an agent here. */
+function senderTarget(record: Handoff, here: { projectPath: string } | undefined, relations: GrantCallTarget['relations']): GrantCallTarget {
+  return { kind: 'agent', agentId: addressText(record.from), relations,
+    isDispatcher: record.from.machine === ownMachine() && isDispatcherAgentId(record.from.agentId), ...(here && { projectPath: here.projectPath }) };
+}
+
 export async function resolveHandoffGrantTarget(agentId: string, args: Record<string, unknown>): Promise<GrantCallTarget> {
   // Run before Ask first too: neither approval text nor an outgoing offer may contain credentials.
   if (scanHandoffSecrets('handoff-arguments.json', new TextEncoder().encode(JSON.stringify(args))).length) throw new Error('Handoff metadata is blocked by secret rules.');
@@ -326,7 +316,6 @@ export async function resolveHandoffGrantTarget(agentId: string, args: Record<st
   if (typeof args.id === 'string') {
     const record = handoffHost().coordinator.service.get(args.id, actor);
     return resolveAcceptancePeer(record, actor);
-
   }
   throw new Error('Missing handoff target.');
 }
@@ -334,6 +323,12 @@ export async function resolveHandoffGrantTarget(agentId: string, args: Record<st
 function acceptsRemote(): boolean {
   const settings = getSettings();
   return networkEnabled(settings) && settings.enableServer && !('acceptHandoffs' in settings && settings.acceptHandoffs === false);
+}
+
+/** What this owner was admitted under has changed: it never sends again. */
+function retireAndRefuse(owner: { retire(): void }): never {
+  owner.retire();
+  throw new HandoffAuthorizationChanged();
 }
 
 class HandoffSyncOwner implements HandoffSyncAdmission {
@@ -352,10 +347,7 @@ class HandoffSyncOwner implements HandoffSyncAdmission {
 
   retire(): void { this.retired = true; }
   check(): void {
-    if (this.retired || this.disposed || !this.current()) {
-      this.retire();
-      throw new HandoffAuthorizationChanged();
-    }
+    if (this.retired || this.disposed || !this.current()) retireAndRefuse(this);
   }
   checkOutgoing(): void {
     this.check();
@@ -556,14 +548,10 @@ class HandoffProducerOwner implements HandoffProducerAdmission {
       });
       try {
         const project = 'agentId' in target ? (await localAgent(target.agentId)).projectPath : getDispatcherState().path;
-        if (this.retired || this.targetStamp() !== authority) {
-          this.retire(); throw new HandoffAuthorizationChanged();
-        }
+        if (this.retired || this.targetStamp() !== authority) retireAndRefuse(this);
         this.targetProject = project && path.resolve(project);
         if (this.source && this.targetProject && this.targetProject !== path.resolve(this.source.project.path)
-          && (crossProjectChanged || isCrossProjectEnabled(this.agentId) !== crossProject)) {
-          this.retire(); throw new HandoffAuthorizationChanged();
-        }
+          && (crossProjectChanged || isCrossProjectEnabled(this.agentId) !== crossProject)) retireAndRefuse(this);
         this.targetAuthority = this.targetStamp();
         if ('agentId' in target) {
           if (!this.targetProject) throw new HandoffAuthorizationChanged();
@@ -588,31 +576,23 @@ class HandoffProducerOwner implements HandoffProducerAdmission {
     if (this.retired || this.source && !this.sourceAgent && this.registrationLost
       || host !== this.active || this.active.stopping || ownMachine() !== this.active.machine
       || this.grantStamp() !== this.grants || this.target && this.targetStamp() !== this.targetAuthority
-      || this.sourceRevision !== this.verifiedRevision) {
-      this.retire(); throw new HandoffAuthorizationChanged();
-    }
+      || this.sourceRevision !== this.verifiedRevision) retireAndRefuse(this);
     if (this.target?.machine === this.active.machine && 'agentId' in this.target && this.targetProject) {
       const live = agentRegistry.get(this.target.agentId);
       const registered = this.targetRegistration ? this.targetRegistration.isCurrent() : !!live && !this.targetRegistrationLost;
-      if (!registered || live && path.resolve(live.projectPath) !== this.targetProject) {
-        this.retire(); throw new HandoffAuthorizationChanged();
-      }
+      if (!registered || live && path.resolve(live.projectPath) !== this.targetProject) retireAndRefuse(this);
     }
     if (this.source) {
       this.source.secretPolicy.assertCurrent();
       for (const anchor of this.anchors) {
         const current = fs.statSync(anchor.path, { bigint: true });
-        if (!current.isDirectory() || current.dev !== anchor.dev || current.ino !== anchor.ino) {
-          this.retire(); throw new HandoffAuthorizationChanged();
-        }
+        if (!current.isDirectory() || current.dev !== anchor.dev || current.ino !== anchor.ino) retireAndRefuse(this);
       }
       if (this.selected) assertPreparedHandoffSelection(this.selected);
       if (!this.sourceAgent) {
         const live = agentRegistry.get(this.agentId);
         if (!live || path.resolve(live.projectPath) !== path.resolve(this.source.project.path)
-          || path.resolve(live.cwd || live.projectPath) !== path.resolve(this.source.worktreeRoot)) {
-          this.retire(); throw new HandoffAuthorizationChanged();
-        }
+          || path.resolve(live.cwd || live.projectPath) !== path.resolve(this.source.worktreeRoot)) retireAndRefuse(this);
       }
     }
   }
@@ -751,12 +731,11 @@ function transferAuthority(record: Handoff, peer: string) {
 
 async function authorizeSelectedTarget(record: Handoff, by: HandoffAgent, target: HandoffAgent): Promise<() => boolean> {
   if (sameHandoffAgent(by, target)) return () => true; // The receiver consumed its own exact approval.
-  const machine = ownMachine();
   const stamp = grantPolicyStamp([by, target]);
   // Complete every asynchronous lookup before evaluating any connection or grant.
   const targetLocation = await localAgent(target.agentId);
   const targetGrants = agentRegistry.get(target.agentId) ? callerGrants(target.agentId) : await effectiveAgentGrants(targetLocation.projectPath, target.agentId);
-  const senderLocation = record.from.machine === machine ? await localAgent(record.from.agentId) : undefined;
+  const sender = await senderHere(record);
   const dispatcher = await localAgent(by.agentId);
   const grants = agentRegistry.get(by.agentId) ? callerGrants(by.agentId) : await effectiveAgentGrants(dispatcher.projectPath, by.agentId);
   const current = () => {
@@ -765,9 +744,8 @@ async function authorizeSelectedTarget(record: Handoff, by: HandoffAgent, target
     const binding = bindingManager.getBindingsForAgent(by.agentId).find((wire) => wire.targetKind === 'agent' && wire.targetId === target.agentId);
     const switches = localDirectionTools(direction, binding?.disabledTools, binding?.enabledTools);
     if (!localConnectionWakeOn(by.agentId, target.agentId) || !switches.allowed.includes('send_message')) return false;
-    const senderTarget: GrantCallTarget = { kind: 'agent', agentId: addressText(record.from), relations: hasConnection(record.from, target) ? ['connected'] : [],
-      isDispatcher: record.from.machine === machine && isDispatcherAgentId(record.from.agentId), ...(senderLocation && { projectPath: senderLocation.projectPath }) };
-    if (evaluateGrant({ caller: { kind: 'agent', agentId: target.agentId, projectPath: targetLocation.projectPath }, action: 'handoff.accept', target: senderTarget }, targetGrants).outcome !== 'allow') return false;
+    const from = senderTarget(record, sender, hasConnection(record.from, target) ? ['connected'] : []);
+    if (evaluateGrant({ caller: { kind: 'agent', agentId: target.agentId, projectPath: targetLocation.projectPath }, action: 'handoff.accept', target: from }, targetGrants).outcome !== 'allow') return false;
     const peer: GrantCallTarget = { kind: 'agent', agentId: addressText(target), projectPath: targetLocation.projectPath, relations: ['connected'], isDispatcher: isDispatcherAgentId(target.agentId) };
     return (['agent.wake', 'agent.message'] as const).every((action) => evaluateGrant({ caller: { kind: 'agent', agentId: by.agentId, projectPath: dispatcher.projectPath }, action, target: peer }, grants).outcome === 'allow');
   };
@@ -778,9 +756,7 @@ async function authorizeSelectedTarget(record: Handoff, by: HandoffAgent, target
 async function resolveAcceptancePeer(record: Handoff, actor: HandoffAgent): Promise<GrantCallTarget> {
   const receiver = 'agentId' in record.to ? record.to : actor;
   const original = await peerTarget(record.from, receiver);
-  const sender = record.from.machine === ownMachine() ? await localAgent(record.from.agentId) : undefined;
-  return { kind: 'agent', agentId: addressText(record.from), relations: original.relations,
-    isDispatcher: record.from.machine === ownMachine() && isDispatcherAgentId(record.from.agentId), ...(sender && { projectPath: sender.projectPath }) };
+  return senderTarget(record, await senderHere(record), original.relations);
 }
 
 async function notifyRecord(record: Handoff): Promise<void> {
@@ -967,11 +943,13 @@ export function handoffHost(): Host {
 export function startHandoffs(): void {
   if (sweep) return;
   setHandoffParticipantCheck((agentId) => {
-    try { return !!getIdentity() && handoffHost().store.list().some((record) => record.from.agentId === agentId && record.from.machine === ownMachine()
-      || 'agentId' in record.to && record.to.agentId === agentId && record.to.machine === ownMachine()
-      || 'via' in record.to && record.to.machine === ownMachine() && isDispatcherAgentId(agentId)
-      || !!record.acceptance && record.acceptance.target.agentId === agentId && record.acceptance.target.machine === ownMachine()); }
-    catch {
+    try {
+      if (!getIdentity()) return false;
+      const agent = { agentId, machine: ownMachine() };
+      return handoffHost().store.list().some((record) => sameHandoffAgent(record.from, agent)
+        || ('agentId' in record.to ? sameHandoffAgent(record.to, agent) : record.to.machine === agent.machine && isDispatcherAgentId(agentId))
+        || !!record.acceptance && sameHandoffAgent(record.acceptance.target, agent));
+    } catch {
       // telemetry-exempt: no permission or record is inferred from unreadable storage
       return false;
     }
@@ -1028,33 +1006,30 @@ export async function stopHandoffs(): Promise<void> {
   incomingRates.clear();
 }
 
-async function handoffReceivedRoot(): Promise<string> {
-  let root = await fs.promises.realpath(app.getPath('userData'));
-  for (const part of ['handoff-data', 'received']) {
-    const next = path.join(root, part);
-    try { await fs.promises.mkdir(next, { mode: 0o700 }); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    const stat = await fs.promises.lstat(next);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || !path.isAbsolute(next) || path.relative(next, await fs.promises.realpath(next)) !== '') throw new Error('Invalid receiving directory.');
-    root = next;
-  }
-  return root;
+const handoffReceivedRoot = () => handoffDataFolder('received', 'Invalid receiving directory.');
+
+/** The project the sender works in on its own computer, as that computer last listed it. */
+function remoteSourceProject(record: Handoff): string | undefined {
+  return Object.entries(annexClient.getSatellite(record.from.machine)?.snapshot?.agents ?? {})
+    .find(([, agents]) => Array.isArray(agents) && agents.some((agent) => isRecord(agent) && agent.id === record.from.agentId))?.[0];
 }
 
 async function isLinkedHandoffProject(projectId: string, record: Handoff): Promise<boolean> {
   const local = record.from.machine === ownMachine();
-  const sourceProject = local ? (await callerHandoffSource(record.from.agentId)).project.id
-    : Object.entries(annexClient.getSatellite(record.from.machine)?.snapshot?.agents ?? {}).find(([, agents]) => Array.isArray(agents) && agents.some((agent) => !!agent && typeof agent === 'object' && 'id' in agent && agent.id === record.from.agentId))?.[0];
+  const sourceProject = local ? (await callerHandoffSource(record.from.agentId)).project.id : remoteSourceProject(record);
   return !!sourceProject && handoffProjectsLinked(projectId, record.from.machine, sourceProject, local);
+}
+
+async function isRepositoryOf(repository: Awaited<ReturnType<typeof openHandoffRepository>>, manifest: HandoffWorktreeManifest): Promise<boolean> {
+  const remote = normalizeGitRemote(manifest.repo.remote);
+  if (remote) return normalizeGitRemote(repository.repo.remote) === remote;
+  return (await repository.read(['cat-file', '-t', manifest.repo.base]))?.toString('ascii').trim() === 'commit';
 }
 
 async function projectMatchesHandoff(project: { id: string; path: string }, manifest: HandoffWorktreeManifest, record: Handoff): Promise<boolean> {
   try {
     const repository = await openHandoffRepository(project.path);
-    if (await isLinkedHandoffProject(project.id, record)) return true;
-    const remote = normalizeGitRemote(manifest.repo.remote);
-    if (remote) return normalizeGitRemote(repository.repo.remote) === remote;
-    return (await repository.read(['cat-file', '-t', manifest.repo.base]))?.toString('ascii').trim() === 'commit';
+    return await isLinkedHandoffProject(project.id, record) || await isRepositoryOf(repository, manifest);
   } catch { return false; /* telemetry-exempt: inaccessible or unrelated projects are never guessed */ }
 }
 

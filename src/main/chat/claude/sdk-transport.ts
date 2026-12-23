@@ -95,13 +95,10 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
       mcpServers: opts.mcpServers as Options['mcpServers'],
       mcpServersDelivery: 'argv',
       resume: opts.resume,
-      ...(opts.continueLatest === true && !opts.resume && { continue: true }),
       includePartialMessages: opts.includePartialMessages ?? true,
       // Keep Claude Code's own prompt, as the TUI does; omitting it gives an empty prompt.
       systemPrompt: { type: 'preset', preset: 'claude_code', append: opts.appendSystemPrompt },
       allowedTools: opts.allowedTools,
-      disallowedTools: opts.disallowedTools,
-      ...(opts.persistSession === false && { persistSession: false }),
       canUseTool: async (toolName, input, o) => {
         const requestId = this.chatRequestId();
         // The SDK passes these at run time but leaves them out of its public types.

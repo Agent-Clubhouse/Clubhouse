@@ -18,7 +18,7 @@
  * manifest (#3958, D257, D258): Project manager, Developer full merge,
  * Developer no merge and Code reviewer, and the Post result skill. Their ids
  * are never reused (REMOVED_IDS in the sync script), and the blocks' text
- * stays in legacy-persona-text/ for the persona switch.
+ * stays in legacy-persona-text/ to recognise copies of them (persona-copies.ts).
  *
  * Built-in skills (build, test, lint, validate and the post-result skills)
  * come from the builder too: each is `builtin-text/skills/<name>/SKILL.md`,
