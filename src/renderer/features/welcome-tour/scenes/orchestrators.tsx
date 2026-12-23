@@ -66,8 +66,7 @@ export const orch: SceneDef = {
   Stage: OrchStage,
   play: (c) => {
     const start = (ms: number, k: string, y: number) => {
-      c.on(ms, `.n-w${k}`);
-      c.on(ms, `.n-w${k}`, 'hot');
+      c.hot(ms, `.n-w${k}`);
       c.pulse(ms, `M440 ${y + 16} L260 ${y + 16}`, 'var(--wt-accent)', 450);
       c.on(ms + 350, `.n-h${k}, .n-k${k}`);
     };

@@ -27,6 +27,10 @@ export interface SceneContext {
   on: (ms: number, selector: string, cls?: string) => void;
   /** Remove `cls` from every match after `ms`. */
   off: (ms: number, selector: string, cls: string) => void;
+  /** Draw a connection in after `ms`, with something moving along it. */
+  hot: (ms: number, selector: string) => void;
+  /** Every agent and connection stops standing out, at once. */
+  settle: () => void;
   /** Set the status text (and tone) of `.st` inside the match after `ms`. */
   status: (ms: number, selector: string, text: string, tone?: 'ok' | 'warn') => void;
   /** Send a dot along an SVG path in the stage's overlay. Nothing with reduced motion. */
@@ -47,12 +51,18 @@ export function playScene(root: HTMLElement, play: ScenePlay, reduced = prefersR
     timers.push(setTimeout(() => { if (!stopped) fn(); }, reduced ? 0 : ms));
   };
   const qa = (selector: string) => Array.from(root.querySelectorAll<HTMLElement>(selector));
+  const add = (ms: number, selector: string, ...cls: string[]) => later(ms, () => qa(selector).forEach((e) => e.classList.add(...cls)));
   const c: SceneContext = {
     reduced,
     q: (selector) => root.querySelector<HTMLElement>(selector),
     qa,
     at: later,
-    on: (ms, selector, cls = 'in') => later(ms, () => qa(selector).forEach((e) => e.classList.add(cls))),
+    on: (ms, selector, cls = 'in') => add(ms, selector, cls),
+    hot: (ms, selector) => add(ms, selector, 'in', 'hot'),
+    settle: () => {
+      qa('.an.lit').forEach((e) => e.classList.remove('lit'));
+      qa('.w.hot').forEach((e) => e.classList.remove('hot'));
+    },
     off: (ms, selector, cls) => later(ms, () => qa(selector).forEach((e) => e.classList.remove(cls))),
     status: (ms, selector, text, tone) => later(ms, () => {
       for (const e of qa(`${selector} .st`)) {
