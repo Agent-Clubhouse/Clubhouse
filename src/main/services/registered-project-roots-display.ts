@@ -1,13 +1,12 @@
 /** Private bounded registered roots for already admitted selected relationship readers.
  * Neither this result nor its paths/receipts are wire DTOs or discovery authority.
  */
-import * as path from 'path';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { getBaseDirPath } from './base-dir';
+import { isCurrent, isFolder, isId } from './display-evidence';
 import type { DisplayReceipt, DisplayValue } from './display-settings';
 import { readReadOnlyPrimaryMetadata, createReadOnlyMetadataBudget, ReadOnlyMetadataLimitError } from './read-only-agent-target-witness';
 import { display } from './remote-details-presentation';
-import { hasAsciiControl } from '../../shared/ascii-control';
 import { isRecord } from '../../shared/records';
 export const DISPLAY_REGISTERED_ROOT_PAGE = 16;
 export const DISPLAY_REGISTERED_ROOT_ROWS = 4096;
@@ -25,11 +24,8 @@ export interface RegisteredProjectDisplayRoots {
   nextOffset: number | null;
   receipt: DisplayReceipt;
 }
-const id = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 200 && !hasAsciiControl(v);
-const folder = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 4096 && path.isAbsolute(v) && !v.includes('\0');
-const current = (r: DisplayReceipt) => { try { return r.current(); } catch { return false; } };
 function receipt(base: string, target: DisplayReceipt, primary: DisplayReceipt): DisplayReceipt {
-  return { current: () => getBaseDirPath() === base && current(target) && current(primary) };
+  return { current: () => getBaseDirPath() === base && isCurrent(target) && isCurrent(primary) };
 }
 /** Caller provides a strict selected target/role receipt and retains separate
  * transport/pin/auth/run authority. Registry reads<=4MiB/4096 visits; max16
@@ -40,11 +36,11 @@ export function readRegisteredProjectRootsForDisplay(selected: { projectId: stri
   const inputs = [{ field: 'Selected registered project roots', source: 'primary' as const, observedAt: Date.now() }];
   const unknown = (reason: 'invalid' | 'changed' | 'unreadable' | 'limit'): DisplayValue<RegisteredProjectDisplayRoots> => ({ state: 'unavailable', reason, inputs });
   const offset = options.offset ?? 0;
-  if (!selected || !id(selected.projectId) || !folder(selected.projectPath) || typeof selected.receipt?.current !== 'function'
-    || options.relatedProjectPath !== undefined && !folder(options.relatedProjectPath)
+  if (!selected || !isId(selected.projectId) || !isFolder(selected.projectPath) || typeof selected.receipt?.current !== 'function'
+    || options.relatedProjectPath !== undefined && !isFolder(options.relatedProjectPath)
     || !Array.isArray(options.receipts) || !Number.isInteger(offset) || offset < 0 || offset > DISPLAY_REGISTERED_ROOT_ROWS) return unknown('invalid');
   const relatedProjectPath = options.relatedProjectPath, projectId = selected.projectId, projectPath = selected.projectPath, target = selected.receipt, authorized = options.authorized, receipts = options.receipts;
-  const admitted = () => { try { return authorized() && current(target); } catch { return false; } };
+  const admitted = () => { try { return authorized() && isCurrent(target); } catch { return false; } };
   if (!admitted()) return unknown('changed');
   const base = getBaseDirPath();
   try {
@@ -56,7 +52,7 @@ export function readRegisteredProjectRootsForDisplay(selected: { projectId: stri
     let found = false, relatedProject: RegisteredProjectDisplayRoot | undefined;
     for (let index = 0; index < rows.length; index++) {
       const row = rows[index];
-      if (!isRecord(row) || !id(row.id) || !folder(row.path) || ids.has(row.id) || paths.has(row.path)) return unknown('unreadable');
+      if (!isRecord(row) || !isId(row.id) || !isFolder(row.path) || ids.has(row.id) || paths.has(row.path)) return unknown('unreadable');
       ids.add(row.id); paths.add(row.path); projectPaths.set(row.id, row.path); if (row.id === projectId && row.path === projectPath) found = true;
       const inPage = index >= offset && index < offset + DISPLAY_REGISTERED_ROOT_PAGE;
       if (!inPage && row.path !== relatedProjectPath) continue;

@@ -30,6 +30,7 @@ import {
   type NetworkMessage,
   type NetworkRemoval,
 } from '../../shared/annex-network-protocol';
+import { rowsByIdentity } from './annex-pairing-incarnation';
 import * as annexPeers from './annex-peers';
 import * as annexIdentity from './annex-identity';
 import * as annexSettings from './annex-settings';
@@ -81,12 +82,9 @@ function state(): MembershipState {
  * original spelling). More than one spelling of the same identity is ambiguous: refused.
  */
 function savedRowFor(fingerprint: string): { peer?: AnnexPeer; ambiguous: boolean } {
-  const fp = lower(fingerprint);
-  const spellings = annexPeers.listPeers()
-    .filter((p) => typeof p.fingerprint === 'string' && lower(p.fingerprint) === fp)
-    .map((p) => p.fingerprint);
-  if (spellings.length > 1) return { ambiguous: true };
-  return { peer: spellings.length ? annexPeers.getPeer(spellings[0]) : undefined, ambiguous: false };
+  const rows = rowsByIdentity(annexPeers.listPeers()).get(lower(fingerprint)) ?? [];
+  if (rows.length > 1) return { ambiguous: true };
+  return { peer: rows[0], ambiguous: false };
 }
 
 /**
@@ -96,12 +94,7 @@ function savedRowFor(fingerprint: string): { peer?: AnnexPeer; ambiguous: boolea
  * keeps what was recorded before. Returns false when the record couldn't be written.
  */
 function keepSavedCertificates(): boolean {
-  const rows = new Map<string, AnnexPeer[]>();
-  for (const peer of annexPeers.listPeers()) {
-    if (typeof peer.fingerprint !== 'string') continue;
-    rows.set(lower(peer.fingerprint), [...(rows.get(lower(peer.fingerprint)) ?? []), peer]);
-  }
-  return knownCertificates.recordCertificates([...rows].flatMap(([fingerprint, peers]) =>
+  return knownCertificates.recordCertificates([...rowsByIdentity(annexPeers.listPeers())].flatMap(([fingerprint, peers]) =>
     peers.map((peer) => ({ fingerprint, certificate: peer.tlsCertificateFingerprint, replace: peers.length === 1 }))));
 }
 

@@ -590,8 +590,7 @@ export async function applyConnectionTools(
   const enabled = options.start
     ? [...NEW_CONNECTION_ENABLED_TOOLS]
     : before === undefined && !connectionEnd(targetId).machineId ? [...(liveAgentBinding(agentId, targetId)?.enabledTools ?? [])] : undefined;
-  if (options.precondition) await setConnectionTools(local(agentId), connectionEnd(targetId), disabledTools, enabled, options.precondition);
-  else await setConnectionTools(local(agentId), connectionEnd(targetId), disabledTools, enabled);
+  await setConnectionTools(local(agentId), connectionEnd(targetId), disabledTools, enabled, options.precondition);
   // Recorded only when it changed something: the popover saving the same list again isn't a change.
   const same = before !== undefined && before.length === new Set(disabledTools).size && disabledTools.every((t) => before.includes(t));
   if (!same) recordConnectionChange({ fromAgentId: agentId, toAgentId: targetId, disabledTools });
@@ -618,8 +617,7 @@ export async function setLocalWake(
   const disabledTools = (current?.disabledTools ?? live?.disabledTools ?? []).filter((t) => t !== WAKE_TOOL);
   const enabled = ((current ? current.enabledTools : live?.enabledTools) ?? []).filter((t) => t !== WAKE_TOOL);
   const nextEnabled = on ? [...enabled, WAKE_TOOL] : enabled;
-  if (precondition) await setConnectionTools(from, to, disabledTools, nextEnabled, precondition);
-  else await setConnectionTools(from, to, disabledTools, nextEnabled);
+  await setConnectionTools(from, to, disabledTools, nextEnabled, precondition);
   recordConnectionChange({ fromAgentId, toAgentId, disabledTools: on ? disabledTools : [...disabledTools, WAKE_TOOL] });
 }
 
@@ -815,8 +813,7 @@ export async function setToolsAcrossMachines(
   const [from, to] = outgoing ? [local(agentId), other] : [other, local(agentId)];
   const direction = getConnectionDirection(from, to);
   if (!direction?.link && !direction?.cardLink && !activeAgentLinks(direction).length) throw new Error('Those agents are not connected that way.');
-  if (precondition) await setConnectionTools(from, to, disabledTools, undefined, precondition);
-  else await setConnectionTools(from, to, disabledTools);
+  await setConnectionTools(from, to, disabledTools, undefined, precondition);
 }
 
 /** Remove only one source across both directions of a network connection. */
@@ -835,18 +832,15 @@ export async function removeSourceAcrossMachines(
       const direction = getConnectionDirection(from, to);
       if ((kind === 'user_link' && direction?.link) || (kind === 'card_link' && direction?.cardLink) || (kind === 'tool_link' && activeAgentLinks(direction).length)) changed.push([from, to]);
       if (kind === 'user_link' && direction?.link) {
-        if (precondition) await setConnectionLink(from, to, false, [], precondition);
-        else await setConnectionLink(from, to, false);
+        await setConnectionLink(from, to, false, [], precondition);
         wroteAny = true;
       }
       if (kind === 'card_link' && direction?.cardLink) {
-        if (precondition) await removeCardDirection(from, to, precondition);
-        else await removeCardDirection(from, to);
+        await removeCardDirection(from, to, precondition);
         wroteAny = true;
       }
       if (kind === 'tool_link' && activeAgentLinks(direction).length) {
-        if (precondition) await removeAgentNetworkSources(from, to, { precondition });
-        else await removeAgentNetworkSources(from, to);
+        await removeAgentNetworkSources(from, to, { precondition });
         wroteAny = true;
         markSourceRemovedByUser(NETWORK_AGENT_CONNECTION_SOURCE_ID, bindingTargetOf(from), bindingTargetOf(to));
       }
@@ -863,8 +857,7 @@ export async function removeSourceAcrossMachines(
     const fromId = bindingTargetOf(from);
     const toId = bindingTargetOf(to);
     if (direction?.link || direction?.cardLink || activeAgentLinks(direction).length || [...bySource.values()].some((pairs) => pairs.has(persistedPairKey(fromId, toId)))) continue;
-    if (precondition) await markNetworkDirectionRemovedByUser(from, to, precondition);
-    else await markNetworkDirectionRemovedByUser(from, to);
+    await markNetworkDirectionRemovedByUser(from, to, precondition);
     markBindingRemovedByUser(fromId, toId);
   }
 }
@@ -903,8 +896,7 @@ export async function makeTwoWay(
     if (agentId === fromAgentId && targetId === toAgentId) removedDuringSave = true;
   });
   try {
-    if (precondition) await linkConnectionDirections([{ from: local(fromAgentId), to: local(toAgentId) }], precondition);
-    else await linkConnectionDirections([{ from: local(fromAgentId), to: local(toAgentId) }]);
+    await linkConnectionDirections([{ from: local(fromAgentId), to: local(toAgentId) }], precondition);
     if (removedDuringSave) throw new Error('Connection permissions were saved, but a newer removal canceled this connection. The removal remains in effect.');
     clearBindingRemovedByUser(fromAgentId, toAgentId);
   } finally {
@@ -917,8 +909,7 @@ export async function makeTwoWay(
 /** Remove the user's own link for one direction. */
 export async function removeUserLink(fromAgentId: string, toAgentId: string, precondition?: ConnectionCommitPrecondition): Promise<void> {
   const hadLink = !!getConnectionDirection(connectionEnd(fromAgentId), connectionEnd(toAgentId))?.link;
-  if (precondition) await setConnectionLink(connectionEnd(fromAgentId), connectionEnd(toAgentId), false, [], precondition);
-  else await setConnectionLink(connectionEnd(fromAgentId), connectionEnd(toAgentId), false);
+  await setConnectionLink(connectionEnd(fromAgentId), connectionEnd(toAgentId), false, [], precondition);
   if (hadLink) recordConnectionChange({ fromAgentId, toAgentId, disabledTools: getConnectionDirection(connectionEnd(fromAgentId), connectionEnd(toAgentId))?.disabledTools ?? [], link: false });
   await rebuildPersistedBindings();
 }

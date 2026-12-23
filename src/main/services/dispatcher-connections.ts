@@ -43,6 +43,7 @@ import { orIfMissing } from '../util/missing-file';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
+import { isFolder, isId } from './display-evidence';
 import type { DisplayReceipt, DisplayValue } from './display-settings';
 import { getBaseDirPath } from './base-dir';
 import { listDurable, onAgentConfigChanged, peekDurableConfigsChecked } from './agent-config';
@@ -65,7 +66,6 @@ import { appLog } from './log-service';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { resolveOrchestrationPolicy, type ResolvedOrchestrationPolicy } from '../../shared/orchestration-policy';
 import type { DispatcherLink, DurableAgentConfig } from '../../shared/types';
-import { hasAsciiControl } from '../../shared/ascii-control';
 import { isConnectionsAuthRevokedError } from './connection-auth-fence';
 import type { SettingsCommitPrecondition } from './settings-store';
 
@@ -204,8 +204,6 @@ export interface DispatcherLinkMemoryDisplay {
   storeWrites: 'unobserved' | 'recorded-writable' | 'recorded-blocked';
   rows: Array<Pair & { pendingRemoval: DisplayValue<boolean>; removalSaved: DisplayValue<boolean | null> }>;
 }
-const linkDisplayId = (v: unknown): v is string => typeof v === 'string' && v.length <= 200 && !!v.trim() && !hasAsciiControl(v);
-const linkDisplayProject = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 4096 && path.isAbsolute(v) && !v.includes('\0');
 function knownLinkMemory(projectPath: string, selected: string, pairs: readonly Pair[]): DispatcherLinkMemoryDisplay {
   const known = <T>(value: T): DisplayValue<T> => ({ state: 'ok', value, inputs: [] });
   const unavailable = <T>(): DisplayValue<T> => ({ state: 'unavailable', reason: 'invalid', inputs: [] });
@@ -232,16 +230,16 @@ function linkMemoryReceipt(selected: string, projectPath: string, pairs: Pair[],
  */
 export function readDispatcherLinkMemoryForDisplay(selected: string, projectPath: string, pairs: readonly Pair[], options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<DispatcherLinkMemoryDisplay> {
   const inputs = [{ field: 'Process-known selected Dispatcher connection state', source: 'host-cache' as const, observedAt: Date.now() }];
-  if (!linkDisplayId(selected) || !linkDisplayProject(projectPath) || !Array.isArray(pairs)) return { state: 'unavailable', reason: 'invalid', inputs };
+  if (!isId(selected) || !isFolder(projectPath) || !Array.isArray(pairs)) return { state: 'unavailable', reason: 'invalid', inputs };
   if (pairs.length > 100) return { state: 'unavailable', reason: 'limit', inputs };
   const admitted: Pair[] = [], seen = new Set<string>();
   for (const pair of pairs) {
-    if (!pair || !linkDisplayId(pair.agentId) || !linkDisplayId(pair.targetId) || pair.agentId === pair.targetId || pair.agentId !== selected && pair.targetId !== selected) return { state: 'unavailable', reason: 'invalid', inputs };
+    if (!pair || !isId(pair.agentId) || !isId(pair.targetId) || pair.agentId === pair.targetId || pair.agentId !== selected && pair.targetId !== selected) return { state: 'unavailable', reason: 'invalid', inputs };
     const k = pairKey(pair); if (seen.has(k)) return { state: 'unavailable', reason: 'invalid', inputs };
     seen.add(k); admitted.push({ agentId: pair.agentId, targetId: pair.targetId });
   }
   const value = knownLinkMemory(projectPath, selected, admitted), baseDir = getBaseDirPath();
-  if (!linkDisplayProject(baseDir)) return { state: 'unavailable', reason: 'invalid', inputs };
+  if (!isFolder(baseDir)) return { state: 'unavailable', reason: 'invalid', inputs };
   options.receipts?.push(linkMemoryReceipt(selected, projectPath, admitted, baseDir, linkMemorySignature(value)));
   return { state: 'ok', value, inputs };
 }
@@ -433,8 +431,7 @@ export function recordUserRemoval(pair: Pair, precondition?: SettingsCommitPreco
           removedAt,
         }],
       };
-      if (precondition) await saveStore(nextState, false, precondition);
-      else await saveStore(nextState);
+      await saveStore(nextState, false, precondition);
       return true;
     } catch (err) {
       if (isConnectionsAuthRevokedError(err)) throw err;

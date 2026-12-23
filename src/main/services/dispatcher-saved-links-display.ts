@@ -3,8 +3,8 @@ import { createHash } from 'crypto';
 import * as path from 'path';
 import { getBaseDirPath } from './base-dir';
 import { peekMetadataFileForDisplaySync } from './settings-store';
+import { isDate, isFolder, isId } from './display-evidence';
 import type { DisplayReceipt, DisplayValue } from './display-settings';
-import { hasAsciiControl } from '../../shared/ascii-control';
 import { isRecord } from '../../shared/records';
 
 export const SAVED_LINK_DISPLAY_BYTES = 1024 * 1024;
@@ -28,9 +28,6 @@ export interface SavedDispatcherLinksPage {
   /** Same native ID saved against another project is not this admitted agent. */
   excludedProjectRecords: number;
 }
-const id = (v: unknown): v is string => typeof v === 'string' && v.length <= 200 && !!v.trim() && !hasAsciiControl(v);
-const folder = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 4096 && path.isAbsolute(v) && !v.includes('\0');
-const date = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 128 && Number.isFinite(Date.parse(v));
 const offsetValid = (offset: number) => Number.isSafeInteger(offset) && offset >= 0 && offset <= SAVED_LINK_DISPLAY_SCAN;
 const key = (r: { agentId: string; targetId: string }) => `${r.agentId}\0${r.targetId}`;
 
@@ -38,7 +35,7 @@ function project(selected: string, projectPath: string, offset: number, baseDir:
   const inputs = [{ field: 'Selected saved Dispatcher connections', source: 'primary' as const, observedAt: Date.now() }];
   const known = <T>(value: T): DisplayValue<T> => ({ state: 'ok', value, inputs });
   const unavailable = <T>(reason: 'invalid' | 'unreadable' | 'limit' = 'invalid'): DisplayValue<T> => ({ state: 'unavailable', reason, inputs });
-  if (!id(selected) || !folder(projectPath) || !folder(baseDir) || !offsetValid(offset)) return unavailable();
+  if (!isId(selected) || !isFolder(projectPath) || !isFolder(baseDir) || !offsetValid(offset)) return unavailable();
   // Fixed host-owned metadata paths only. No store load/locks/recovery or census.
   const read = (name: string) => {
     const file = path.join(baseDir, name);
@@ -62,9 +59,9 @@ function project(selected: string, projectPath: string, offset: number, baseDir:
   if (removalsKnown) {
     if (entries.length + (removals as unknown[]).length + (pendingRows as unknown[]).length > SAVED_LINK_DISPLAY_SCAN) { removalsKnown = false; removalReason = 'limit'; }
     else for (const removal of [...removals as unknown[], ...pendingRows as unknown[]]) {
-      if (!isRecord(removal) || !id(removal.agentId) || !id(removal.targetId)) { removalsKnown = false; break; }
+      if (!isRecord(removal) || !isId(removal.agentId) || !isId(removal.targetId)) { removalsKnown = false; break; }
       if (removal.agentId !== selected && removal.targetId !== selected) continue;
-      if (!date(removal.removedAt)) { removalsKnown = false; break; }
+      if (!isDate(removal.removedAt)) { removalsKnown = false; break; }
       // Ordinary pending records may omit paths when their original store was
       // unavailable. They still apply to this native pair, as the owner does.
       removed.add(key({ agentId: removal.agentId, targetId: removal.targetId }));
@@ -73,9 +70,9 @@ function project(selected: string, projectPath: string, offset: number, baseDir:
   const rows: SavedDispatcherLinkDisplay[] = [], seen = new Set<string>();
   let excludedProjectRecords = 0;
   for (const entry of entries) {
-    if (!isRecord(entry) || !id(entry.agentId) || !id(entry.targetId)) return unavailable();
+    if (!isRecord(entry) || !isId(entry.agentId) || !isId(entry.targetId)) return unavailable();
     if (entry.agentId !== selected && entry.targetId !== selected) continue;
-    if (!folder(entry.agentProjectPath) || !folder(entry.targetProjectPath) || !id(entry.createdBy) || !date(entry.createdAt) || entry.agentId === entry.targetId) return unavailable();
+    if (!isFolder(entry.agentProjectPath) || !isFolder(entry.targetProjectPath) || !isId(entry.createdBy) || !isDate(entry.createdAt) || entry.agentId === entry.targetId) return unavailable();
     if ((entry.agentId === selected && entry.agentProjectPath !== projectPath) || (entry.targetId === selected && entry.targetProjectPath !== projectPath)) { excludedProjectRecords++; continue; }
     const k = key({ agentId: entry.agentId, targetId: entry.targetId });
     if (seen.has(k)) return unavailable();
@@ -94,6 +91,6 @@ function receipt(selected: string, projectPath: string, offset: number, baseDir:
 /** Caller must supply a strictly admitted selected ID/project and retain its own final target/role/auth receipt. */
 export function readSavedDispatcherLinksForDisplay(selected: string, projectPath: string, options: { offset?: number; receipts?: DisplayReceipt[] } = {}): DisplayValue<SavedDispatcherLinksPage> {
   const offset = options.offset ?? 0, baseDir = getBaseDirPath(), value = project(selected, projectPath, offset, baseDir);
-  if (id(selected) && folder(projectPath) && folder(baseDir) && offsetValid(offset)) options.receipts?.push(receipt(selected, projectPath, offset, baseDir, signature(value)));
+  if (isId(selected) && isFolder(projectPath) && isFolder(baseDir) && offsetValid(offset)) options.receipts?.push(receipt(selected, projectPath, offset, baseDir, signature(value)));
   return value;
 }

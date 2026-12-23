@@ -197,15 +197,13 @@ function savedDirection(from: AgentAddress, to: AgentAddress): ConnectionDirecti
   return found && copyOf(found);
 }
 
-/** A newer build's file: read, never written over (it may hold more than this build knows). */
-function writable(): boolean {
+/**
+ * Whether this build may write the file. A newer build's is read, never written over: it may hold
+ * more than this build knows (#3214 says so once, not on every rebuild).
+ */
+export function connectionGrantsWritable(): boolean {
   const version = store.get()?.version;
   return version === undefined || version <= CONNECTION_GRANTS_VERSION;
-}
-
-/** Whether this build may write the file: false for a newer build's (#3214 says so once, not on every rebuild). */
-export function connectionGrantsWritable(): boolean {
-  return writable();
 }
 
 /** For tests: mark the file as saved by another build's version. */
@@ -272,7 +270,7 @@ const UNCHANGED = Symbol('unchanged');
 
 async function updateDirection(from: AgentAddress, to: AgentAddress, fn: (current: ConnectionDirection | undefined) => ConnectionDirection | null | typeof UNCHANGED, precondition?: ConnectionCommitPrecondition): Promise<ConnectionDirection | null> {
   assertEditableConnection(from, to);
-  if (!writable()) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
+  if (!connectionGrantsWritable()) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
   let next: ConnectionDirection | null = null;
   let changed = true;
   await update((file) => {
@@ -338,7 +336,7 @@ export async function setConnectionDirections(
   options: { agentId?: string; precondition?: SettingsCommitPrecondition } = {},
 ): Promise<ConnectionDirection[]> {
   for (const c of changes) assertEditableConnection(c.from, c.to);
-  if (!writable()) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
+  if (!connectionGrantsWritable()) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
   let written: ConnectionDirection[] = [];
   await update((file) => {
     const list = rawDirections(file);
@@ -364,7 +362,7 @@ export async function setConnectionDirections(
 /** Roll back only entries this call wrote, never a user's intervening edit. */
 export async function rollBackConnectionDirections(written: readonly ConnectionDirection[]): Promise<void> {
   if (written.length === 0) return;
-  if (!writable()) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
+  if (!connectionGrantsWritable()) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
   await update((file) => ({
     ...file,
     directions: (Array.isArray(file.directions) ? file.directions : []).filter((raw) => {
@@ -450,8 +448,7 @@ export async function linkConnectionDirections(
     }
     return written.length === 0 ? file : { ...file, version: CONNECTION_GRANTS_VERSION, directions };
   };
-  if (precondition) await update(apply, precondition);
-  else await update(apply);
+  await update(apply, precondition);
   precondition?.committed?.(written);
   tellListeners(written, () => {
     appLog('core:mcp', 'warn', 'Could not notify a connection-permissions listener after saving grants');
@@ -459,6 +456,33 @@ export async function linkConnectionDirections(
   return written;
 }
 
+/** Replace directions where they stand in one store write, or add them. Every other record is kept as it was read. */
+async function rewriteDirections<T extends Pick<ConnectionDirection, 'from' | 'to'>>(
+  changes: readonly T[],
+  rewrite: (current: ConnectionDirection | undefined, change: T, now: string, i: number) => ConnectionDirection,
+  precondition?: ConnectionCommitPrecondition,
+): Promise<ConnectionDirection[]> {
+  if (!connectionGrantsWritable()) throw new Error('This connection file was saved by a newer Clubhouse.');
+  const written: ConnectionDirection[] = [];
+  await update((file) => {
+    if (file.version !== undefined && file.version > CONNECTION_GRANTS_VERSION) throw new Error('This connection file was saved by a newer Clubhouse.');
+    if (!Array.isArray(file.directions)) throw new Error('Saved connection directions are invalid.');
+    const directions = [...file.directions];
+    const now = new Date().toISOString();
+    for (const [i, change] of changes.entries()) {
+      const key = directionKey(change.from, change.to);
+      const index = directions.findIndex((raw) => { const d = normalizeConnectionDirection(raw); return d && directionKey(d.from, d.to) === key; });
+      const current = index < 0 ? undefined : normalizeConnectionDirection(directions[index]) ?? undefined;
+      const next = rewrite(current, change, now, i);
+      if (index < 0) directions.push(next); else directions[index] = next;
+      written.push(next);
+    }
+    return { ...file, version: CONNECTION_GRANTS_VERSION, directions };
+  }, precondition);
+  precondition?.committed?.(written);
+  tellListeners(written);
+  return written;
+}
 
 function cHasRemoteSender(pair: Pick<ConnectionDirection, 'from' | 'to'>): boolean { return !!pair.from.machineId; }
 
@@ -469,43 +493,27 @@ export async function updateAgentNetworkLinks(
   action: 'add' | 'remove' | 'tools',
   disabled?: readonly (readonly string[])[],
 ): Promise<ConnectionDirection[]> {
-  if (!writable()) throw new Error('This connection file was saved by a newer Clubhouse.');
-  const written: ConnectionDirection[] = [];
-  await update((file) => {
-    if (file.version !== undefined && file.version > CONNECTION_GRANTS_VERSION) throw new Error('This connection file was saved by a newer Clubhouse.');
-    if (!Array.isArray(file.directions)) throw new Error('Saved connection directions are invalid.');
-    const directions = [...file.directions];
-    const now = new Date().toISOString();
-    for (const [i, pair] of pairs.entries()) {
-      const key = directionKey(pair.from, pair.to);
-      const index = directions.findIndex((raw) => { const d = normalizeConnectionDirection(raw); return d && directionKey(d.from, d.to) === key; });
-      const current = index < 0 ? undefined : normalizeConnectionDirection(directions[index]) ?? undefined;
-      if (action === 'add' && current?.removedByUser) throw new Error('The user removed this connection. Only the user can reconnect it.');
-      const links = current?.agentLinks ?? [];
-      const active = activeAgentLinks(current);
-      const mine = active.some((l) => l.agentId === owner.agentId && l.machineId === owner.machineId);
-      if (action !== 'add' && !mine) throw new Error('You did not make that connection source.');
-      if ((action === 'tools' || (action === 'remove' && disabled?.[i] !== undefined)) && (current?.link || current?.cardLink || active.length !== 1 || current.setByAgent !== owner.agentId || (cHasRemoteSender(pair) && current.agentToolsProtected !== false))) throw new Error('Another source or the user owns these switches.');
-      if (action === 'add' && disabled?.[i] && current && (current.link || current.cardLink || active.length || current.setByAgent !== owner.agentId)) throw new Error('That direction already has saved switches.');
-      if (action === 'add' && !mine && links.length >= 50 && !links.some((l) => l.agentId === owner.agentId && l.machineId === owner.machineId)) throw new Error('This direction has too many saved agent sources.');
-      if (action === 'add' && links.some((l) => l.removedByUser)) throw new Error('The user removed an agent source. Only the user can reconnect it.');
-      const nextLinks = action === 'add' && !mine ? [...links.filter((l) => l.agentId !== owner.agentId || l.machineId !== owner.machineId), { ...owner, createdAt: new Date(Math.max(Date.parse(now), ...links.filter((l) => l.agentId === owner.agentId && l.machineId === owner.machineId).map((l) => Date.parse(l.removedAt ?? l.createdAt) + 1))).toISOString() }]
-        : action === 'remove' ? links.map((l) => l.agentId === owner.agentId && l.machineId === owner.machineId ? { ...l, removedAt: new Date(Math.max(Date.parse(now), Date.parse(l.createdAt) + 1)).toISOString() } : l) : links;
-      const next: ConnectionDirection = {
-        ...current, ...pair,
-        // Removing a source never edits the direction's saved permissions.
-        disabledTools: [...((action === 'remove' ? undefined : disabled?.[i]) ?? current?.disabledTools ?? NEW_CONNECTION_SWITCHES.disabledTools)],
-        ...(nextLinks.length ? { agentLinks: nextLinks } : { agentLinks: undefined }),
-        ...((action === 'tools' || (action === 'add' && (!current || !!disabled?.[i]))) && { setByAgent: owner.agentId }),
-        updatedAt: now,
-      };
-      if (index < 0) directions.push(next); else directions[index] = next;
-      written.push(next);
-    }
-    return { ...file, version: CONNECTION_GRANTS_VERSION, directions };
+  return rewriteDirections(pairs, (current, pair, now, i) => {
+    if (action === 'add' && current?.removedByUser) throw new Error('The user removed this connection. Only the user can reconnect it.');
+    const links = current?.agentLinks ?? [];
+    const active = activeAgentLinks(current);
+    const mine = active.some((l) => l.agentId === owner.agentId && l.machineId === owner.machineId);
+    if (action !== 'add' && !mine) throw new Error('You did not make that connection source.');
+    if ((action === 'tools' || (action === 'remove' && disabled?.[i] !== undefined)) && (current?.link || current?.cardLink || active.length !== 1 || current.setByAgent !== owner.agentId || (cHasRemoteSender(pair) && current.agentToolsProtected !== false))) throw new Error('Another source or the user owns these switches.');
+    if (action === 'add' && disabled?.[i] && current && (current.link || current.cardLink || active.length || current.setByAgent !== owner.agentId)) throw new Error('That direction already has saved switches.');
+    if (action === 'add' && !mine && links.length >= 50 && !links.some((l) => l.agentId === owner.agentId && l.machineId === owner.machineId)) throw new Error('This direction has too many saved agent sources.');
+    if (action === 'add' && links.some((l) => l.removedByUser)) throw new Error('The user removed an agent source. Only the user can reconnect it.');
+    const nextLinks = action === 'add' && !mine ? [...links.filter((l) => l.agentId !== owner.agentId || l.machineId !== owner.machineId), { ...owner, createdAt: new Date(Math.max(Date.parse(now), ...links.filter((l) => l.agentId === owner.agentId && l.machineId === owner.machineId).map((l) => Date.parse(l.removedAt ?? l.createdAt) + 1))).toISOString() }]
+      : action === 'remove' ? links.map((l) => l.agentId === owner.agentId && l.machineId === owner.machineId ? { ...l, removedAt: new Date(Math.max(Date.parse(now), Date.parse(l.createdAt) + 1)).toISOString() } : l) : links;
+    return {
+      ...current, ...pair,
+      // Removing a source never edits the direction's saved permissions.
+      disabledTools: [...((action === 'remove' ? undefined : disabled?.[i]) ?? current?.disabledTools ?? NEW_CONNECTION_SWITCHES.disabledTools)],
+      ...(nextLinks.length ? { agentLinks: nextLinks } : { agentLinks: undefined }),
+      ...((action === 'tools' || (action === 'add' && (!current || !!disabled?.[i]))) && { setByAgent: owner.agentId }),
+      updatedAt: now,
+    };
   });
-  tellListeners(written);
-  return written;
 }
 
 /** Persist a last-source removal so both endpoints refuse agent reconnections. */
@@ -514,12 +522,11 @@ export function markNetworkDirectionRemovedByUser(
   to: AgentAddress,
   precondition?: ConnectionCommitPrecondition,
 ): Promise<ConnectionDirection | null> {
-  const fn = (current: ConnectionDirection | undefined): ConnectionDirection | null | typeof UNCHANGED => (
+  return updateDirection(from, to, (current) => (
     current && !current.link && !current.cardLink && !activeAgentLinks(current).length
       ? { ...current, removedByUser: true, setByAgent: undefined, updatedAt: new Date(Math.max(Date.now(), Date.parse(current.updatedAt) + 1)).toISOString() }
       : UNCHANGED
-  );
-  return precondition ? updateDirection(from, to, fn, precondition) : updateDirection(from, to, fn);
+  ), precondition);
 }
 
 /** Remove every agent-created network source on a direction at the user's request. */
@@ -528,12 +535,11 @@ export function removeAgentNetworkSources(
   to: AgentAddress,
   options: { byUser?: boolean; precondition?: ConnectionCommitPrecondition } = {},
 ): Promise<ConnectionDirection | null> {
-  const fn = (current: ConnectionDirection | undefined): ConnectionDirection | null | typeof UNCHANGED => (
+  return updateDirection(from, to, (current) => (
     activeAgentLinks(current).length
       ? { ...current!, agentLinks: current!.agentLinks!.map((l) => l.removedAt ? l : ({ ...l, removedAt: new Date(Math.max(Date.now(), Date.parse(l.createdAt) + 1)).toISOString(), ...(options.byUser !== false && { removedByUser: true }) })), updatedAt: new Date().toISOString() }
       : UNCHANGED
-  );
-  return options.precondition ? updateDirection(from, to, fn, options.precondition) : updateDirection(from, to, fn);
+  ), options.precondition);
 }
 
 /** The person explicitly reconnected a pair, so agent-source removals no longer block it. */
@@ -549,35 +555,18 @@ export function clearUserRemovedAgentNetworkSources(from: AgentAddress, to: Agen
 
 /** Create the card's directions and their selected switches in one store write. */
 export async function linkCardDirections(changes: readonly DirectionToolsChange[], precondition?: ConnectionCommitPrecondition): Promise<ConnectionDirection[]> {
-  if (!writable()) throw new Error('This connection file was saved by a newer Clubhouse.');
-  const written: ConnectionDirection[] = [];
-  await update((file) => {
-    if (file.version !== undefined && file.version > CONNECTION_GRANTS_VERSION) throw new Error('This connection file was saved by a newer Clubhouse.');
-    if (!Array.isArray(file.directions)) throw new Error('Saved connection directions are invalid.');
-    const directions = [...file.directions];
-    const now = new Date().toISOString();
-    for (const change of changes) {
-      if (!normalizeConnectionDirection(change)) throw new Error('That connection address is invalid.');
-      const key = directionKey(change.from, change.to);
-      const index = directions.findIndex((raw) => { const d = normalizeConnectionDirection(raw); return d && directionKey(d.from, d.to) === key; });
-      const current = index < 0 ? undefined : normalizeConnectionDirection(directions[index]) ?? undefined;
-      precondition?.direction?.(change.from, change.to, current);
-      if (current?.link || current?.cardLink || activeAgentLinks(current).length) throw new Error('That direction is already connected.');
-      const timestamp = current?.removedByUser ? new Date(Math.max(Date.parse(now), Date.parse(current.updatedAt) + 1)).toISOString() : now;
-      // Apply the person's known switches without erasing newer switches on a saved tool-only direction.
-      const unknown = (tool: string) => !CONNECTION_SWITCHES.some(entry => entry.tool === tool);
-      const next: ConnectionDirection = { ...current, setBy: undefined, setByAgent: undefined, removedByUser: undefined, from: change.from, to: change.to,
-        disabledTools: [...new Set([...change.disabledTools, ...(current?.disabledTools.filter(unknown) ?? [])])],
-        enabledTools: [...new Set([...change.enabledTools, ...(current?.enabledTools?.filter(unknown) ?? [])])],
-        cardLink: { createdAt: timestamp }, updatedAt: timestamp };
-      if (index < 0) directions.push(next); else directions[index] = next;
-      written.push(next);
-    }
-    return { ...file, version: CONNECTION_GRANTS_VERSION, directions };
+  return rewriteDirections(changes, (current, change, now) => {
+    if (!normalizeConnectionDirection(change)) throw new Error('That connection address is invalid.');
+    precondition?.direction?.(change.from, change.to, current);
+    if (current?.link || current?.cardLink || activeAgentLinks(current).length) throw new Error('That direction is already connected.');
+    const timestamp = current?.removedByUser ? new Date(Math.max(Date.parse(now), Date.parse(current.updatedAt) + 1)).toISOString() : now;
+    // Apply the person's known switches without erasing newer switches on a saved tool-only direction.
+    const unknown = (tool: string) => !CONNECTION_SWITCHES.some(entry => entry.tool === tool);
+    return { ...current, setBy: undefined, setByAgent: undefined, removedByUser: undefined, from: change.from, to: change.to,
+      disabledTools: [...new Set([...change.disabledTools, ...(current?.disabledTools.filter(unknown) ?? [])])],
+      enabledTools: [...new Set([...change.enabledTools, ...(current?.enabledTools?.filter(unknown) ?? [])])],
+      cardLink: { createdAt: timestamp }, updatedAt: timestamp };
   }, precondition);
-  precondition?.committed?.(written);
-  tellListeners(written);
-  return written;
 }
 
 /** Remove only the source made in the Connections card. */
@@ -623,7 +612,7 @@ export async function putConnectionDirection(direction: ConnectionDirection, opt
  * of the removal rather than bringing the link back (#3064).
  */
 export async function removeConnectionDirections(agentId: string | readonly string[], options: { keepOtherMachines?: boolean } = {}): Promise<void> {
-  if (!writable()) return;
+  if (!connectionGrantsWritable()) return;
   const gone = new Set(typeof agentId === 'string' ? [agentId] : agentId);
   await update((file) => {
     const list = rawDirections(file);
@@ -652,7 +641,7 @@ export async function runConnectionMigration(
   name: string, directions: readonly ConnectionDirection[], replaceIf: (current: ConnectionDirection, next: ConnectionDirection) => boolean = () => false,
 ): Promise<ConnectionDirection[] | null> {
   for (const c of directions) assertEditableConnection(c.from, c.to);
-  if (!writable()) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
+  if (!connectionGrantsWritable()) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
   let written = null as ConnectionDirection[] | null;
   await update((file) => {
     const done = Array.isArray(file.migrations) ? file.migrations.filter((m): m is string => typeof m === 'string') : [];

@@ -47,7 +47,7 @@ import {
   type RemoteDispatcherTryPersonalityResponse,
 } from '../../shared/remote-dispatcher-parity';
 import { REDACTED, redactSecretValues } from '../telemetry/diag-redaction';
-import { answerWith, refuse, whileAuthorized } from './annex-parity-access';
+import { answerWith, ok, refuse, whileAuthorized } from './annex-parity-access';
 import { bodyFields, invalidBody, invalidId } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 
@@ -70,11 +70,7 @@ function getDefaultDeps(): AnnexDispatcherParityHostDeps {
     readDispatcherTeaching: async () => (await import('./dispatcher/dispatcher-teaching')).readDispatcherTeaching(),
     checkDispatcherBehavior: async (provider, level) => (await import('./dispatcher/dispatcher-setup')).checkDispatcherBehavior(provider, level),
     setDispatcherSetupStatus: async (status) => (await import('./dispatcher/dispatcher-service')).setDispatcherSetupStatus(status),
-    completeDispatcherSetup: async (input, options) => (
-      options === undefined
-        ? (await import('./dispatcher/dispatcher-service')).completeDispatcherSetup(input)
-        : (await import('./dispatcher/dispatcher-service')).completeDispatcherSetup(input, options)
-    ),
+    completeDispatcherSetup: async (input, options) => (await import('./dispatcher/dispatcher-service')).completeDispatcherSetup(input, options),
     tryDispatcherPersonality: async (req) => (await import('./dispatcher/dispatcher-setup')).tryDispatcherPersonality(req),
   };
 }
@@ -214,8 +210,6 @@ function cleanedFrom<T extends { provider: string }>(raw: unknown, allowed: read
 }
 
 const agentIdFrom = (agentId: string): string => (isSafeRemoteDispatcherId(agentId) ? agentId : invalidId());
-
-const ok = (body: unknown): ParityReply => ({ status: 200, body });
 
 export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostDeps = getDefaultDeps()) {
   const activeTryPeers = new Set<string>();

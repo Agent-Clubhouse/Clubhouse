@@ -29,7 +29,7 @@ import {
 } from '../../shared/project-state';
 import { isLaunchCatalog, isLaunchCatalogIds } from '../../shared/remote-agent-launch-catalog';
 import { isValidParityId } from '../../shared/remote-agent-parity';
-import { refuse, revoked, saving, whileAuthorized, type ParityAccess, type Saving } from './annex-parity-access';
+import { ok, refuse, revoked, saving, whileAuthorized, type ParityAccess, type Saving } from './annex-parity-access';
 import { bodyFields, emptyBody, idFrom, invalidBody, invalidId, isSafeName, jsonBytes, noLarger, okUnlessCut, roomIn } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 import {
@@ -95,8 +95,6 @@ const PROJECT_STATE_OP_FIELDS: Record<ProjectStateOp['type'], readonly string[]>
   setIdleDays: ['type', 'days'],
   forget: ['type', 'projectIds'],
 };
-
-const ok = (body: unknown): ParityReply => ({ status: 200, body });
 
 /** The operation a body asks for, with nothing in it that its kind doesn't take. */
 function opFrom<Op>(body: unknown, fields: Record<string, readonly string[]>, parse: (raw: unknown) => Op | null): Op {
@@ -255,8 +253,7 @@ export async function listClubhouseFilesConfined(
 /** Resolved when used, never eager references. */
 const defaults = {
   listProjects: () => projectStore.list(),
-  reorderProjects: (orderedIds: string[], precondition?: () => void) =>
-    (precondition ? projectStore.reorder(orderedIds, precondition) : projectStore.reorder(orderedIds)),
+  reorderProjects: (orderedIds: string[], precondition?: () => void) => projectStore.reorder(orderedIds, precondition),
   repoKeysFor: (projects: ReadonlyArray<{ id: string; path: string }>) => repoKeysFor(projects),
   isInsideGitRepo: (dirPath: string) => isInsideGitRepo(dirPath),
   gitInit: (dirPath: string) => runGitInit(dirPath),
@@ -267,15 +264,11 @@ const defaults = {
   getProjectState: () => projectStateStore.getProjectState(),
   writeLaunchWrapper: (
     projectPath: string, wrapper: LaunchWrapperConfig | undefined, precondition?: () => void, options?: { clearCatalogSnapshot?: boolean },
-  ) => {
-    if (options) return writeLaunchWrapperService(projectPath, wrapper, precondition, options);
-    if (precondition) return writeLaunchWrapperService(projectPath, wrapper, precondition);
-    return writeLaunchWrapperService(projectPath, wrapper);
-  },
+  ) => writeLaunchWrapperService(projectPath, wrapper, precondition, options),
   writeMcpCatalog: (projectPath: string, catalog: McpCatalogEntry[], precondition?: () => void) =>
-    (precondition ? writeMcpCatalogService(projectPath, catalog, precondition) : writeMcpCatalogService(projectPath, catalog)),
+    writeMcpCatalogService(projectPath, catalog, precondition),
   writeDefaultMcps: (projectPath: string, mcpIds: string[], precondition?: () => void) =>
-    (precondition ? writeDefaultMcpsService(projectPath, mcpIds, precondition) : writeDefaultMcpsService(projectPath, mcpIds)),
+    writeDefaultMcpsService(projectPath, mcpIds, precondition),
   applyProjectLinks: (op: ProjectLinksOp, current: () => boolean) => changeProjectLinksFromController(op, current),
   clubhouseDirExists: async (projectPath: string) => {
     try {
@@ -286,15 +279,11 @@ const defaults = {
       return false;
     }
   },
-  resetProject: (projectPath: string, precondition?: () => void, onDeleteStarted?: () => void) => {
-    if (onDeleteStarted) return resetProjectDirectory(projectPath, precondition, onDeleteStarted);
-    if (precondition) return resetProjectDirectory(projectPath, precondition);
-    return resetProjectDirectory(projectPath);
-  },
+  resetProject: (projectPath: string, precondition?: () => void, onDeleteStarted?: () => void) =>
+    resetProjectDirectory(projectPath, precondition, onDeleteStarted),
   reviewImportRetirement: (agentId: string, importId: string, destination: string) =>
     reviewProjectImportRetirementForUser(agentId, importId, destination),
-  retireImport: (reviewId: string, hooks?: ImportRetireCommitHooks) =>
-    (hooks ? retireProjectImportForUser(reviewId, hooks) : retireProjectImportForUser(reviewId)),
+  retireImport: (reviewId: string, hooks?: ImportRetireCommitHooks) => retireProjectImportForUser(reviewId, hooks),
 };
 export type AnnexProjectParityDeps = typeof defaults & { broadcastSnapshotRefresh: () => void };
 

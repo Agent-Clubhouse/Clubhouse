@@ -1,11 +1,10 @@
 /** Selected saved Dispatcher relationships -> safe project-qualified metadata. */
-import * as path from 'path';
 import { getBaseDirPath } from './base-dir';
+import { combineReceipts, isCurrent, isDate, isFolder, isId } from './display-evidence';
 import type { DisplayReceipt, DisplayValue } from './display-settings';
 import type { AgentConnectionCacheDisplay } from './agent-config';
 import { createReadOnlyMetadataBudget, readReadOnlyPrimaryMetadata, ReadOnlyMetadataLimitError } from './read-only-agent-target-witness';
 import { readConnectionEndpointMetadataForDisplay, type AdmittedConnectionEndpoint, type ConnectionEndpointMetadata, type ConnectionEndpointProjectReceipt } from './connection-endpoint-metadata-display';
-import { hasAsciiControl } from '../../shared/ascii-control';
 import { isRecord } from '../../shared/records';
 
 interface Pair { agentId: string; targetId: string }
@@ -20,16 +19,7 @@ export interface SavedDispatcherEndpointMetadata {
   scope: 'saved-dispatcher-endpoint-metadata';
   rows: SavedDispatcherEndpointMetadataRow[];
 }
-const identifier = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 200 && !hasAsciiControl(v);
-const folder = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 4096 && path.isAbsolute(v) && !v.includes('\0');
-const date = (v: unknown): boolean => typeof v === 'string' && !!v && v.length <= 128 && Number.isFinite(Date.parse(v));
 const key = (p: Pair) => `${p.agentId}\0${p.targetId}`;
-const current = (r: DisplayReceipt) => { try { return r.current(); } catch { return false; } };
-/** Factories do not retain the raw source inventory or private endpoint-path map. */
-function combine(receipts: readonly DisplayReceipt[]): DisplayReceipt {
-  const captured = [...new Set(receipts)];
-  return { current: () => captured.every(current) };
-}
 function profile(base: string): DisplayReceipt { return { current: () => getBaseDirPath() === base }; }
 
 /**
@@ -48,20 +38,20 @@ export function readSavedDispatcherEndpointMetadataForDisplay(selected: { agentI
 }): DisplayValue<SavedDispatcherEndpointMetadata> {
   const inputs = [{ field: 'Selected saved Dispatcher endpoint associations', source: 'primary' as const, observedAt: Date.now() }];
   const unknown = (reason: 'invalid' | 'unreadable' | 'limit' | 'changed'): DisplayValue<SavedDispatcherEndpointMetadata> => ({ state: 'unavailable', reason, inputs });
-  if (!selected || !identifier(selected.agentId) || !folder(selected.projectPath) || typeof selected.target?.current !== 'function' || !Array.isArray(options?.receipts)) return unknown('invalid');
+  if (!selected || !isId(selected.agentId) || !isFolder(selected.projectPath) || typeof selected.target?.current !== 'function' || !Array.isArray(options?.receipts)) return unknown('invalid');
   const selectedId = selected.agentId, selectedProject = selected.projectPath, selectedTarget = selected.target, readLoadedCache = options.readLoadedCache, endpointProjects = options.endpointProjects;
   if (endpointProjects !== undefined && (!(endpointProjects instanceof Map) || endpointProjects.size !== 0)) return unknown('invalid');
   if (readLoadedCache !== undefined && typeof readLoadedCache !== 'function') return unknown('invalid');
   if (!Array.isArray(pairs) || pairs.length > 50) return unknown('limit');
   const admitted: Pair[] = [], seen = new Set<string>();
   for (const pair of pairs) {
-    if (!pair || !identifier(pair.agentId) || !identifier(pair.targetId) || pair.agentId === pair.targetId || pair.agentId !== selectedId && pair.targetId !== selectedId || seen.has(key(pair))) return unknown('invalid');
+    if (!pair || !isId(pair.agentId) || !isId(pair.targetId) || pair.agentId === pair.targetId || pair.agentId !== selectedId && pair.targetId !== selectedId || seen.has(key(pair))) return unknown('invalid');
     admitted.push({ agentId: pair.agentId, targetId: pair.targetId }); seen.add(key(pair));
   }
-  if (!current(selectedTarget)) return unknown('changed');
+  if (!isCurrent(selectedTarget)) return unknown('changed');
   const known = (rows: SavedDispatcherEndpointMetadataRow[]): DisplayValue<SavedDispatcherEndpointMetadata> => ({ state: 'ok', value: { scope: 'saved-dispatcher-endpoint-metadata', rows }, inputs });
   if (!admitted.length) return known([]); // No source file/inventory access.
-  const base = getBaseDirPath(); if (!folder(base)) return unknown('invalid');
+  const base = getBaseDirPath(); if (!isFolder(base)) return unknown('invalid');
   try {
     // Fixed already-supported source only; a separate initial1MiB/4096-row
     // source bound precedes the metadata query's8MiB/4096 traversal bound.
@@ -72,10 +62,10 @@ export function readSavedDispatcherEndpointMetadataForDisplay(selected: { agentI
     if (sourceRows.length > 4096) return unknown('limit');
     const requested = new Map(admitted.map((pair) => [key(pair), pair])), matches = new Map<string, { otherId: string; otherProject: string }>(), different = new Set<string>();
     for (const row of sourceRows) {
-      if (!isRecord(row) || !identifier(row.agentId) || !identifier(row.targetId)) return unknown('unreadable');
+      if (!isRecord(row) || !isId(row.agentId) || !isId(row.targetId)) return unknown('unreadable');
       const k = key({ agentId: row.agentId, targetId: row.targetId });
       if (!requested.has(k)) continue;
-      if (!folder(row.agentProjectPath) || !folder(row.targetProjectPath) || !identifier(row.createdBy) || !date(row.createdAt)) return unknown('unreadable');
+      if (!isFolder(row.agentProjectPath) || !isFolder(row.targetProjectPath) || !isId(row.createdBy) || !isDate(row.createdAt)) return unknown('unreadable');
       const outgoing = row.agentId === selectedId;
       if ((outgoing ? row.agentProjectPath : row.targetProjectPath) !== selectedProject) { different.add(k); continue; }
       if (matches.has(k)) return unknown('unreadable');
@@ -84,7 +74,7 @@ export function readSavedDispatcherEndpointMetadataForDisplay(selected: { agentI
     // A whole-file descriptor witness binds all captured other-project paths,
     // including edits invisible to the path-free saved card page receipt.
     const evidenceStart = options.receipts.length;
-    const association = combine([selectedTarget, profile(base), snapshot.receipt]);
+    const association = combineReceipts([selectedTarget, profile(base), snapshot.receipt]);
     options.receipts.push(association);
     if (!association.current()) return unknown('changed');
     const queries: AdmittedConnectionEndpoint[] = [], positions: number[] = [];
@@ -107,7 +97,7 @@ export function readSavedDispatcherEndpointMetadataForDisplay(selected: { agentI
       // getter. A failed/absent/limited primary remains independent unknown;
       // it cannot authorize borrowing a globally indexed native ID.
       const metadataEvidence = options.receipts.slice(evidenceStart);
-      if (!combine(metadataEvidence).current()) return unknown('changed');
+      if (!combineReceipts(metadataEvidence).current()) return unknown('changed');
       const groups = new Map<string, Array<{ row: SavedDispatcherEndpointMetadataRow; query: AdmittedConnectionEndpoint }>>();
       for (let index = 0; index < positions.length; index++) {
         const row = rows[positions[index]];
@@ -121,7 +111,7 @@ export function readSavedDispatcherEndpointMetadataForDisplay(selected: { agentI
       // still fence all previously read roots after the last callback.
       for (const [projectPath, group] of groups) {
         const projectReceipt = projectMetadataReceipts?.get(projectPath);
-        if (!projectReceipt || !current(projectReceipt)) return unknown('changed');
+        if (!projectReceipt || !isCurrent(projectReceipt)) return unknown('changed');
         const expectedProjectNamespace = projectReceipt.cacheNamespace();
         if (!expectedProjectNamespace) {
           for (const { row } of group) row.hostCache = { state: 'unavailable', reason: 'unreadable', inputs: [{ field: 'Related agent directory association', source: 'primary', observedAt: Date.now() }] };
@@ -135,12 +125,12 @@ export function readSavedDispatcherEndpointMetadataForDisplay(selected: { agentI
       }
       // Cache callbacks are synchronous and passive by contract, but their
       // selected evidence still must survive later rows and final assembly.
-      if (!combine(options.receipts.slice(evidenceStart)).current()) return unknown('changed');
+      if (!combineReceipts(options.receipts.slice(evidenceStart)).current()) return unknown('changed');
     }
     if (endpointProjects) {
       // Expose no path before all selected association/registry/primary/cache
       // evidence is current. The caller keeps those private receipts too.
-      if (!combine(options.receipts.slice(evidenceStart)).current()) return unknown('changed');
+      if (!combineReceipts(options.receipts.slice(evidenceStart)).current()) return unknown('changed');
       for (const row of rows) if (row.relationship === 'recorded' && row.endpoint?.state === 'ok' && row.endpoint.value.record === 'registered-primary') {
         const match = matches.get(key(row));
         if (match) endpointProjects.set(key(row), match.otherProject);

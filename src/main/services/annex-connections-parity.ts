@@ -90,7 +90,7 @@ import {
 } from './persisted-bindings';
 import { auditChanged } from './settings-audit';
 import { isRecord, onlyKeys } from '../../shared/records';
-import { answerWith, refuse, revoked, whileAuthorized } from './annex-parity-access';
+import { answerWith, ok, refuse, revoked, whileAuthorized } from './annex-parity-access';
 import { bodyFields, jsonBytes } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 
@@ -179,7 +179,6 @@ function redactText(input: string): string {
   return createDiagRedactor({ homeDir: os.homedir() }).text(input);
 }
 
-const ok = (body: unknown): ParityReply => ({ status: 200, body });
 const DONE = ok({ ok: true });
 
 const bounded = (body: unknown, maxBytes: number = CONNECTIONS_PARITY_LIMITS.maxResponseBytes): ParityReply => (

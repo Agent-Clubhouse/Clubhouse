@@ -4,6 +4,7 @@
 import { AUTOMATIC_CONNECTION_SWITCHES } from '../../shared/connection-grants';
 import type { AgentConnectionCacheDisplay } from './agent-config';
 import type { ConnectionEndpointFields } from './connection-endpoint-fields-display';
+import { combineReceipts, isCurrent } from './display-evidence';
 import type { DisplayReceipt, DisplayValue } from './display-settings';
 import { readRegisteredAgentDisplayPage, type RegisteredDisplayAgent, type RegisteredDisplayRoot, type RegisteredDisplaySelection, type RegisteredAgentDisplayPage } from './registered-agent-display-page';
 
@@ -20,11 +21,6 @@ export interface ConfiguredRegisteredConnectionPage extends Omit<RegisteredAgent
   entries: ConfiguredRegisteredConnection[];
   /** Independently known selected saved parent ID, even if target metadata is unavailable. */
   parentReference?: { agentId: string; projectName?: DisplayValue<string> };
-}
-const current = (r: DisplayReceipt) => { try { return r.current(); } catch { return false; } };
-/** Detached receipt list only; no primary, path map or returned field object retained. */
-function combine(rs: readonly DisplayReceipt[]): DisplayReceipt {
-  const captured = [...new Set(rs)]; return { current: () => captured.every(current) };
 }
 
 /** Internal caller supplies already admitted selected fields and exact target/role receipt.
@@ -54,7 +50,7 @@ export function readConfiguredRegisteredConnectionsForDisplay(selected: Register
   const selectedDisposed = selected.fields.disposed.state === 'ok' ? selected.fields.disposed.value : undefined;
   const selectedId = selected.agentId, selectedProject = selected.projectId, selectedPath = selected.projectPath, target = selected.receipt;
   const authorized = options.authorized, receipts = options.receipts, readCache = options.readLoadedCache;
-  const admitted = () => { try { return authorized() && current(target); } catch { return false; } };
+  const admitted = () => { try { return authorized() && isCurrent(target); } catch { return false; } };
   if (!admitted()) return unavailable('changed');
   const evidenceStart = receipts.length, roots = new Map<string, RegisteredDisplayRoot>();
   const page = readRegisteredAgentDisplayPage({ agentId: selectedId, projectId: selectedProject, projectPath: selectedPath, receipt: target }, purpose,
@@ -73,14 +69,14 @@ export function readConfiguredRegisteredConnectionsForDisplay(selected: Register
     // A prior callback may change another primary in this same or a later
     // project. Check THIS exact admitted root immediately before EACH getter.
     const root = roots.get(entry.endpoint.projectId);
-    if (!admitted() || !root || !current(root.receipt)) return unavailable('changed');
+    if (!admitted() || !root || !isCurrent(root.receipt)) return unavailable('changed');
     const cacheInputs = [{ field: 'Related agent host-session fields', source: 'host-cache' as const, observedAt: Date.now() }];
     if (!root.namespace) { entry.hostCache = { state: 'unavailable', reason: 'unreadable', inputs: cacheInputs }; continue; }
     try { entry.hostCache = { state: 'ok', value: readCache(root.projectPath, entry.endpoint.agentId, { receipts, expectedProjectNamespace: root.namespace }), inputs: cacheInputs }; }
     catch { entry.hostCache = { state: 'unavailable', reason: 'unreadable', inputs: cacheInputs }; }
   }
   // Retain ALL page/cache evidence for the endpoint's final serialization fence.
-  const final = combine([target, ...receipts.slice(evidenceStart)]); receipts.push(final);
+  const final = combineReceipts([target, ...receipts.slice(evidenceStart)]); receipts.push(final);
   if (!admitted() || !final.current()) return unavailable('changed');
   return { state: 'ok', value: result, inputs: page.inputs };
 }

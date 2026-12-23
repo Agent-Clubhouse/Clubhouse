@@ -7,13 +7,13 @@ import { canonicalMemberAddress } from '../../shared/group-project-members';
 import { memberInScope } from '../../shared/group-project-scope';
 import type { GroupProjectScope } from '../../shared/group-project-types';
 import { GROUP_PROJECT_TOOL_SUFFIXES } from '../../shared/group-project-permissions';
+import { combineReceipts, isCurrent, isId } from './display-evidence';
 import type { DisplayReceipt, DisplayValue } from './display-settings';
 import type { ConnectionEndpointFields } from './connection-endpoint-fields-display';
 import { readRegisteredProjectRootsForDisplay } from './registered-project-roots-display';
 import { createReadOnlyMetadataBudget, readReadOnlyConnectionSourceMetadata, ReadOnlyMetadataLimitError, type ReadOnlyConnectionSourceMetadata } from './read-only-agent-target-witness';
 import { matchLoadedIdentityForDisplay } from './annex-identity';
 import { display } from './remote-details-presentation';
-import { hasAsciiControl } from '../../shared/ascii-control';
 import { isRecord } from '../../shared/records';
 export interface SavedGroupConnection {
   groupId: string; name: string; membership: 'explicit' | 'auto' | 'excluded'; applicability: 'configured' | 'disposed' | 'excluded' | 'out-of-scope' | 'unknown';
@@ -25,10 +25,7 @@ export interface SavedGroupConnectionPage {
   rows: SavedGroupConnection[]; complete: boolean; unknownRows: number; unavailableGroups: number; knownMatches: number;
   offset: number; next: { offset: number; projectOffset: number } | null;
 }
-const id = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 200 && !hasAsciiControl(v);
 const groupId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
-const current = (r: DisplayReceipt) => { try { return r.current(); } catch { return false; } };
-function combine(rs: readonly DisplayReceipt[]): DisplayReceipt { const captured = [...new Set(rs)]; return { current: () => captured.every(current) }; }
 /** At most8 registry groups/page,4096 registry/tombstone entries and4096 total
  * member/exclusion visits;4MiB/file +8MiB membership-body budget. Addresses are
  * host-relative; exact selected project/primary and loaded local-machine
@@ -40,11 +37,11 @@ export function readSavedGroupConnectionsForDisplay(selected: { agentId: string;
   const inputs = [{ field: 'Selected saved group relationships', source: 'primary' as const, observedAt: Date.now() }];
   const unknown = (reason: 'invalid' | 'changed' | 'unreadable' | 'limit'): DisplayValue<SavedGroupConnectionPage> => ({ state: 'unavailable', reason, inputs });
   const offset = options.offset ?? 0;
-  if (!selected || !id(selected.agentId) || selected.fields?.id !== selected.agentId || !Array.isArray(options.receipts) || !Number.isInteger(offset) || offset < 0 || offset > 4096 || (options.projectOffset ?? 0) !== 0) return unknown('invalid');
+  if (!selected || !isId(selected.agentId) || selected.fields?.id !== selected.agentId || !Array.isArray(options.receipts) || !Number.isInteger(offset) || offset < 0 || offset > 4096 || (options.projectOffset ?? 0) !== 0) return unknown('invalid');
   const agentId = selected.agentId, projectId = selected.projectId, projectPath = selected.projectPath;
   const helper = selected.fields.helper.state === 'ok' ? selected.fields.helper.value : undefined, disposed = selected.fields.disposed.state === 'ok' ? selected.fields.disposed.value : undefined;
   const target = selected.receipt, authorized = options.authorized, receipts = options.receipts, start = receipts.length;
-  const admitted = () => { try { return authorized() && current(target); } catch { return false; } }; if (!admitted()) return unknown('changed');
+  const admitted = () => { try { return authorized() && isCurrent(target); } catch { return false; } }; if (!admitted()) return unknown('changed');
   const roots = readRegisteredProjectRootsForDisplay({ projectId, projectPath, receipt: target }, { authorized, receipts }); if (roots.state !== 'ok') return roots;
   const home = app.getPath('home'), packaged = !!app.isPackaged, directory = `${packaged ? '.clubhouse' : '.clubhouse-dev'}/group-projects/`;
   receipts.push({ current: () => app.getPath('home') === home && !!app.isPackaged === packaged });
@@ -83,14 +80,14 @@ export function readSavedGroupConnectionsForDisplay(selected: { agentId: string;
         rowsLeft -= m.explicit.length + m.excluded.length;
         const scope: GroupProjectScope | undefined = isRecord(g.scope) && (g.scope.reach === 'local' || g.scope.reach === 'network')
           ? g.scope.level === 'app' && g.scope.projectId === undefined ? { level: 'app', reach: g.scope.reach }
-            : g.scope.level === 'project' && id(g.scope.projectId) ? { level: 'project', projectId: g.scope.projectId, reach: g.scope.reach } : undefined : undefined;
+            : g.scope.level === 'project' && isId(g.scope.projectId) ? { level: 'project', projectId: g.scope.projectId, reach: g.scope.reach } : undefined : undefined;
         const inScope = scope === undefined ? undefined : scope.level === 'app' || scope.projectId === projectId;
         const hostMachine = g.host === undefined || isRecord(g.host) && g.host.machine === null ? null : isRecord(g.host) && typeof g.host.machine === 'string' && g.host.machine.length <= 95 && isMachineFingerprint(g.host.machine) ? g.host.machine.toLowerCase() : undefined;
         const localHost = hostMachine === null ? true : localMachine(hostMachine);
         const addresses = new Set<string>(); let explicit: Record<string, unknown> | undefined, excluded = false, ambiguous = false, policyAddress: string | undefined, relativeMemberAddress: string | undefined, memberProjectId: string | undefined;
         const relevant = (entry: unknown, exclusion = false): entry is Record<string, unknown> & { address: string } => {
           if (!isRecord(entry) || typeof entry.address !== 'string' || entry.address.length > 512) throw new Error('Invalid membership address.');
-          const address = parseAgentAddress(entry.address.trim()); if (!id(address.agentId)) throw new Error('Invalid member ID.');
+          const address = parseAgentAddress(entry.address.trim()); if (!isId(address.agentId)) throw new Error('Invalid member ID.');
           const normalized = JSON.stringify([address.agentId, address.machine ?? hostMachine]); if (addresses.has(normalized)) throw new Error('Duplicate membership address.'); addresses.add(normalized);
           if (address.agentId !== agentId) return false;
           const machine = address.machine ? localMachine(address.machine) : localHost;
@@ -101,7 +98,7 @@ export function readSavedGroupConnectionsForDisplay(selected: { agentId: string;
           if (machine !== true || !project) { ambiguous = true; return false; }
           relativeMemberAddress = hostMachine === undefined ? undefined : canonicalMemberAddress(entry.address, hostMachine === null && address.machine && machine === true ? address.machine : hostMachine);
           policyAddress = relativeMemberAddress;
-          memberProjectId = id(entry.projectId) ? entry.projectId : localHost === true && scope?.level === 'project' ? scope.projectId : memberProjectId;
+          memberProjectId = isId(entry.projectId) ? entry.projectId : localHost === true && scope?.level === 'project' ? scope.projectId : memberProjectId;
           return true;
         };
         for (const e of m.explicit) { if (!isRecord(e) || typeof e.addedAt !== 'string' || e.addedAt.length > 128 || !['durable', 'helper', 'quick'].includes(String(e.kind))) throw new Error('Invalid explicit member.'); if (relevant(e)) { if (explicit || !['durable', 'helper', 'quick'].includes(String(e.kind))) throw new Error('Ambiguous selected membership.'); explicit = e; } }
@@ -116,7 +113,7 @@ export function readSavedGroupConnectionsForDisplay(selected: { agentId: string;
         const key = policyAddress ?? (automatic ? agentId : undefined);
         if (key !== undefined && isRecord(m.disabledTools) && Object.prototype.hasOwnProperty.call(m.disabledTools, key)) { disabled = m.disabledTools[key]; switchSource = 'member'; }
         else if (isRecord(g.metadata) && Object.prototype.hasOwnProperty.call(g.metadata, 'defaultDisabledTools')) { disabled = g.metadata.defaultDisabledTools; switchSource = 'group'; }
-        const validTools = Array.isArray(disabled) && disabled.length <= 64 && disabled.every(id), toolList = validTools ? disabled as string[] : [], knownTools = toolList.filter((t) => (GROUP_PROJECT_TOOL_SUFFIXES as readonly string[]).includes(t));
+        const validTools = Array.isArray(disabled) && disabled.length <= 64 && disabled.every(isId), toolList = validTools ? disabled as string[] : [], knownTools = toolList.filter((t) => (GROUP_PROJECT_TOOL_SUFFIXES as readonly string[]).includes(t));
         if (disabled !== undefined && !validTools) switchSource = 'invalid';
         const memberScope = scope && (relativeMemberAddress !== undefined || automatic)
           ? memberInScope(scope, { address: relativeMemberAddress ?? agentId, projectId: memberProjectId ?? (automatic ? projectId : undefined) }) : undefined;
@@ -132,7 +129,7 @@ export function readSavedGroupConnectionsForDisplay(selected: { agentId: string;
     return finish();
   } catch (error) { return unknown(error instanceof ReadOnlyMetadataLimitError ? 'limit' : 'unreadable'); }
   function finish(): DisplayValue<SavedGroupConnectionPage> {
-    const final = combine([target, ...receipts.slice(start)]); receipts.push(final); if (!admitted() || !final.current()) return unknown('changed');
+    const final = combineReceipts([target, ...receipts.slice(start)]); receipts.push(final); if (!admitted() || !final.current()) return unknown('changed');
     return { state: 'ok', value: page, inputs };
   }
 }

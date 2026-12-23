@@ -158,31 +158,26 @@ export async function removeConnectionSource(
   try {
     if (kind === 'tool_link') {
       if (before.sources.some((source) => source.sourceId === 'network-agent-connections')) {
-        if (precondition) await removeAgentNetworkSources(connectionEnd(agentId), connectionEnd(targetId), { precondition });
-        else await removeAgentNetworkSources(connectionEnd(agentId), connectionEnd(targetId));
+        await removeAgentNetworkSources(connectionEnd(agentId), connectionEnd(targetId), { precondition });
         markSourceRemovedByUser('network-agent-connections', agentId, targetId);
       } else {
-        if (precondition) await removeStoredPair(agentId, targetId, precondition);
-        else await removeStoredPair(agentId, targetId);
+        await removeStoredPair(agentId, targetId, precondition);
         releaseSourceBinding(ORCHESTRATOR_CONNECTION_SOURCE_ID, agentId, targetId);
       }
     } else if (kind === 'card_link') {
-      if (precondition) await removeCardConnection(agentId, targetId, precondition);
-      else await removeCardConnection(agentId, targetId);
+      await removeCardConnection(agentId, targetId, precondition);
       markSourceRemovedByUser(CARD_CONNECTION_SOURCE_ID, agentId, targetId);
     } else if (kind === 'dispatcher_link') {
       // Dropped and tombstoned, so the Dispatcher can't draw it again.
-      if (precondition) await recordUserRemoval({ agentId, targetId }, precondition);
-      else await recordUserRemoval({ agentId, targetId });
+      await recordUserRemoval({ agentId, targetId }, precondition);
       notSaved = await isRemovalUnsaved({ agentId, targetId }).catch(() => false);
       releaseSourceBinding(DISPATCHER_CONNECTION_SOURCE_ID, agentId, targetId);
     } else if (kind === 'user_link') {
-      if (precondition) await removeUserLink(agentId, targetId, precondition);
-      else await removeUserLink(agentId, targetId);
+      await removeUserLink(agentId, targetId, precondition);
     } else if (kind === 'dispatcher_auto') {
       const other = nonDispatcherEnd(agentId, targetId);
       if (!other) return { ok: false, error: 'This isn\u2019t a connection to the Dispatcher.' };
-      const saved = precondition ? await saveWireRemoval(other, precondition) : await saveWireRemoval(other);
+      const saved = await saveWireRemoval(other, precondition);
       if (!saved) return { ok: false, error: 'Couldn\u2019t find that agent to turn off Connect to Dispatcher. Nothing changed.' };
     }
     // Every source's view and the bindings caught up, so what's left is what holds it now.
