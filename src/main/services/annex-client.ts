@@ -60,7 +60,7 @@ import { readRemoteCliConfigScopes } from './annex-agent-reads-client';
 import {
   readRemoteMcpServers,
   readRemoteProjectConfigBreakdown,
-  } from './annex-agent-config-parity-client';
+} from './annex-agent-config-parity-client';
 import {
   deleteRemoteSourceAgentTemplate,
   deleteRemoteSourceSkill,
