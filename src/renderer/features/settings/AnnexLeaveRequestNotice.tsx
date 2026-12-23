@@ -26,26 +26,33 @@ export function AnnexLeaveRequestNotice({ devices }: { devices: AnnexDevice[] })
   if (!request) return null;
 
   const answer = (leave: boolean) => run(async () => {
-    await window.clubhouse.annex.answerLeaveRequest(request.id, leave);
-    // A newer request may have replaced the one answered: show whatever is waiting now.
-    setRequest(await window.clubhouse.annex.getLeaveRequest());
+    try {
+      await window.clubhouse.annex.answerLeaveRequest(request.id, leave);
+    } finally {
+      // A newer request may have replaced the one answered, or only saving it may be left: show what's waiting now.
+      setRequest(await window.clubhouse.annex.getLeaveRequest());
+    }
   }, () => "Your answer couldn't be saved. Try again.");
 
   return (
     <div className="mt-[22px]">
       <NoticeCard
         tone="warning"
-        title="Leave this Annex Network?"
+        title={request.ended ? 'This computer left its Annex Network' : 'Leave this Annex Network?'}
         testId="annex-leave-request"
-        actions={(
+        actions={request.ended ? <Button onClick={() => { void answer(true); }} disabled={answering} kind="primary">Try again</Button> : (
           <>
             <Button onClick={() => { void answer(false); }} disabled={answering} kind="ghost">Keep</Button>
             <Button onClick={() => { void answer(true); }} disabled={answering} kind="danger">Leave network</Button>
           </>
         )}
       >
-        <p>{request.from} says this computer was removed from the network. Leaving ends its pairing with every device in the network.</p>
-        <p>If you keep it, nothing changes here. Computers that already removed this one stay disconnected until you pair with them again.</p>
+        {request.ended ? <p>Its pairings with the network have ended, but that isn&apos;t saved yet.</p> : (
+          <>
+            <p>{request.from} says this computer was removed from the network. Leaving ends its pairing with every device in the network.</p>
+            <p>If you keep it, nothing changes here. Computers that already removed this one stay disconnected until you pair with them again.</p>
+          </>
+        )}
         {error && <p className={settingsError} role="alert">{error}</p>}
       </NoticeCard>
     </div>

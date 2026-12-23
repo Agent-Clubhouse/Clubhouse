@@ -686,6 +686,27 @@ describe('Annex Network membership (#3061)', () => {
       stays();
     });
 
+    it('after Keep, a newer removal from a device paired here again since asks once more', async () => {
+      const keep = async () => { expect(await membership.answerLeaveRequest(membership.leaveRequest()!.id, false)).toBe(true); };
+      say(A);
+      await keep();
+      // As the server in that pairing, this computer keeps its pairing id.
+      membership.noteLocalJoin(A);
+      restart();
+      expect(membership.ownPairing()).toEqual(PAIRING);
+      say(A);
+      say(B, { removedAt: '2030-01-01T00:00:00.000Z' });
+      expect(membership.leaveRequest()).toBeNull();
+      say(A, { removedAt: '2026-11-09T12:00:00.000Z' });
+      const asked = membership.leaveRequest();
+      expect(asked).toMatchObject({ from: 'Studio' });
+      say(A, { removedAt: '2026-11-10T12:00:00.000Z' });
+      expect(membership.leaveRequest()).toEqual(asked);
+      await keep();
+      say(A, { removedAt: '2030-01-01T00:00:00.000Z' });
+      expect(membership.leaveRequest()).toBeNull();
+    });
+
     it('after Keep, a removal that names no pairing asks again only when it is newer', async () => {
       const unnamed = { pairingId: undefined, joinedAt: undefined };
       say(A, unnamed);
@@ -729,9 +750,11 @@ describe('Annex Network membership (#3061)', () => {
       const asked = membership.leaveRequest()!;
       diskFails = true;
       await expect(membership.answerLeaveRequest(asked.id, leave)).rejects.toThrow('Could not save the answer');
-      expect(membership.leaveRequest()).toEqual(asked);
+      // After Leave the pairings have ended, so only saving that is left.
+      expect(membership.leaveRequest()).toEqual(leave ? { ...asked, ended: true } : asked);
+      expect(peers.size).toBe(leave ? 0 : 2);
       diskFails = false;
-      expect(await membership.answerLeaveRequest(asked.id, leave)).toBe(true);
+      expect(await membership.answerLeaveRequest(asked.id, false)).toBe(true);
       expect(membership.leaveRequest()).toBeNull();
       expect(peers.size).toBe(leave ? 0 : 2);
     });

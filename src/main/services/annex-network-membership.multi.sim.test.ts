@@ -416,6 +416,35 @@ describe('four desktops (#3107)', () => {
     });
   });
 
+  it('a computer that kept its place and was paired again is asked once when it is removed again', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime('2026-11-20T09:00:00.000Z');
+      network(['A', 'C']);
+      const asks = () => as('A', () => worlds.A.mod!.leaveRequest());
+      const keep = () => as('A', () => worlds.A.mod!.answerLeaveRequest(worlds.A.mod!.leaveRequest()!.id, false));
+      removeOn('C', 'A');
+      flush();
+      expect(await keep()).toBe(true);
+      // C pastes A's link: A is the server, and keeps its pairing.
+      vi.setSystemTime('2026-11-20T09:05:00.000Z');
+      pairDesktops('C', 'A');
+      flush();
+      expect(selfOf('A')?.id).toBe(PAIRING.A);
+      expect(has('C', 'A')).toBe(true);
+      expect(asks()).toBeNull();
+      vi.setSystemTime('2026-11-20T09:10:00.000Z');
+      removeOn('C', 'A');
+      flush();
+      expect(asks()).toMatchObject({ from: 'C' });
+      expect(await keep()).toBe(true);
+      open('A', 'C');
+      expect(asks()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a machine that learns of its removal inside a view stays until the person there agrees', async () => {
     network(['P', 'A', 'C']);
     offline('P');

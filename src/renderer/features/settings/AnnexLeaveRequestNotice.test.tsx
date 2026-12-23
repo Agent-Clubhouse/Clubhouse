@@ -42,6 +42,23 @@ describe('AnnexLeaveRequestNotice', () => {
     expect(await screen.findByText(/^Laptop says/)).toBeInTheDocument();
   });
 
+  it('offers only Try again once the pairings have ended and just the save is left', async () => {
+    answerLeaveRequest.mockRejectedValueOnce(new Error('disk full'));
+    render(<AnnexLeaveRequestNotice devices={devices} />);
+    const leave = await screen.findByRole('button', { name: 'Leave network' });
+    getLeaveRequest.mockResolvedValue({ ...REQUEST, ended: true });
+    fireEvent.click(leave);
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    await waitFor(() => expect(again).toBeEnabled());
+    expect(screen.getByTestId('annex-leave-request')).toHaveTextContent('Its pairings with the network have ended');
+    expect(screen.getByTestId('annex-leave-request')).not.toHaveTextContent('nothing changes here');
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    getLeaveRequest.mockResolvedValue(null);
+    fireEvent.click(again);
+    await waitFor(() => expect(screen.queryByTestId('annex-leave-request')).not.toBeInTheDocument());
+    expect(answerLeaveRequest).toHaveBeenLastCalledWith('request-1', true);
+  });
+
   it('keeps asking and says so when the answer fails, without the raw error', async () => {
     answerLeaveRequest.mockRejectedValue(new Error('EACCES /somewhere/private'));
     const view = render(<AnnexLeaveRequestNotice devices={devices} />);

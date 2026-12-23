@@ -73,6 +73,8 @@ interface MembershipState {
   leaveRequest?: HeldLeaveRequest;
   /** The last removal of this computer the person here turned down, so hearing it again doesn't ask again. */
   declinedRemoval?: NetworkRemoval;
+  /** Devices paired here since that answer: a newer removal from one of them is another question. */
+  pairedSinceDecline?: string[];
 }
 
 interface HeldLeaveRequest {
@@ -96,6 +98,7 @@ function state(): MembershipState {
     ...(s.deferredRemovals && { deferredRemovals: s.deferredRemovals }),
     ...(s.leaveRequest && { leaveRequest: s.leaveRequest }),
     ...(s.declinedRemoval && { declinedRemoval: s.declinedRemoval }),
+    ...(s.pairedSinceDecline && { pairedSinceDecline: s.pairedSinceDecline }),
   };
 }
 
@@ -675,9 +678,14 @@ function openLeaveRequest(s: MembershipState): HeldLeaveRequest | undefined {
 function holdLeaveRequest(removal: NetworkRemoval, from: string, s: MembershipState): boolean {
   if (staleForSelf(removal, s)) return false;
   // Already agreed to, turned down, or being asked about: that covers the pairing it named, whatever the
-  // time on this one. Without a pairing on both, only a newer removal asks again.
-  for (const answered of [removalOf(removal.fingerprint, s), savedSelfRemoval(s.declinedRemoval), openLeaveRequest(s)?.removal]) {
-    if (answered && ((answered.pairingId && answered.pairingId === removal.pairingId) || covers(answered, removal))) return false;
+  // time on this one. Without a pairing on both, only a newer removal asks again. So does one from a device
+  // paired here since it was turned down: pairing as the server keeps this computer's pairing id.
+  const declined = savedSelfRemoval(s.declinedRemoval);
+  const pairedAgain = !!s.pairedSinceDecline?.some((fp) => lower(fp) === lower(from));
+  for (const answered of [removalOf(removal.fingerprint, s), declined, openLeaveRequest(s)?.removal]) {
+    if (!answered) continue;
+    const samePairing = !!answered.pairingId && answered.pairingId === removal.pairingId && !(answered === declined && pairedAgain);
+    if (samePairing || covers(answered, removal)) return false;
   }
   s.leaveRequest = { id: randomUUID(), removal, from, fromName: annexPeers.getPeer(from)?.alias || 'Another device' };
   appLog('core:annex', 'info', 'Asking before leaving the Annex Network at another device\'s request', { meta: { from } });
@@ -699,6 +707,7 @@ function leaveNetwork(from: string, s: MembershipState): void {
   delete s.selfPairing;
   delete s.deferredRemovals;
   delete s.declinedRemoval;
+  delete s.pairedSinceDecline;
 }
 
 /** While this machine leaves the network: the pairings it ends are its own, not removals to announce. */
@@ -907,6 +916,7 @@ export function noteLocalJoin(fingerprint: string): void {
   const asked = openLeaveRequest(s);
   const other = (fp: string) => lower(fp) !== lower(fingerprint);
   if (!asked || !other(asked.from) || !memberPeers().some((p) => other(p.fingerprint))) delete s.leaveRequest;
+  if (s.declinedRemoval) s.pairedSinceDecline = [...(s.pairedSinceDecline ?? []).filter(other), fingerprint];
   save(s);
   sendView();
 }
@@ -951,27 +961,31 @@ let unsavedLeave: string | undefined;
 export function leaveRequest(): AnnexLeaveRequest | null {
   const held = openLeaveRequest(state());
   // With no members left there is no network to leave.
-  return held && (memberPeers().length > 0 || held.id === unsavedLeave) ? { id: held.id, from: held.fromName } : null;
+  if (!held) return null;
+  if (held.id === unsavedLeave) return { id: held.id, from: held.fromName, ended: true };
+  return memberPeers().length > 0 ? { id: held.id, from: held.fromName } : null;
 }
 
 /**
  * The person here answers: leave the network, or keep this computer in it. False when that
  * request isn't the one waiting any more. Only this ever acts on a removal of this computer.
  * Settles once the answer is on disk. If it can't be saved it throws and the request waits again;
- * after Leave the pairings have ended by then, and answering again only saves that.
+ * after Leave the pairings have ended by then, and any answer to it only saves that.
  */
 export async function answerLeaveRequest(id: string, leave: boolean): Promise<boolean> {
   const s = state();
   const held = openLeaveRequest(s);
   if (!held || held.id !== id) return false;
   delete s.leaveRequest;
-  if (leave) {
+  const leaves = leave || id === unsavedLeave;
+  if (leaves) {
     // Every member's row ends: their certificates are recorded first, or nothing changes and the request stays.
     if (!keepSavedCertificates()) throw new Error('Could not save the device certificates; this computer is still in the network.');
     s.removals = [...s.removals.filter((r) => !isSelf(r.fingerprint)), held.removal];
     leaveNetwork(held.from, s);
   } else {
     s.declinedRemoval = held.removal;
+    delete s.pairedSinceDecline;
     appLog('core:annex', 'info', 'Kept this computer in its Annex Network', { meta: { from: held.from } });
   }
   try {
@@ -981,7 +995,8 @@ export async function answerLeaveRequest(id: string, leave: boolean): Promise<bo
     const now = state();
     now.leaveRequest ??= held;
     delete now.declinedRemoval;
-    unsavedLeave = leave ? held.id : undefined;
+    delete now.pairedSinceDecline;
+    unsavedLeave = leaves ? held.id : undefined;
     save(now);
     throw new Error('Could not save the answer.');
   }
