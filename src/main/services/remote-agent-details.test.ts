@@ -711,12 +711,30 @@ describe('host selected-agent Details projections', () => {
     expect(JSON.stringify(value)).not.toContain('0 configured');
     expect(value.cards.find((c) => c.id === 'connections')?.state).toBe('ok');
   });
-  it('accepts a stable registered PTY using the real resolver despite new facade objects per lookup', async () => {
+  it('accepts a stable registered PTY using the real resolver, which gives one runtime per run', async () => {
     m.useRealRuntime = true; m.running.mockReturnValue(true);
     m.registration.mockReturnValue({ cwd: '/host/selected', runtime: 'pty', orchestrator: 'codex-cli', nonce: 'run-a' });
     const resolver = await import('./agent-runtime');
-    expect(resolver.getAgentRuntime('a1')).not.toBe(resolver.getAgentRuntime('a1'));
+    const first = resolver.getAgentRuntime('a1');
+    expect(resolver.getAgentRuntime('a1')).toBe(first);
     expect((await read()).running).toBe(true);
+    m.registration.mockReturnValue({ cwd: '/host/selected', runtime: 'pty', orchestrator: 'codex-cli', nonce: 'run-b' });
+    expect(resolver.getAgentRuntime('a1')).not.toBe(first);
+  });
+  it.each(['same', 'replaced'] as const)('reads one card page for a running terminal agent, checking it is still the same run: %s run', async (mode) => {
+    const registration = (nonce: string) => ({ cwd: '/host/selected', runtime: 'pty', orchestrator: 'codex-cli', nonce });
+    m.useRealRuntime = true; m.running.mockReturnValue(true); m.registration.mockReturnValue(registration('run-a'));
+    m.target.mockResolvedValue({ agent: { ...agent(), managed: { version: 1, blocks: [], skills: ['part'], mcps: [] } }, project });
+    m.entries.mockImplementation(async () => {
+      if (mode === 'replaced') m.registration.mockReturnValue(registration('run-b'));
+      return { part: { kind: 'skill', name: 'Safe part', revision: 1, builtin: false } };
+    });
+    const response = await readRemoteAgentDetails('a1', () => true, { card: 'skills-mcp', source: 'selected-managed-skills' });
+    if (mode === 'replaced') expect(response).toEqual({ status: 409, body: { error: 'agent_run_changed' } });
+    else {
+      expect(response.status).toBe(200);
+      expect((response.body as RemoteAgentDetails).inventoryPage).toMatchObject({ state: 'recorded', rows: [{ name: 'Safe part' }] });
+    }
   });
   it.each(['pty', 'headless'] as const)('refuses a %s registration replacement across an awaited section', async (runtime) => {
     m.useRealRuntime = true; m.running.mockReturnValue(true);

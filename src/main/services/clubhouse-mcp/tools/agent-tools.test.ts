@@ -1238,7 +1238,9 @@ describe('AgentTools', () => {
 
   describe('multi-agent bindings', () => {
     it('agent can send messages to multiple bound agents', async () => {
-      mockAgentRegistryGet.mockReturnValue({ runtime: 'pty', orchestrator: 'claude-code' });
+      // As in the registry, each agent has a registration of its own.
+      const registrations = new Map(['agent-2', 'agent-3'].map((id) => [id, { runtime: 'pty', orchestrator: 'claude-code' }]));
+      mockAgentRegistryGet.mockImplementation((id: string) => registrations.get(id));
       bindingManager.bind('agent-1', {
         targetId: 'agent-3', targetKind: 'agent', label: 'Agent 3',
         targetName: 'faithful-urchin', projectName: 'myapp',

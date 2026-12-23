@@ -5,9 +5,10 @@ import * as path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AsyncLocalStorage } from 'async_hooks';
 
-const compactFx = vi.hoisted(() => ({ runtime: undefined as any, session: 'original-session', process: 'original-process' }));
-vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => compactFx.runtime }));
-vi.mock('./pty-manager', () => ({ processIdentity: () => compactFx.process }));
+const compactFx = vi.hoisted(() => ({ runtime: undefined as any, session: 'original-session', process: 'original-process',
+  realRuntime: undefined as undefined | ((agentId: string) => unknown), readiness: 'running', turn: 'idle', written: [] as string[] }));
+vi.mock('./agent-runtime', () => ({ getAgentRuntime: (id: string) => compactFx.realRuntime ? compactFx.realRuntime(id) : compactFx.runtime }));
+vi.mock('./pty-manager', () => ({ processIdentity: () => compactFx.process, isRunning: () => true, write: (_id: string, text: string) => { compactFx.written.push(text); } }));
 
 const fx = vi.hoisted(() => ({ base: '', group: undefined as any, target: undefined as undefined | { nonce?: string; projectPath: string },
   registration: { pending: false, generation: 1 }, members: [] as { address: string }[], membership: 'original', effects: 0,
@@ -31,9 +32,10 @@ vi.mock('./group-project-host', () => ({ groupProjectHost: {
   getMembership: async () => { const value = fx.membership; fx.onMembershipRead?.(++fx.membershipReads); return { value, ...(fx.disabled && { disabledTools: { [address]: ['compact_agent', 'clear_agent'] } }) }; },
   resolveMembers: async () => { await fx.discover?.(); return fx.members; },
 } }));
-vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => fx.target } }));
+vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => fx.target, markConversationStart: vi.fn() } }));
 vi.mock('./project-store', () => ({ projectRegistryMutationState: () => fx.registration }));
 vi.mock('./clubhouse-mcp/tools/agent-lifecycle', () => ({
+  agentInputReadiness: () => compactFx.readiness,
   findDurableAgentConfig: async () => ({ projectPath: '/project', agentConfig: { id: 'target' } }),
   sleepAgent: vi.fn(async (input: { assertAuthorized(): void }) => { fx.inheritedQueue = fx.queueScope?.getStore(); fx.heldAtEffect = fx.queueHeld; await fx.prepare?.(); input.assertAuthorized(); fx.effects++; return { content: [{ type: 'text', text: 'slept' }] }; }),
   wakeWiredAgent: vi.fn(async (input: { admission(): boolean; groupWakeRegistration?: import('./group-wake-registration').GroupWakeRegistrationFence }) => {
@@ -70,6 +72,7 @@ beforeEach(() => seedPairedPeers());
 afterEach(() => clearPairedPeers());
 beforeEach(() => {
   compactFx.runtime = undefined; compactFx.session = 'original-session'; compactFx.process = 'original-process';
+  compactFx.realRuntime = undefined; compactFx.readiness = 'running'; compactFx.turn = 'idle'; compactFx.written = [];
   resetGroupCallRegistrationsForTesting(); fx.registrationListeners.clear();
   fx.base = fs.mkdtempSync(path.join(os.tmpdir(), 'group-call-admission-')); fx.effects = 0;
   fx.group = { id: 'gp', name: 'Team', createdAt: 'original', scope: { level: 'app', reach: 'network' } };
@@ -478,4 +481,38 @@ it('clear partial failure propagates without a completion claim or silent retry'
   const admission = nativeGroupCallReceiver.capture(machine, { ...body(), tool: 'clear_agent', args: {} }, () => {});
   await expect(admission.run(() => {})).rejects.toThrow('retired after old close');
   await expect(admission.run(() => {})).rejects.toThrow('already_attempted'); expect(fx.effects).toBe(1);
+});
+
+it.each([['compact_agent', '/compact'], ['clear_agent', '/clear']] as const)('%s reaches a running terminal agent through the real runtime lookup, and only the run it was asked for', async (tool, command) => {
+  await grants('agent.reset', 'allow');
+  const { getAgentRuntime } = await vi.importActual<typeof import('./agent-runtime')>('./agent-runtime');
+  compactFx.realRuntime = getAgentRuntime;
+  const terminal = () => ({ projectPath: '/project', cwd: '/project', orchestrator: 'claude-code', runtime: 'pty', nonce: 'run' });
+  fx.target = terminal();
+  const runtime = getAgentRuntime('target')!;
+  vi.spyOn(runtime, 'getTurnState').mockReturnValue('idle');
+  expect((await nativeGroupCallReceiver.capture(machine, { ...body(), tool, args: {} }, () => {}).run(() => {})).kind).toBe('completed');
+  expect(compactFx.written).toEqual([command, '\r']);
+  // The same process and nonce, registered again: another run.
+  const later = nativeGroupCallReceiver.capture(machine, { ...body(), callId: 'later', tool, args: {} }, () => {});
+  fx.discover = async () => { fx.target = terminal(); };
+  await expect(later.run(() => {})).rejects.toThrow('group_compact_runtime_retired');
+  expect(compactFx.written).toHaveLength(2);
+});
+
+it.each(['compact_agent', 'clear_agent'] as const)('%s waits for a terminal that takes a command, and is refused while it starts, stops or shows a prompt', async tool => {
+  await grants('agent.reset', 'allow');
+  const effect = vi.fn(async (check: () => void) => { check(); fx.effects++; });
+  compactFx.runtime = { kind: 'pty', isRunning: () => true, getTurnState: () => compactFx.turn, compact: effect, clearContext: effect };
+  const call = (callId: string) => nativeGroupCallReceiver.capture(machine, { ...body(), callId, tool, args: {} }, () => {}).run(() => {});
+  const refused = { kind: 'refused', code: tool === 'compact_agent' ? 'group_compact_unavailable' : 'group_clear_unavailable' };
+  for (const readiness of ['starting', 'stopping']) { compactFx.readiness = readiness; expect(await call(readiness)).toEqual(refused); }
+  compactFx.readiness = 'running';
+  for (const turn of ['waiting_permission', 'waiting_input']) { compactFx.turn = turn; expect(await call(turn)).toEqual(refused); }
+  expect(effect).not.toHaveBeenCalled();
+  // A prompt that appears while the terminal's command is being prepared stops it too.
+  compactFx.turn = 'unknown';
+  effect.mockImplementationOnce(async check => { compactFx.turn = 'waiting_permission'; check(); fx.effects++; });
+  await expect(call('late')).rejects.toThrow('group_call_terminal_not_ready'); expect(fx.effects).toBe(0);
+  compactFx.turn = 'unknown'; expect((await call('ready')).kind).toBe('completed'); expect(fx.effects).toBe(1);
 });

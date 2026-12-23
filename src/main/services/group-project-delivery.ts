@@ -823,7 +823,7 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
   // Its settlements would name that generation and be rejected as stale, leaving the attempt reserved
   // for good. Released unsent, the notice waits as when stopped. Only a reported generation counts,
   // whatever the object: a lookup may return a new generation-less object for the same live runtime
-  // (a terminal agent's), which sends as before, and the fallback counter is left as it was.
+  // (a terminal that isn't registered yet), which sends as before, and the fallback counter is left as it was.
   const running = !!liveRuntime?.isRunning();
   const reported = running && liveRuntime ? explicitRuntimeGeneration(liveRuntime) : undefined;
   if (!liveRuntime || !running || (reported !== undefined && reported !== runtimeGen)) {
