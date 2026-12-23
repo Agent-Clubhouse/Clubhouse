@@ -5,6 +5,7 @@ import type { SourceControlProvider, ProjectAgentDefaults, ProjectAgentDefaultsP
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { SettingsSection, SettingsField, SettingsSelectField, SettingsToggleField, settingsInput, settingsHelp } from './SettingsLayout';
+import { useLeftoverCleanup } from './useLeftoverCleanup';
 import { Button } from '../../components/Button';
 
 const CODE_CLASS = 'font-mono text-ctp-subtext1';
@@ -29,30 +30,9 @@ function OrphanBanner({
   projectPath: string;
   onCleaned: () => void;
 }) {
-  const [cleaning, setCleaning] = useState<string | null>(null);
+  const { cleaning, clean, cleanAll } = useLeftoverCleanup(projectPath, onCleaned);
 
   if (orphanedPluginIds.length === 0) return null;
-
-  const handleClean = async (pluginId: string) => {
-    setCleaning(pluginId);
-    try {
-      await window.clubhouse.plugin.cleanupProjectInjections(pluginId, projectPath);
-      onCleaned();
-    } catch { /* ignore */ } finally {
-      setCleaning(null);
-    }
-  };
-
-  const handleCleanAll = async () => {
-    for (const id of orphanedPluginIds) {
-      setCleaning(id);
-      try {
-        await window.clubhouse.plugin.cleanupProjectInjections(id, projectPath);
-      } catch { /* ignore */ }
-    }
-    setCleaning(null);
-    onCleaned();
-  };
 
   return (
     <div data-testid="orphan-plugin-injections">
@@ -61,7 +41,7 @@ function OrphanBanner({
         help="Plugins you uninstalled left these settings in your project defaults."
       >
         {orphanedPluginIds.length > 1 && (
-          <Button onClick={handleCleanAll} disabled={cleaning !== null} kind="danger">
+          <Button onClick={() => cleanAll(orphanedPluginIds)} disabled={cleaning !== null} kind="danger">
             {cleaning ? 'Cleaning…' : 'Clean all'}
           </Button>
         )}
@@ -69,7 +49,7 @@ function OrphanBanner({
       {orphanedPluginIds.map((id) => (
         <div key={id} className="flex items-center gap-4 h-[34px] pl-5 border-t border-surface-0">
           <span className="flex-1 min-w-0 truncate text-xs font-mono text-ctp-text">{id}</span>
-          <Button onClick={() => handleClean(id)} disabled={cleaning !== null} kind="ghost">
+          <Button onClick={() => clean(id)} disabled={cleaning !== null} kind="ghost">
             {cleaning === id ? 'Cleaning…' : 'Clean up'}
           </Button>
         </div>

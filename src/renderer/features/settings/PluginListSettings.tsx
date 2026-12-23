@@ -14,6 +14,8 @@ import { PluginStatusLines } from './PluginStatusLines';
 import { showConfirmDialog } from '../../plugins/PluginDialog';
 import { Toggle } from '../../components/Toggle';
 import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, SettingsToggleField, settingsInput, settingsHelp } from './SettingsLayout';
+import { useLeftoverCleanup } from './useLeftoverCleanup';
+import { useBusy } from '../../hooks/useSaving';
 import { Button } from '../../components/Button';
 
 /** Plain source word shown in a plugin's meta line. */
@@ -186,7 +188,6 @@ function OrphanInjectionsBanner({
   knownPluginIds: string[];
 }) {
   const [orphans, setOrphans] = useState<string[] | null>(null);
-  const [cleaning, setCleaning] = useState<string | null>(null);
 
   const knownPluginIdsSerialized = JSON.stringify(knownPluginIds.slice().sort());
   const load = useCallback(async () => {
@@ -197,6 +198,7 @@ function OrphanInjectionsBanner({
       setOrphans([]);
     }
   }, [projectPath, knownPluginIdsSerialized]);
+  const { cleaning, clean, cleanAll } = useLeftoverCleanup(projectPath, load);
 
   useEffect(() => {
     load();
@@ -204,36 +206,13 @@ function OrphanInjectionsBanner({
 
   if (!orphans || orphans.length === 0) return null;
 
-  const handleClean = async (pluginId: string) => {
-    setCleaning(pluginId);
-    try {
-      await window.clubhouse.plugin.cleanupProjectInjections(pluginId, projectPath);
-      await load();
-    } catch {
-      // ignore
-    } finally {
-      setCleaning(null);
-    }
-  };
-
-  const handleCleanAll = async () => {
-    for (const id of orphans) {
-      setCleaning(id);
-      try {
-        await window.clubhouse.plugin.cleanupProjectInjections(id, projectPath);
-      } catch { /* ignore */ }
-    }
-    setCleaning(null);
-    await load();
-  };
-
   return (
     <SettingsSection
       title="Left behind by removed plugins"
       meta={String(orphans.length)}
       actions={orphans.length > 1 ? (
         <Button
-          onClick={handleCleanAll}
+          onClick={() => cleanAll(orphans)}
           disabled={cleaning !== null}
           kind="ghost"
           data-testid="clean-all-orphans-btn"
@@ -250,7 +229,7 @@ function OrphanInjectionsBanner({
           <div key={id} className="flex items-center gap-3 h-9 border-t border-surface-0">
             <span className="flex-1 min-w-0 truncate text-xs font-mono text-ctp-text">{id}</span>
             <Button
-              onClick={() => handleClean(id)}
+              onClick={() => clean(id)}
               disabled={cleaning !== null}
               kind="ghost"
               data-testid={`clean-orphan-btn-${id}`}
@@ -272,8 +251,7 @@ function PluginInjectionsPanel({
   projectPath: string;
 }) {
   const [injections, setInjections] = useState<ProjectPluginInjections | null>(null);
-  const [cleaning, setCleaning] = useState(false);
-  const [cleanError, setCleanError] = useState<string | null>(null);
+  const { busy: cleaning, error: cleanError, run } = useBusy();
 
   const load = useCallback(async () => {
     try {
@@ -290,18 +268,10 @@ function PluginInjectionsPanel({
 
   if (!injections || !hasAnyInjections(injections)) return null;
 
-  const handleClean = async () => {
-    setCleaning(true);
-    setCleanError(null);
-    try {
-      await window.clubhouse.plugin.cleanupProjectInjections(pluginId, projectPath);
-      await load();
-    } catch (err) {
-      setCleanError(err instanceof Error ? err.message : 'Cleanup failed');
-    } finally {
-      setCleaning(false);
-    }
-  };
+  const handleClean = () => run(async () => {
+    await window.clubhouse.plugin.cleanupProjectInjections(pluginId, projectPath);
+    await load();
+  }, (err) => (err instanceof Error ? err.message : 'Cleanup failed'));
 
   const parts: string[] = [
     ...injections.skills.map((s) => `skill ${s}`),
