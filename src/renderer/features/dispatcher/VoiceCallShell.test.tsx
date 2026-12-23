@@ -5,7 +5,8 @@ import type { Agent } from '../../../shared/types';
 import type { NeedsAttentionItem } from '../../chrome/sidebar/treeModel';
 import { VoiceCallShell } from './VoiceCallShell';
 import { VoiceCallApprovals } from './VoiceCallApprovals';
-import { IDLE_CALL, resetVoiceCallStoreForTests, useVoiceCallStore } from './voice/voiceCallStore';
+import { IDLE_CALL } from './voice/voice-call';
+import { resetVoiceCallStoreForTests, useVoiceCallStore } from './voice/voiceCallStore';
 
 const queue = vi.hoisted(() => ({ items: [] as NeedsAttentionItem[] }));
 vi.mock('../../chrome/sidebar/useNeedsAttention', async (importOriginal) => {

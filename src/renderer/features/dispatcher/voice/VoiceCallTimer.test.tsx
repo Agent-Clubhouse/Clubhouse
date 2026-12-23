@@ -1,6 +1,7 @@
 import { act, render, screen } from '@testing-library/react';
 import { CALL_STATUS_TEXT, VoiceCallTimer, callStatus, formatCallDuration } from './VoiceCallTimer';
-import { IDLE_CALL, resetVoiceCallStoreForTests, useVoiceCallStore, type VoiceCallShellState } from './voiceCallStore';
+import { IDLE_CALL } from './voice-call';
+import { resetVoiceCallStoreForTests, useVoiceCallStore, type VoiceCallShellState } from './voiceCallStore';
 
 const T0 = Date.UTC(2026, 11, 8, 2, 0, 0);
 
