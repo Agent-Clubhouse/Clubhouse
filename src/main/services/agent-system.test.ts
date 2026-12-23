@@ -353,7 +353,6 @@ vi.mock('../orchestrators', () => ({
   isHookCapable: vi.fn((p: any) => p.getCapabilities().hooks && typeof p.writeHooksConfig === 'function'),
   isHeadlessCapable: vi.fn((p: any) => p.getCapabilities().headless && typeof p.buildHeadlessCommand === 'function'),
   isSessionCapable: vi.fn((p: any) => p.getCapabilities().sessionResume && typeof p.listSessions === 'function'),
-  isAgentFileCapable: vi.fn((p: any) => typeof p.buildAgentFileArgs === 'function'),
 }));
 
 // Per-orchestrator hook server gating. Defaults to enabled so existing

@@ -18,7 +18,6 @@ import {
   HookCapable,
   HeadlessCapable,
   SessionCapable,
-  AgentFileCapable,
   PERMISSION_HOOK_TIMEOUT_SEC,
   TranscriptReadOptions,
 } from './types';
@@ -80,7 +79,7 @@ const EVENT_NAME_MAP: Record<string, NormalizedHookEvent['kind']> = {
   userPromptSubmitted: 'notification',
 };
 
-export class CopilotCliProvider extends BaseProvider implements HookCapable, HeadlessCapable, SessionCapable, AgentFileCapable {
+export class CopilotCliProvider extends BaseProvider implements HookCapable, HeadlessCapable, SessionCapable {
   readonly id = 'copilot-cli' as const;
   readonly displayName = 'GitHub Copilot CLI';
   readonly shortName = 'GHCP';
@@ -264,12 +263,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
     return !!text && /--session-id\b/.test(text);
   }
 
-  // ── AgentFileCapable ───────────────────────────────────────────────────
-
-  /**
-   * Build the `--agent` / `--source` flag pair for Copilot CLI.  Used by both
-   * `buildSpawnCommand` (PTY), so the flag-construction logic lives here only.
-   */
+  /** The `--agent` / `--source` flag pair that loads a named agent definition from a source directory. */
   buildAgentFileArgs(opts: { agentFile?: string; agentSource?: string }): string[] {
     const args: string[] = [];
     if (opts.agentFile) args.push('--agent', opts.agentFile);

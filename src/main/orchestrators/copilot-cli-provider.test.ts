@@ -463,7 +463,7 @@ describe('CopilotCliProvider', () => {
     });
   });
 
-  describe('buildAgentFileArgs (AgentFileCapable)', () => {
+  describe('buildAgentFileArgs', () => {
     it('returns empty array when neither field is set', () => {
       expect(provider.buildAgentFileArgs({})).toEqual([]);
     });
