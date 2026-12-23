@@ -58,8 +58,6 @@ import {
 } from '../../shared/remote-telemetry-parity';
 import type {
   AdvancedInput,
-  OtlpConfigInput,
-  TelemetryResumePreconditions,
   TelemetrySecretAndSettingsPreconditions,
 } from '../telemetry/control';
 import { redactSecretValues } from '../telemetry/diag-redaction';
@@ -141,36 +139,17 @@ const SAFE_REASON_MESSAGES: Readonly<Record<string, string>> = {
 
 const VALID_CONFIRMATIONS = new Set<TelemetryConfirmation>(['consent', 'destination', 'weak_storage']);
 
-export interface AnnexTelemetryParityDeps {
+type TelemetryControl = typeof import('../telemetry/control');
+
+/** The telemetry service's own functions. */
+export interface AnnexTelemetryParityDeps extends Pick<TelemetryControl,
+  'setFilter' | 'setAdvanced' | 'sendTest' | 'resetInstallId' | 'clearOfflineQueue' | 'deleteLocalData' | 'resumeExport'> {
   getStatus: () => Promise<TelemetryStatus>;
-  saveAzure: (
-    connectionString: string,
-    ack?: TelemetryAcknowledgements,
-    preconditions?: TelemetrySecretAndSettingsPreconditions,
-  ) => Promise<TelemetryEnableResult>;
-  clearAzure: (preconditions?: TelemetrySecretAndSettingsPreconditions) => Promise<TelemetryActionResult>;
-  saveOtlp: (
-    input: OtlpConfigInput,
-    ack?: TelemetryAcknowledgements,
-    preconditions?: TelemetrySecretAndSettingsPreconditions,
-  ) => Promise<TelemetryEnableResult>;
-  clearOtlp: (preconditions?: TelemetrySecretAndSettingsPreconditions) => Promise<TelemetryActionResult>;
-  setFilter: (
-    destinationId: string,
-    level: TelemetryLevel,
-    preset: TelemetryFilterPreset,
-    precondition?: SettingsCommitPrecondition,
-  ) => Promise<TelemetryActionResult>;
-  setAdvanced: (
-    input: AdvancedInput,
-    precondition?: SettingsCommitPrecondition,
-  ) => Promise<TelemetryActionResult>;
-  sendTest: (destinationId: string, precondition?: () => void) => Promise<TelemetryTestReport>;
+  saveAzure: TelemetryControl['saveAzureConnectionString'];
+  clearAzure: TelemetryControl['clearAzureConnectionString'];
+  saveOtlp: TelemetryControl['saveOtlpConfig'];
+  clearOtlp: TelemetryControl['clearOtlpConfig'];
   getPreview: () => TelemetryPreviewItem[] | Promise<TelemetryPreviewItem[]>;
-  resetInstallId: (precondition?: SettingsCommitPrecondition) => Promise<TelemetryActionResult>;
-  clearOfflineQueue: (precondition?: () => void) => Promise<TelemetryActionResult>;
-  deleteLocalData: (precondition?: SettingsCommitPrecondition) => Promise<TelemetryActionResult>;
-  resumeExport: (preconditions?: TelemetryResumePreconditions) => Promise<TelemetryActionResult>;
   broadcastSnapshotRefresh: () => void;
 }
 
@@ -456,59 +435,21 @@ export function createAnnexTelemetryParityHost(deps: AnnexTelemetryParityDeps) {
 
 /** Builds the default host wired with lazy dynamic imports (never eager telemetry service loads). */
 export function createDefaultAnnexTelemetryParityHost(broadcastSnapshotRefresh: () => void) {
+  const control = () => import('../telemetry/control');
   return createAnnexTelemetryParityHost({
-    getStatus: async () => (await import('../telemetry/control')).getStatus(),
-    saveAzure: async (connectionString, ack, preconditions) => {
-      const control = await import('../telemetry/control');
-      if (preconditions) return control.saveAzureConnectionString(connectionString, ack, preconditions);
-      return ack !== undefined
-        ? control.saveAzureConnectionString(connectionString, ack)
-        : control.saveAzureConnectionString(connectionString);
-    },
-    clearAzure: async (preconditions) => {
-      const control = await import('../telemetry/control');
-      return preconditions ? control.clearAzureConnectionString(preconditions) : control.clearAzureConnectionString();
-    },
-    saveOtlp: async (input, ack, preconditions) => {
-      const control = await import('../telemetry/control');
-      if (preconditions) return control.saveOtlpConfig(input, ack, preconditions);
-      return ack !== undefined
-        ? control.saveOtlpConfig(input, ack)
-        : control.saveOtlpConfig(input);
-    },
-    clearOtlp: async (preconditions) => {
-      const control = await import('../telemetry/control');
-      return preconditions ? control.clearOtlpConfig(preconditions) : control.clearOtlpConfig();
-    },
-    setFilter: async (destinationId, level, preset, precondition) => {
-      const control = await import('../telemetry/control');
-      return precondition ? control.setFilter(destinationId, level, preset, precondition) : control.setFilter(destinationId, level, preset);
-    },
-    setAdvanced: async (input, precondition) => {
-      const control = await import('../telemetry/control');
-      return precondition ? control.setAdvanced(input, precondition) : control.setAdvanced(input);
-    },
-    sendTest: async (destinationId, precondition) => {
-      const control = await import('../telemetry/control');
-      return precondition ? control.sendTest(destinationId, precondition) : control.sendTest(destinationId);
-    },
-    getPreview: async () => (await import('../telemetry/control')).getPreview(),
-    resetInstallId: async (precondition) => {
-      const control = await import('../telemetry/control');
-      return precondition ? control.resetInstallId(precondition) : control.resetInstallId();
-    },
-    clearOfflineQueue: async (precondition) => {
-      const control = await import('../telemetry/control');
-      return precondition ? control.clearOfflineQueue(precondition) : control.clearOfflineQueue();
-    },
-    deleteLocalData: async (precondition) => {
-      const control = await import('../telemetry/control');
-      return precondition ? control.deleteLocalData(precondition) : control.deleteLocalData();
-    },
-    resumeExport: async (preconditions) => {
-      const control = await import('../telemetry/control');
-      return preconditions ? control.resumeExport(preconditions) : control.resumeExport();
-    },
+    getStatus: async () => (await control()).getStatus(),
+    saveAzure: async (...args) => (await control()).saveAzureConnectionString(...args),
+    clearAzure: async (...args) => (await control()).clearAzureConnectionString(...args),
+    saveOtlp: async (...args) => (await control()).saveOtlpConfig(...args),
+    clearOtlp: async (...args) => (await control()).clearOtlpConfig(...args),
+    setFilter: async (...args) => (await control()).setFilter(...args),
+    setAdvanced: async (...args) => (await control()).setAdvanced(...args),
+    sendTest: async (...args) => (await control()).sendTest(...args),
+    getPreview: async () => (await control()).getPreview(),
+    resetInstallId: async (...args) => (await control()).resetInstallId(...args),
+    clearOfflineQueue: async (...args) => (await control()).clearOfflineQueue(...args),
+    deleteLocalData: async (...args) => (await control()).deleteLocalData(...args),
+    resumeExport: async (...args) => (await control()).resumeExport(...args),
     broadcastSnapshotRefresh,
   });
 }
