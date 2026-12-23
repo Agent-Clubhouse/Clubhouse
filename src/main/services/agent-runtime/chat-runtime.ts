@@ -264,6 +264,8 @@ interface QueuedMessage {
 
 type QueueDropReason = 'removed' | 'clearContext' | 'session_close' | 'replace' | 'send_failed' | 'expired' | 'latest_only';
 
+type AcceptedInputs = { inputs: Map<string, { taskIds: string[]; turnId?: string; pending?: symbol; waitTurnId?: string }>; ended: Set<string>; progress: Map<symbol, string> };
+
 interface PendingPermission {
   chatRequestId: string;
   turnId?: string;
@@ -332,7 +334,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     lostUnresolved: boolean;
     contradictions: Set<string>;
   }>();
-  private readonly acceptedInputs = new WeakMap<ChatDriverSession, { inputs: Map<string, { taskIds: string[]; turnId?: string; pending?: symbol; waitTurnId?: string }>; ended: Set<string>; progress: Map<symbol, string> }>();
+  private readonly acceptedInputs = new WeakMap<ChatDriverSession, AcceptedInputs>();
   private readonly directDispatches = new Map<symbol, { session: ChatDriverSession; messageId: string; taskId?: string; restartUnknown: () => void }>();
   private readonly directPreparations = new Map<symbol, { session: ChatDriverSession; messageId: string; taskId?: string }>();
   private readonly drainCompletions = new WeakMap<ChatDriverSession, Promise<void>>();
@@ -1295,8 +1297,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.clearPendingTrace();
         this.turnId = draft.turnId ?? this.newId();
         if (progressSlot && this.session) {
-          let accepted = this.acceptedInputs.get(this.session);
-          if (!accepted) { accepted = { inputs: new Map(), ended: new Set(), progress: new Map() }; this.acceptedInputs.set(this.session, accepted); }
+          const accepted = this.acceptedFor(this.session);
           accepted.progress.set(progressSlot, this.turnId);
           while (accepted.progress.size > 4096) accepted.progress.delete(accepted.progress.keys().next().value!);
           for (const input of accepted.inputs.values()) if (input.pending === progressSlot) input.waitTurnId = this.turnId;
@@ -1959,9 +1960,14 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
   }
 
-  private recordAcceptedInput(session: ChatDriverSession, messageId: string, taskIds: string[], delivery: MessageDelivery, pending?: symbol): void {
+  private acceptedFor(session: ChatDriverSession): AcceptedInputs {
     let accepted = this.acceptedInputs.get(session);
     if (!accepted) { accepted = { inputs: new Map(), ended: new Set(), progress: new Map() }; this.acceptedInputs.set(session, accepted); }
+    return accepted;
+  }
+
+  private recordAcceptedInput(session: ChatDriverSession, messageId: string, taskIds: string[], delivery: MessageDelivery, pending?: symbol): void {
+    const accepted = this.acceptedFor(session);
     const receipt = [...(this.consumption.get(session)?.inputs.values() ?? [])].find(input => input.input.messageId === messageId);
     const ordinaryTurn = delivery === 'steer' && session.onTurnInputReceipt ? undefined
       : [...this.turnInputs].find(([, inputs]) => inputs.some(input => input.messageId === messageId))?.[0];
@@ -1976,8 +1982,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     // This records a candidate boundary, never ownership or completion of an
     // unmatched input. Its reservation and uncertainty remain until proof.
     for (const input of this.consumption.get(session)?.inputs.values() ?? []) if (input.possibleTurnId === turnId) input.possibleTurnEnded = true;
-    let accepted = this.acceptedInputs.get(session);
-    if (!accepted) { accepted = { inputs: new Map(), ended: new Set(), progress: new Map() }; this.acceptedInputs.set(session, accepted); }
+    const accepted = this.acceptedFor(session);
     accepted.ended.add(turnId);
     while (accepted.ended.size > TURN_INPUT_HISTORY) accepted.ended.delete(accepted.ended.values().next().value!);
     for (const [messageId, input] of accepted.inputs) if (input.waitTurnId === turnId || input.turnId === turnId) accepted.inputs.delete(messageId);
@@ -2129,7 +2134,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     const messageId = this.newId();
     const queuedAt = this.now();
     const item: QueuedMessage = { messageId, source: opts.source, queuedAt, parts: [blocks], preamble: [], restartQueue: true,
-      ...((opts.beforeInput || opts.stillAllowed) && { admissionChecks: [...(opts.beforeInput ? [opts.beforeInput] : []), ...(opts.stillAllowed ? [opts.stillAllowed] : [])] }),
+      ...((opts.beforeInput || opts.stillAllowed) && { admissionChecks: admissionChecks(opts) }),
       ...(opts.taskId && { taskIds: [opts.taskId] }),
       federationInputs: [...structuredClone(captureFederationInputs())],
       ...(opts.actionQueue && { actionQueue: { ...opts.actionQueue } }),
@@ -2229,8 +2234,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         tail.parts.push(blocks);
         tail.partAdmissions?.push(this.queuedPart(messageId, opts, federationInputs, opts.actionQueue && { ...opts.actionQueue }));
         if (opts.restartQueue) tail.restartQueue = true;
-        if (opts.beforeInput) (tail.admissionChecks ??= []).push(opts.beforeInput);
-        if (opts.stillAllowed) (tail.admissionChecks ??= []).push(opts.stillAllowed);
+        if (opts.beforeInput || opts.stillAllowed) (tail.admissionChecks ??= []).push(...admissionChecks(opts));
         if (opts.taskId) (tail.taskIds ??= []).push(opts.taskId);
         if (federationInputs.length) (tail.federationInputs ??= []).push(...structuredClone(federationInputs));
         this.logQueueChange('queued', tail);
@@ -2246,7 +2250,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         ...(federationInputs.length && { federationInputs: [...structuredClone(federationInputs)] }),
         ...(opts.taskId && { taskIds: [opts.taskId] }),
         ...(opts.restartQueue && { restartQueue: true as const }),
-        ...((opts.beforeInput || opts.stillAllowed) && { admissionChecks: [...(opts.beforeInput ? [opts.beforeInput] : []), ...(opts.stillAllowed ? [opts.stillAllowed] : [])] }),
+        ...((opts.beforeInput || opts.stillAllowed) && { admissionChecks: admissionChecks(opts) }),
         messageId, source: opts.source, queuedAt: this.now(), parts: [blocks], preamble, trace: traceContext,
         ...(voiceContext.length > 0 && { voiceContext }),
         ...(opts.actionQueue && { actionQueue: { ...opts.actionQueue } }),
@@ -2466,7 +2470,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private queuedPart(messageId: string, opts: RuntimeSendOptions, inputs: readonly FederatedRequest[], actionQueue?: RuntimeActionQueue): NonNullable<QueuedMessage['partAdmissions']>[number] {
-    return { messageId, source: opts.source, checks: [...(opts.beforeInput ? [opts.beforeInput] : []), ...(opts.stillAllowed ? [opts.stillAllowed] : [])], inputs: [...structuredClone(inputs)], taskId: opts.taskId, actionQueue };
+    return { messageId, source: opts.source, checks: admissionChecks(opts), inputs: [...structuredClone(inputs)], taskId: opts.taskId, actionQueue };
   }
 
   private refuseRestartParts(item: QueuedMessage): Promise<void> | undefined {
@@ -3672,23 +3676,15 @@ export class ChatAgentRuntime implements AgentRuntime {
     const pending = this.permissions.get(data.requestId)!;
     const origin = this.capturePermission(pending);
     if (origin) this.permissionOrigins.set(pending, origin);
-    this.permissionRequests.set(data.requestId, {
+    const { requestId, title, description, content, contentUnavailable, toolKind, toolCallReported, locations, toolName, rawInput, subagentId, reason, toolCallId } = data;
+    this.permissionRequests.set(requestId, {
       provider: this.opts.provider,
       cwd: this.opts.cwd,
-      requestId: data.requestId,
-      title: data.title,
-      ...(data.description !== undefined && { description: data.description }),
-      ...(data.content !== undefined && { content: data.content }),
-      ...(data.contentUnavailable !== undefined && { contentUnavailable: data.contentUnavailable }),
-      ...(data.toolKind !== undefined && { toolKind: data.toolKind }),
-      ...(data.toolCallReported !== undefined && { toolCallReported: data.toolCallReported }),
-      ...(data.locations !== undefined && { locations: data.locations }),
-      ...(data.toolName !== undefined && { toolName: data.toolName }),
-      ...(data.rawInput !== undefined && { rawInput: data.rawInput }),
+      requestId,
+      title,
+      ...definedFields({ description, content, contentUnavailable, toolKind, toolCallReported, locations, toolName, rawInput }),
       options: data.options.map((o) => ({ ...o })),
-      ...(data.subagentId !== undefined && { subagentId: data.subagentId }),
-      ...(data.reason !== undefined && { reason: data.reason }),
-      ...(data.toolCallId !== undefined && { toolCallId: data.toolCallId }),
+      ...definedFields({ subagentId, reason, toolCallId }),
       createdAt: this.now(),
     });
   }
@@ -4248,13 +4244,13 @@ export class ChatAgentRuntime implements AgentRuntime {
    * The queue can no longer answer this request, though the provider still
    * waits: leave it to chat and dismiss the desktop prompt for the dead entry.
    */
-  private detachMirror(pending: PendingPermission, reason: string): void {
+  private detachMirror(pending: PendingPermission, reason: string, decision: 'allow' | 'deny' | 'ask' = 'ask'): void {
     const { queueRequestId } = pending;
     if (!queueRequestId) return;
     pending.queueRequestId = undefined;
     permissionQueue.cancelPermission(queueRequestId, reason, this.agentId);
     if (this.permissionOrigins.get(pending)?.kind === 'ordinary') broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, {
-      requestId: queueRequestId, agentId: this.agentId, decision: 'ask',
+      requestId: queueRequestId, agentId: this.agentId, decision,
     });
   }
 
@@ -4265,12 +4261,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (!pending) return;
     pending.settled = true;
     this.permissions.delete(chatRequestId);
-    if (pending.queueRequestId) {
-      permissionQueue.cancelPermission(pending.queueRequestId, reason, this.agentId);
-      if (this.permissionOrigins.get(pending)?.kind === 'ordinary') broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, {
-        requestId: pending.queueRequestId, agentId: this.agentId, decision,
-      });
-    }
+    this.detachMirror(pending, reason, decision);
   }
 
   private settleAllPermissions(): void {
@@ -4303,6 +4294,11 @@ interface UncertainAttempt {
   state: 'outstanding' | 'unresolvable' | 'accepted' | 'started' | 'resolved';
   nativeTurnId?: string;
   turnId?: string;
+}
+
+/** What a sender asks to be checked again right before its message goes out. */
+function admissionChecks({ beforeInput, stillAllowed }: RuntimeSendOptions): Array<() => void> {
+  return [...(beforeInput ? [beforeInput] : []), ...(stillAllowed ? [stillAllowed] : [])];
 }
 
 /** `obj` without its undefined-valued keys. */
