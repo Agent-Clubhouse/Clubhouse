@@ -57,7 +57,7 @@ import type { McpToolResult } from '../types';
 import { deliverToDispatcher } from './dispatcher-delivery';
 import { McpArgError, optionalNumber, optionalString, requireString } from './validation';
 import { jsonResult } from '../tool-result';
-import { booleanField, enumField, numberField, objectSchema, stringField, stringListField } from '../input-schema';
+import { booleanField, enumField, listField, numberField, objectSchema, stringField, stringListField } from '../input-schema';
 
 const EVIDENCE_REF_ITEM_SCHEMA = objectSchema({
   eventSeq: numberField('Raw event sequence number.', { minimum: 0 }),
@@ -442,11 +442,7 @@ export function registerScribeTools(): void {
           additionalProperties: true,
         },
         openThreads: stringListField('Open threads or hypotheses to carry into the next pass.'),
-        evidenceRefs: {
-          type: 'array',
-          items: EVIDENCE_REF_ITEM_SCHEMA,
-          description: 'Structured references to raw events or episodes supporting this pass.',
-        },
+        evidenceRefs: listField(EVIDENCE_REF_ITEM_SCHEMA, 'Structured references to raw events or episodes supporting this pass.'),
         findingIds: stringListField('Finding ids created or updated during this pass.'),
         workingNotes: stringField('Optional bounded working notes persisted for the next pass.'),
       }, [
@@ -482,12 +478,7 @@ export function registerScribeTools(): void {
         sampleSize: numberField('Sample size n (>= 1).', { minimum: 1 }),
         title: stringField('Short finding headline.'),
         summary: stringField('Evidence-backed finding summary.'),
-        evidenceRefs: {
-          type: 'array',
-          minItems: 1,
-          items: EVIDENCE_REF_ITEM_SCHEMA,
-          description: 'At least one structured evidence reference.',
-        },
+        evidenceRefs: listField(EVIDENCE_REF_ITEM_SCHEMA, 'At least one structured evidence reference.', { minItems: 1 }),
         proposedChange: PROPOSED_CHANGE_SCHEMA,
         relatedFindingIds: stringListField('Optional related finding ids.'),
         materialNewEvidence: booleanField('Set true only when material new evidence justifies reopening a dismissed signature.'),
@@ -511,11 +502,7 @@ export function registerScribeTools(): void {
         confidence: enumField([...FINDING_CONFIDENCES], 'Updated confidence level.'),
         addSampleSize: numberField('Additional sample count to add.', { minimum: 1 }),
         incrementRecurrence: booleanField('Increment recurrenceCount by 1.'),
-        addEvidenceRefs: {
-          type: 'array',
-          items: EVIDENCE_REF_ITEM_SCHEMA,
-          description: 'Additional structured evidence references to append.',
-        },
+        addEvidenceRefs: listField(EVIDENCE_REF_ITEM_SCHEMA, 'Additional structured evidence references to append.'),
         addRelatedFindingIds: stringListField('Additional related finding ids to link.'),
         proposedChange: PROPOSED_CHANGE_SCHEMA,
         correction: stringField('Append-only correction note (never overwrites original summary).'),
@@ -540,11 +527,7 @@ export function registerScribeTools(): void {
         'Requires agent.observe permission.',
       inputSchema: objectSchema({
         ...COMMON_FILTER_PROPERTIES,
-        tiers: {
-          type: 'array',
-          items: { type: 'string', enum: ['raw', 'episodes', 'findings'] },
-          description: 'Optional subset of tiers to search (default: all three).',
-        },
+        tiers: listField({ type: 'string', enum: ['raw', 'episodes', 'findings'] }, 'Optional subset of tiers to search (default: all three).'),
         status: enumField([...FINDING_STATUSES], 'Filter findings by status.'),
         severity: enumField([...FINDING_SEVERITIES], 'Filter findings by severity.'),
         category: enumField([...FINDING_CATEGORIES], 'Filter findings by category.'),
@@ -642,7 +625,7 @@ export function registerScribeTools(): void {
         targets: { type: 'array', items: SCRIBE_TARGET_ITEM_SCHEMA, minItems: 1, description: 'Watched targets.' },
         expiresAt: stringField('Required finite ISO 8601 expiry timestamp (at most 7 days ahead).'),
         wakePolicy: SCRIBE_WAKE_POLICY_SCHEMA,
-        inactivityAlerts: { type: 'array', items: SCRIBE_INACTIVITY_ALERT_ITEM_SCHEMA, description: 'Optional host-owned deterministic inactivity alerts.' },
+        inactivityAlerts: listField(SCRIBE_INACTIVITY_ALERT_ITEM_SCHEMA, 'Optional host-owned deterministic inactivity alerts.'),
         provider: stringField('Optional provider override (resolved at minimum Auto level).'),
         createdBy: enumField(['user', 'dispatcher'], 'Whether requested by the user or started proactively.'),
       }, ['brief', 'targets', 'expiresAt']),
@@ -670,7 +653,7 @@ export function registerScribeTools(): void {
         goals: stringListField('Updated goals list.'),
         expiresAt: stringField('Updated finite ISO 8601 expiry timestamp.'),
         wakePolicy: SCRIBE_WAKE_POLICY_SCHEMA,
-        inactivityAlerts: { type: 'array', items: SCRIBE_INACTIVITY_ALERT_ITEM_SCHEMA, description: 'Updated inactivity alerts.' },
+        inactivityAlerts: listField(SCRIBE_INACTIVITY_ALERT_ITEM_SCHEMA, 'Updated inactivity alerts.'),
       }, ['scribeId']),
     },
     (agentId, args) => getScribeRuntime().updateScribe(requireString(args, 'scribeId'), {

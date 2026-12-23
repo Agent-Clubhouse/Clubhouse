@@ -28,6 +28,10 @@ export function enumField(values: readonly unknown[], description: string): Reco
   return { type: 'string', enum: values, description };
 }
 
+export function listField(items: Record<string, unknown>, description: string, limits?: Limits): Record<string, unknown> {
+  return { type: 'array', ...limits, items, description };
+}
+
 export function stringListField(description: string, limits?: Limits): Record<string, unknown> {
-  return { type: 'array', ...limits, items: { type: 'string' }, description };
+  return listField({ type: 'string' }, description, limits);
 }

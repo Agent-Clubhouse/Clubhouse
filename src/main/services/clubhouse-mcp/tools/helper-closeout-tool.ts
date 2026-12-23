@@ -33,7 +33,7 @@ import {
 } from '../../../../shared/helper-evals';
 import type { DurableAgentConfig } from '../../../../shared/types';
 import { errorResult, jsonResult } from '../tool-result';
-import { enumField, numberField, objectSchema, stringField } from '../input-schema';
+import { enumField, listField, numberField, objectSchema, stringField } from '../input-schema';
 import { McpArgError } from './validation';
 
 const ALLOWED_ARG_KEYS = new Set(['helper', 'summary', 'artifacts', 'learnings', 'gotchas', 'reviewFeedback']);
@@ -254,37 +254,17 @@ export function registerHelperCloseoutTool(): void {
       inputSchema: objectSchema({
         helper: stringField('Optional helper id or name when a direct parent writes a closeout for its own helper. Omit when a helper writes its own closeout.'),
         summary: stringField('Concise outcome summary (required, max 2000 characters).', { minLength: 1, maxLength: HELPER_CLOSEOUT_MAX_SUMMARY_CHARS }),
-        artifacts: {
-          type: 'array',
-          maxItems: HELPER_CLOSEOUT_MAX_ARTIFACTS,
-          items: objectSchema({
-            kind: enumField([...HELPER_ARTIFACT_KINDS], 'Artifact reference kind.'),
-            ref: stringField('Scrubbed URL, commit SHA, branch name, or repo-relative path (never an absolute local path).', { maxLength: 500 }),
-          }, ['kind', 'ref']),
-          description: 'Optional links and artifacts (max 20 items).',
-        },
-        learnings: {
-          type: 'array',
-          maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,
-          items: { type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS },
-          description: 'Optional bulleted learnings (max 10 items, 400 characters each).',
-        },
-        gotchas: {
-          type: 'array',
-          maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,
-          items: { type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS },
-          description: 'Optional bulleted pitfalls or environment quirks (max 10 items, 400 characters each).',
-        },
+        artifacts: listField(objectSchema({
+          kind: enumField([...HELPER_ARTIFACT_KINDS], 'Artifact reference kind.'),
+          ref: stringField('Scrubbed URL, commit SHA, branch name, or repo-relative path (never an absolute local path).', { maxLength: 500 }),
+        }, ['kind', 'ref']), 'Optional links and artifacts (max 20 items).', { maxItems: HELPER_CLOSEOUT_MAX_ARTIFACTS }),
+        learnings: listField({ type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS }, 'Optional bulleted learnings (max 10 items, 400 characters each).', { maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS }),
+        gotchas: listField({ type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS }, 'Optional bulleted pitfalls or environment quirks (max 10 items, 400 characters each).', { maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS }),
         reviewFeedback: {
           type: 'object',
           properties: {
             rounds: numberField('Optional number of review rounds (non-negative integer).', { minimum: 0, maximum: HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS }),
-            notes: {
-              type: 'array',
-              maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,
-              items: { type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS },
-              description: 'Optional review feedback notes (max 10 items, 400 characters each).',
-            },
+            notes: listField({ type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS }, 'Optional review feedback notes (max 10 items, 400 characters each).', { maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS }),
           },
           description: 'Optional structured review feedback.',
         },
