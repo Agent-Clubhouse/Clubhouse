@@ -105,6 +105,17 @@ const sessionGit = (wt: string): SessionConfigGit => ({
   hasCommit: (ref) => hasCommit(wt, ref),
 });
 
+async function readWorktreeStagedSessionFile(wt: string, entry: { mode: string; oid: string }, rel: string): Promise<{ mode: string; raw: Buffer }> {
+  if (entry.mode !== '100644' && entry.mode !== '100755') {
+    throw new SessionConfigRefusalError('session_config_unsupported_mode', rel);
+  }
+  const sizeText = (await execGitFileAsync(['cat-file', '-s', entry.oid], wt)).trim();
+  if (!/^\d+$/.test(sizeText) || Number(sizeText) > MAX_SESSION_CONFIG_BYTES) {
+    throw new SessionConfigRefusalError('session_config_too_large', rel);
+  }
+  return { mode: entry.mode, raw: await readBlobAsync(entry.oid, wt) };
+}
+
 type SaveSessionConfigOp =
   | { kind: 'remove'; path: string }
   | { kind: 'restore-head'; path: string; mode: string; oid: string }
@@ -126,15 +137,22 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
   const statusEntries = parseStatusZ(statusRaw);
   const candidatePaths = new Set<string>();
   const statusByPath = new Map<string, StatusZEntry>();
+  const renamedAway = new Set<string>();
 
   for (const entry of statusEntries) {
     statusByPath.set(entry.path, entry);
     if (isSessionConfigPath(entry.path)) candidatePaths.add(entry.path);
     if (entry.origPath && isSessionConfigPath(entry.origPath)) {
       candidatePaths.add(entry.origPath);
+      if (entry.y === 'R') renamedAway.add(entry.origPath);
       if (!isSessionConfigPath(entry.path)) {
         // Guard against renaming a session config file to a non-session-config name.
-        const destDisk = await readSessionConfigDiskFile(wt, entry.path);
+        let destDisk = await readSessionConfigDiskFile(wt, entry.path);
+        if (destDisk === null && entry.y === ' ') {
+          // Left out of the worktree, so what would be committed is what the index has.
+          const [destStaged] = await readSessionConfigIndexEntries(git, entry.path);
+          if (destStaged) destDisk = await readWorktreeStagedSessionFile(wt, destStaged, entry.path);
+        }
         const destChecked = filterSessionConfigSideOrThrow(entry.origPath, destDisk?.raw ?? null, entry.path);
         if (destChecked.kind === 'omit' || destChecked.kind === 'replace') {
           throw new SessionConfigRefusalError('session_config_renamed', entry.path);
@@ -163,22 +181,23 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     const headEntry = await readSessionConfigTreeBlob(git, 'HEAD', rel);
     filterSessionConfigSideOrThrow(rel, headEntry?.raw ?? null);
 
+    let staged: { mode: string; raw: Buffer } | null = null;
     if (stagedEntries.length === 1 && stagedEntries[0].oid !== headEntry?.oid) {
-      if (stagedEntries[0].mode !== '100644' && stagedEntries[0].mode !== '100755') {
-        throw new SessionConfigRefusalError('session_config_unsupported_mode', rel);
-      }
-      const sizeText = (await execGitFileAsync(['cat-file', '-s', stagedEntries[0].oid], wt)).trim();
-      if (!/^\d+$/.test(sizeText) || Number(sizeText) > MAX_SESSION_CONFIG_BYTES) {
-        throw new SessionConfigRefusalError('session_config_too_large', rel);
-      }
-      filterSessionConfigSideOrThrow(rel, await git.blob(stagedEntries[0].oid));
+      const stagedFile = await readWorktreeStagedSessionFile(wt, stagedEntries[0], rel);
+      if (filterSessionConfigSideOrThrow(rel, stagedFile.raw).kind !== 'unchanged') staged = stagedFile;
     }
 
-    const disk = await readSessionConfigDiskFile(wt, rel);
+    // Git's status decides what the worktree changed, never the disk alone: a sparse checkout or
+    // skip-worktree leaves files out, or their edits unreported. Then only generated entries
+    // that are already staged need to come out.
+    const worktreeStatus = statusRow?.y ?? (renamedAway.has(rel) ? 'D' : ' ');
+    if (worktreeStatus === ' ' && !staged) continue;
+    const disk = worktreeStatus === ' ' ? staged : await readSessionConfigDiskFile(wt, rel);
     const reconciled = reconcileSessionConfigDiffOrThrow(rel, headEntry?.raw ?? null, disk?.raw ?? null);
 
     if (disk === null || (!reconciled.changed && headEntry === null)) {
-      if (headEntry !== null || stagedEntries.length > 0) ops.push({ kind: 'remove', path: rel });
+      // Missing without a reported deletion, the file went after git looked; the check after the commit catches it.
+      if (stagedEntries.length > 0 && (disk !== null || worktreeStatus === 'D')) ops.push({ kind: 'remove', path: rel });
       continue;
     }
 
@@ -342,14 +361,17 @@ export async function saveWorktreeBeforeDelete(
   }
 
   await stage(['add', '-A', '--', '.', ...SESSION_CONFIG_EXCLUDE_SPECS], stageFailure);
+  const stageLiteral = (args: string[]) => explained(stageFailure, () => execGitLiteralAsync(args, wt));
   for (const op of plan.ops) {
     if (op.kind === 'remove') {
-      await explained(stageFailure, () => execGitLiteralAsync(['update-index', '--force-remove', '--', op.path], wt));
+      await stageLiteral(['update-index', '--force-remove', '--', op.path]);
     } else {
       const oid = op.kind === 'restore-head'
         ? op.oid
         : (await explained(stageFailure, () => runGit(['hash-object', '-w', '--stdin'], wt, { input: op.content }))).trim();
-      await stage(['update-index', '--add', '--cacheinfo', `${op.mode},${oid},${op.path}`], stageFailure);
+      // A new entry loses the skip-worktree mark, and a file left out of the worktree would then look deleted.
+      const skipped = (await stageLiteral(['ls-files', '-t', '-z', '--', op.path])).startsWith('S ');
+      await stageLiteral(['update-index', '--add', '--cacheinfo', `${op.mode},${oid},${op.path}`, ...(skipped ? ['--skip-worktree', '--', op.path] : [])]);
     }
   }
 

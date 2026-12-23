@@ -131,6 +131,54 @@ describe('what the save does with the user’s own changes to session config', (
   });
 });
 
+describe('session config git left out of the worktree', () => {
+  const committed = () => { write('in/a.txt', 'a\n'); write('out/.mcp.json', MINE); write('.mcp.json', MINE); commit('Folders'); };
+  const kept = (rel: string) => expect(git('show', `HEAD:${rel}`)).toBe(MINE);
+
+  it.each([true, false])('keeps files outside a sparse checkout (other changes: %s)', async (changes) => {
+    committed(); git('sparse-checkout', 'set', '--cone', 'in');
+    expect(fs.existsSync(path.join(wt, 'out'))).toBe(false);
+    if (changes) write('in/a.txt', 'changed\n');
+    expect(await save()).toEqual({ committed: changes, pushed: false });
+    kept('out/.mcp.json'); kept('.mcp.json');
+    if (changes) expect(git('show', '--format=', '--name-only', 'HEAD')).toBe('in/a.txt');
+  });
+
+  it.each([['missing', undefined], ['holding only Clubhouse’s entries', CLUBHOUSES]])('keeps a file marked skip-worktree by hand and %s', async (_state, content) => {
+    committed(); git('update-index', '--skip-worktree', '.mcp.json');
+    if (content) write('.mcp.json', content); else fs.rmSync(path.join(wt, '.mcp.json'));
+    write('in/a.txt', 'changed\n');
+    expect(await save()).toEqual({ committed: true, pushed: false });
+    kept('.mcp.json');
+  });
+
+  it('keeps a staged version and still takes Clubhouse’s entries out of one', async () => {
+    committed();
+    const next = MINE.replace('user-mcp', 'next');
+    write('out/.mcp.json', next); write('.mcp.json', BOTH); git('add', '-A');
+    for (const rel of ['out/.mcp.json', '.mcp.json']) { git('update-index', '--skip-worktree', rel); fs.rmSync(path.join(wt, rel)); }
+    expect(await save()).toEqual({ committed: true, pushed: false });
+    expect(git('show', 'HEAD:out/.mcp.json')).toBe(next); kept('.mcp.json');
+    expect(git('status', '--porcelain')).toBe('');
+  });
+
+  it('refuses Clubhouse’s entries staged under another name and missing from disk', async () => {
+    // Enough entries of the user's own that git still sees a rename.
+    const many = Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map(name => [name, JSON.parse(MINE).mcpServers.mine]));
+    write('.mcp.json', JSON.stringify({ mcpServers: many }, null, 2)); commit('Many');
+    git('mv', '.mcp.json', 'notes.json'); write('notes.json', JSON.stringify({ mcpServers: { ...many, clubhouse: CLUBHOUSE_SERVER } }, null, 2)); git('add', 'notes.json');
+    expect(git('status', '--porcelain')).toBe('R  .mcp.json -> notes.json');
+    git('update-index', '--skip-worktree', 'notes.json'); fs.rmSync(path.join(wt, 'notes.json'));
+    await refuses('session_config_renamed', 'notes.json');
+  });
+
+  it('leaves out of git a file the user stopped tracking and ignored', async () => {
+    committed(); git('rm', '-q', '--cached', '.mcp.json'); write('.gitignore', '/.mcp.json\n'); write('.mcp.json', BOTH);
+    expect(await save()).toEqual({ committed: true, pushed: false });
+    expect(git('ls-tree', '--name-only', 'HEAD').split('\n')).not.toContain('.mcp.json');
+  });
+});
+
 describe('a branch that can not be pushed by its name', () => {
   it.each([['work:main', 'the branch name "work:main" can\'t be pushed'], ['--force', 'the branch name "--force" can\'t be pushed'], ['refs/heads/*', 'the branch name "refs/heads/*" can\'t be pushed'], [undefined, "the agent has no branch name that can't be pushed"]])('%s stops after the commit and sends nothing', async (branch, message) => {
     const remote = fs.mkdtempSync(path.join(base, 'remote-'));
