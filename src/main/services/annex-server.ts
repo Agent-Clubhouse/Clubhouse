@@ -1,4 +1,4 @@
-import { deriveOperationRouteRows, deriveOperationCurrent, operationControllerRefused, operationRequestMaxBytes, operationRefusalStatus } from '../../shared/annex-operation-binding';
+import { deriveOperationRouteRows, hostOperationRoutes, type HostOperationAction, deriveOperationCurrent, operationControllerRefused, operationRequestMaxBytes, operationRefusalStatus } from '../../shared/annex-operation-binding';
 import type { AnnexOperationDefinition } from '../../shared/annex-operations-contract';
 import { PluginHookRemote } from './managed-agents/plugin-hook-remote';
 import { isRemoteHookRequest, HOOK_REMOTE_LIMITS } from '../../shared/remote-managed-hooks';
@@ -5028,7 +5028,6 @@ async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
  * the same authority, pairing and lifetime fences. A feature supplies how a
  * request addresses its operations; the shared engine owns admission, single use and GET-only recovery.
  */
-type HostOperationAction = 'view' | 'review' | 'submit' | 'status';
 interface HostOperationFeature {
   prefix: string;
   reviewBytes: number;
@@ -5228,6 +5227,11 @@ const HOST_OPERATION_ACTIONS: readonly HostOperationAction[] = ['view', 'review'
 const hostOperationRoute = (kind: HostOperationKind, action: HostOperationAction, options: { privateRead?: true } = {}) =>
   Object.assign((ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => handleHostOperationRoute(ctx, match, { kind, action, ...options }),
     options.privateRead ? { privateRead: true as const } : {});
+
+/** The rows of a kind that has all four routes in their usual places. Only its views and reviews carry private data. */
+const hostOperationRows = (kind: HostOperationKind, views: string[], options: { privateRead?: true } = {}): AnnexHttpRoute[] =>
+  hostOperationRoutes(kind, views).map(({ method, pattern, action }) =>
+    ({ method, pattern, handler: hostOperationRoute(kind, action, action === 'view' || action === 'review' ? options : {}) }));
 
 /** Private ephemeral chunks share the original paired human owner, never a native submit route. */
 const managedPayloadStageRoute = ({ prefix, oversize }: ManagedPayloadStage, host: AnnexManagedPayloads) => (action: ManagedPayloadStageAction) => Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
@@ -9148,32 +9152,12 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/helper-routing(\?.*)?$/, handler: handleMobileHelperRoutingRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/dispatcher\/settings$/, handler: handleMobileDispatcherSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/actions\/catalog$/, handler: handleHumanActionsRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-template$/, handler: hostOperationRoute('agent-helper-template', 'view') },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-template\/reviews$/, handler: hostOperationRoute('agent-helper-template', 'review') },
-  { method: 'POST', pattern: /^\/api\/v1\/agent-helper-template\/operations$/, handler: hostOperationRoute('agent-helper-template', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/agent-helper-template\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-helper-template', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon$/, handler: hostOperationRoute('agent-icon', 'view') },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon\/reviews$/, handler: hostOperationRoute('agent-icon', 'review') },
-  { method: 'POST', pattern: /^\/api\/v1\/agent-icon\/operations$/, handler: hostOperationRoute('agent-icon', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/agent-icon\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-icon', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/checkpoints$/, handler: hostOperationRoute('checkpoint', 'view') },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/checkpoints\/reviews$/, handler: hostOperationRoute('checkpoint', 'review') },
-  { method: 'POST', pattern: /^\/api\/v1\/checkpoint\/operations$/, handler: hostOperationRoute('checkpoint', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/checkpoint\/operations\/([^/?]+)$/, handler: hostOperationRoute('checkpoint', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/folder-settings$/, handler: hostOperationRoute('folder-settings', 'view') },
-  { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/reviews$/, handler: hostOperationRoute('folder-settings', 'review') },
-  { method: 'POST', pattern: /^\/api\/v1\/folder-settings\/operations$/, handler: hostOperationRoute('folder-settings', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/folder-settings\/operations\/([^/?]+)$/, handler: hostOperationRoute('folder-settings', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/instructions$/, handler: hostOperationRoute('agent-instructions', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/instructions\/reviews$/, handler: hostOperationRoute('agent-instructions', 'review', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/agent-instructions\/operations$/, handler: hostOperationRoute('agent-instructions', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/agent-instructions\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-instructions', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-blocks\/new$/, handler: hostOperationRoute('managed-parts', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-blocks\/new\/reviews$/, handler: hostOperationRoute('managed-parts', 'review', { privateRead: true }) },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-blocks\/parts\/([^/?]+)$/, handler: hostOperationRoute('managed-parts', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-blocks\/parts\/([^/?]+)\/reviews$/, handler: hostOperationRoute('managed-parts', 'review', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/managed-parts\/operations$/, handler: hostOperationRoute('managed-parts', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/managed-parts\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-parts', 'status') },
+  ...hostOperationRows('agent-helper-template', ['/api/v1/projects/{project}/agents/{agent}/helper-template']),
+  ...hostOperationRows('agent-icon', ['/api/v1/projects/{project}/agents/{agent}/icon']),
+  ...hostOperationRows('checkpoint', ['/api/v1/projects/{project}/agents/{agent}/checkpoints']),
+  ...hostOperationRows('folder-settings', ['/api/v1/folder-settings']),
+  ...hostOperationRows('agent-instructions', ['/api/v1/projects/{project}/agents/{agent}/instructions'], { privateRead: true }),
+  ...hostOperationRows('managed-parts', ['/api/v1/projects/{project}/agents/{agent}/managed-blocks/new', '/api/v1/projects/{project}/agents/{agent}/managed-blocks/parts/{part}'], { privateRead: true }),
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))$/, handler: hostOperationRoute('managed-skills', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/reviews$/, handler: hostOperationRoute('managed-skills', 'review', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-skills\/(?:new|parts\/([^/?]+))\/stages$/, handler: managedSkillStageRoute('begin') },
@@ -9194,32 +9178,14 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-mcps\/(?:new|parts\/([^/?]+))\/stages\/([^/?]+)\/discard$/, handler: managedMcpStageRoute('discard') },
   { method: 'POST', pattern: /^\/api\/v1\/managed-mcps\/operations$/, handler: hostOperationRoute('managed-mcps', 'submit') },
   { method: 'GET', pattern: /^\/api\/v1\/managed-mcps\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-mcps', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-templates\/new$/, handler: hostOperationRoute('managed-templates', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-templates\/new\/reviews$/, handler: hostOperationRoute('managed-templates', 'review', { privateRead: true }) },
-  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-templates\/templates\/([^/?]+)$/, handler: hostOperationRoute('managed-templates', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/app\/managed-templates\/templates\/([^/?]+)\/reviews$/, handler: hostOperationRoute('managed-templates', 'review', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/managed-templates\/operations$/, handler: hostOperationRoute('managed-templates', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/managed-templates\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-templates', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-setup$/, handler: hostOperationRoute('managed-setup', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-setup\/reviews$/, handler: hostOperationRoute('managed-setup', 'review', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/managed-setup\/operations$/, handler: hostOperationRoute('managed-setup', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/managed-setup\/operations\/([^/?]+)$/, handler: hostOperationRoute('managed-setup', 'status') },
+  ...hostOperationRows('managed-templates', ['/api/v1/app/managed-templates/new', '/api/v1/app/managed-templates/templates/{template}'], { privateRead: true }),
+  ...hostOperationRows('managed-setup', ['/api/v1/projects/{project}/agents/{agent}/managed-setup'], { privateRead: true }),
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/skills$/, handler: hostOperationRoute('agent-provider-skills', 'view', { privateRead: true }) },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/skills\/([^/?]+)$/, handler: hostOperationRoute('agent-provider-skills', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/skills\/([^/?]+)\/reviews$/, handler: hostOperationRoute('agent-provider-skills', 'review', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/agent-provider-skills\/operations$/, handler: hostOperationRoute('agent-provider-skills', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/agent-provider-skills\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-provider-skills', 'status') },
+  ...hostOperationRows('agent-provider-skills', ['/api/v1/projects/{project}/agents/{agent}/skills/{skill}'], { privateRead: true }),
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/launch-catalog$/, handler: hostOperationRoute('agent-launch-catalog', 'view', { privateRead: true }) },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/mcp-config$/, handler: hostOperationRoute('agent-provider-mcp', 'view', { privateRead: true }) },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/permission-rules$/, handler: hostOperationRoute('agent-permissions', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/mcp-config\/reviews$/, handler: hostOperationRoute('agent-provider-mcp', 'review', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/permission-rules\/reviews$/, handler: hostOperationRoute('agent-permissions', 'review', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/agent-provider-mcp\/operations$/, handler: hostOperationRoute('agent-provider-mcp', 'submit') },
-  { method: 'POST', pattern: /^\/api\/v1\/agent-permissions\/operations$/, handler: hostOperationRoute('agent-permissions', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/agent-provider-mcp\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-provider-mcp', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/agent-permissions\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-permissions', 'status') },
-  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/board-retention$/, handler: hostOperationRoute('group-board', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/board-retention\/reviews$/, handler: hostOperationRoute('group-board', 'review', { privateRead: true }) },
+  ...hostOperationRows('agent-provider-mcp', ['/api/v1/projects/{project}/agents/{agent}/mcp-config'], { privateRead: true }),
+  ...hostOperationRows('agent-permissions', ['/api/v1/projects/{project}/agents/{agent}/permission-rules'], { privateRead: true }),
+  ...hostOperationRows('group-board', ['/api/v1/group-projects/{group}/board-retention'], { privateRead: true }),
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/delete-impact$/, handler: hostOperationRoute('group-delete', 'view', { privateRead: true }) },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/delete-impact\/reviews$/, handler: hostOperationRoute('group-delete', 'review', { privateRead: true }), responseClass: 'guarded-group-write' },
   { method: 'POST', pattern: /^\/api\/v1\/group-delete\/operations$/, handler: hostOperationRoute('group-delete', 'submit'), responseClass: 'guarded-group-write' },
@@ -9230,8 +9196,6 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/group-scope\/operations\/([^/?]+)$/, handler: hostOperationRoute('group-scope-apply', 'status') },
   // Read-only scope preview: no review, submit or status rows exist for it.
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/scope-preview(\?[^#]*)?$/, handler: hostOperationRoute('group-scope', 'view', { privateRead: true }) },
-  { method: 'POST', pattern: /^\/api\/v1\/group-board\/operations$/, handler: hostOperationRoute('group-board', 'submit') },
-  { method: 'GET', pattern: /^\/api\/v1\/group-board\/operations\/([^/?]+)$/, handler: hostOperationRoute('group-board', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/admission$/, handler: handleHumanHelperSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/helper-settings\/operations\/([^/?]+)$/, handler: handleHumanHelperSettingsRoute },

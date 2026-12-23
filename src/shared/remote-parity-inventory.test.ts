@@ -1,4 +1,4 @@
-import { deriveOperationRouteRows } from './annex-operation-binding';
+import { deriveOperationRouteRows, hostOperationRoutes } from './annex-operation-binding';
 /* structural ratchet must inspect the registered route table without starting Electron */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -27,6 +27,15 @@ function visit(node: ts.Node) {
           throw new Error('Invalid derived operation route registration');
         }
         routes.push(...deriveOperationRouteRows(family.text, async () => {}));
+        continue;
+      }
+      if (ts.isSpreadElement(row) && ts.isCallExpression(row.expression)
+        && row.expression.expression.getText(server) === 'hostOperationRows') {
+        const [kind, views] = row.expression.arguments;
+        if (!kind || !ts.isStringLiteral(kind) || !views || !ts.isArrayLiteralExpression(views) || !views.elements.every(ts.isStringLiteral)) {
+          throw new Error('Invalid host operation route registration');
+        }
+        routes.push(...hostOperationRoutes(kind.text, views.elements.map(view => (view as ts.StringLiteral).text)));
         continue;
       }
       if (!ts.isObjectLiteralExpression(row)) continue;
