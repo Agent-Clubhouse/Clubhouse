@@ -19,7 +19,7 @@ import { peekProjects, peekProjectsChecked, projectRegistryMutationState } from 
 import type { AnnexDeliveryFailure } from '../../shared/annex-delivery';
 import { getAgentRuntime } from './agent-runtime';
 import { actionsReady, recordExternalRun } from './actions';
-import { federationMessageDirection, federationRequestRouter } from './dispatcher-federation-policy';
+import { federationMessageDirection } from './dispatcher-federation-policy';
 import { remoteDispatcherPermissionHash } from './dispatcher-remote-permissions';
 import { federatedRequests } from './dispatcher-federation-runtime';
 import { getDefaultBranch } from './git-service';
@@ -80,8 +80,7 @@ export async function authorizeQueuedAnnexCall(item: DeliveryOutboxItem): Promis
     } catch { /* telemetry-exempt: unreadable saved identity refuses delivery without recovery. */ return refuse('The saved sender is unavailable.'); }
   }
   if (item.remoteDispatcherAuthorization) {
-    if (!['send_message', 'send_file'].includes(item.body.tool)
-      || federationRequestRouter()?.allowed(item.machine, item.body.args, item.body.tool) === false) return refuse('The receiving Dispatcher or its controller connection is unavailable.');
+    if (!['send_message', 'send_file'].includes(item.body.tool)) return refuse('The receiving Dispatcher or its controller connection is unavailable.');
     // The sender's own permission is final whatever the receiver's state, so it is checked first.
     const decision = evaluateGrant({ caller: { kind: 'agent', agentId: callerId, projectPath }, action: 'agent.message', target: { kind: 'agent', remoteDispatcher: true } }, grants);
     if (decision.outcome === 'refuse' || remoteDispatcherPermissionHash(callerId, grants) !== item.remoteDispatcherAuthorization.policyHash) {

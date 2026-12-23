@@ -17,7 +17,6 @@ import { readCachedConnectionSourcesForDisplay, type CachedSourceDisplay } from 
 import { readPeerMetadataForDisplay, capturePeerPairingForDisplay } from './annex-peers';
 import { captureOwnPairingForDisplay } from './annex-network-membership';
 import { readFederationControllerForDisplay } from './dispatcher-federation';
-import { readRegisteredFederationPauseForDisplay } from './dispatcher-federation-policy';
 import { actionDetailsNames } from './actions/details-names';
 import { getSatellite } from './annex-client';
 import { readSavedDispatcherLinksForDisplay, type SavedDispatcherLinkDisplay } from './dispatcher-saved-links-display';
@@ -342,16 +341,8 @@ export async function readPassiveConnectionCard(c: RemoteDetailsCard, selected: 
           const info = value(publication), matchesTarget = info?.agentId.state === 'ok' && info.agentId.value === pair.remoteAgent;
           let state = 'Controller publication association unavailable for this target';
           if (matchesTarget && info?.association === 'matched-retained') {
-            const pause = readRegisteredFederationPauseForDisplay(pair.machine, { receipts: options.receipts });
             const enabled = info.enabled.state === 'ok' ? info.enabled.value ? 'On' : 'Off' : 'Unavailable';
             state = `Recorded Dispatcher: ${value(info.name) ?? 'name unavailable'} · ${enabled} · published presence: ${value(info.presence) ?? 'not reported'}`;
-            if (pause.state !== 'ok') state += ' · request-service pause unavailable';
-            else if (!pause.value.recorded) state += ' · no pause in the established service record';
-            else {
-              const applies = pause.value.appliesToEpoch(own, peerPairing);
-              state += applies === true ? ` · pause recorded: ${pause.value.reason?.state === 'ok' ? pause.value.reason.text : 'reason withheld or unavailable'}`
-                : applies === false ? ' · earlier pairing pause retained' : ' · pause pairing association unavailable';
-            }
           } else if (matchesTarget && info?.association === 'mismatch') state = 'Recorded publication belongs to a different retained pairing';
           row(c, `${name} network record`, state);
         }

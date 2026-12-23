@@ -154,7 +154,7 @@ describe('main-only causal selection at the forwarding clone boundary', () => {
       expect(args).toEqual(input);
       return undefined; // Known-empty ancestry remains a valid ordinary operation.
     });
-    const restore = setFederationRequestRouter({ cause, before: async () => {}, allowed: () => true, offer: async () => ok('unused') });
+    const restore = setFederationRequestRouter({ cause, before: async () => {}, offer: async () => ok('unused') });
     try {
       const send = () => entry === 'ordinary'
         ? forwardAgentCall('here', `there@${OTHER}`, 'Synthetic target', 'send_message', input)
@@ -173,7 +173,7 @@ describe('main-only causal selection at the forwarding clone boundary', () => {
     const store = useMemoryDeliveryStore();
     await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true);
     const before = vi.fn(async () => {});
-    const restore = setFederationRequestRouter({ before, allowed: () => true, offer: async () => ok('unused'),
+    const restore = setFederationRequestRouter({ before, offer: async () => ok('unused'),
       cause: () => { throw new Error('Synthetic unavailable ancestry'); },
     });
     try {
@@ -216,7 +216,7 @@ describe('main-only causal selection at the forwarding clone boundary', () => {
       if (!proofs.has(args) || proofs.get(args) !== generation) throw new Error('Synthetic stale causal selection');
       newsWrites();
     });
-    const restoreRouter = setFederationRequestRouter({ before, allowed: () => true, offer: async () => ok('unused'),
+    const restoreRouter = setFederationRequestRouter({ before, offer: async () => ok('unused'),
       cause: (_caller, args) => {
         if (!args) throw new Error('Missing current arguments');
         proofs.set(args, generation); selections.push(args); return undefined;
@@ -1600,7 +1600,7 @@ describe('durable receipts and crash boundaries (#3334)', () => {
   it('dedupes project-agent news before creating a causal root and retains its context after delivery and restart', async () => {
     const restoreLookup = setFederationMessageLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: new Date().toISOString(), link: { createdAt: new Date().toISOString() } }));
     const before = vi.fn(async (_caller: string, _machine: string, _target: string, _context: import('../../shared/annex-delivery').AnnexCallContext | undefined) => {});
-    const restoreRouter = setFederationRequestRouter({ before, allowed: () => true, cause: () => undefined, offer: async () => ok('unused') });
+    const restoreRouter = setFederationRequestRouter({ before, cause: () => undefined, offer: async () => ok('unused') });
     const direct = { authorization: { policyHash: 'approved' }, current: () => true };
     const args = { message: 'once from a project agent', idempotency_key: 'direct-news-key' };
     try {
@@ -1627,7 +1627,7 @@ describe('durable receipts and crash boundaries (#3334)', () => {
     const context = { rootId: 'delivered-root', depth: 4, parentId: 'delivered-item' };
     const cause = vi.fn(() => context);
     const before = vi.fn(async () => {});
-    const restore = setFederationRequestRouter({ before, allowed: () => true, cause, offer: async () => ok('unused') });
+    const restore = setFederationRequestRouter({ before, cause, offer: async () => ok('unused') });
     try {
       const args = { message: 'News once', caused_by: 'delivered-item', idempotency_key: 'selected-news' };
       const first = await forwardAgentCall('here', `there@${OTHER}`, 'Remote Dispatcher', 'send_message', args, now);
@@ -2062,7 +2062,7 @@ describe('durable receipts and crash boundaries (#3334)', () => {
     vi.useFakeTimers();
     const before = vi.fn(async () => {});
     const cause = { rootId: 'terminal-work', depth: 6, parentId: 'incoming' };
-    const restore = setFederationRequestRouter({ before, allowed: () => true, cause: () => cause, offer: async () => ok('unused') });
+    const restore = setFederationRequestRouter({ before, cause: () => cause, offer: async () => ok('unused') });
     try {
       const restoreLookup = setFederationMessageLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: new Date().toISOString(), link: { createdAt: new Date().toISOString() } }));
       try {
@@ -3361,7 +3361,7 @@ describe('controller management calls (#4011)', () => {
     });
     it('keeps one fixed root for a keyed call, so the same key in a later turn is the same call', async () => {
       let turn = 0;
-      const clearRouter = setFederationRequestRouter({ offer: vi.fn(), allowed: () => true, before: async () => {}, cause: () => ({ rootId: `turn-${++turn}`, depth: 1 }) } as never);
+      const clearRouter = setFederationRequestRouter({ offer: vi.fn(), before: async () => {}, cause: () => ({ rootId: `turn-${++turn}`, depth: 1 }) } as never);
       try {
         const first = await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red', idempotency_key: 'k-turns' }, now);
         const second = await forwardAgentCall('here', `controller@${OTHER}`, 'Dispatcher', 'update_agent', { color: 'red', idempotency_key: 'k-turns' }, now);

@@ -7,7 +7,7 @@ import { captureControllerPublication, isNetworkComputer, remoteMachineOf, valid
 import { onFederationControllersChanged, remoteFederationController } from './dispatcher-federation';
 import { onDevicePresenceChanged } from './annex-device-signal';
 import * as annexPeers from './annex-peers';
-import { FEDERATION_DISPATCHER_RUN_TOOLS, FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection, onFederationStatusChanged } from './dispatcher-federation-policy';
+import { FEDERATION_DISPATCHER_RUN_TOOLS, FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection } from './dispatcher-federation-policy';
 import { callerGrants, connectionToolOff, dispatcherControlOff } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
 import { getDispatcherAgentId, isDispatcherEnabled, onDispatcherChanged, wakeDispatcherController } from './dispatcher/dispatcher-service';
@@ -88,10 +88,6 @@ export const federationReceiver: DispatcherAgentCallReceiver = {
       content: [{ type: 'text', text: 'That controller is not connected through this computer’s Annex Network membership.' }],
       isError: true, annexDelivery: { state: 'refused', reason: 'not_connected' },
     };
-    if ((['send_message', 'send_file', 'hand_off_request'].includes(request.tool) || FEDERATION_DISPATCHER_RUN_TOOLS.has(request.tool)) && federatedRequests()?.allowed(caller.machineId!, request.args, request.tool) === false) return {
-      content: [{ type: 'text', text: 'This controller connection is paused after a fixed limit was reached.' }],
-      isError: true, annexDelivery: { state: 'refused', reason: 'controller_link_paused' },
-    };
     if (request.tool === 'hand_off_request') return receiveFederatedRequest(request);
     if (['send_message', 'send_file'].includes(request.tool) && (request.tool === 'send_file' || getAgentRuntime(request.targetId)?.kind !== 'chat') && federationTurnOpen(request.targetId)) return {
       content: [{ type: 'text', text: 'Waiting for the receiving controller to finish its current turn.' }],
@@ -171,8 +167,7 @@ async function runManagement(targetId: string, tool: string, args: Record<string
     const current = () => publication.current() && targetId === getDispatcherAgentId() && isDispatcherEnabled()
       && getAgentGrantRevision(targetId) === revision
       && remoteFederationController(caller.machineId)?.agentId === caller.agentId
-      && !!federationDirection(caller, { agentId: targetId })
-      && federatedRequests()?.allowed(caller.machineId, args, tool) !== false;
+      && !!federationDirection(caller, { agentId: targetId });
     const { machine: _machine, idempotency_key: _key, ...local } = args;
     const own = OWN_CONTROLS[tool];
     let allowed = false;
@@ -213,18 +208,18 @@ async function runManagement(targetId: string, tool: string, args: Record<string
       || !dispatcher || agentRegistry.get(targetId) !== dispatcher || dispatcher.nonce !== nonce
       || !publication.current() || remoteFederationController(caller.machineId)?.agentId !== caller.agentId
       || !federationDirection(caller, { agentId: targetId })
-      || federatedRequests() !== router || router?.allowed(caller.machineId, args, tool) === false) {
+      || federatedRequests() !== router) {
       revoked = true;
       throw new RemoteManagementAuthorityError();
     }
   };
   try { current(); }
   catch { return { content: [{ type: 'text', text: 'The calling Dispatcher or its connection changed before this call ran. Nothing ran.' }], isError: true, annexDelivery: { state: 'refused', reason: 'authorization_revoked' } }; }
-  // Observe every transition while any owned continuation lives. A revoke or
-  // pause followed by reconnect/resume never re-authorizes the original call.
+  // Observe every transition while any owned continuation lives. A revoke
+  // followed by reconnect never re-authorizes the original call.
   const changed = () => { try { current(); } catch { /* refusal is latched for the next effect */ } };
   const stop = [onDevicePresenceChanged(changed), onFederationControllersChanged(changed),
-    onFederationStatusChanged(changed), onDispatcherChanged(changed),
+    onDispatcherChanged(changed),
     agentRegistry.onAuthChange(id => { if (id === targetId) changed(); })];
   const dispose = () => { for (const unsubscribe of stop) unsubscribe(); };
   const own = OWN_CONTROLS[tool];

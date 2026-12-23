@@ -17,8 +17,9 @@ export type PublishedDispatcherState = 'online' | 'working' | 'asleep';
 export type RemoteDispatcherState = PublishedDispatcherState | 'offline' | 'off' | 'unknown';
 
 /**
- * The controller link to it: active, paused (its computer is offline), tripped
- * (a fixed cross-machine limit was reached, #3347) or unavailable (a Dispatcher is off).
+ * The controller link to it: active, paused (its computer is offline) or
+ * unavailable (a Dispatcher is off). Only an older computer still publishes
+ * tripped (a fixed cross-machine limit was reached, #3347).
  */
 export type ControllerLinkState = 'active' | 'paused' | 'tripped' | 'unavailable';
 

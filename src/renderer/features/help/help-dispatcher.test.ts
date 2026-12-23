@@ -5,7 +5,7 @@ describe('Dispatcher help as it ships (#2584)', () => {
   it('uses the labels and defaults on main', () => {
     const content = DISPATCHER_TOPIC.content;
     for (const part of [
-      '**Turned off**', '**Link tripped**', '**Link paused**',
+      '**Turned off**', '**Link paused**',
       'default to Allow for the Dispatcher and the agents connected to it', 'rename and restart any agent', 'deletes an agent',
       '**What it\'s told**', '**Other computers**',
     ]) expect(content, part).toContain(part);
