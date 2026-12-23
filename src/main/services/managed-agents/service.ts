@@ -1105,13 +1105,8 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       if (Object.values(taken).some((e) => e.kind === kind && !isRetiredBuiltin(e) && e.name.toLowerCase() === name.toLowerCase())) {
         throw new ManagedError('name_taken', `${name} already exists. Use it, or pick another name.`);
       }
-      let entry: CatalogEntry;
-      try {
-        entry = await catalog.createAsset({ kind, name, payload: contentToPayload(input.content), ...(input.source && { source: input.source }) }, beforeCommit, precondition?.catalog);
-      } catch (err) {
-        // telemetry-exempt: rethrown as a ManagedError with a code the caller shows.
-        mapCatalogError(err);
-      }
+      const entry = await catalog.createAsset({ kind, name, payload: contentToPayload(input.content), ...(input.source && { source: input.source }) }, beforeCommit, precondition?.catalog)
+        .catch(mapCatalogError);
       const partial = (metadata: ManagedPartCreationReceipt['metadata'], unfinishedStage: ManagedPartCreationReceipt['unfinishedStage']) => {
         appLog('core:managed', 'warn', 'Library part creation is incomplete after catalog commit', { meta: { partId: entry.id, stage: unfinishedStage } });
         return new ManagedPartCreationError({ partId: entry.id, revision: entry.headRevision, catalog: 'committed', metadata, unfinishedStage,
@@ -1216,13 +1211,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       }
       const wanted = input.name?.trim() || (agent ? `${entry.name}, ${agent.name}` : `${entry.name} copy`);
       const name = await uniqueName(kind, wanted);
-      let copy: CatalogEntry;
-      try {
-        copy = await catalog.createAsset({ kind, name, payload: contentToPayload(content) }, undefined, precondition?.catalog);
-      } catch (err) {
-        // telemetry-exempt: rethrown as a ManagedError with a code the caller shows.
-        mapCatalogError(err);
-      }
+      const copy = await catalog.createAsset({ kind, name, payload: contentToPayload(content) }, undefined, precondition?.catalog).catch(mapCatalogError);
       try {
         const s0 = await state.read();
         const description = entry.source.kind === 'builtin' ? BUILTINS.get(entry.id)?.description : s0.parts[entry.id]?.description;
@@ -1916,13 +1905,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     async restorePartRevision(input: { id: string; revision: number; expectedRevision: number }, precondition?: ManagedPartWritePrecondition): Promise<ManagedPartSummary> {
       const entry = await entryOf(input.id);
       if (!entry.revisions.some((r) => r.revision === input.revision)) throw new ManagedError('not_found');
-      let payload: AssetPayload;
-      try {
-        payload = await catalog.readRevision(entry.id, input.revision);
-      } catch (err) {
-        // telemetry-exempt: rethrown as a ManagedError with a code the caller shows.
-        mapCatalogError(err);
-      }
+      const payload = await catalog.readRevision(entry.id, input.revision).catch(mapCatalogError);
       const next = { id: entry.id, expectedRevision: input.expectedRevision, content: payloadToContent(entry.kind as ManagedPartKind, payload).content };
       return api.updatePart(next, precondition);
     },
