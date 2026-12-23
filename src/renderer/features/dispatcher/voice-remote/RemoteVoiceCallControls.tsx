@@ -14,18 +14,15 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import { VOICE_DISCLOSURE_VERSION } from '../../../../shared/voice';
-import { remoteVoiceWhyNot, type RemoteVoiceAvailabilityResult, type RemoteVoicePeer } from '../../../../shared/voice-remote';
+import { remoteVoiceWhyNot, type RemoteVoicePeer } from '../../../../shared/voice-remote';
 import { Button } from '../../../components/Button';
 import { useVoiceFlag } from '../voice/useVoiceCall';
 import { localCallOn, useVoiceCallStore } from '../voice/voiceCallStore';
 import { VoiceCallOverlay, type VoiceCallStatus } from '../voice/VoiceCallOverlay';
-import type { LevelMeterDeps } from '../voice/useAudioLevel';
-import type { VoiceDisclosureStore } from '../voice/VoiceDisclosure';
-import { IDLE_REMOTE_CALL, type RemoteVoiceCallDeps, type RemoteVoiceCallState, type RemoteVoicePhase } from './remote-voice-call';
-import { RemoteVoiceCallHost } from './RemoteVoiceCallHost';
+import { IDLE_REMOTE_CALL, type RemoteVoiceCallState, type RemoteVoicePhase } from './remote-voice-call';
 import { remoteVoiceCall, useRemoteVoiceCallStore } from './remoteVoiceCallStore';
 
-export interface RemoteVoiceCallControlsProps {
+interface RemoteVoiceCallControlsProps {
   /** The host's fingerprint. */
   machine: string;
   peer: RemoteVoicePeer;
@@ -36,12 +33,6 @@ export interface RemoteVoiceCallControlsProps {
    * once the host said one waits; `showChat` hides the screen.
    */
   approvals?: (args: { attention: boolean; showChat: () => void }) => ReactNode;
-  deps?: () => RemoteVoiceCallDeps;
-  /** Reads the host's catalog availability; main's, unless a test gives one. */
-  readAvailability?: (machine: string) => Promise<RemoteVoiceAvailabilityResult>;
-  disclosure?: VoiceDisclosureStore;
-  levelDeps?: LevelMeterDeps;
-  reducedMotion?: boolean;
 }
 
 /** "Tael · Mac Mini". */
@@ -58,18 +49,7 @@ export function remoteCallStatus(call: RemoteVoiceCallState, ended: boolean): Vo
 
 export function RemoteVoiceCallControls(props: RemoteVoiceCallControlsProps) {
   const on = useVoiceFlag();
-  // Capture once on mount: if an app-level RemoteVoiceCallHost is already mounted
-  // (VoiceCallShell), this view only observes it; otherwise mount a local host wrapper.
-  const needsLocalHost = useRef(!useRemoteVoiceCallStore.getState().hosted);
-  if (!on) return null;
-  if (needsLocalHost.current) {
-    return (
-      <RemoteVoiceCallHost fallback deps={props.deps} disclosure={props.disclosure}>
-        <Controls {...props} />
-      </RemoteVoiceCallHost>
-    );
-  }
-  return <Controls {...props} />;
+  return on ? <Controls {...props} /> : null;
 }
 
 /**
@@ -78,7 +58,7 @@ export function RemoteVoiceCallControls(props: RemoteVoiceCallControlsProps) {
  * each call. Never inferred here and never kept beyond the next read: an
  * unreadable catalog says nothing, and a start is checked on the host anyway.
  */
-function useWhyNot(machine: string, peer: RemoteVoicePeer, phase: RemoteVoicePhase, read: (machine: string) => Promise<RemoteVoiceAvailabilityResult>): string[] {
+function useWhyNot(machine: string, peer: RemoteVoicePeer, phase: RemoteVoicePhase): string[] {
   const [lines, setLines] = useState<string[]>([]);
   const peerRef = useRef(peer);
   peerRef.current = peer;
@@ -87,7 +67,7 @@ function useWhyNot(machine: string, peer: RemoteVoicePeer, phase: RemoteVoicePha
     let live = true;
     const refresh = () => {
       Promise.resolve()
-        .then(() => read(machine))
+        .then(() => window.clubhouse.voiceRemote.availability(machine))
         .then((result) => { if (live) setLines(result?.ok === true ? remoteVoiceWhyNot(result.availability, peerRef.current, VOICE_DISCLOSURE_VERSION) : []); })
         // telemetry-exempt: availability is advisory; without it the call button stays and the host decides.
         .catch(() => { if (live) setLines([]); });
@@ -95,13 +75,11 @@ function useWhyNot(machine: string, peer: RemoteVoicePeer, phase: RemoteVoicePha
     refresh();
     window.addEventListener('focus', refresh);
     return () => { live = false; window.removeEventListener('focus', refresh); };
-  }, [machine, phase, read]);
+  }, [machine, phase]);
   return lines;
 }
 
-const mainAvailability = (machine: string) => window.clubhouse.voiceRemote.availability(machine);
-
-function Controls({ machine, peer, agent, approvals, deps, readAvailability, disclosure, levelDeps, reducedMotion }: RemoteVoiceCallControlsProps) {
+function Controls({ machine, peer, agent, approvals }: RemoteVoiceCallControlsProps) {
   const normMachine = machine.toLowerCase();
   const activeMachine = useRemoteVoiceCallStore((s) => s.machine);
   const storeCall = useRemoteVoiceCallStore((s) => s.call);
@@ -116,7 +94,7 @@ function Controls({ machine, peer, agent, approvals, deps, readAvailability, dis
   const shown = isThisMachine ? storeScreen : 'closed';
   const { phase, micLive, muted, error, attention } = state;
 
-  const whyNot = useWhyNot(normMachine, peer, phase, readAvailability ?? mainAvailability);
+  const whyNot = useWhyNot(normMachine, peer, phase);
   const showCall = useRef<HTMLButtonElement>(null);
 
   // Register this view slot so the floating pill knows when the full call screen is mounted.
@@ -128,16 +106,12 @@ function Controls({ machine, peer, agent, approvals, deps, readAvailability, dis
     requestAnimationFrame(() => showCall.current?.focus());
   };
 
-  const begin = () => {
-    remoteVoiceCall.begin({ machine: normMachine, peer, agent, deps, disclosure });
-  };
-
   const shownError = isThisMachine ? (disclosureError ?? error) : null;
   return (
     <div className="flex flex-shrink-0 items-center gap-3 px-7 py-1.5 border-b border-surface-0" data-testid="remote-voice-controls" data-machine={normMachine}>
       {phase === 'idle' ? (
         <Button
-          onClick={begin}
+          onClick={() => remoteVoiceCall.begin({ machine: normMachine, peer, agent })}
           disabled={whyNot.length > 0 || anotherCallLive}
           title={anotherCallLive ? 'Another call is in progress' : undefined}
           data-testid="remote-voice-call"
@@ -165,53 +139,22 @@ function Controls({ machine, peer, agent, approvals, deps, readAvailability, dis
       )}
       {shownError && phase === 'idle' && shown === 'closed' && <span className="text-xs text-ctp-error" role="alert" data-testid="remote-voice-error">{shownError}</span>}
       {(shown === 'shown' || shown === 'ended') && (
-        <RemoteVoiceCallScreen
-          state={state}
-          ended={shown === 'ended'}
-          peer={peer}
+        <VoiceCallOverlay
+          status={remoteCallStatus(state, shown === 'ended')}
           agent={agent}
+          name={remoteCallName(peer)}
+          remote={state.remote}
+          transcript={state.transcript}
+          micLive={micLive}
+          muted={muted}
+          onToggleMute={() => remoteVoiceCall.setMuted(!muted)}
           approvals={shown === 'shown' ? approvals?.({ attention: !!attention, showChat: hide }) : undefined}
+          endedMessage={shown === 'ended' ? error : null}
           onHangUp={remoteVoiceCall.hangUp}
           onHide={hide}
           onClose={remoteVoiceCall.close}
-          levelDeps={levelDeps}
-          reducedMotion={reducedMotion}
         />
       )}
     </div>
-  );
-}
-
-/** The adapter: this call's state, as the local call screen takes it. */
-export function RemoteVoiceCallScreen({ state, ended, peer, agent, approvals, onHangUp, onHide, onClose, levelDeps, reducedMotion }: {
-  state: RemoteVoiceCallState;
-  ended: boolean;
-  peer: RemoteVoicePeer;
-  agent: Agent | null;
-  approvals?: ReactNode;
-  onHangUp: () => void;
-  onHide: () => void;
-  onClose: () => void;
-  levelDeps?: LevelMeterDeps;
-  reducedMotion?: boolean;
-}) {
-  return (
-    <VoiceCallOverlay
-      status={remoteCallStatus(state, ended)}
-      agent={agent}
-      name={remoteCallName(peer)}
-      remote={state.remote}
-      transcript={state.transcript}
-      micLive={state.micLive}
-      muted={state.muted}
-      onToggleMute={() => remoteVoiceCall.setMuted(!state.muted)}
-      approvals={approvals}
-      endedMessage={ended ? state.error : null}
-      onHangUp={onHangUp}
-      onHide={onHide}
-      onClose={onClose}
-      levelDeps={levelDeps}
-      reducedMotion={reducedMotion}
-    />
   );
 }
