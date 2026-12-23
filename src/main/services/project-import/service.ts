@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'crypto';
 import type { DurableAgentConfig, Project } from '../../../shared/types';
 import type { ImportStatus, ImportRetirementReview, ImportRetirement } from '../../../shared/project-import';
 import { checkProjectFolder, registerProjectFolder } from '../project-add';
+import { fillBufferSync } from '../../util/fill-buffer';
 import * as projectStore from '../project-store';
 import { getOriginUrl } from '../git-service';
 import { appLog } from '../log-service';
@@ -54,12 +55,7 @@ function readControlFile(file: string, limit: number): Buffer {
       throw new ImportError('checkout_changed', 'An import Git control file was replaced. Inspect the preserved state.');
     }
     const buffer = Buffer.alloc(limit + 1);
-    let length = 0;
-    while (length < buffer.length) {
-      const read = fs.readSync(fd, buffer, length, buffer.length - length, null);
-      if (!read) break;
-      length += read;
-    }
+    const length = fillBufferSync(fd, buffer);
     if (length > limit || BigInt(length) !== opened.size) throw new ImportError('checkout_changed', 'Import Git control files changed while being inspected. Inspect the preserved state.');
     return buffer.subarray(0, length);
   } finally {
