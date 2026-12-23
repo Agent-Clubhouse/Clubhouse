@@ -53,30 +53,18 @@ export function emitBulletinMessage(projectId: string, message: BulletinMessage)
   for (const fn of bulletinMessageListeners) fn(projectId, message);
 }
 
-export function onPtyData(fn: PtyDataListener): () => void {
-  ptyDataListeners.add(fn);
-  return () => { ptyDataListeners.delete(fn); };
+function listenTo<Listener>(listeners: Set<Listener>) {
+  return (fn: Listener): (() => void) => {
+    listeners.add(fn);
+    return () => { listeners.delete(fn); };
+  };
 }
 
-export function onHookEvent(fn: HookEventListener): () => void {
-  hookEventListeners.add(fn);
-  return () => { hookEventListeners.delete(fn); };
-}
-
-export function onPtyExit(fn: PtyExitListener): () => void {
-  ptyExitListeners.add(fn);
-  return () => { ptyExitListeners.delete(fn); };
-}
-
-export function onGroupProjectChanged(fn: GroupProjectChangedListener): () => void {
-  groupProjectChangedListeners.add(fn);
-  return () => { groupProjectChangedListeners.delete(fn); };
-}
-
-export function onBulletinMessage(fn: BulletinMessageListener): () => void {
-  bulletinMessageListeners.add(fn);
-  return () => { bulletinMessageListeners.delete(fn); };
-}
+export const onPtyData = listenTo(ptyDataListeners);
+export const onHookEvent = listenTo(hookEventListeners);
+export const onPtyExit = listenTo(ptyExitListeners);
+export const onGroupProjectChanged = listenTo(groupProjectChangedListeners);
+export const onBulletinMessage = listenTo(bulletinMessageListeners);
 
 export function onActiveChange(fn: ActiveChangeListener): () => void {
   activeChangeListeners.add(fn);
