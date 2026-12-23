@@ -5,18 +5,12 @@ interface UseDismissibleLayerOptions {
   layerRef: React.RefObject<HTMLElement | null>;
   onDismiss: () => void;
   enabled?: boolean;
-  closeOnEscape?: boolean;
-  closeOnFocusOutside?: boolean;
-  closeOnWindowBlur?: boolean;
 }
 
 export function useDismissibleLayer({
   layerRef,
   onDismiss,
   enabled = true,
-  closeOnEscape = true,
-  closeOnFocusOutside = true,
-  closeOnWindowBlur = true,
 }: UseDismissibleLayerOptions) {
   const onDismissRef = useRef(onDismiss);
 
@@ -41,22 +35,20 @@ export function useDismissibleLayer({
     };
 
     const handleFocusIn = (event: FocusEvent) => {
-      if (!closeOnFocusOutside || isInsideLayer(event.target)) {
+      if (isInsideLayer(event.target)) {
         return;
       }
       onDismissRef.current();
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (closeOnEscape && event.key === 'Escape') {
+      if (event.key === 'Escape') {
         onDismissRef.current();
       }
     };
 
     const handleWindowBlur = () => {
-      if (closeOnWindowBlur) {
-        onDismissRef.current();
-      }
+      onDismissRef.current();
     };
 
     document.addEventListener('mousedown', handleMouseDown);
@@ -70,5 +62,5 @@ export function useDismissibleLayer({
       document.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('blur', handleWindowBlur);
     };
-  }, [closeOnEscape, closeOnFocusOutside, closeOnWindowBlur, enabled, layerRef]);
+  }, [enabled, layerRef]);
 }

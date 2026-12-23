@@ -66,7 +66,6 @@ function ConfirmDialog({
   onCancel,
   confirming,
   confirmLabel = 'Remove',
-  confirmingLabel = 'Removing…',
   testId,
 }: {
   open: boolean;
@@ -76,7 +75,6 @@ function ConfirmDialog({
   onCancel: () => void;
   confirming?: boolean;
   confirmLabel?: string;
-  confirmingLabel?: string;
   testId?: string;
 }) {
   return (
@@ -86,7 +84,7 @@ function ConfirmDialog({
           Cancel
         </Button>
         <Button onClick={onConfirm} disabled={confirming} kind="danger-solid">
-          {confirming ? confirmingLabel : confirmLabel}
+          {confirming ? 'Removing…' : confirmLabel}
         </Button>
       </>
     }>

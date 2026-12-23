@@ -23,15 +23,15 @@ export function AgentDot({ name, color }: { name: string; color: string }) {
   );
 }
 
-/** Shown under an editor: the wildcards a block can use, with this agent's values when known. */
-export function WildcardBar({ values }: { values?: Partial<Record<string, string>> }) {
+/** Shown under an editor: the wildcards a block can use. */
+export function WildcardBar() {
   return (
     <div data-testid="managed-wildcards" className="flex flex-wrap gap-x-4 gap-y-1 px-2.5 py-2 rounded-md border border-surface-0 bg-ctp-mantle text-xs text-ctp-overlay1">
       <span>Wildcards</span>
       {WILDCARDS.map((w) => (
         <span key={w.token}>
           <code className="font-mono text-ctp-subtext1">{w.token}</code>{' '}
-          {values?.[w.token] ?? w.describe}
+          {w.describe}
         </span>
       ))}
     </div>

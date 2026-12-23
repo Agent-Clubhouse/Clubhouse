@@ -1,7 +1,6 @@
 import React, { useMemo, useState, useCallback, useEffect } from 'react';
-import type { CanvasView, CanvasViewAttention, PluginCanvasView } from './canvas-types';
-import type { CanvasWidgetMetadata, PluginAPI } from '../../../../shared/plugin-types';
-import type { RegisteredCanvasWidget } from '../../canvas-widget-registry';
+import type { CanvasView, CanvasViewAttention } from './canvas-types';
+import type { PluginAPI } from '../../../../shared/plugin-types';
 import { CanvasSearch } from './CanvasSearch';
 import { useAttentionCycler } from './canvas-attention';
 import type { ElkAlgorithm, LayeredDirection } from '../../../../shared/canvas-layout-types';
@@ -99,14 +98,9 @@ interface CanvasControlsProps {
   onElkDirectionChange?: (direction: LayeredDirection) => void;
   attentionMap?: Map<string, CanvasViewAttention>;
   api?: PluginAPI;
-  pinnedWidgets?: Array<{
-    view: PluginCanvasView;
-    registered: RegisteredCanvasWidget;
-    onUpdateMetadata: (updates: CanvasWidgetMetadata) => void;
-  }>;
 }
 
-export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZoomReset, onCenter, onSizeToFit, onSelectView, onAutolayout, hasSelection, elkAlgorithm: storedAlgorithm, elkDirection: storedDirection, layoutCenterId, onElkAlgorithmChange, onElkDirectionChange, attentionMap, api: _api, pinnedWidgets: _pinnedWidgets }: CanvasControlsProps) {
+export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZoomReset, onCenter, onSizeToFit, onSelectView, onAutolayout, hasSelection, elkAlgorithm: storedAlgorithm, elkDirection: storedDirection, layoutCenterId, onElkAlgorithmChange, onElkDirectionChange, attentionMap, api: _api }: CanvasControlsProps) {
   const zoomPercent = Math.round(zoom * 100);
   const effectiveMap = attentionMap ?? new Map();
   const { count, goNext, goPrev } = useAttentionCycler(effectiveMap, onSelectView);

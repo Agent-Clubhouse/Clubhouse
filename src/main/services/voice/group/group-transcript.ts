@@ -42,11 +42,12 @@ interface Entry {
   utterance?: string;
 }
 
+const PERSON_LABEL = 'You';
+
 export interface GroupTranscriptOptions {
   now: () => number;
   /** The participant order, for ties. */
   order: (legId: string) => number;
-  personLabel?: string;
   max?: number;
 }
 
@@ -56,11 +57,9 @@ export class GroupTranscript {
   private readonly openPerson = new Map<string, Entry>();
   private readonly openVoice = new Map<string, Entry>();
   private readonly byUtterance = new Map<string, Entry>();
-  private readonly personLabel: string;
   private readonly max: number;
 
   constructor(private readonly opts: GroupTranscriptOptions) {
-    this.personLabel = opts.personLabel ?? 'You';
     this.max = opts.max ?? GROUP_CALL_TRANSCRIPT_MAX;
   }
 
@@ -72,14 +71,14 @@ export class GroupTranscript {
       this.openPerson.set(legId, this.byUtterance.get(this.key(legId, utterance))!);
       return;
     }
-    const entry = this.add(legId, null, this.personLabel, utterance);
+    const entry = this.add(legId, null, PERSON_LABEL, utterance);
     this.openPerson.set(legId, entry);
   }
 
   personWords(legId: string, delta: string, utterance?: string): void {
     let entry = utterance !== undefined ? this.byUtterance.get(this.key(legId, utterance)) : this.openPerson.get(legId);
     if (!entry) {
-      entry = this.add(legId, null, this.personLabel, utterance);
+      entry = this.add(legId, null, PERSON_LABEL, utterance);
       this.openPerson.set(legId, entry);
     }
     this.append(entry, delta);
@@ -119,7 +118,7 @@ export class GroupTranscript {
     for (const turn of turns) {
       if (!turn.text) continue;
       const voice = turn.speaker === 'voice';
-      const entry = this.add(legId, voice ? legId : null, voice ? label : this.personLabel, undefined);
+      const entry = this.add(legId, voice ? legId : null, voice ? label : PERSON_LABEL, undefined);
       entry.startedAt = Number.isFinite(turn.at) ? turn.at : entry.startedAt;
       this.append(entry, turn.text);
       entry.final = true;

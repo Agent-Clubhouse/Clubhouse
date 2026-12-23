@@ -732,8 +732,6 @@ export interface AntigravityAutoQuotaOptions {
   model?: string;
   /** Explicit bucket group override (used for per-group telemetry sampling). */
   group?: string;
-  /** Optional custom group resolver for a routed model. */
-  resolveGroup?: (model: string, buckets: NonNullable<QuotaView['buckets']>) => string | undefined;
 }
 
 /** Auto uses Antigravity's weekly and 5-hour allowances. A readable usage reply proves the CLI's signed-in session. */
@@ -749,8 +747,7 @@ export function antigravityAutoQuota(
   const allBuckets = quota.buckets ?? [];
   const targetGroup = options.group
     ?? (options.model && allBuckets.length > 0
-      ? (options.resolveGroup ? options.resolveGroup(options.model, allBuckets) : antigravityGroupForModel(options.model, allBuckets))
-      : undefined);
+      ? antigravityGroupForModel(options.model, allBuckets) : undefined);
   // Across every pool, a pool that hasn't been used yet says nothing about room, so its 0% doesn't count while another pool has a reading.
   const untried = new Set(poolIds(allBuckets).filter((group) => isUntriedPool(allBuckets, group)));
   const scopedBuckets = targetGroup ? allBuckets.filter((b) => b.group === targetGroup)

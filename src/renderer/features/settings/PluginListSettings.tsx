@@ -280,11 +280,9 @@ function OrphanInjectionsBanner({
 function PluginInjectionsPanel({
   pluginId,
   projectPath,
-  onCleaned,
 }: {
   pluginId: string;
   projectPath: string;
-  onCleaned?: () => void;
 }) {
   const [injections, setInjections] = useState<ProjectInjections | null>(null);
   const [cleaning, setCleaning] = useState(false);
@@ -311,7 +309,6 @@ function PluginInjectionsPanel({
     try {
       await window.clubhouse.plugin.cleanupProjectInjections(pluginId, projectPath);
       await load();
-      onCleaned?.();
     } catch (err) {
       setCleanError(err instanceof Error ? err.message : 'Cleanup failed');
     } finally {
