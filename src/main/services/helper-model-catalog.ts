@@ -1,6 +1,7 @@
 import { AUTO_LEVELS, BUILTIN_PRESETS, isPresetModel, isPresetProvider } from '../../shared/helper-routing';
 import type { HelperCalibrationIdentityReason } from '../../shared/telemetry/helper-usage-contract';
-import type { ModelInfo, ModelList, OrchestratorProvider } from '../orchestrators/types';
+import { isFiniteNumber, isString, listOf, mapOf, openRecord, optional, type Checked } from '../../shared/shapes';
+import type { ModelList, OrchestratorProvider } from '../orchestrators/types';
 import { isClaudeModelAlias } from '../orchestrators/claude-model-aliases';
 import { postNotice } from './one-time-notices';
 import { appLog } from './log-service';
@@ -8,12 +9,13 @@ import { getPresets } from './orchestration-settings';
 import { getSettings as getOrchestratorSettings } from './orchestrator-settings';
 import { createSettingsStore } from './settings-store';
 
-interface CatalogSnapshot {
-  at: number;
-  models: Record<string, Pick<ModelInfo, 'label' | 'resolvedId'>>;
-  seen: string[];
-  missingNotified: string[];
-}
+const isSnapshot = openRecord({
+  at: isFiniteNumber,
+  models: mapOf(openRecord({ label: isString, resolvedId: optional(isString) })),
+  seen: listOf(isString),
+  missingNotified: listOf(isString),
+});
+type CatalogSnapshot = Checked<typeof isSnapshot>;
 
 interface CatalogFile {
   version: 1;
@@ -77,21 +79,10 @@ export function peekHelperRoutingModel(provider: string, model: string, now: num
   return resolveCanonicalCatalogModel(list, model);
 }
 
-const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((v) => typeof v === 'string');
-
 const store = createSettingsStore<CatalogFile>('helper-model-catalogs.json', { version: 1, providers: {} }, (raw) => {
   const providers: CatalogFile['providers'] = {};
   if (raw.version === 1 && raw.providers && typeof raw.providers === 'object') {
-    for (const [id, value] of Object.entries(raw.providers)) {
-      if (!value || typeof value !== 'object') continue;
-      const snapshot = value as Partial<CatalogSnapshot>;
-      if (typeof snapshot.at !== 'number' || !Number.isFinite(snapshot.at)
-        || !snapshot.models || typeof snapshot.models !== 'object' || Array.isArray(snapshot.models)
-        || !Object.values(snapshot.models).every((v) => v && typeof v === 'object' && typeof v.label === 'string'
-          && (v.resolvedId === undefined || typeof v.resolvedId === 'string'))
-        || !strings(snapshot.seen) || !strings(snapshot.missingNotified)) continue;
-      providers[id] = snapshot as CatalogSnapshot;
-    }
+    for (const [id, value] of Object.entries(raw.providers)) if (isSnapshot(value)) providers[id] = value;
   }
   return { version: 1, providers };
 }, { atomic: true, rollBackFailedSaves: true });

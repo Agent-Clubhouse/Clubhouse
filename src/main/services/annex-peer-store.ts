@@ -2,6 +2,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { app } from 'electron';
+import { isBoolean, isString, listOf, mapOf, matching, oneOf, openRecord, optional, whole } from '../../shared/shapes';
 import type { AnnexPeer, AnnexPeerStoreProblem } from '../../shared/types';
 import { annexEphemeralSession } from './annex-network-profile';
 import { backupUnreadableFile, countLeftoverTempFiles, replaceFileSync } from './settings-store';
@@ -48,34 +49,29 @@ function parseMainPeers(raw: string): AnnexPeer[] {
   if (!Array.isArray(rows) || !rows.every((row) => row && typeof row === 'object' && !Array.isArray(row))) throw new Error('annex_peer_store_invalid');
   return (rows as AnnexPeer[]).map(decodeSavedPairing);
 }
+
+const isPort = whole(1, 65535);
+const isPorts = mapOf(isPort);
+const isHosts = listOf(isString);
+const isTrustedRow = openRecord({
+  fingerprint: matching(/\S/), publicKey: isString, pairedAt: isString,
+  role: optional(oneOf('controller', 'satellite', 'member')),
+  kind: optional(oneOf('desktop', 'phone')),
+  tlsCertificateFingerprint: optional(isString), tlsCertificatePem: optional(isString),
+  pairingId: optional(isString), addedBy: optional(isString), networkPending: optional(isBoolean),
+  alias: optional(isString), icon: optional(isString), color: optional(isString), lastSeen: optional(isString),
+  knownHosts: optional(isHosts), hostPorts: optional(isPorts), mainPort: optional(whole(0, 65535)), sharedEndpoints: optional(isPorts),
+  typedHost: optional(isString), typedHostCert: optional(isString), privateHosts: optional(isHosts),
+  announcedReach: optional(openRecord({ hosts: isHosts, port: optional(isPort) })),
+  heldRoutes: optional(openRecord({
+    certFingerprint: optional(isString), heldAt: optional(isString), typedHost: optional(isString),
+    knownHosts: optional(isHosts), hostPorts: optional(isPorts),
+  })),
+});
+/** Every row whole, and each computer once. */
 function parseTrustedPeers(raw: string): AnnexPeer[] {
   const rows = parseMainPeers(raw);
-  const seen = new Set<string>();
-  for (const row of rows) {
-    if (typeof row.fingerprint !== 'string' || !row.fingerprint.trim() || seen.has(row.fingerprint.toLowerCase())
-      || typeof row.publicKey !== 'string' || typeof row.pairedAt !== 'string') throw new Error('annex_peer_snapshot_invalid');
-    seen.add(row.fingerprint.toLowerCase());
-    if (row.role !== undefined && !['controller', 'satellite', 'member'].includes(row.role)
-      || row.kind !== undefined && !['desktop', 'phone'].includes(row.kind)
-      || row.networkPending !== undefined && typeof row.networkPending !== 'boolean') throw new Error('annex_peer_snapshot_invalid');
-    const fields = row as unknown as Record<string, unknown>;
-    const port = (value: unknown) => Number.isInteger(value) && Number(value) > 0 && Number(value) <= 65535;
-    const ports = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(port);
-    if (row.mainPort !== undefined && !(row.mainPort === 0 || port(row.mainPort))
-      || row.hostPorts !== undefined && !ports(row.hostPorts) || row.sharedEndpoints !== undefined && !ports(row.sharedEndpoints)) throw new Error('annex_peer_snapshot_invalid');
-    if (row.announcedReach !== undefined && (!row.announcedReach || typeof row.announcedReach !== 'object'
-      || !Array.isArray(row.announcedReach.hosts) || !row.announcedReach.hosts.every((host) => typeof host === 'string')
-      || row.announcedReach.port !== undefined && !port(row.announcedReach.port))) throw new Error('annex_peer_snapshot_invalid');
-    if (row.heldRoutes !== undefined && (!row.heldRoutes || typeof row.heldRoutes !== 'object' || Array.isArray(row.heldRoutes)
-      || row.heldRoutes.certFingerprint !== undefined && typeof row.heldRoutes.certFingerprint !== 'string'
-      || row.heldRoutes.heldAt !== undefined && typeof row.heldRoutes.heldAt !== 'string'
-      || row.heldRoutes.typedHost !== undefined && typeof row.heldRoutes.typedHost !== 'string'
-      || row.heldRoutes.knownHosts !== undefined && (!Array.isArray(row.heldRoutes.knownHosts) || !row.heldRoutes.knownHosts.every((host) => typeof host === 'string'))
-      || row.heldRoutes.hostPorts !== undefined && !ports(row.heldRoutes.hostPorts))) throw new Error('annex_peer_snapshot_invalid');
-    if (['alias', 'icon', 'color', 'lastSeen', 'typedHost', 'typedHostCert', 'tlsCertificateFingerprint', 'tlsCertificatePem', 'pairingId', 'addedBy']
-      .some((key) => fields[key] !== undefined && typeof fields[key] !== 'string')
-      || ['knownHosts', 'privateHosts'].some((key) => fields[key] !== undefined && (!Array.isArray(fields[key]) || !fields[key].every((host: unknown) => typeof host === 'string')))) throw new Error('annex_peer_snapshot_invalid');
-  }
+  if (!rows.every((row) => isTrustedRow(row)) || new Set(rows.map((row) => row.fingerprint.toLowerCase())).size !== rows.length) throw new Error('annex_peer_snapshot_invalid');
   return rows;
 }
 /** A row can be normalized only if doing so does not migrate retained legacy data. */

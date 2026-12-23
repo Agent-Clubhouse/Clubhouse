@@ -1,6 +1,7 @@
 /** Which paired computers agent calls and remote reads may use, and how a call names them. */
 import type { AnnexDeliveryEpoch } from '../../shared/annex-delivery';
 import { parseAgentAddress, routeOf } from '../../shared/agent-address';
+import { openRecord, text } from '../../shared/shapes';
 import type { AnnexPeer } from '../../shared/types';
 import type { AgentCallTransport } from './annex-agent-calls';
 import { HumanPairingLifetimes } from './annex-human-pairing';
@@ -45,11 +46,8 @@ export function directMember(machine: string): boolean {
   return isNetworkComputer(machine) && peer?.kind === 'desktop' && !peer.networkPending;
 }
 
-export function directEpoch(epoch: AnnexDeliveryEpoch | undefined): epoch is AnnexDeliveryEpoch {
-  return !!epoch && typeof epoch.sender === 'string' && typeof epoch.receiver === 'string'
-    && !!epoch.sender && !!epoch.receiver && epoch.sender.length <= 200 && epoch.receiver.length <= 200
-    && epoch.sender !== 'legacy' && epoch.receiver !== 'legacy';
-}
+const isCurrentPairing = (value: unknown): value is string => text(200, 1)(value) && value !== 'legacy';
+export const directEpoch = openRecord({ sender: isCurrentPairing, receiver: isCurrentPairing });
 
 /** Lifetimes of the saved pairings: one ends when its computer is paired again or removed. */
 export function pairedPeerLifetimes(): HumanPairingLifetimes {

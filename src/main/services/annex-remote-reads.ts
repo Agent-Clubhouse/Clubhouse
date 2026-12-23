@@ -7,7 +7,8 @@
  * are retained, queued or replayed. Both sides capture the authority a read
  * started with and check it again before they hand over a byte.
  */
-import { onlyKeys } from '../../shared/records';
+import { isRecord, onlyKeys } from '../../shared/records';
+import { closedRecord, line, oneOf, optional, whole, type Check } from '../../shared/shapes';
 import { AsyncLocalStorage } from 'async_hooks';
 import { randomUUID } from 'crypto';
 import { parseAgentAddress } from '../../shared/agent-address';
@@ -56,53 +57,23 @@ function capturePeer(machine: string, pairings?: HumanPairingLifetimes): () => b
 
 export const DISPATCHER_READ_ARGS_MAX_BYTES = 4 * 1024;
 
-type DispatcherReadArgRule =
-  | readonly string[]
-  | { kind: 'local_id'; required?: boolean; maxLength: number }
-  | { kind: 'integer'; min: number; max: number }
-  | { kind: 'number_enum'; values: readonly number[] };
+const isLocalId = (value: unknown): value is string => line(200)(value) && value.trim().length > 0 && !/[@\\/]/.test(value);
 
 /** Each read's exact arguments. Nothing else reaches the receiving Dispatcher's registry or its Ask request. */
-const DISPATCHER_READ_ARGS: Readonly<Record<string, Readonly<Record<string, DispatcherReadArgRule>>>> = {
-  list_agents: {},
-  list_pending_approvals: {},
-  list_projects: {},
-  list_handoffs: { direction: ['sent', 'received'], state: HANDOFF_STATES },
-  inspect_helper: {
-    helper: { kind: 'local_id', required: true, maxLength: 200 },
-    lines: { kind: 'integer', min: 1, max: 200 },
-  },
-  read_provider_usage: {
-    days: { kind: 'number_enum', values: [1, 7] },
-  },
+const DISPATCHER_READ_ARGS: Readonly<Record<string, Check<unknown>>> = {
+  list_agents: closedRecord({}),
+  list_pending_approvals: closedRecord({}),
+  list_projects: closedRecord({}),
+  list_handoffs: closedRecord({ direction: optional(oneOf('sent', 'received')), state: optional(oneOf(...HANDOFF_STATES)) }),
+  inspect_helper: closedRecord({ helper: isLocalId, lines: optional(whole(1, 200)) }),
+  read_provider_usage: closedRecord({ days: optional(oneOf(1, 7)) }),
 };
-
-function matchesDispatcherReadArg(rule: DispatcherReadArgRule, value: unknown): boolean {
-  if (Array.isArray(rule)) return typeof value === 'string' && rule.includes(value);
-  const typedRule = rule as Exclude<DispatcherReadArgRule, readonly string[]>;
-  if (typedRule.kind === 'local_id') {
-    // eslint-disable-next-line no-control-regex -- Local IDs must reject ASCII control characters.
-    return typeof value === 'string' && value.trim().length > 0 && value.length <= typedRule.maxLength && !value.includes('@') && !/[\\/]/.test(value) && !/[\x00-\x1f\x7f]/.test(value);
-  }
-  if (typedRule.kind === 'number_enum') {
-    return typeof value === 'number' && Number.isInteger(value) && typedRule.values.includes(value);
-  }
-  return typeof value === 'number' && Number.isInteger(value) && value >= typedRule.min && value <= typedRule.max;
-}
 
 /** Plain, bounded arguments from each tool's exact allowlist. No machine, reason or other key. */
 export function validDispatcherReadArgs(tool: unknown, args: unknown): args is Record<string, unknown> {
   if (typeof tool !== 'string' || !FEDERATION_READ_TOOLS.has(tool) || !Object.prototype.hasOwnProperty.call(DISPATCHER_READ_ARGS, tool)) return false;
-  if (!args || typeof args !== 'object' || Array.isArray(args) || Object.getPrototypeOf(args) !== Object.prototype) return false;
-  const allowed = DISPATCHER_READ_ARGS[tool];
-  const record = args as Record<string, unknown>;
-  for (const [key, rule] of Object.entries(allowed)) {
-    if (!Array.isArray(rule) && 'required' in rule && rule.required && record[key] === undefined) return false;
-  }
-  for (const key of Object.keys(record)) {
-    if (!Object.prototype.hasOwnProperty.call(allowed, key)) return false;
-    if (!matchesDispatcherReadArg(allowed[key], record[key])) return false;
-  }
+  if (!isRecord(args) || Object.getPrototypeOf(args) !== Object.prototype || !DISPATCHER_READ_ARGS[tool](args)
+    || Object.values(args).includes(undefined)) return false;
   try { return Buffer.byteLength(JSON.stringify(args), 'utf8') <= DISPATCHER_READ_ARGS_MAX_BYTES; }
   catch { /* telemetry-exempt: unserializable arguments are refused before any read. */ return false; }
 }

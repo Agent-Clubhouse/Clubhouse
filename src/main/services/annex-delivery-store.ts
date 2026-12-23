@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { isMachineFingerprint } from '../../shared/agent-address';
 import { canonicalJson } from '../../shared/canonical';
+import { closedRecord, isString, matching, oneOf, text, type Checked } from '../../shared/shapes';
 import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexDeliveryReceipt, AnnexDeliveryStatus } from '../../shared/annex-delivery';
 import type { McpToolResult } from './clubhouse-mcp/types';
 import { validHeldMessageApprovalFields, type HeldMessageApprovalFields } from './held-message-approval';
@@ -12,8 +13,10 @@ export const DELIVERY_MAX_RECORDS = 10_000;
 export const DELIVERY_MAX_BYTES = 64 * 1024 * 1024;
 export const DELIVERY_MAX_RESULT_BYTES = 64 * 1024;
 
+const isMachine = (value: unknown): value is string => isString(value) && isMachineFingerprint(value) && value === value.toLowerCase();
 /** Exact group identity only. Roles and permissions are resolved by the recipient. */
-export interface GroupAgentCallIntent { version: 1; id: string; createdAt: string; host: string }
+export const validGroupAgentCallIntent = closedRecord({ version: oneOf(1), id: matching(/^[A-Za-z0-9_-]{1,128}$/), createdAt: text(100, 1), host: isMachine });
+export type GroupAgentCallIntent = Checked<typeof validGroupAgentCallIntent>;
 export interface WakeAgentCallIntent { version: 1; issuedAt: string }
 export interface HeldMessageIntent { version: 1; issuedAt: string }
 
@@ -38,15 +41,6 @@ export interface DurableAgentCall {
 /** Preserve the byte-for-byte legacy digest input when there is no scoped intent. */
 export const agentCallPayloadHash = (body: DurableAgentCall): string => deliveryHash({ from: body.from.agentId, to: body.to, tool: body.tool, args: body.args,
   ...(body.context && { context: body.context }), ...(body.epoch && { epoch: body.epoch }), ...(body.group && { group: body.group, ...(body.groupIssuedAt && { groupIssuedAt: body.groupIssuedAt }) }), ...(body.wake && { wake: body.wake }), ...(body.heldMessage && { heldMessage: body.heldMessage, heldOrigin: body.from }) });
-
-export function validGroupAgentCallIntent(value: unknown): value is GroupAgentCallIntent {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const group = value as Record<string, unknown>;
-  return group.version === 1 && typeof group.id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(group.id)
-    && typeof group.createdAt === 'string' && group.createdAt.length > 0 && group.createdAt.length <= 100
-    && typeof group.host === 'string' && isMachineFingerprint(group.host) && group.host === group.host.toLowerCase()
-    && Object.keys(group).every(key => ['version', 'id', 'createdAt', 'host'].includes(key));
-}
 
 export interface DeliveryOutboxItem extends HeldMessageApprovalFields {
   id: string;
