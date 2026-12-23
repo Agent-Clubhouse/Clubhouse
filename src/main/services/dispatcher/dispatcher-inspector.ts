@@ -23,6 +23,7 @@
 import { constants, type BigIntStats } from 'fs';
 import { sameExactFileIdentity, statTimeMilliseconds } from '../../util/exact-file-identity';
 import { fillBuffer } from '../../util/fill-buffer';
+import { isMissingFileError, orIfMissing } from '../../util/missing-file';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import type { DispatcherRole } from '../../../shared/dispatcher-behavior';
@@ -42,7 +43,7 @@ import { getSettings as getExperimentalSettings, savedSettingsUnreadable } from 
 import {
   boundedMemoryText, listMemoryPages, MAX_MEMORY_PAGE_CHARS, MemoryReadError, resolveMemoryPage,
 } from './dispatcher-memory-reader';
-import { capIndex, memoryAccessPath, parseMemoryAccess, parseTopicPage } from './dispatcher-memory';
+import { capIndex, memoryAccessPath, parseMemoryAccess, parseTopicPage, relativeMemoryPage } from './dispatcher-memory';
 
 /** An instructions file's content at most. The built-in part is 16 KB; the rest is the person's text and the memory lookup. */
 export const MAX_INSTRUCTIONS_BYTES = 256 * 1024;
@@ -166,17 +167,13 @@ function relativeInside(root: string, target: string): string[] | null {
 async function confinedLstat(root: string, target: string): Promise<{ real: string; stat: BigIntStats } | null> {
   const parts = relativeInside(path.resolve(root), path.resolve(target));
   if (!parts) throw new InspectorError('outside');
-  let realRoot: string;
-  try { realRoot = await fsp.realpath(root); } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw err;
-  }
-  let current = realRoot;
+  let current = await orIfMissing(fsp.realpath(root), null);
+  if (current === null) return null;
   let stat: BigIntStats | undefined;
   for (let i = 0; i < parts.length; i++) {
     current = path.join(current, parts[i]);
     try { stat = await fsp.lstat(current, { bigint: true }); } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT' || (err as NodeJS.ErrnoException).code === 'ENOTDIR') return null;
+      if (isMissingFileError(err)) return null;
       throw err;
     }
     if (stat.isSymbolicLink()) throw new InspectorError('link');
@@ -417,7 +414,7 @@ export async function inspectMemoryPage(ctx: InspectorContext, page: string): Pr
     }
     const read = await readConfined(root, target, MAX_MEMORY_PAGE_BYTES);
     if (!read) throw new InspectorError('missing');
-    const name = path.relative(root, target).split(path.sep).join('/');
+    const name = relativeMemoryPage(target, root);
     const shaped = boundedMemoryText(read.content ?? '');
     const topic = name.startsWith('topics/') ? parseTopicPage(shaped.text) : null;
     return {
@@ -474,12 +471,18 @@ function helperIdentity(entry: InspectorHelperSourceEntry): Omit<InspectorScribe
   };
 }
 
-function toControllerHelper(entry: InspectorHelperSourceEntry): InspectorControllerHelper {
+function helperRunsOn(entry: InspectorHelperSourceEntry) {
   return {
-    ...helperIdentity(entry),
     provider: entry.runningProvider ?? entry.config.orchestrator ?? null,
     model: entry.config.model ?? null,
     effort: entry.config.effort ?? null,
+  };
+}
+
+function toControllerHelper(entry: InspectorHelperSourceEntry): InspectorControllerHelper {
+  return {
+    ...helperIdentity(entry),
+    ...helperRunsOn(entry),
     ...(entry.config.targetProjectPath && { targetProjectPath: entry.config.targetProjectPath }),
   };
 }
@@ -494,11 +497,13 @@ function parseScribePassNumber(helperName: string, scribeId: string): number | n
   return Number.isSafeInteger(num) ? num : null;
 }
 
-function helperStatusRank(status: InspectorHelperStatus): number {
-  if (status === 'running') return 0;
-  if (status === 'sleeping') return 1;
-  return 2;
+/** The record's own helper, or one named for a pass of it. */
+function passEntriesOf(record: ScribeRecord, entries: InspectorHelperSourceEntry[]): InspectorHelperSourceEntry[] {
+  return entries.filter((entry) =>
+    record.helperAgentId === entry.config.id || parseScribePassNumber(entry.config.name, record.id) !== null);
 }
+
+const HELPER_STATUS_ORDER: readonly InspectorHelperStatus[] = ['running', 'sleeping', 'disposed'];
 
 function scribeStatusRank(scribe: InspectorScribeSummary): number {
   if (scribe.running) return 0;
@@ -513,39 +518,33 @@ export function timestampMs(iso: string | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function sortPassHelpers(list: InspectorScribePassHelper[]): InspectorScribePassHelper[] {
-  return [...list].sort((a, b) =>
-    helperStatusRank(a.status) - helperStatusRank(b.status)
+/** By status, then the latest pass where they have one, then the newest. */
+function compareHelpers<T extends Omit<InspectorScribePassHelper, 'pass'> & { pass?: number | null }>(a: T, b: T): number {
+  return HELPER_STATUS_ORDER.indexOf(a.status) - HELPER_STATUS_ORDER.indexOf(b.status)
     || (b.pass ?? -1) - (a.pass ?? -1)
     || timestampMs(b.createdAt) - timestampMs(a.createdAt)
-    || a.agentId.localeCompare(b.agentId));
+    || a.agentId.localeCompare(b.agentId);
 }
 
 function buildScribeSummary(
   record: ScribeRecord,
   passEntries: InspectorHelperSourceEntry[],
   counts: { rawEventCount?: number; episodeCount?: number; openFindingsCount: number },
-  isAgentRunning?: (agentId: string) => boolean,
-  isTrackedScribePass?: (agentId: string) => boolean,
+  scribeData: InspectorScribeDataSource | undefined,
 ): { summary: InspectorScribeSummary; passHelpers: InspectorScribePassHelper[]; passHelpersTruncated: boolean } {
-  const allPassHelpers = sortPassHelpers(
-    passEntries.map((entry) => ({ ...helperIdentity(entry), pass: parseScribePassNumber(entry.config.name, record.id) })),
-  );
+  const allPassHelpers = passEntries
+    .map((entry) => ({ ...helperIdentity(entry), pass: parseScribePassNumber(entry.config.name, record.id) }))
+    .sort(compareHelpers);
   const passHelpersTruncated = allPassHelpers.length > MAX_PASS_HELPERS_LISTED;
   const passHelpers = allPassHelpers.slice(0, MAX_PASS_HELPERS_LISTED);
-  const runningPass = passHelpers.find((p) => p.status === 'running' || !!isTrackedScribePass?.(p.agentId)) ?? null;
-  const boundRunning = record.helperAgentId
-    ? (passHelpers.some((p) => p.agentId === record.helperAgentId && p.status === 'running')
-      || !!isAgentRunning?.(record.helperAgentId)
-      || !!isTrackedScribePass?.(record.helperAgentId))
-    : false;
-  const activeHelperAgentId = boundRunning && record.helperAgentId
-    ? record.helperAgentId
-    : runningPass?.agentId ?? null;
-  const latestHelperAgentId = activeHelperAgentId
-    ?? (record.helperAgentId || null)
-    ?? passHelpers[0]?.agentId
-    ?? null;
+  const runningPass = passHelpers.find((p) => p.status === 'running' || !!scribeData?.isTrackedScribePassHelper?.(p.agentId));
+  const boundId = record.helperAgentId || null;
+  const boundRunning = boundId !== null
+    && (passHelpers.some((p) => p.agentId === boundId && p.status === 'running')
+      || !!scribeData?.isAgentRunning?.(boundId)
+      || !!scribeData?.isTrackedScribePassHelper?.(boundId));
+  const activeHelperAgentId = boundRunning ? boundId : runningPass?.agentId ?? null;
+  const latestHelperAgentId = activeHelperAgentId ?? boundId ?? passHelpers[0]?.agentId ?? null;
   const latestEntry = latestHelperAgentId
     ? passEntries.find((e) => e.config.id === latestHelperAgentId)
     : passEntries[0];
@@ -569,9 +568,7 @@ function buildScribeSummary(
     brief: record.brief ?? null,
     goals: record.goals ? [...record.goals] : [],
     workingNotes: record.workingNotes ?? null,
-    ...(counts.rawEventCount !== undefined && { rawEventCount: counts.rawEventCount }),
-    ...(counts.episodeCount !== undefined && { episodeCount: counts.episodeCount }),
-    openFindingsCount: counts.openFindingsCount,
+    ...counts,
     spend: { ...(record.spend ?? emptyScribeSpend()) },
   };
   return { summary, passHelpers, passHelpersTruncated };
@@ -582,8 +579,7 @@ function buildOrphanScribeSummary(
   includeDetailCounts: boolean,
 ): { summary: InspectorScribeSummary; passHelpers: InspectorScribePassHelper[] } {
   const status = helperStatus(entry);
-  const createdMs = timestampMs(entry.config.createdAt);
-  const updatedMs = Math.max(createdMs, timestampMs(entry.config.disposedAt));
+  const createdAt = timestampMs(entry.config.createdAt);
   const summary: InspectorScribeSummary = {
     scribeId: entry.config.id,
     title: entry.config.name,
@@ -591,12 +587,10 @@ function buildOrphanScribeSummary(
     running: status === 'running',
     activeHelperAgentId: status === 'running' ? entry.config.id : null,
     latestHelperAgentId: entry.config.id,
-    provider: entry.runningProvider ?? entry.config.orchestrator ?? null,
-    model: entry.config.model ?? null,
-    effort: entry.config.effort ?? null,
+    ...helperRunsOn(entry),
     expiresAt: null,
-    createdAt: createdMs,
-    updatedAt: updatedMs,
+    createdAt,
+    updatedAt: Math.max(createdAt, timestampMs(entry.config.disposedAt)),
     lastPass: 0,
     lastPassAt: null,
     cursor: 0,
@@ -616,11 +610,14 @@ export function isLiveOrRecentHelper(entry: InspectorHelperSourceEntry, nowMs: n
   return disposedMs > 0 && nowMs - disposedMs <= RECENT_DISPOSED_HELPER_WINDOW_MS;
 }
 
+async function controllerHelpers(ctx: InspectorContext): Promise<InspectorHelperSourceEntry[]> {
+  return ((await ctx.listControllerHelpers?.()) ?? []).filter((e) => e.controllerHelper === true);
+}
+
 /** All live/recent controller generic helpers and scribes, read-only (#4757). */
 export async function inspectHelpers(ctx: InspectorContext): Promise<InspectorHelpersAndScribes> {
   const nowMs = (ctx.now ?? Date.now)();
-  const allEntries = (await ctx.listControllerHelpers?.()) ?? [];
-  const controllerEntries = allEntries.filter((e) => e.controllerHelper === true);
+  const controllerEntries = await controllerHelpers(ctx);
   const records = (await ctx.scribeData?.listScribes()) ?? [];
 
   const boundHelperIds = new Set(records.map((r) => r.helperAgentId).filter((id): id is string => !!id));
@@ -643,21 +640,11 @@ export async function inspectHelpers(ctx: InspectorContext): Promise<InspectorHe
   const scribes: InspectorScribeSummary[] = [];
 
   for (const record of records) {
-    const passEntries = scribeEntries.filter((entry) =>
-      record.helperAgentId === entry.config.id || parseScribePassNumber(entry.config.name, record.id) !== null);
+    const passEntries = passEntriesOf(record, scribeEntries);
     for (const p of passEntries) matchedScribeHelperIds.add(p.config.id);
     // Polled listings never scan raw/episode JSONL files; only read fast in-memory open-findings count.
-    const openFindingsCount = ctx.scribeData?.getOpenFindingsCount
-      ? await ctx.scribeData.getOpenFindingsCount(record.id)
-      : 0;
-    const { summary } = buildScribeSummary(
-      record,
-      passEntries,
-      { openFindingsCount },
-      ctx.scribeData?.isAgentRunning,
-      ctx.scribeData?.isTrackedScribePassHelper,
-    );
-    scribes.push(summary);
+    const openFindingsCount = (await ctx.scribeData?.getOpenFindingsCount?.(record.id)) ?? 0;
+    scribes.push(buildScribeSummary(record, passEntries, { openFindingsCount }, ctx.scribeData).summary);
   }
 
   // Any live/recent scribe-marked controller helper not matched to a ScribeRecord is still shown so nothing is hidden.
@@ -667,12 +654,7 @@ export async function inspectHelpers(ctx: InspectorContext): Promise<InspectorHe
     }
   }
 
-  const sortedHelpers = genericEntries
-    .map(toControllerHelper)
-    .sort((a, b) =>
-      helperStatusRank(a.status) - helperStatusRank(b.status)
-      || timestampMs(b.createdAt) - timestampMs(a.createdAt)
-      || a.agentId.localeCompare(b.agentId));
+  const sortedHelpers = genericEntries.map(toControllerHelper).sort(compareHelpers);
 
   const sortedScribes = scribes.sort((a, b) =>
     scribeStatusRank(a) - scribeStatusRank(b)
@@ -707,23 +689,14 @@ export async function inspectScribeDetail(ctx: InspectorContext, scribeId: strin
   if (typeof scribeId !== 'string' || !SAFE_SCRIBE_ID.test(scribeId)) {
     throw new InspectorError('invalid_request');
   }
-  const allEntries = ((await ctx.listControllerHelpers?.()) ?? []).filter((e) => e.controllerHelper === true);
-  const record = ctx.scribeData ? await ctx.scribeData.getScribe(scribeId) : null;
+  const allEntries = await controllerHelpers(ctx);
+  const { scribeData } = ctx;
+  const record = await scribeData?.getScribe(scribeId);
 
-  if (record) {
-    const passEntries = allEntries.filter((entry) =>
-      record.helperAgentId === entry.config.id || parseScribePassNumber(entry.config.name, record.id) !== null);
-    const counts = ctx.scribeData
-      ? await ctx.scribeData.getCounts(record.id)
-      : { rawEventCount: 0, episodeCount: 0, openFindingsCount: 0 };
-    const { summary, passHelpers, passHelpersTruncated } = buildScribeSummary(
-      record,
-      passEntries,
-      counts,
-      ctx.scribeData?.isAgentRunning,
-      ctx.scribeData?.isTrackedScribePassHelper,
-    );
-    const episodes = ctx.scribeData ? await ctx.scribeData.readRecentEpisodes(record.id, MAX_RECENT_EPISODES) : [];
+  if (scribeData && record) {
+    const counts = await scribeData.getCounts(record.id);
+    const { summary, passHelpers, passHelpersTruncated } = buildScribeSummary(record, passEntriesOf(record, allEntries), counts, scribeData);
+    const episodes = await scribeData.readRecentEpisodes(record.id, MAX_RECENT_EPISODES);
     return {
       scribe: summary,
       recentEpisodes: episodes.map(toInspectorEpisode),
@@ -733,7 +706,7 @@ export async function inspectScribeDetail(ctx: InspectorContext, scribeId: strin
   }
 
   const orphan = allEntries.find((e) =>
-    (e.config.scribe === true || !!ctx.scribeData?.isTrackedScribePassHelper?.(e.config.id))
+    (e.config.scribe === true || !!scribeData?.isTrackedScribePassHelper?.(e.config.id))
     && e.config.id === scribeId);
   if (orphan) {
     const { summary, passHelpers } = buildOrphanScribeSummary(orphan, true);
