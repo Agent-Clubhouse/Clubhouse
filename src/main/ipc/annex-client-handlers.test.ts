@@ -84,7 +84,6 @@ vi.mock('../services/annex-client', () => ({
   requestUnmanageAgent: vi.fn(async () => undefined),
   requestApplyManagedSettings: vi.fn(async () => undefined),
   requestSetClubhouseFeatures: vi.fn(async () => true),
-  requestRemovePersonaCopies: vi.fn(async () => ({ blockId: 'b1', fromRevision: 1, revision: 2, removed: 1, bytesSaved: 64 })),
   requestReviewProjectPart: vi.fn(async () => ({ item: { key: 'block:guide', hash: 'h1' } })),
   requestAddProjectPart: vi.fn(async () => ({ id: 'part-1', kind: 'block', name: 'Guide', revision: 1 })),
   requestUpdateProjectPart: vi.fn(async () => ({ id: 'part-1', kind: 'block', name: 'Guide', revision: 2 })),

@@ -205,7 +205,6 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/managed/ManagedGitExcludesSection.tsx"},
     {"file":"src/renderer/features/managed/PartDialog.tsx"},
     {"file":"src/renderer/features/managed/PartLibraryView.tsx"},
-    {"file":"src/renderer/features/managed/PersonaCopiesOffer.tsx"},
     {"file":"src/renderer/features/managed/PluginBuilderSection.tsx"},
     {"file":"src/renderer/features/managed/PluginHookReviewPanel.tsx"},
     {"file":"src/renderer/features/managed/PluginLibrarySection.tsx"},
