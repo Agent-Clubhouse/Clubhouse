@@ -22,7 +22,7 @@ import { WebSocket } from 'ws';
 import { appLog } from '../log-service';
 import { isVoiceEnabled, resolveVoiceKey, type VoiceApiKey } from './voice-credentials';
 import { liveErrorDetail } from './live-redaction';
-import { VOICE_ANSWER_MAX_CHARS } from './backend';
+import { VOICE_ANSWER_MAX_CHARS, cutText } from './backend';
 import {
   LIVE_EVENT_MAX_BYTES, LiveEventDeduper, isLiveId, parseLiveServerEvent,
   type LiveClientEvent, type LiveCloseReason, type LiveServerEvent,
@@ -150,14 +150,6 @@ async function readCapped(res: Response, maxBytes: number): Promise<{ text: stri
     // telemetry-exempt: an unreadable body leaves only the status, which the caller reports.
     return { text: '', over: false };
   }
-}
-
-/** Cut to at most `max` UTF-16 units without splitting a surrogate pair. */
-function cutText(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const high = text.charCodeAt(max - 1);
-  const end = high >= 0xd800 && high <= 0xdbff ? max - 1 : max;
-  return text.slice(0, end);
 }
 
 /** OpenAI's `{ error: { message } }`, or the raw text; scrubbed either way. */
