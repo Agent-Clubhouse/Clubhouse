@@ -1,7 +1,7 @@
 import { Modal } from '../../components/Modal';
 import { settingsHelp } from './SettingsLayout';
 import { Button } from '../../components/Button';
-import { NEVER_SENT } from './TelemetrySettingsSection';
+import { NEVER_SENT } from '../../../shared/telemetry/consent-copy';
 
 export interface TelemetryShareAsk {
   /** The developer's host, which the user is confirming. */

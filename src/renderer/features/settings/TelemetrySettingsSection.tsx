@@ -1,4 +1,4 @@
-import { TelemetryConfirmDialog } from './TelemetryConfirmDialog';
+import { TelemetryConfirmDialog, type TelemetryConfirmationDetails } from './TelemetryConfirmDialog';
 import { NEVER_SENT, SENT } from '../../../shared/telemetry/consent-copy';
 /**
  * Settings → Logging → Telemetry export (docs/telemetry-otel-spec.md §6.8).
@@ -20,7 +20,6 @@ import type { TelemetryLevel } from '../../../shared/telemetry/attributes';
 import type {
   OtlpHeaderInput,
   TelemetryAcknowledgements,
-  TelemetryConfirmation,
   TelemetryDestinationStatus,
   TelemetryEnableResult,
   TelemetryFilterPreset,
@@ -57,16 +56,7 @@ function healthText(d: TelemetryDestinationStatus): { text: string; bad: boolean
   }
 }
 
-/** Spec §5.5. Shown in the consent step and in "Learn what's sent". */
-export { NEVER_SENT } from '../../../shared/telemetry/consent-copy';
-
-interface PendingConfirm {
-  needs: TelemetryConfirmation[];
-  host?: string;
-  /** Every host that would receive data, for the consent step. */
-  hosts?: string[];
-  /** Framebriar's host when the dialog also confirms it. */
-  followHost?: string;
+interface PendingConfirm extends TelemetryConfirmationDetails {
   /** Destination id the user is turning on or saving. */
   target: string;
   retry: (ack: TelemetryAcknowledgements) => Promise<TelemetryEnableResult>;
@@ -74,6 +64,25 @@ interface PendingConfirm {
 }
 
 const api = () => window.clubhouse.telemetrySettings;
+
+/** What Advanced can clear, by the call that does it, and what each asks first. */
+const CLEARINGS = {
+  resetId: {
+    title: 'Reset telemetry ID?',
+    description: "A new install ID and hash salt will be created. Data already sent stays in your destination but can't be linked to new data.",
+    confirmLabel: 'Reset',
+  },
+  clearOffline: {
+    title: 'Clear the offline queue?',
+    description: "Telemetry that couldn't be sent yet is deleted from this computer and won't reach your destination.",
+    confirmLabel: 'Clear',
+  },
+  deleteLocalData: {
+    title: 'Delete local telemetry data?',
+    description: 'Telemetry is turned off, and the install ID, hash salt and offline queue are removed from this computer. Your destination settings are kept.',
+    confirmLabel: 'Delete',
+  },
+};
 
 /** Opened in the browser by the user; Clubhouse makes no request itself (spec §6.10). */
 export const WORKBOOK_DOCS_URL = 'https://github.com/Agent-Clubhouse/Clubhouse/blob/main/docs/telemetry/workbook/README.md';
@@ -145,9 +154,7 @@ export function TelemetrySettingsSection() {
   const [test, setTest] = useState<{ panel: string; report: TelemetryTestReport | 'sending' } | null>(null);
   const [preview, setPreview] = useState<TelemetryPreviewItem[] | null>(null);
   const [learnOpen, setLearnOpen] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [confirmClearQueue, setConfirmClearQueue] = useState(false);
+  const [clearing, setClearing] = useState<keyof typeof CLEARINGS | null>(null);
 
   // App Insights form
   const [connectionString, setConnectionString] = useState('');
@@ -236,6 +243,19 @@ export function TelemetrySettingsSection() {
     );
   };
 
+  /** The end of a destination's panel. */
+  const filterAndTest = (id: 'azure' | 'otlp', destination?: TelemetryDestinationStatus) => (
+    <>
+      {destination && (
+        <DestinationControls dest={destination} onFilter={(level, preset) => void handleResult(id, () => api().setFilter(id, level, preset))} />
+      )}
+      <div className="flex items-center gap-3">
+        <Button kind="ghost" disabled={!destination?.active} onClick={() => void runTest(id)}>Send test event</Button>
+        {testLine(id)}
+      </div>
+    </>
+  );
+
   const errorLine = (panel: string) =>
     error?.panel === panel ? <p className="text-xs text-ctp-error mt-2" role="alert">{error.message}</p> : null;
 
@@ -305,18 +325,8 @@ export function TelemetrySettingsSection() {
           )}
           {errorLine('azure')}
         </div>
-        {azure && (
-          <DestinationControls
-            dest={azure}
-            onFilter={(level, preset) => void handleResult('azure', () => api().setFilter('azure', level, preset))}
-          />
-        )}
-        <div className="flex items-center gap-3">
-          <Button kind="ghost" disabled={!azure?.active} onClick={() => void runTest('azure')}>Send test event</Button>
-          {testLine('azure')}
-        </div>
+        {filterAndTest('azure', azure)}
       </CollapsiblePanel>
-
 
       {/* Preview, Workbook */}
       <div className="mt-3">
@@ -409,16 +419,7 @@ export function TelemetrySettingsSection() {
             </label>
           ))}
         </div>
-        {otlp && (
-          <DestinationControls
-            dest={otlp}
-            onFilter={(level, preset) => void handleResult('otlp', () => api().setFilter('otlp', level, preset))}
-          />
-        )}
-        <div className="flex items-center gap-3">
-          <Button kind="ghost" disabled={!otlp?.active} onClick={() => void runTest('otlp')}>Send test event</Button>
-          {testLine('otlp')}
-        </div>
+        {filterAndTest('otlp', otlp)}
       </CollapsiblePanel>
 
       {/* The developer destination follows Feedback, so it's set up there (#2097). */}
@@ -457,14 +458,14 @@ export function TelemetrySettingsSection() {
             <div className="text-xs text-ctp-overlay1 mt-px">
               Random, not derived from this computer. Resetting it also rotates the hash salt, so nothing sent before can be linked to anything sent after.
             </div>
-            <button type="button" className={`${linkClass} mt-1`} onClick={() => setConfirmReset(true)}>Reset telemetry ID</button>
+            <button type="button" className={`${linkClass} mt-1`} onClick={() => setClearing('resetId')}>Reset telemetry ID</button>
           </div>
           <div className="text-[13px] text-ctp-text">
             Offline queue (Application Insights only): {status.offlineItems} {status.offlineItems === 1 ? 'item' : 'items'}{' '}
-            <button type="button" className={linkClass} onClick={() => setConfirmClearQueue(true)}>Clear</button>
+            <button type="button" className={linkClass} onClick={() => setClearing('clearOffline')}>Clear</button>
           </div>
           <div>
-            <button type="button" className={linkClass} onClick={() => setConfirmDelete(true)}>Delete local telemetry data</button>
+            <button type="button" className={linkClass} onClick={() => setClearing('deleteLocalData')}>Delete local telemetry data</button>
           </div>
         </div>
       </details>
@@ -490,39 +491,17 @@ export function TelemetrySettingsSection() {
         )}
       </Modal>
 
-      <ConfirmDestructiveAction
-        open={confirmReset}
-        title="Reset telemetry ID?"
-        description="A new install ID and hash salt will be created. Data already sent stays in your destination but can't be linked to new data."
-        confirmLabel="Reset"
-        onCancel={() => setConfirmReset(false)}
-        onConfirm={() => {
-          setConfirmReset(false);
-          void handleResult('general', () => api().resetId());
-        }}
-      />
-      <ConfirmDestructiveAction
-        open={confirmClearQueue}
-        title="Clear the offline queue?"
-        description="Telemetry that couldn't be sent yet is deleted from this computer and won't reach your destination."
-        confirmLabel="Clear"
-        onCancel={() => setConfirmClearQueue(false)}
-        onConfirm={() => {
-          setConfirmClearQueue(false);
-          void handleResult('general', () => api().clearOffline());
-        }}
-      />
-      <ConfirmDestructiveAction
-        open={confirmDelete}
-        title="Delete local telemetry data?"
-        description="Telemetry is turned off, and the install ID, hash salt and offline queue are removed from this computer. Your destination settings are kept."
-        confirmLabel="Delete"
-        onCancel={() => setConfirmDelete(false)}
-        onConfirm={() => {
-          setConfirmDelete(false);
-          void handleResult('general', () => api().deleteLocalData());
-        }}
-      />
+      {clearing && (
+        <ConfirmDestructiveAction
+          open
+          {...CLEARINGS[clearing]}
+          onCancel={() => setClearing(null)}
+          onConfirm={() => {
+            setClearing(null);
+            void handleResult('general', () => api()[clearing]());
+          }}
+        />
+      )}
     </div>
   );
 }
