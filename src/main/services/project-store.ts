@@ -815,11 +815,7 @@ async function updateProjects(
     // The same list back means nothing changed (an add of a folder already registered).
     if (updated === projects) return updated;
     const nextState: ProjectStoreV1 = { ...state, projects: updated };
-    if (precondition) {
-      await writeStore(nextState, precondition);
-    } else {
-      await writeStore(nextState);
-    }
+    await writeStore(nextState, precondition);
     notifyProjectsChanged();
     return updated;
   };
@@ -1166,47 +1162,20 @@ export async function update(id: string, updates: Partial<Pick<Project, 'color' 
 
       const next = { ...p };
 
-      if (updates.icon === '') {
-        delete next.icon;
-      } else if (updates.icon !== undefined) {
-        next.icon = updates.icon;
-      }
+      /** An empty value clears the field. */
+      const setOrClear = (field: 'icon' | 'color' | 'displayName' | 'emoji') => {
+        if (updates[field] === '') delete next[field];
+        else if (updates[field] !== undefined) next[field] = updates[field];
+      };
 
-      if (updates.color !== undefined) {
-        if (updates.color === '') {
-          delete next.color;
-        } else {
-          next.color = updates.color;
-        }
-      }
-
-      if (updates.name !== undefined && updates.name !== '') {
-        next.name = updates.name;
-      }
-
-      if (updates.displayName !== undefined) {
-        if (updates.displayName === '') {
-          delete next.displayName;
-        } else {
-          next.displayName = updates.displayName;
-        }
-      }
-
-      if (updates.orchestrator !== undefined) {
-        next.orchestrator = updates.orchestrator;
-      }
-
-      if (updates.emoji !== undefined) {
-        if (updates.emoji === '') {
-          delete next.emoji;
-        } else {
-          next.emoji = updates.emoji;
-          // Emoji and image icon are mutually exclusive — clear image when emoji is set
-          if (next.emoji) {
-            delete next.icon;
-          }
-        }
-      }
+      setOrClear('icon');
+      setOrClear('color');
+      if (updates.name !== undefined && updates.name !== '') next.name = updates.name;
+      setOrClear('displayName');
+      if (updates.orchestrator !== undefined) next.orchestrator = updates.orchestrator;
+      setOrClear('emoji');
+      // Emoji and image icon are mutually exclusive — clear image when emoji is set
+      if (updates.emoji) delete next.icon;
 
       auditAfter = next;
       return next;
@@ -1287,5 +1256,5 @@ export async function reorder(orderedIds: string[], precondition?: () => void): 
 
     return result;
   };
-  return precondition ? updateProjects(apply, precondition) : updateProjects(apply);
+  return updateProjects(apply, precondition);
 }
