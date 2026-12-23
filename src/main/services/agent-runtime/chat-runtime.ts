@@ -2171,23 +2171,24 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
       };
       let rollbackAssignment = async () => {};
-      try {
-        if (wanted !== 'queued') rollbackAssignment = await activateLocalCausalInput(this.agentId, wanted === 'steer' ? [...federationTurnInputs(this.agentId), ...federationInputs] : federationInputs);
-        while ((publication = this.pendingTurnPublication(session, owner))) await publication;
-        if (this.queueFreezeCount > 0) throw new Error('Agent queue is frozen while stopping for preservation.');
-      } catch (error) {
-        try { await rollbackAssignment(); }
-        finally { release(); }
-        this.resumeSubmissionQueue(session);
-        throw error;
-      }
       const canPromoteStaleSteer = () => this.isQuiet()
         && !this.draining
         && this.queued.length === 0
         && !this.awaitingTurnStart(session)
         && !this.recordOf(session).retired
         && !this.isHeld(session);
-      if (wanted === 'steer' && !pending && !this.turnId && (canPromoteStaleSteer() || caps.queue === 'client')) {
+      for (let reactivated = false; ; reactivated = true) {
+        try {
+          if (wanted !== 'queued') rollbackAssignment = await activateLocalCausalInput(this.agentId, wanted === 'steer' ? [...federationTurnInputs(this.agentId), ...federationInputs] : federationInputs);
+          while ((publication = this.pendingTurnPublication(session, owner))) await publication;
+          if (this.queueFreezeCount > 0) throw new Error('Agent queue is frozen while stopping for preservation.');
+        } catch (error) {
+          try { await rollbackAssignment(); }
+          finally { release(); }
+          this.resumeSubmissionQueue(session);
+          throw error;
+        }
+        if (reactivated || wanted !== 'steer' || pending || this.turnId || !(canPromoteStaleSteer() || caps.queue === 'client')) break;
         // The turn this steer targeted ended during preparation awaits (#5940).
         // Roll back the steer-mode activation before either promoting cleanly to
         // a reserved prompt (when idle) or queueing client-side behind newer work.
@@ -2218,16 +2219,6 @@ export class ChatAgentRuntime implements AgentRuntime {
             release();
             throw error;
           }
-        }
-        try {
-          rollbackAssignment = await activateLocalCausalInput(this.agentId, wanted === 'steer' ? [...federationTurnInputs(this.agentId), ...federationInputs] : federationInputs);
-          while ((publication = this.pendingTurnPublication(session, owner))) await publication;
-          if (this.queueFreezeCount > 0) throw new Error('Agent queue is frozen while stopping for preservation.');
-        } catch (error) {
-          try { await rollbackAssignment(); }
-          finally { release(); }
-          this.resumeSubmissionQueue(session);
-          throw error;
         }
       }
       const atGeneration = this.observedTurnStarts;
