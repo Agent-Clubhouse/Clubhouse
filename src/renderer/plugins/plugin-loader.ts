@@ -69,6 +69,9 @@ function preRegisterCanvasWidgets(manifest: PluginManifest): void {
 
 const activeContexts = new Map<string, PluginContext>();
 
+const runsInApp = ({ scope }: PluginManifest) => scope === 'app' || scope === 'dual';
+const runsInProjects = ({ scope }: PluginManifest) => scope === 'project' || scope === 'dual';
+
 /** The context keys running for a plugin: app-level, and one per project. */
 function activeContextKeys(pluginId: string): string[] {
   return [...activeContexts.keys()].filter((key) => key === pluginId || key.startsWith(`${pluginId}:`));
@@ -314,9 +317,7 @@ function unregisterPackThemes(pluginId: string, themes: PluginThemeDeclaration[]
  */
 export function getBuiltinProjectPluginIds(): string[] {
   return getBuiltinPlugins()
-    .filter(({ manifest }) =>
-      manifest.scope === 'project' || manifest.scope === 'dual',
-    )
+    .filter(({ manifest }) => runsInProjects(manifest))
     .map(({ manifest }) => manifest.id);
 }
 
@@ -499,9 +500,7 @@ export async function initializePluginSystem(): Promise<void> {
 
     for (const pluginId of appEnabled) {
       const entry = currentState.plugins[pluginId];
-      if (entry && (entry.manifest.scope === 'app' || entry.manifest.scope === 'dual')) {
-        await activatePlugin(pluginId);
-      }
+      if (entry && runsInApp(entry.manifest)) await activatePlugin(pluginId);
     }
 
     // Clear startup marker after successful init
@@ -906,7 +905,7 @@ async function activatePluginNow(
     clearActivationFailure(pluginId, projectId);
     store.bumpContextRevision();
   } catch (err) {
-      if (err instanceof PluginEffectFenceError) throw err;
+    if (err instanceof PluginEffectFenceError) throw err;
     const errMsg = err instanceof Error ? err.message : String(err);
     const errStack = err instanceof Error ? err.stack : undefined;
     rendererLog('core:plugins', 'error', `Error activating plugin "${pluginId}"`, {
@@ -1000,9 +999,7 @@ export async function handleProjectSwitch(
     const oldEnabled = store.projectEnabled[oldProjectId] || [];
     for (const pluginId of oldEnabled) {
       const entry = store.plugins[pluginId];
-      if (entry && (entry.manifest.scope === 'project' || entry.manifest.scope === 'dual')) {
-        await deactivatePlugin(pluginId, oldProjectId);
-      }
+      if (entry && runsInProjects(entry.manifest)) await deactivatePlugin(pluginId, oldProjectId);
     }
   }
 
@@ -1011,8 +1008,7 @@ export async function handleProjectSwitch(
   const newEnabled = store.projectEnabled[newProjectId] || [];
   for (const pluginId of newEnabled) {
     const entry = store.plugins[pluginId];
-    if (entry && (entry.manifest.scope === 'project' || entry.manifest.scope === 'dual')) {
-      if (!store.appEnabled.includes(pluginId)) continue;
+    if (entry && runsInProjects(entry.manifest) && store.appEnabled.includes(pluginId)) {
       await activatePlugin(pluginId, newProjectId, newProjectPath);
     }
   }
@@ -1058,15 +1054,10 @@ export async function hotReloadPlugin(
   // 1. Snapshot the full enabled state BEFORE deactivation so we can restore
   //    all scopes — not just the ones that happened to be active in memory.
   const wasAppEnabled = store.appEnabled.includes(pluginId);
-  const enabledProjectIds: Array<{ projectId: string; projectPath?: string }> = [];
-  for (const [projectId, enabledIds] of Object.entries(store.projectEnabled)) {
-    if (enabledIds.includes(pluginId)) {
-      // Try to get the project path from the active context if available
-      const ctxKey = `${pluginId}:${projectId}`;
-      const ctx = activeContexts.get(ctxKey);
-      enabledProjectIds.push({ projectId, projectPath: ctx?.projectPath });
-    }
-  }
+  const enabledProjectIds = Object.keys(store.projectEnabled)
+    .filter((projectId) => store.projectEnabled[projectId].includes(pluginId))
+    // The project path comes from the active context, if there is one.
+    .map((projectId) => ({ projectId, projectPath: activeContexts.get(`${pluginId}:${projectId}`)?.projectPath }));
 
   // 2. Deactivate all active contexts for this plugin
   const wasActive = activeContextKeys(pluginId).map((key) => {
@@ -1133,12 +1124,8 @@ export async function hotReloadPlugin(
   // 4. Check for permission escalation — new elevated/dangerous permissions
   //    (including 'storage', #4939 / #1682) require user approval before
   //    re-activation.
-  const oldPerms = new Set(entry.manifest.permissions || []);
-  const newPerms = validation.manifest.permissions || [];
-  const addedPerms = newPerms.filter((p) => !oldPerms.has(p));
-  const escalatedPerms = addedPerms.filter(
-    (p) => PERMISSION_RISK_LEVELS[p] === 'elevated' || PERMISSION_RISK_LEVELS[p] === 'dangerous'
-  );
+  const escalatedPerms = (validation.manifest.permissions || []).filter((p) => !entry.manifest.permissions?.includes(p)
+    && (PERMISSION_RISK_LEVELS[p] === 'elevated' || PERMISSION_RISK_LEVELS[p] === 'dangerous'));
 
   if (escalatedPerms.length > 0) {
     await checkPluginEffect(fence);
@@ -1198,18 +1185,12 @@ export async function hotReloadPlugin(
     }
   };
 
-  // Re-activate app-level context if it was enabled
-  const updatedManifest = validation.manifest;
-  if (wasAppEnabled && (updatedManifest.scope === 'app' || updatedManifest.scope === 'dual')) {
-    await tryActivate();
-  }
-
-  // Re-activate project-level contexts for all projects where the plugin was enabled
-  if (updatedManifest.scope === 'project' || updatedManifest.scope === 'dual') {
-    for (const { projectId, projectPath } of enabledProjectIds) {
-      // Only activate if still app-enabled (app-first gate)
-      if (!wasAppEnabled) continue;
-      await tryActivate(projectId, projectPath);
+  // Only activate if still app-enabled (app-first gate)
+  if (wasAppEnabled) {
+    if (runsInApp(validation.manifest)) await tryActivate();
+    // Re-activate project-level contexts for all projects where the plugin was enabled
+    if (runsInProjects(validation.manifest)) {
+      for (const { projectId, projectPath } of enabledProjectIds) await tryActivate(projectId, projectPath);
     }
   }
 
@@ -1250,16 +1231,11 @@ export async function approvePluginPermissions(pluginId: string): Promise<void> 
   rendererLog('core:plugins', 'info', `Permissions approved for ${pluginId}, activating`);
 
   // Activate in all enabled scopes
-  const wasAppEnabled = store.appEnabled.includes(pluginId);
-  if (wasAppEnabled && (entry.manifest.scope === 'app' || entry.manifest.scope === 'dual')) {
-    await activatePlugin(pluginId);
-  }
-
-  if (entry.manifest.scope === 'project' || entry.manifest.scope === 'dual') {
+  if (!store.appEnabled.includes(pluginId)) return;
+  if (runsInApp(entry.manifest)) await activatePlugin(pluginId);
+  if (runsInProjects(entry.manifest)) {
     for (const [projectId, enabledIds] of Object.entries(store.projectEnabled)) {
-      if (enabledIds.includes(pluginId) && wasAppEnabled) {
-        await activatePlugin(pluginId, projectId);
-      }
+      if (enabledIds.includes(pluginId)) await activatePlugin(pluginId, projectId);
     }
   }
 }
@@ -1397,15 +1373,9 @@ export async function refreshCommunityPlugins(opts?: {
       }
 
       // Activate if the plugin is in app-enabled but not yet active
-      const appEnabled = usePluginStore.getState().appEnabled;
-      const scope = validation.manifest.scope;
-      if (appEnabled.includes(id) && !isActive) {
-        if (scope === 'app' || scope === 'dual') {
-          await activatePlugin(id);
-          if (usePluginStore.getState().plugins[id]?.status === 'activated') {
-            result.activated.push(id);
-          }
-        }
+      if (!isActive && runsInApp(validation.manifest) && usePluginStore.getState().appEnabled.includes(id)) {
+        await activatePlugin(id);
+        if (usePluginStore.getState().plugins[id]?.status === 'activated') result.activated.push(id);
       }
 
       // Mission 69: When called with an active project context, also
@@ -1414,13 +1384,10 @@ export async function refreshCommunityPlugins(opts?: {
       // this, after toggling the external master flag from off→on and
       // running "Reload Local Plugins", project-scope plugins remain
       // dormant until the user navigates away and back to the project.
-      if (opts?.activeProjectId && (scope === 'project' || scope === 'dual')) {
+      if (opts?.activeProjectId && runsInProjects(validation.manifest)) {
         const fresh = usePluginStore.getState();
-        const inAppEnabled = fresh.appEnabled.includes(id);
-        const inProjectEnabled = (fresh.projectEnabled[opts.activeProjectId] ?? []).includes(id);
         const projectKey = `${id}:${opts.activeProjectId}`;
-        const alreadyActiveAtProject = activeContexts.has(projectKey);
-        if (inAppEnabled && inProjectEnabled && !alreadyActiveAtProject) {
+        if (fresh.appEnabled.includes(id) && fresh.projectEnabled[opts.activeProjectId]?.includes(id) && !activeContexts.has(projectKey)) {
           await activatePlugin(id, opts.activeProjectId, opts.activeProjectPath);
           if (activeContexts.has(projectKey) && !result.activated.includes(id)) {
             result.activated.push(id);
