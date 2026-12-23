@@ -18,6 +18,7 @@ import {
   SessionConfigRefusalError,
   filterSessionConfigSide,
   filterSessionConfigSideOrThrow,
+  isEmptySessionConfigSkeleton,
   isSessionConfigPath,
   normalizeSessionConfigPath,
   reconcileSessionConfigDiffOrThrow,
@@ -768,23 +769,34 @@ async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[], s
       if (CONFLICT_CODES.has(`${x}${y}`)) steps.push({ kind: 'remove', path: rel });
       continue;
     }
-    if (own.kind === 'unchanged') {
+    // The file Clubhouse leaves when it takes its entries out of one it wrote over has no entries at all.
+    const emptied = !fromIndex && isEmptiedSessionConfig(rel, own);
+    if (own.kind === 'unchanged' && !emptied) {
       if (!fromIndex) steps.push({ kind: 'add', path: rel });
       continue;
     }
     const head = await readSessionConfigTreeSide(topRoot, 'HEAD', rel);
     let diff = reconcileSessionConfigSides(rel, head, { link: null, raw: own.raw });
-    // Naming a file whose entries in HEAD are gone from it asks for that deletion.
-    const asked = named && head?.link === null && diff.changed && !diff.afterPresent;
-    if (!fromIndex && own.kind === 'omit') {
-      // Clubhouse can write its file over the user's, so one with only generated entries doesn't say theirs were removed. What they staged does.
+    // Naming a file whose entries in HEAD are gone from it asks for that change, unless something else is staged for it.
+    const asked = named && x === ' ' && head?.link === null && diff.changed && (emptied || !diff.afterPresent);
+    if (!fromIndex && (emptied || own.kind === 'omit')) {
+      // Clubhouse can write its file over the user's, so one without entries of theirs doesn't say they were removed. What they staged does.
       if (CONFLICT_CODES.has(`${x}${y}`)) throw new SessionConfigRefusalError('session_config_conflicted', rel);
       // `git add --intent-to-add` stages a name without content.
       const nameOnly = y === 'A' && head === null;
-      if (!asked && !nameOnly) {
+      let keep = !asked && !nameOnly;
+      if (keep) {
         const kept = await readOwnSessionConfig(topRoot, rel, rel, true);
-        if (!kept || kept.kind === 'absent' || kept.kind === 'unchanged') continue;
-        diff = reconcileSessionConfigSides(rel, head, { link: null, raw: kept.raw });
+        if (!kept) continue;
+        const staged = reconcileSessionConfigSides(rel, head, { link: null, raw: kept.raw });
+        // An empty file is only passed over for entries or a link of the user's.
+        if (emptied) keep = kept.kind === 'omit' ? staged.changed : kept.kind !== 'absent' && !isEmptiedSessionConfig(rel, kept);
+        if (keep && (kept.kind === 'absent' || kept.kind === 'unchanged')) continue;
+        if (keep) diff = staged;
+      }
+      if (emptied && !keep) {
+        steps.push({ kind: 'add', path: rel });
+        continue;
       }
     }
     if (diff.changed && diff.afterPresent) steps.push({ kind: 'content', path: rel, mode: head?.mode === '100755' ? head.mode : '100644', content: diff.modified });
@@ -793,6 +805,11 @@ async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[], s
     } else if (x !== '?') steps.push({ kind: 'remove', path: rel });
   }
   return { steps, refused };
+}
+
+/** Whether a file that `readOwnSessionConfig` read is a config file without any entries. */
+function isEmptiedSessionConfig(rel: string, own: { kind: string; raw: SessionConfigSide['raw'] }): boolean {
+  return own.kind === 'unchanged' && own.raw !== null && isEmptySessionConfigSkeleton(rel, String(own.raw));
 }
 
 /**

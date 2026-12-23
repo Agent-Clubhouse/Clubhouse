@@ -19,6 +19,8 @@ const GENERATED = {
 const json = (servers: Record<string, unknown>) => `${JSON.stringify({ mcpServers: servers }, null, 2)}\n`;
 const ONLY_MINE = json({ mine: MINE });
 const ONLY_GENERATED = json({ clubhouse: GENERATED });
+/** What Clubhouse leaves of a file it wrote over once the agent stops. */
+const EMPTIED = JSON.stringify({ mcpServers: {} }, null, 2);
 const BOTH = json({ mine: MINE, clubhouse: GENERATED });
 
 let base: string;
@@ -167,6 +169,31 @@ describe('a file of the user’s own that Clubhouse wrote over', () => {
     expect(read('.mcp.json')).toBe(ONLY_GENERATED);
   });
 
+  it.each([
+    ['after an unfinished edit', ONLY_MINE],
+    ['because it starts with a byte order mark', `\ufeff${ONLY_MINE}`],
+    ['because their only server is named clubhouse', json({ clubhouse: { command: 'node', args: ['./mine.js'] } })],
+  ])('%s stays as it is in Stage all after the agent stops, and is staged without entries when named', async (_why, own) => {
+    write('.mcp.json', own); commit('Mine');
+    const index = git('ls-files', '--stage', '.mcp.json');
+    write('.mcp.json', EMPTIED);
+    expect(await shown()).toEqual(['M .mcp.json']);
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(git('ls-files', '--stage', '.mcp.json')).toBe(index);
+    expect(await shown()).toEqual(['M .mcp.json']);
+    expect(await stage(repo, '.mcp.json')).toMatchObject({ ok: true });
+    expect(servers(':.mcp.json')).toEqual({});
+  });
+
+  it('stays as it is in Stage all when it is TOML that has nothing left', async () => {
+    write('.codex/config.toml', '[mcp_servers.clubhouse]\ncommand = "node"\nargs = ["./mine.js"]\n'); commit('Mine');
+    const index = git('ls-files', '--stage', '.codex/config.toml');
+    write('.codex/config.toml', '');
+    expect(await shown()).toEqual(['M .codex/config.toml']);
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(git('ls-files', '--stage', '.codex/config.toml')).toBe(index);
+  });
+
   it('keeps entries staged before, over HEAD’s and as new ones', async () => {
     write('.mcp.json', ONLY_MINE); commit('Mine');
     const next = json({ mine: MINE, second: MINE });
@@ -174,8 +201,13 @@ describe('a file of the user’s own that Clubhouse wrote over', () => {
     const index = git('ls-files', '--stage');
     expect(await stageAll(repo)).toMatchObject({ ok: true });
     expect(git('ls-files', '--stage')).toBe(index);
-    expect(await stage(repo, '.github/mcp.json')).toMatchObject({ ok: false, message: expect.stringContaining('session config that Clubhouse generated') });
-    expect(git('ls-files', '--stage')).toBe(index);
+    for (const left of [ONLY_GENERATED, EMPTIED]) {
+      for (const rel of ['.mcp.json', '.github/mcp.json']) {
+        write(rel, left);
+        expect(await stage(repo, rel)).toMatchObject({ ok: false, message: expect.stringContaining('Nothing left to stage') });
+        expect(git('ls-files', '--stage')).toBe(index);
+      }
+    }
   });
 
   it('keeps an unresolved merge conflict, names the file and stages nothing', async () => {
@@ -183,9 +215,10 @@ describe('a file of the user’s own that Clubhouse wrote over', () => {
     git('checkout', '-q', '-b', 'other'); write('.mcp.json', json({ mine: { ...MINE, args: ['theirs'] } })); commit('Theirs');
     git('checkout', '-q', 'work'); write('.mcp.json', json({ mine: { ...MINE, args: ['ours'] } })); commit('Ours');
     expect(() => git('merge', '-q', 'other')).toThrow();
-    write('.mcp.json', ONLY_GENERATED); write('README.md', 'changed\n'); write('work.txt', 'work\n');
+    write('README.md', 'changed\n'); write('work.txt', 'work\n');
     const index = git('ls-files', '--stage');
-    for (const run of [() => stageAll(repo), () => stage(repo, '.mcp.json')]) {
+    for (const [left, run] of [ONLY_GENERATED, EMPTIED].flatMap((text) => [[text, () => stageAll(repo)], [text, () => stage(repo, '.mcp.json')]] as const)) {
+      write('.mcp.json', left);
       expect(await run()).toMatchObject({ ok: false, message: expect.stringMatching(/"\.mcp\.json".*merge conflict.*Nothing was staged\./) });
       expect(git('ls-files', '--stage')).toBe(index);
     }
@@ -381,8 +414,8 @@ describe('Stage all in less usual repositories', () => {
 });
 
 describe.skipIf(process.platform === 'win32')('a link or a file at a config path', () => {
-  type Content = 'link' | 'other' | 'own' | 'mixed' | 'generated' | 'none';
-  const FILES = { own: ONLY_MINE, mixed: BOTH, generated: ONLY_GENERATED };
+  type Content = 'link' | 'other' | 'own' | 'mixed' | 'generated' | 'emptied' | 'none';
+  const FILES = { own: ONLY_MINE, mixed: BOTH, generated: ONLY_GENERATED, emptied: EMPTIED };
   const put = (content: Content) => {
     fs.rmSync(path.join(repo, '.mcp.json'), { force: true });
     if (content === 'link') fs.symlinkSync('shared.json', path.join(repo, '.mcp.json'));
@@ -431,6 +464,22 @@ describe.skipIf(process.platform === 'win32')('a link or a file at a config path
     ['own', 'none', 'generated', ['D'], 'none', ['D']],
     ['own', 'none', 'own', ['D', '??'], 'mine', []],
     ['own', 'none', 'mixed', ['D', '??'], 'mine', []],
+    ['link', 'link', 'emptied', ['T'], 'shared.json', ['T']],
+    ['link', 'generated', 'emptied', ['TM'], 'shared.json', ['T']],
+    ['own', 'own', 'emptied', ['M'], 'mine', ['M']],
+    ['own', 'mixed', 'emptied', ['MM'], 'mine', ['M']],
+    ['own', 'generated', 'emptied', ['MM'], 'mine', ['M']],
+    ['own', 'link', 'emptied', ['TT'], 'shared.json', ['TT']],
+    ['own', 'emptied', 'emptied', ['M'], '', ['M']],
+    ['own', 'emptied', 'generated', ['MM'], '', ['M']],
+    ['own', 'none', 'emptied', ['D', '??'], '', ['M']],
+    ['emptied', 'emptied', 'own', ['M'], 'mine', ['M']],
+    ['emptied', 'emptied', 'generated', [], '', []],
+    ['emptied', 'own', 'emptied', ['MM'], 'mine', ['MM']],
+    ['none', 'none', 'emptied', ['??'], '', ['A']],
+    ['none', 'own', 'emptied', ['AM'], 'mine', ['AM']],
+    ['none', 'link', 'emptied', ['AT'], 'shared.json', ['AT']],
+    ['none', 'generated', 'emptied', ['AM'], '', ['A']],
     ['none', 'none', 'link', ['??'], 'shared.json', ['A']],
     ['none', 'link', 'link', ['A'], 'shared.json', ['A']],
     ['none', 'link', 'none', ['AD'], 'none', []],
