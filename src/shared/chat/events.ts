@@ -194,9 +194,8 @@ export interface ChatImage {
   /** Base64 bytes from the driver. Never written or published. */
   data?: string;
   /**
-   * A content-addressed asset (`sha256:<hex>`) the driver can resolve: a
-   * Copilot binary tool result (#2421). Main reads the bytes from the
-   * agent's own session and stores them as `mediaRef`.
+   * Only in transcripts written before the Copilot SDK driver: the
+   * content-addressed asset (`sha256:<hex>`) the image came from (#2421).
    */
   assetId?: string;
   /** The image couldn't be resolved or stored: chat says so instead of dropping it. */

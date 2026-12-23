@@ -533,9 +533,6 @@ export interface ChatResumeTiming {
   firstReplyMs?: number;
 }
 
-/** Bytes for an image asset a driver referenced, or why there are none. */
-export type ChatMediaAssetResult = { ok: true; bytes: Uint8Array; reason?: undefined } | { ok: false; bytes?: undefined; reason: string };
-
 /**
  * Stage at which a provider or driver proved a send attempt was NOT admitted:
  * - `'before_write'`: adapter-local validation, media prep, closed/unwritable
@@ -737,11 +734,6 @@ export interface ChatDriverSession {
    */
   setEffort?(effort: string | null): Promise<void>;
   compact(): Promise<void>;
-  /**
-   * Bytes for a ChatImage `assetId` from this session's own native store
-   * (Copilot binary tool results, #2421). Absent when the driver has none.
-   */
-  resolveMediaAsset?(assetId: string): Promise<ChatMediaAssetResult>;
   /** Stop the CLI process. Resolves when it has exited. */
   close(): Promise<void>;
   /** Positive child-exit observation; stream closure alone is insufficient. */
