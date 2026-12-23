@@ -83,10 +83,14 @@ function invalidReason(v: ReturnType<typeof validateDestination>): string | unde
   return 'reason' in v ? v.reason : undefined;
 }
 
-async function prepare(): Promise<{ settings: TelemetrySettings; secrets: TelemetrySecrets }> {
+/** The settings and secrets to act on. With `precondition`, one that already fails is refused before the wait, and one that fails during it, after. */
+async function prepare(precondition?: { check(): void }): Promise<{ settings: TelemetrySettings; secrets: TelemetrySecrets }> {
+  precondition?.check();
   await app.whenReady();
   await migrateLegacySecrets().catch(() => false);
-  return { settings: getTelemetrySettings(), secrets: await readSecrets() };
+  const ready = { settings: getTelemetrySettings(), secrets: await readSecrets() };
+  precondition?.check();
+  return ready;
 }
 
 function hostOf(entry: TelemetryDestinationEntry, settings: TelemetrySettings, secrets: TelemetrySecrets): string | undefined {
@@ -276,15 +280,10 @@ export async function saveAzureConnectionString(
   if (needsDestination) needs.push('destination');
   if (needs.length) return needsConfirmation(needs, needsDestination ? host : undefined);
   preconditions?.secret.check();
-  const saveSecret = (s: TelemetrySecrets) => ({ ...s, connectionString: connectionString.trim() });
-  await updateSecrets(saveSecret, preconditions?.secret);
-  if (storage === 'weak_ok') {
-    const acceptWeak = (s: TelemetrySettings) => ({ ...s, weakStorageAccepted: true });
-    await updateTelemetrySettings(acceptWeak, preconditions?.settings);
-  }
+  await updateSecrets((s) => ({ ...s, connectionString: connectionString.trim() }), preconditions?.secret);
+  if (storage === 'weak_ok') await updateTelemetrySettings((s) => ({ ...s, weakStorageAccepted: true }), preconditions?.settings);
   if (azureActive && host) {
-    const confirmHost = (s: TelemetrySettings) => withDestination(s, 'azure', (d) => ({ ...d, confirmedHost: host }));
-    await updateTelemetrySettings(confirmHost, preconditions?.settings);
+    await updateTelemetrySettings((s) => withDestination(s, 'azure', (d) => ({ ...d, confirmedHost: host })), preconditions?.settings);
   }
   // A new resource: nothing queued for the old one may be sent to it.
   if (isRunning() && azure?.enabled) await restartTelemetry({ clearOffline: true });
@@ -304,13 +303,10 @@ async function dropLegacyDestination(kind: TelemetryDestinationEntry['kind']): P
 export async function clearAzureConnectionString(
   preconditions?: TelemetrySecretAndSettingsPreconditions,
 ): Promise<TelemetryActionResult> {
-  preconditions?.settings.check();
-  await prepare();
-  preconditions?.settings.check();
+  await prepare(preconditions?.settings);
   const disableAzure = (s: TelemetrySettings) => withFramebriarFollowing(withDestination(s, 'azure', (d) => ({ ...d, enabled: false, confirmedHost: undefined })));
   await updateTelemetrySettings(disableAzure, preconditions?.settings);
-  const clearSecret = (s: TelemetrySecrets): TelemetrySecrets => ({ ...s, connectionString: undefined });
-  await updateSecrets(clearSecret, preconditions?.secret);
+  await updateSecrets((s) => ({ ...s, connectionString: undefined }), preconditions?.secret);
   await dropLegacyDestination('azure');
   await applyRuntime({ clearOffline: true });
   return done();
@@ -369,8 +365,7 @@ export async function saveOtlpConfig(
   if (needs.length) return needsConfirmation(needs, needsDestination ? validation.host : undefined);
 
   preconditions?.secret.check();
-  const saveHeaders = (s: TelemetrySecrets) => ({ ...s, otlpHeaders: Object.keys(values).length ? values : undefined });
-  await updateSecrets(saveHeaders, preconditions?.secret);
+  await updateSecrets((s) => ({ ...s, otlpHeaders: Object.keys(values).length ? values : undefined }), preconditions?.secret);
   const saveSettings = (s: TelemetrySettings) => withDestination(
     acceptWeakStorage ? { ...s, weakStorageAccepted: true } : s,
     'otlp',
@@ -388,11 +383,8 @@ export async function saveOtlpConfig(
 export async function clearOtlpConfig(
   preconditions?: TelemetrySecretAndSettingsPreconditions,
 ): Promise<TelemetryActionResult> {
-  preconditions?.secret.check();
-  await prepare();
-  preconditions?.secret.check();
-  const clearHeaders = (s: TelemetrySecrets): TelemetrySecrets => ({ ...s, otlpHeaders: undefined });
-  await updateSecrets(clearHeaders, preconditions?.secret);
+  await prepare(preconditions?.secret);
+  await updateSecrets((s) => ({ ...s, otlpHeaders: undefined }), preconditions?.secret);
   const clearSettings = (s: TelemetrySettings) => withFramebriarFollowing(withDestination(s, 'otlp', (d) => ({
     ...d,
     enabled: false,
@@ -423,9 +415,7 @@ export async function setEnabled(
   ack: TelemetryAcknowledgements = {},
   preconditions?: TelemetryChoicePreconditions,
 ): Promise<TelemetryEnableResult> {
-  preconditions?.settings.check();
-  const { settings, secrets } = await prepare();
-  preconditions?.settings.check();
+  const { settings, secrets } = await prepare(preconditions?.settings);
   const entry = findDestination(settings, destinationId);
   if (!entry) return fail('unknown_destination', 'Unknown destination.');
   if (!enabled) {
@@ -660,8 +650,7 @@ export async function setFilter(
   const { settings } = await prepare();
   if (!findDestination(settings, destinationId)) return fail('unknown_destination', 'Unknown destination.');
   precondition?.check();
-  const apply = (s: TelemetrySettings) => withDestination(s, destinationId, (d) => ({ ...d, level, preset }));
-  await updateTelemetrySettings(apply, precondition);
+  await updateTelemetrySettings((s) => withDestination(s, destinationId, (d) => ({ ...d, level, preset })), precondition);
   if (isRunning()) await restartTelemetry();
   return done();
 }
@@ -702,11 +691,8 @@ export async function setAdvanced(
 
 /** Rotates the install id and hash salt together (spec §5.2). */
 export async function resetInstallId(precondition?: SettingsCommitPrecondition): Promise<TelemetryActionResult> {
-  precondition?.check();
-  await prepare();
-  precondition?.check();
-  const rotate = (s: TelemetrySettings) => ({ ...s, ...createIdentity(), hashSaltSince: Date.now() });
-  await updateTelemetrySettings(rotate, precondition);
+  await prepare(precondition);
+  await updateTelemetrySettings((s) => ({ ...s, ...createIdentity(), hashSaltSince: Date.now() }), precondition);
   // A reset salt must not come back from the local record's (#2920), and local recording moves to the new one.
   deleteLocalSalt();
   if (isRunning()) await restartTelemetry({ clearOffline: true });
@@ -722,9 +708,7 @@ export async function clearOfflineQueue(precondition?: () => void): Promise<Tele
 
 /** Turns every destination off and removes the install id, salt and offline queue. */
 export async function deleteLocalData(precondition?: SettingsCommitPrecondition): Promise<TelemetryActionResult> {
-  precondition?.check();
-  await prepare();
-  precondition?.check();
+  await prepare(precondition);
   // Off for good: the developer destination is derived, so it's also marked
   // switched off, or Feedback reconnecting would turn it back on (#2097).
   const disableAll = (s: TelemetrySettings) => withoutIdleSuspension({
