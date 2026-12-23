@@ -43,7 +43,7 @@ function formatRelativeTime(dateStr: string): string {
 
 function SessionRow({
   session, displayTitle, idx, isLatest, editingId, editValue, editInputRef,
-  setEditValue, handleRename, setEditingId, startEditing, onResume, canRename, busy, selected,
+  setEditValue, handleRename, setEditingId, startEditing, onResume, busy, selected,
 }: {
   session: SessionListEntry;
   displayTitle?: string;
@@ -57,7 +57,6 @@ function SessionRow({
   setEditingId: (id: string | null) => void;
   startEditing: (session: SessionListEntry) => void;
   onResume: (sessionId: string) => void;
-  canRename: boolean;
   busy: boolean;
   selected: boolean;
 }) {
@@ -114,7 +113,7 @@ function SessionRow({
 
       {editingId !== session.sessionId && (
         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-          {canRename && <button
+          <button
             disabled={busy}
             onClick={() => startEditing(session)}
             title="Rename"
@@ -123,7 +122,7 @@ function SessionRow({
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
             </svg>
-          </button>}
+          </button>
           <button
             disabled={busy}
             onClick={() => onResume(session.sessionId)}
@@ -253,6 +252,26 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
     setEditValue(session.friendlyName || '');
   }, []);
 
+  const sessionRow = (session: SessionEntry, idx: number) => (
+    <SessionRow
+      key={session.sessionId}
+      session={session}
+      displayTitle={controller ? DISPATCHER_CONTROLLER_NAME : undefined}
+      idx={idx}
+      isLatest={idx === 0}
+      editingId={editingId}
+      editValue={editValue}
+      editInputRef={editInputRef}
+      setEditValue={setEditValue}
+      handleRename={handleRename}
+      setEditingId={setEditingId}
+      startEditing={startEditing}
+      onResume={handleResume}
+      busy={resumeBusy}
+      selected={selectedId === session.sessionId}
+    />
+  );
+
   const footer = remoteTarget ? (
     <p className="w-full text-xs text-ctp-subtext0">Choose a session from this host’s list.</p>
   ) : showManual || sessions.length > 0 ? (
@@ -322,26 +341,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
             <div className="px-3 pt-1 pb-1">
               <span className="text-xs font-medium text-ctp-overlay1">Recent</span>
             </div>
-            {visibleSessions.slice(0, RECENT_COUNT).map((session, idx) => (
-              <SessionRow
-                key={session.sessionId}
-                session={session}
-                displayTitle={controller ? DISPATCHER_CONTROLLER_NAME : undefined}
-                idx={idx}
-                isLatest={idx === 0}
-                editingId={editingId}
-                editValue={editValue}
-                editInputRef={editInputRef}
-                setEditValue={setEditValue}
-                handleRename={handleRename}
-                setEditingId={setEditingId}
-                startEditing={startEditing}
-                onResume={handleResume}
-                canRename={true}
-                busy={resumeBusy}
-                selected={selectedId === session.sessionId}
-              />
-            ))}
+            {visibleSessions.slice(0, RECENT_COUNT).map(sessionRow)}
           </>
         )}
 
@@ -351,26 +351,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
             <div className="px-3 pt-3 pb-1">
               <span className="text-xs font-medium text-ctp-overlay1">Older</span>
             </div>
-            {visibleSessions.slice(RECENT_COUNT).map((session, idx) => (
-              <SessionRow
-                key={session.sessionId}
-                session={session}
-                displayTitle={controller ? DISPATCHER_CONTROLLER_NAME : undefined}
-                idx={idx + RECENT_COUNT}
-                isLatest={false}
-                editingId={editingId}
-                editValue={editValue}
-                editInputRef={editInputRef}
-                setEditValue={setEditValue}
-                handleRename={handleRename}
-                setEditingId={setEditingId}
-                startEditing={startEditing}
-                onResume={handleResume}
-                canRename={true}
-                busy={resumeBusy}
-                selected={selectedId === session.sessionId}
-              />
-            ))}
+            {visibleSessions.slice(RECENT_COUNT).map((session, idx) => sessionRow(session, idx + RECENT_COUNT))}
           </>
         )}
       </div>
