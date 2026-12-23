@@ -45,7 +45,7 @@ export function attemptBucket(attempt: number): Parameters<typeof ATTR.attemptBu
  * `:id` (the git operation group `:op`) and query suffixes are dropped, so
  * `GET /api/v1/agents/abc/buffer` is `GET /api/v1/agents/:id/buffer`.
  */
-export function routeTemplate(method: string, pattern: RegExp): Parameters<typeof ATTR.annexRoute>[0] {
+export function routeTemplate(method: string, pattern: RegExp): string {
   const path = pattern.source
     .replace(/^\^|\$$/g, '')
     .replace(/\((?:\?:)?\\\?[^()]*\)\?$/, '')
@@ -63,7 +63,21 @@ export function routeTemplate(method: string, pattern: RegExp): Parameters<typeo
     // The phone's group hosts list names its 1:1 session in the query; the route is the path alone.
     .replace(/(\/voice\/group\/hosts)\\\?sessionId=\(\[A-Za-z0-9_\]\+\)$/, '$1')
     .replace(/\/git\/\([^)]*\)/g, '/git/:op');
-  return `${method} ${path}` as Parameters<typeof ATTR.annexRoute>[0];
+  return `${method} ${path}`;
+}
+
+const knownTemplates = new Map<string, string>();
+
+/** A route table entry's template, allowed as an attribute value from its first request on. */
+function knownTemplate(method: string, pattern: RegExp): string {
+  const key = `${method} ${pattern.source}`;
+  let template = knownTemplates.get(key);
+  if (template === undefined) {
+    template = routeTemplate(method, pattern);
+    ATTR.annexRoute.allow(template);
+    knownTemplates.set(key, template);
+  }
+  return template;
 }
 
 function httpClass(status: number): Parameters<typeof ATTR.httpClass>[0] {
@@ -78,7 +92,7 @@ function httpClass(status: number): Parameters<typeof ATTR.httpClass>[0] {
  * template. `statusOf` reads the response status after the handler ran.
  */
 export function annexRestFlow<T>(method: string, pattern: RegExp, statusOf: () => number, fn: () => Promise<T>): Promise<T> {
-  return tel.flow('clubhouse.annex.rest', { attrs: [ATTR.annexRoute(routeTemplate(method, pattern))] }, async (span) => {
+  return tel.flow('clubhouse.annex.rest', { attrs: [ATTR.annexRoute(knownTemplate(method, pattern))] }, async (span) => {
     rememberAnnexIncidentTrace();
     const result = await fn();
     span.set(ATTR.httpClass(httpClass(statusOf())));
