@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { SETTINGS_CAPABILITY_INVENTORY as inventory } from '../../shared/settings-capability-inventory';
+import { SETTINGS_CAPABILITY_INVENTORY as inventory } from '../../../test/inventories/settings-capability-inventory';
 
 const ROOT = path.resolve(__dirname, '../../..');
 const read = (file: string) => readFileSync(path.join(ROOT, file), 'utf8');

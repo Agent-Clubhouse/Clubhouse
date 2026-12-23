@@ -130,12 +130,6 @@
         "src/main/services/canvas-flush.ts": 1
       }
     },
-    "src/shared/remote-parity-inventory.test.ts": {
-      "reason": "API parity inventory contract; fixed target/read count (#4530).",
-      "targets": {
-        "src/shared/remote-parity-inventory.ts": 1
-      }
-    },
     "test/mcp-target-tools.test.ts": {
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {

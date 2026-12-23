@@ -42,7 +42,7 @@ function shrinkBaseline(prior, unclassified) {
 module.exports = { readUnclassified, shrinkBaseline };
 if (require.main === module) {
   const root = path.resolve(__dirname, '..');
-  const file = path.join(root, 'src/shared/remote-parity-inventory.ts');
+  const file = path.join(root, 'test/inventories/remote-parity-inventory.ts');
   const baselineFile = path.join(root, 'src/shared/remote-parity-unclassified-baseline.json');
   const unclassified = readUnclassified(fs.readFileSync(file, 'utf8'));
   // The initial snapshot is checked in; never bootstrap a missing ratchet silently.

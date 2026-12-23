@@ -6,7 +6,7 @@
  *
  * Security-sensitive pairing, trust, revocation, live PIN/status, private-route
  * peer/device listings, whole-record Annex settings overwrites, and local
- * SatelliteLockOverlay controls remain host-only in remote-parity-inventory.ts.
+ * SatelliteLockOverlay controls remain host-only in test/inventories/remote-parity-inventory.ts.
  */
 import type { AnnexNetworkMemberListing, AnnexSettings } from '../../shared/types';
 import {
