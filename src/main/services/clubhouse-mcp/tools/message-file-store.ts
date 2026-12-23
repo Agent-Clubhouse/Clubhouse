@@ -5,6 +5,7 @@ import * as path from 'path';
 import { appLog } from '../../log-service';
 import { createMessageFile } from './message-file';
 import { sameExactFileIdentity, type ExactFileIdentity } from '../../../util/exact-file-identity';
+import { serialQueue } from '../../../util/serial-queue';
 
 export const MESSAGE_FILE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const MESSAGE_FILE_BUDGET_BYTES = 256 * 1024 * 1024;
@@ -88,12 +89,7 @@ export async function cleanupMessageFiles(root = messageFileStoreRoot(), now = D
 }
 
 // Serialize writes and sweeps so concurrent deliveries cannot exceed the budget.
-let pending: Promise<unknown> = Promise.resolve();
-function serialize<T>(operation: () => Promise<T>): Promise<T> {
-  const result = pending.then(operation);
-  pending = result.catch(() => {});
-  return result;
-}
+const serialize = serialQueue();
 export function storeMessageFile(content: string): Promise<string> {
   return serialize(async () => {
     const size = Buffer.byteLength(content, 'utf8');
@@ -126,5 +122,5 @@ export async function stopMessageFileCleanup(): Promise<void> {
   if (timer) timer.stop();
   timer = undefined;
   app.removeListener?.('will-quit', stopMessageFileCleanup);
-  await pending;
+  await serialize.settled();
 }

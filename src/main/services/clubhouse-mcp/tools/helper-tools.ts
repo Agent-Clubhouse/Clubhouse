@@ -134,6 +134,7 @@ import { applyTemplateGrants } from '../../agent-grants-service';
 import { errorText } from '../../../../shared/error-text';
 import { jsonResult, textResult } from '../tool-result';
 import { samePath } from '../../../util/same-path';
+import { serialQueue } from '../../../util/serial-queue';
 
 // ── Results ──────────────────────────────────────────────────────────────
 
@@ -330,12 +331,10 @@ const inflight = new Set<Promise<void>>();
  * the helper's record being written, so two starts can't both pass the
  * per-orchestrator limit or the global cap.
  */
-let startChain: Promise<unknown> = Promise.resolve();
+let startQueue = serialQueue();
 
-export async function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
-  const run = startChain.catch((): undefined => undefined).then(fn);
-  startChain = run.catch((): undefined => undefined);
-  return run;
+export function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
+  return startQueue(fn);
 }
 
 /** Whether this orchestrator may use Auto for a helper in that project. A project's `off` applies at either end. */
@@ -2073,7 +2072,7 @@ export function _resetHelperToolsForTesting(): void {
   spawnFailures.clear();
   highWaterActivity.clear();
   inflight.clear();
-  startChain = Promise.resolve();
+  startQueue = serialQueue();
   lastApprovalNotice.clear();
   heldCausalInputs.clear();
   heldBindings.clear();

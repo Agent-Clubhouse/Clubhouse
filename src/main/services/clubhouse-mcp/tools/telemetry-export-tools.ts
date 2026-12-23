@@ -10,9 +10,10 @@ import { mcpCallAccess } from '../mcp-call-gate';
 import { checkToolGrant } from '../grant-check';
 import { registerGlobalTool } from '../tool-registry';
 import { textResult } from '../tool-result';
+import { serialQueue } from '../../../util/serial-queue';
 
 const WRITE_GRANT = { actions: ['settings.app.write'], target: 'app', askHandledByTool: true } as const;
-let writes: Promise<unknown> = Promise.resolve();
+const queueWrite = serialQueue();
 
 export function registerTelemetryExportTools(): void {
   registerGlobalTool('get_telemetry_export', {
@@ -75,9 +76,7 @@ export function registerTelemetryExportTools(): void {
         return textResult(new TelemetryExportError().message, true);
       }
     };
-    const pending = writes.then(run, run);
-    writes = pending;
-    return pending;
+    return queueWrite(run);
   }, { group: 'dispatcher', grant: WRITE_GRANT });
 }
 

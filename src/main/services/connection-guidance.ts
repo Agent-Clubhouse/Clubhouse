@@ -10,6 +10,7 @@ import { createSettingsStore, peekStoredSettingsSync, type SettingsCommitPrecond
 import { buildBindingToolDescription, getConnectionToolCatalog, keepsFirstToolList } from './clubhouse-mcp/tool-registry';
 import { appLog } from './log-service';
 import { agentRegistry } from './agent-registry';
+import { serialQueue } from '../util/serial-queue';
 
 interface GuidanceEntry {
   key: string;
@@ -31,7 +32,7 @@ const store = createSettingsStore<GuidanceFile>(
   undefined,
   { atomic: true, rollBackFailedSaves: true, audit: { key: 'connection_instructions' } },
 );
-let writeQueue: Promise<unknown> = Promise.resolve();
+const queueWrite = serialQueue();
 const bindingRevisions = new WeakMap<McpBinding, string>();
 let reportedReadError = false;
 
@@ -200,10 +201,7 @@ export function saveConnectionGuidance(
   request: SaveConnectionGuidance,
   precondition?: SettingsCommitPrecondition,
 ): Promise<ConnectionGuidanceSnapshot> {
-  const save = () => saveLocked(agentId, targetId, request, precondition);
-  const result = writeQueue.then(save, save);
-  writeQueue = result;
-  return result;
+  return queueWrite(() => saveLocked(agentId, targetId, request, precondition));
 }
 
 /** Remove saved overrides targeting a deleted group project, serialized with edits. */
@@ -213,7 +211,7 @@ export function assertGroupProjectGuidanceDeletable(): void {
 }
 
 export function purgeGroupProjectGuidance(groupProjectId: string): Promise<void> {
-  const purge = async () => {
+  return queueWrite(async () => {
     const file = committedFile();
     if (file.version > VERSION) throw new Error('Guidance was saved by a newer Clubhouse. Update before deleting a group project.');
     const entries = file.entries.filter((value) => {
@@ -221,10 +219,7 @@ export function purgeGroupProjectGuidance(groupProjectId: string): Promise<void>
       return !key.startsWith('group-project:') || !key.endsWith(`/${groupProjectId}`);
     });
     if (entries.length !== file.entries.length) await store.save({ ...file, entries });
-  };
-  const result = writeQueue.then(purge, purge);
-  writeQueue = result;
-  return result;
+  });
 }
 
 function runtimeNotice(agentId: string): string {
