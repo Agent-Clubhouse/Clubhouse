@@ -39,27 +39,7 @@ export function PageTitle({ title, sub, right }: { title: string; sub?: ReactNod
 }
 
 /** A setting: label and help on the left, its control on the right. */
-export function Field({ label, help, children, htmlFor, testId }: {
-  label: string;
-  help?: ReactNode;
-  children: ReactNode;
-  htmlFor?: string;
-  testId?: string;
-}) {
-  return (
-    <div data-testid={testId} className="flex items-center gap-6 min-h-[46px] py-2 border-t border-surface-0">
-      <div className="flex-1 min-w-0">
-        {htmlFor ? (
-          <label htmlFor={htmlFor} className="block text-[13px] text-ctp-text">{label}</label>
-        ) : (
-          <div className="text-[13px] text-ctp-text">{label}</div>
-        )}
-        {help && <div className="text-xs text-ctp-overlay1 mt-px">{help}</div>}
-      </div>
-      <div className="flex-shrink-0 flex items-center gap-2">{children}</div>
-    </div>
-  );
-}
+export { SettingsField as Field } from '../settings/SettingsLayout';
 
 /** Label above a text area. */
 export function FieldLabel({ htmlFor, children }: { htmlFor: string; children: ReactNode }) {
