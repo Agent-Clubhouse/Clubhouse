@@ -342,12 +342,10 @@ async function classifyStatusSessionConfigRow(
     return true;
   }
 
-  let head: SessionConfigSide | null = await readSessionConfigTreeSide(topRoot, 'HEAD', origRel ?? rel);
-  const headLink = typeof head?.link === 'string';
-  // The link's own row says it is gone, so an untracked file in its place counts by itself.
-  if (headLink && x === '?') head = null;
+  // What HEAD has and the index doesn't gets a deleted row of its own, so an untracked file counts by itself.
+  const head = x === '?' ? null : await readSessionConfigTreeSide(topRoot, 'HEAD', origRel ?? rel);
   // A link that moved leads to the same path, so only its name tells.
-  let hasRealChange = headLink && origRel !== undefined;
+  let hasRealChange = origRel !== undefined && typeof head?.link === 'string';
 
   if (x !== ' ' && x !== '?') {
     if (reconcileSessionConfigSides(rel, head, await readSessionConfigSide(topRoot, rel, 'index')).changed) hasRealChange = true;

@@ -326,7 +326,7 @@ describe('Stage all in less usual repositories', () => {
   });
 });
 
-describe.skipIf(process.platform === 'win32')('a link at a config path', () => {
+describe.skipIf(process.platform === 'win32')('a link or a file at a config path', () => {
   type Content = 'link' | 'other' | 'own' | 'mixed' | 'generated' | 'none';
   const FILES = { own: ONLY_MINE, mixed: BOTH, generated: ONLY_GENERATED };
   const put = (content: Content) => {
@@ -369,7 +369,11 @@ describe.skipIf(process.platform === 'win32')('a link at a config path', () => {
     ['own', 'link', 'link', ['T'], 'shared.json', ['T']],
     ['own', 'link', 'none', ['TD'], 'none', ['D']],
     ['own', 'link', 'own', ['TT'], 'mine', []],
+    ['own', 'link', 'generated', ['TT'], 'none', ['D']],
     ['own', 'none', 'link', ['D', '??'], 'shared.json', ['T']],
+    ['own', 'none', 'generated', ['D'], 'none', ['D']],
+    ['own', 'none', 'own', ['D', '??'], 'mine', []],
+    ['own', 'none', 'mixed', ['D', '??'], 'mine', []],
     ['none', 'none', 'link', ['??'], 'shared.json', ['A']],
     ['none', 'link', 'link', ['A'], 'shared.json', ['A']],
     ['none', 'link', 'none', ['AD'], 'none', []],
