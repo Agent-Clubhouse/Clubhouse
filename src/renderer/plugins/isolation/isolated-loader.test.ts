@@ -86,6 +86,13 @@ function makeCommunityManifest(overrides: Partial<PluginManifest> = {}): PluginM
   };
 }
 
+/** Turns a plugin on in the app, and in these projects. */
+function switchOn(id: string, ...projectIds: string[]): void {
+  const store = usePluginStore.getState();
+  store.enableApp(id);
+  for (const projectId of projectIds) store.enableForProject(projectId, id);
+}
+
 /**
  * Simulate the iframe side of the one-shot port relay & frame lifecycle in jsdom.
  */
@@ -210,6 +217,7 @@ describe('plugin-loader isolated runtime branch (#4939 step 4)', () => {
     const activateSpy = vi.fn();
     vi.mocked(dynamicImportModule).mockResolvedValue({ activate: activateSpy });
 
+    switchOn('community-demo');
     await activatePlugin('community-demo');
 
     expect(dynamicImportModule).toHaveBeenCalledTimes(1);
@@ -231,7 +239,9 @@ describe('plugin-loader isolated runtime branch (#4939 step 4)', () => {
     const packManifest = makeCommunityManifest({ id: 'pack-demo', kind: 'pack' });
     usePluginStore.getState().registerPlugin(packManifest, 'community', '/plugins/pack-demo', 'registered');
 
+    switchOn('builtin-demo');
     await activatePlugin('builtin-demo');
+    switchOn('pack-demo');
     await activatePlugin('pack-demo');
 
     expect(builtinActivate).toHaveBeenCalledTimes(1);
@@ -266,6 +276,7 @@ describe('plugin-loader isolated runtime branch (#4939 step 4)', () => {
     });
 
     try {
+      switchOn('community-demo');
       await activatePlugin('community-demo');
 
       expect(dynamicImportModule).not.toHaveBeenCalled();
@@ -328,6 +339,7 @@ describe('plugin-loader isolated runtime branch (#4939 step 4)', () => {
       outcome: 'hang',
     });
 
+    switchOn('slow-isolated');
     const attempt1 = activatePlugin('slow-isolated');
     await vi.advanceTimersByTimeAsync(PLUGIN_ACTIVATE_TIMEOUT_MS + 50);
     await attempt1;
@@ -381,6 +393,7 @@ describe('plugin-loader isolated runtime branch (#4939 step 4)', () => {
       origin: 'clubhouse-plugin-sandbox://p-retry0000001',
       outcome: { phase: 'module', error: 'missing sibling' },
     });
+    switchOn('retry-isolated');
     await activatePlugin('retry-isolated');
     sim1.cleanup();
 
@@ -425,6 +438,7 @@ describe('plugin-loader isolated runtime branch (#4939 step 4)', () => {
       origin: 'clubhouse-plugin-sandbox://p-busy00000001',
       outcome: 'ok',
     });
+    switchOn('busy-plugin');
     await activatePlugin('busy-plugin');
     sim1.cleanup();
 

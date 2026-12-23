@@ -124,6 +124,32 @@ describe('PluginListSettings', () => {
     expect(other).not.toHaveBeenCalled();
   });
 
+  it('saves that a plugin is off while it still stops', async () => {
+    const storageWrite = vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+    let release!: () => void;
+    vi.mocked(stopPlugin).mockReturnValueOnce(new Promise<void>((resolve) => { release = resolve; }));
+    render(<PluginListSettings />);
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Test Builtin' }));
+
+    await waitFor(() => expect(storageWrite).toHaveBeenCalledWith(expect.objectContaining({ key: 'app-enabled', value: [] })));
+    expect(stopPlugin).toHaveBeenCalledWith('test-builtin');
+    release();
+  });
+
+  it('reloads local plugins for the open project on a paired computer', async () => {
+    mockRefreshCommunityPlugins.mockResolvedValue({ discovered: [], refreshed: [], activated: [], incompatible: [] });
+    useProjectStore.setState({ activeProjectId: 'remote||host||proj-1' } as any);
+    usePluginStore.setState({ externalPluginsEnabled: true });
+    render(<PluginListSettings />);
+
+    fireEvent.click(screen.getByTestId('scan-plugins-button'));
+
+    await waitFor(() => expect(mockRefreshCommunityPlugins).toHaveBeenCalledWith({
+      activeProjectId: 'remote||host||proj-1', activeProjectPath: '__remote__', reloadActive: true,
+    }));
+  });
+
   it.each([
     ['this computer', 'proj-1', '/p1'],
     ['a paired computer', 'remote||host||proj-1', '__remote__'],

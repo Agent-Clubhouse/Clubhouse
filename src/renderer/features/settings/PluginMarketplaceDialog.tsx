@@ -13,8 +13,8 @@ import type {
 import { isPermissionList, SUPPORTED_REGISTRY_VERSION } from '../../../shared/marketplace-types';
 import { SUPPORTED_PLUGIN_API_VERSIONS, DEPRECATED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
 import { usePluginStore } from '../../plugins/plugin-store';
-import { useProjectStore } from '../../stores/projectStore';
 import { refreshCommunityPlugins } from '../../plugins/plugin-loader';
+import { openProjectForPlugins } from '../../plugins/open-project';
 import { acceptMorePermissions, acceptPermissions } from '../../plugins/accepted-permissions';
 import { PERMISSION_DESCRIPTIONS, PERMISSION_RISK_LEVELS } from '../../../shared/plugin-types';
 import type { PluginPermission, PermissionRiskLevel } from '../../../shared/plugin-types';
@@ -261,16 +261,11 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
   const [showRestartPrompt, setShowRestartPrompt] = useState(false);
 
   const plugins = usePluginStore((s) => s.plugins);
-  const activeProjectId = useProjectStore((s) => s.activeProjectId);
-  const projects = useProjectStore((s) => s.projects);
 
   // Full re-discovery + activation so plugin list updates immediately.
   // Pass active project context so project-scope plugins activate
   // for the current project (Mission 69).
-  const latest = useInstalls(acceptPermissions, () => refreshCommunityPlugins({
-    activeProjectId: activeProjectId ?? undefined,
-    activeProjectPath: projects.find((p) => p.id === activeProjectId)?.path,
-  }));
+  const latest = useInstalls(acceptPermissions, () => refreshCommunityPlugins(openProjectForPlugins()));
   // The version in use keeps running until the restart, so its permissions stay accepted.
   const beta = useInstalls(acceptMorePermissions, () => setShowRestartPrompt(true));
 

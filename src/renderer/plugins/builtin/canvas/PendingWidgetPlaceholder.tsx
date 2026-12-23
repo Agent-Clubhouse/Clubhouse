@@ -45,8 +45,7 @@ export function PendingWidgetPlaceholder({
   }, [pluginId, timeoutMs, attempt]);
 
   const handleRetry = useCallback(() => {
-    // One that is off stays off until it is turned on in Settings.
-    const dispatched = usePluginStore.getState().appEnabled.includes(pluginId) && retryPluginActivation(pluginId);
+    const dispatched = retryPluginActivation(pluginId);
     setRetryUnavailable(!dispatched);
     if (dispatched) setAttempt((n) => n + 1);
   }, [pluginId]);

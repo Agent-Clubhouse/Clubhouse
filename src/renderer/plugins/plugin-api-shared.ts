@@ -41,12 +41,17 @@ export function unavailableAPIProxy<T>(apiName: string, scope: string): T {
   }) as T;
 }
 
-/** One-shot guard: tracks `pluginId:permission` pairs already enforced this session. */
+/** One-shot guard: tracks `pluginId:permission` pairs already enforced since the plugin was turned on. */
 const enforcedViolations = new Set<string>();
 
 /** Reset enforced violations — only for tests. */
 export function _resetEnforcedViolations(): void {
   enforcedViolations.clear();
+}
+
+/** Lets a plugin that is turned on again be turned off again for the same call. */
+export function forgetPermissionViolations(pluginId: string): void {
+  for (const key of enforcedViolations) if (key.startsWith(`${pluginId}:`)) enforcedViolations.delete(key);
 }
 
 export function handlePermissionViolation(pluginId: string, permission: PluginPermission, apiName: string): void {
@@ -75,8 +80,8 @@ export function handlePermissionViolation(pluginId: string, permission: PluginPe
       // Off first, so nothing starts it again while it stops.
       s.disableApp(pluginId);
       s.setPluginStatus(pluginId, 'disabled', `Disabled: used api.${apiName} without '${permission}' permission`);
-      await loader.stopPlugin(pluginId);
-      await saveAppEnabled();
+      // Saved first, without waiting for it: a failed save still stops the plugin, and a slow stop is already saved.
+      await Promise.all([saveAppEnabled(), loader.stopPlugin(pluginId)]);
     } catch (err) {
       rendererLog('core:plugins', 'error', `Failed to disable plugin '${pluginId}' after permission violation`, {
         meta: { error: err instanceof Error ? err.message : String(err) },
