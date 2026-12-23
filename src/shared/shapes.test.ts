@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  closedRecord, copyFields, exactRecord, isBoolean, isFiniteNumber, isString, listOf, mapOf, matching, nullable, oneOf, openRecord, optional, text, whole, type Checked,
+  allDifferent, closedRecord, copyFields, exactRecord, isBoolean, isFiniteNumber, isString, listOf, mapOf, matching, nullable, oneOf, oneOfText, openRecord, optional, text, whole, type Checked,
 } from './shapes';
 
 describe('single values', () => {
@@ -45,6 +45,12 @@ describe('single values', () => {
     expect(['b', '1', 'true', ['a'], undefined, null].some(choice)).toBe(false);
   });
 
+  it('takes a choice as its text, also from a list of just that text', () => {
+    const choice = oneOfText('a', 'b');
+    expect(['a', 'b', ['a']].every(choice)).toBe(true);
+    expect(['c', '', ['a', 'b'], [], { a: 1 }, undefined, null].some(choice)).toBe(false);
+  });
+
   it('tells a missing value from null', () => {
     expect(optional(isString)(undefined)).toBe(true);
     expect(optional(isString)(null)).toBe(false);
@@ -55,6 +61,11 @@ describe('single values', () => {
 });
 
 describe('listOf', () => {
+  it('has rows that differ by what a caller names them by', () => {
+    expect(allDifferent([{ id: 'a' }, { id: 'b' }], (row) => row.id)).toBe(true);
+    expect(allDifferent([{ id: 'a' }, { id: 'a' }], (row) => row.id)).toBe(false);
+  });
+
   it('checks each item and the length', () => {
     const names = listOf(isString, 2);
     expect([[], ['a'], ['a', 'a']].every(names)).toBe(true);

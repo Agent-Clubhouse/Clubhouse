@@ -1,8 +1,8 @@
 /** One selected, membership-bound saved board, redacted to layout and labels. Never navigation, hydration or a write. */
 import { REMOTE_CANVAS_MEMBERSHIP_SOURCE } from './remote-canvas-membership-page';
-import { allDifferent, isPageReason, isPositive, oneOfText } from './remote-page';
+import { isPageReason, isPositive } from './remote-page';
 import { isRevision } from './remote-host-operation';
-import { closedRecord, isBoolean, line, listOf, oneOf, whole, type Checked } from './shapes';
+import { allDifferent, closedRecord, isBoolean, line, listOf, oneOf, oneOfText, whole, type Checked } from './shapes';
 
 export const REMOTE_CANVAS_BOARD_SOURCE = 'selected-canvas-board' as const;
 export const REMOTE_CANVAS_BOARD_MAX_VIEWS = 500;

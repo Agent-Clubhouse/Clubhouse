@@ -44,6 +44,10 @@ export const whole = (min: number, max = Number.MAX_SAFE_INTEGER): Check<number>
 export const oneOf = <T extends string | number | boolean>(...choices: T[]): Check<T> =>
   (value: unknown): value is T => choices.includes(value as T);
 
+/** A choice as its text. A list of just that text also passes, as it always has where this is used. */
+export const oneOfText = <T extends string>(...choices: T[]): Check<T> =>
+  (value: unknown): value is T => oneOf(...choices)(String(value));
+
 /** Refuses null: the field is either left out (or undefined) or fits. */
 export const optional = <T>(check: Check<T>): OptionalCheck<T> =>
   ((value: unknown): value is T => value === undefined || check(value)) as OptionalCheck<T>;
@@ -60,6 +64,8 @@ export const listOf = <T>(check: Check<T>, max = Infinity): Check<T[]> =>
 /** A record used as a map: any names, and every value fits. */
 export const mapOf = <T>(check: Check<T>): Check<Record<string, T>> =>
   (value: unknown): value is Record<string, T> => isRecord(value) && Object.values(value).every((item) => check(item));
+
+export const allDifferent = <T>(items: readonly T[], by: (item: T) => string): boolean => new Set(items.map(by)).size === items.length;
 
 /** A record whose named fields fit. Other fields are ignored. */
 export const openRecord = <F extends Fields>(fields: F): Check<RecordOf<F>> => {

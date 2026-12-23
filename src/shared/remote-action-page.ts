@@ -1,7 +1,7 @@
 import { ACTION_OUTCOMES, ACTION_RELATIONSHIPS, isActionRunTime } from './agent-action-groups';
-import { allDifferent, isPageOffset, isPageTotal, isPositive, pageFits, pageOf, REMOTE_PAGE_MAX_ITEMS, REMOTE_PAGE_SIZE } from './remote-page';
+import { isPageOffset, isPageTotal, isPositive, pageFits, pageOf, REMOTE_PAGE_MAX_ITEMS, REMOTE_PAGE_SIZE } from './remote-page';
 import { isRevision } from './remote-host-operation';
-import { closedRecord, isBoolean, listOf, oneOf, optional, text, type Checked } from './shapes';
+import { allDifferent, closedRecord, isBoolean, listOf, oneOf, optional, text, type Checked } from './shapes';
 export const REMOTE_ACTION_PAGE_SIZE = REMOTE_PAGE_SIZE;
 export const REMOTE_ACTION_RELATIONSHIP_LIMIT = REMOTE_PAGE_MAX_ITEMS;
 export const REMOTE_ACTION_PAGE_SOURCE = 'selected-action-relationships' as const;
