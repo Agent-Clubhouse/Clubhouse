@@ -52,7 +52,6 @@ function resetStore(overrides?: Partial<ReturnType<typeof useUpdateStore.getStat
     whatsNew: null,
     showWhatsNew: false,
     versionHistoryMarkdown: null,
-    versionHistoryEntries: [],
     versionHistoryLoading: false,
     versionHistoryError: null,
     // Override loadVersionHistory to prevent useEffect from resetting state
@@ -106,12 +105,6 @@ describe('WhatsNewSettingsView', () => {
   it('renders markdown content when history is loaded', () => {
     resetStore({
       versionHistoryMarkdown: '# Great Release\n\n## New Features\n\n- Added widget',
-      versionHistoryEntries: [{
-        version: '0.29.0',
-        releaseDate: new Date().toISOString(),
-        releaseMessage: 'Great Release',
-        releaseNotes: '## New Features\n\n- Added widget',
-      }],
       versionHistoryLoading: false,
     });
     render(<WhatsNewSettingsView />);

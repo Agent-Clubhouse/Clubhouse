@@ -6,7 +6,6 @@ interface SettingsMonacoEditorProps {
   language: string;
   onChange: (value: string) => void;
   readOnly?: boolean;
-  height?: string;
   /** Unique key to force editor re-creation */
   editorKey?: string;
 }
@@ -16,7 +15,6 @@ export function SettingsMonacoEditor({
   language,
   onChange,
   readOnly = false,
-  height = '240px',
   editorKey,
 }: SettingsMonacoEditorProps) {
   const onChangeRef = useRef(onChange);
@@ -74,7 +72,7 @@ export function SettingsMonacoEditor({
     <div
       ref={containerRef}
       className="w-full rounded-lg border border-surface-1 overflow-hidden"
-      style={{ height, position: 'relative' }}
+      style={{ height: '240px', position: 'relative' }}
     >
       <MonacoLoadState loading={loading} loadError={loadError} loadingText="Loading editor…" what="editor" />
     </div>

@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
-import type { ManagedConvertPreview } from '../../../shared/managed-agents-types';
 import { Button } from '../../components/Button';
 import { useProjectStore } from '../../stores/projectStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { SettingsPage, SettingsSection, settingsError, settingsHelp } from '../settings/SettingsLayout';
 import { convertSummary } from './ManagedGeneralSection';
-import { errorText, managed, unwrap } from './managedApi';
+import { errorText, managed, unwrap, useConvertPreview } from './managedApi';
 import { legacyLabel, legacyUse, migrationFailedLine, type LegacyUse } from './legacy';
 
 /** An unmanaged agent the page can offer to switch. */
@@ -175,16 +174,8 @@ export function SwitchAgentsSettingsView() {
 
 /** What Keep would bring over for one agent. Reads only. */
 function ConvertPreview({ projectPath, agentId }: { projectPath: string; agentId: string }) {
-  const [preview, setPreview] = useState<ManagedConvertPreview | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [compatibility, setCompatibility] = useState<import('../../../shared/managed-agents-types').ManagedCompatibilityReceipt | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    unwrap(managed().previewConvert(projectPath, agentId))
-      .then((p) => { if (!cancelled) { setPreview(p); setCompatibility(p.compatibility ?? null); } })
-      .catch((err) => { /* telemetry-exempt: shown in the row */ if (!cancelled) setError(errorText(err)); });
-    return () => { cancelled = true; };
-  }, [projectPath, agentId]);
+  const { value: preview, error } = useConvertPreview(projectPath, agentId);
+  const compatibility = preview?.compatibility;
   return (
     <div className="pl-7 pt-1.5 flex flex-col gap-1 text-xs" data-testid="managed-switch-preview">
       {!preview && !error && <span className="text-ctp-overlay1">Reading what it has…</span>}

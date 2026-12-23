@@ -4,11 +4,12 @@
  * suggestion per pair, never again once linked or kept separate.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import type { Project } from '../../../shared/types';
 import { useProjectStore } from '../../stores/projectStore';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { useRead } from '../../hooks/useRead';
 import { useNetworkSidebarStore } from './networkSidebarStore';
 import { linkGroupOf, pairKey } from './networkTree';
 
@@ -63,22 +64,13 @@ export function usePairedRemoteProjects(): Array<Project & { satelliteId?: strin
   }))), [satellites, satelliteProjects]);
 }
 
+const NO_KEYS: Record<string, string> = {};
+
 /** This machine's projects' git remotes as keys, read again when its projects change; only while another computer is paired. */
 export function useLocalRepoKeys(): Record<string, string> {
   const projects = useProjectStore((s) => s.projects);
   const paired = useAnnexClientStore((s) => s.satellites.length > 0);
-  const [keys, setKeys] = useState<Record<string, string>>({});
-  useEffect(() => {
-    if (!paired) { setKeys({}); return undefined; }
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.project.getRepoKeys()).then(
-      (k) => { if (alive) setKeys(k ?? {}); },
-      // telemetry-exempt: no keys, no suggestions
-      () => { if (alive) setKeys({}); },
-    );
-    return () => { alive = false; };
-  }, [projects, paired]);
-  return keys;
+  return useRead(paired, () => window.clubhouse.project.getRepoKeys(), NO_KEYS, [projects])[0];
 }
 
 /** Every suggestion now, from this machine's projects and every connected machine's. */

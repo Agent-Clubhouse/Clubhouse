@@ -8,7 +8,7 @@
 import { useState } from 'react';
 import type { ManagedPersonaCopies, ManagedPersonaCopiesRemoval } from '../../../shared/managed-agents-types';
 import { Button } from '../../components/Button';
-import { errorText, managed, unwrap, useManagedPersonaCopies } from './managedApi';
+import { managed, unwrap, useManagedAction, useManagedPersonaCopies } from './managedApi';
 import { joinNames } from '../../../shared/join-names';
 
 /** "820 bytes", "12 KB". */
@@ -41,20 +41,10 @@ function Offer({ projectPath, agentId, offer, onRemoved }: {
   projectPath: string; agentId: string; offer: ManagedPersonaCopies;
   onRemoved: (removal: ManagedPersonaCopiesRemoval, blockName: string) => void;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const remove = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      onRemoved(await unwrap(managed().removePersonaCopies(projectPath, agentId, offer.blockId, offer.revision, offer.removed)), offer.blockName);
-    } catch (err) {
-      // telemetry-exempt: shown in the card.
-      setError(errorText(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const { busy, error, run } = useManagedAction();
+  const remove = () => run(async () => {
+    onRemoved(await unwrap(managed().removePersonaCopies(projectPath, agentId, offer.blockId, offer.revision, offer.removed)), offer.blockName);
+  });
   return (
     <div className="pr-3.5 pl-[33px] pt-1 pb-1.5" data-testid="details-setup-persona-copies">
       <p className="text-xs leading-normal text-ctp-subtext1">{repeatsLine(offer)} {removeLine(offer)}</p>
@@ -71,21 +61,13 @@ function Offer({ projectPath, agentId, offer, onRemoved }: {
 export function PersonaCopiesOffer({ projectPath, agentId }: { projectPath: string; agentId: string }) {
   const { value: offers } = useManagedPersonaCopies(projectPath, agentId);
   const [done, setDone] = useState<{ removal: ManagedPersonaCopiesRemoval; blockName: string } | null>(null);
-  const [undoing, setUndoing] = useState(false);
-  const [undoError, setUndoError] = useState<string | null>(null);
+  const { busy: undoing, error: undoError, run } = useManagedAction();
   const undo = async () => {
     if (!done) return;
-    setUndoing(true);
-    setUndoError(null);
-    try {
+    await run(async () => {
       await unwrap(managed().restorePartRevision(done.removal.blockId, done.removal.fromRevision, done.removal.revision));
       setDone(null);
-    } catch (err) {
-      // telemetry-exempt: shown in the card.
-      setUndoError(errorText(err));
-    } finally {
-      setUndoing(false);
-    }
+    });
   };
   return (
     <>

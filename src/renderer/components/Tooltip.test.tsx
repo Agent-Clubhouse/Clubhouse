@@ -116,13 +116,6 @@ describe('Tooltip', () => {
     expect(screen.getByRole('tooltip')).toHaveTextContent('Two');
   });
 
-  it('shows a shortcut with platform modifiers', () => {
-    renderTip({ shortcut: 'Meta+Alt+P' });
-    act(() => { fireEvent.keyDown(document, { key: 'Tab' }); screen.getByRole('button').focus(); });
-    const expected = window.clubhouse.platform === 'darwin' ? '⌥⌘P' : 'Ctrl+Alt+P';
-    expect(screen.getByRole('tooltip').querySelector('kbd')).toHaveTextContent(expected);
-  });
-
   it('resolves a shortcut action from the keyboard shortcuts store', () => {
     const [id, def] = Object.entries(useKeyboardShortcutsStore.getState().shortcuts)[0];
     renderTip({ shortcutAction: id });

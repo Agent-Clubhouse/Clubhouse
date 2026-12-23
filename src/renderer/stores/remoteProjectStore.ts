@@ -179,8 +179,6 @@ export interface PluginMatchResult {
   status: 'matched' | 'missing' | 'version_mismatch';
   /** Source of the locally matched plugin (builtin vs community/marketplace). */
   source?: 'builtin' | 'community' | 'marketplace';
-  localVersion?: string;
-  remoteVersion?: string;
   scope?: string;
   contributes?: unknown;
   /** Whether the remote plugin declares `annex` permission (defaults to false for old satellites). */
@@ -202,8 +200,7 @@ function computePluginMatchState(remotePlugins: SnapshotPluginSummary[]): Plugin
       id: remote.id,
       name: remote.name,
       status: !local ? 'missing' : local.manifest.version !== remote.version ? 'version_mismatch' : 'matched',
-      ...(local && { source: local.source, localVersion: local.manifest.version }),
-      remoteVersion: remote.version,
+      ...(local && { source: local.source }),
       scope: remote.scope,
       contributes: remote.contributes,
       annexEnabled: remote.annexEnabled ?? false,

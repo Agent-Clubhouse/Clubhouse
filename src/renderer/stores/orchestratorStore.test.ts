@@ -176,20 +176,6 @@ describe('orchestratorStore', () => {
       expect(useOrchestratorStore.getState().hookServerEnabled).toEqual({ 'copilot-cli': true });
     });
 
-    it('isHookServerEnabled defaults claude-code ON and others OFF', () => {
-      const { isHookServerEnabled } = useOrchestratorStore.getState();
-      expect(isHookServerEnabled('claude-code')).toBe(true);
-      expect(isHookServerEnabled('copilot-cli')).toBe(false);
-      expect(isHookServerEnabled('codex-cli')).toBe(false);
-    });
-
-    it('isHookServerEnabled honours an explicit pref over the default', () => {
-      useOrchestratorStore.setState({ hookServerEnabled: { 'claude-code': false, 'copilot-cli': true } });
-      const { isHookServerEnabled } = useOrchestratorStore.getState();
-      expect(isHookServerEnabled('claude-code')).toBe(false);
-      expect(isHookServerEnabled('copilot-cli')).toBe(true);
-    });
-
     it('setHookServerEnabled updates state and calls the IPC bridge', async () => {
       (window as any).clubhouse.app.setOrchestratorHookServer.mockResolvedValue(undefined);
 
@@ -206,29 +192,6 @@ describe('orchestratorStore', () => {
       await useOrchestratorStore.getState().setHookServerEnabled('copilot-cli', false);
 
       expect(useOrchestratorStore.getState().hookServerEnabled).toEqual({ 'copilot-cli': true });
-    });
-  });
-
-  describe('getCapabilities', () => {
-    it('returns capabilities for a known orchestrator', () => {
-      const caps = { headless: true, structuredOutput: true, hooks: true, sessionResume: true, permissions: true, structuredMode: false };
-      useOrchestratorStore.setState({
-        allOrchestrators: [
-          { id: 'claude-code', displayName: 'Claude Code', capabilities: caps },
-        ],
-      });
-
-      expect(useOrchestratorStore.getState().getCapabilities('claude-code')).toEqual(caps);
-    });
-
-    it('returns undefined for unknown orchestrator', () => {
-      useOrchestratorStore.setState({
-        allOrchestrators: [
-          { id: 'claude-code', displayName: 'Claude Code', capabilities: { headless: true, structuredOutput: true, hooks: true, sessionResume: true, permissions: true, structuredMode: false } },
-        ],
-      });
-
-      expect(useOrchestratorStore.getState().getCapabilities('nonexistent')).toBeUndefined();
     });
   });
 

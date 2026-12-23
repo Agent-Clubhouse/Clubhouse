@@ -39,7 +39,6 @@ interface McpBindingStoreState {
    * still lists, such as a helper wire; the store then keeps it too.
    */
   unbind: (agentId: string, targetId: string, cause?: McpUnbindCause) => Promise<void>;
-  setInstructions: (agentId: string, targetId: string, instructions: Record<string, string>) => Promise<void>;
   /**
    * `start`: a wire just drawn, which starts with wake on too (the connection store decides).
    * `turnOn`: the group project tools the person turned on.
@@ -89,18 +88,6 @@ export const useMcpBindingStore = create<McpBindingStoreState>((set, get) => ({
     set((state) => ({
       bindings: state.bindings.filter(
         (b) => !(b.agentId === agentId && b.targetId === targetId),
-      ),
-    }));
-  },
-
-  setInstructions: async (agentId, targetId, instructions) => {
-    await window.clubhouse.mcpBinding.setInstructions(agentId, targetId, instructions);
-    // Optimistic update
-    set((state) => ({
-      bindings: state.bindings.map((b) =>
-        b.agentId === agentId && b.targetId === targetId
-          ? { ...b, instructions: Object.keys(instructions).length > 0 ? instructions : undefined }
-          : b,
       ),
     }));
   },

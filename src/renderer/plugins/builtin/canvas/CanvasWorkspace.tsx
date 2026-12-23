@@ -7,6 +7,7 @@ import { ZoneBackground } from './ZoneBackground';
 import { ZoneCard } from './ZoneCard';
 import { ZoneDeleteDialog } from './ZoneDeleteDialog';
 import { ZoneThemeProvider } from './ZoneThemeProvider';
+import { isGroupProjectView } from './canvas-bindings';
 import { useZoneContainment, getViewThemeOverride } from './zone-containment';
 import { CanvasViewComponent, type CanvasViewComponentProps } from './CanvasView';
 import { CanvasControls } from './CanvasControls';
@@ -41,6 +42,7 @@ import { PopupMenu } from '../../../components/PopupMenu';
 import { viewStructure } from './canvas-navigation-handoff';
 import { DeleteGroupProjectDialog } from '../../../features/settings/DeleteGroupProjectDialog';
 import { useGroupProjectStore } from '../../../stores/groupProjectStore';
+import { trackWindowDrag } from '../../../utils/window-drag';
 
 function CanvasGroupProjectDeleteDialog({ id, name, onClose }: { id: string; name: string; onClose: () => void }) {
   const remove = useGroupProjectStore((state) => state.remove);
@@ -172,6 +174,9 @@ const CanvasViewCard = React.memo(function CanvasViewCard({
     </ZoneThemeProvider>
   );
 });
+
+const isNotRunning = (agent: { status: string }) => agent.status === 'sleeping' || agent.status === 'error';
+const sleepingIds = (api: PluginAPI) => new Set(api.agents.list().filter(isNotRunning).map((agent) => agent.id));
 
 export function CanvasWorkspace({
   views,
@@ -325,20 +330,11 @@ export function CanvasWorkspace({
   const nonZoneViews = useMemo(() => views.filter((v) => v.type !== 'zone'), [views]);
 
   // ── Sleeping agent tracking (for wire dimming) ─────────────────
-  const [sleepingLocalIds, setSleepingLocalIds] = useState<ReadonlySet<string>>(() => {
-    const s = new Set<string>();
-    for (const a of api.agents.list()) {
-      if (a.status === 'sleeping' || a.status === 'error') s.add(a.id);
-    }
-    return s;
-  });
+  const [sleepingLocalIds, setSleepingLocalIds] = useState<ReadonlySet<string>>(() => sleepingIds(api));
   useEffect(() => {
     const sub = api.agents.onAnyChange(() => {
       setSleepingLocalIds((prev) => {
-        const next = new Set<string>();
-        for (const a of api.agents.list()) {
-          if (a.status === 'sleeping' || a.status === 'error') next.add(a.id);
-        }
+        const next = sleepingIds(api);
         if (prev.size === next.size && [...prev].every((id) => next.has(id))) return prev;
         return next;
       });
@@ -350,7 +346,7 @@ export function CanvasWorkspace({
   const sleepingAgentIds = useMemo(() => {
     const sleeping = new Set<string>(sleepingLocalIds);
     for (const [nsId, agent] of Object.entries(remoteAgents)) {
-      if (agent.status === 'sleeping' || agent.status === 'error') sleeping.add(nsId);
+      if (isNotRunning(agent)) sleeping.add(nsId);
     }
     return sleeping;
   }, [sleepingLocalIds, remoteAgents]);
@@ -358,14 +354,9 @@ export function CanvasWorkspace({
   // ── Satellite pause detection ─────────────────────────────────
   const satellitePaused = useAnnexClientStore((s) => s.satellitePaused);
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
-  const isAnySatellitePaused = useMemo(() => {
-    if (!activeProjectId || !isRemoteProjectId(activeProjectId)) return false;
-    const parsed = parseNamespacedId(activeProjectId);
-    if (!parsed) return false;
-    return !!satellitePaused[parsed.satelliteId];
-  }, [satellitePaused, activeProjectId]);
   // The paused computer's name when it's known (#2766).
   const activeSatelliteId = activeProjectId && isRemoteProjectId(activeProjectId) ? parseNamespacedId(activeProjectId)?.satelliteId ?? null : null;
+  const isAnySatellitePaused = !!activeSatelliteId && !!satellitePaused[activeSatelliteId];
   const pausedComputerName = useSatelliteName(activeSatelliteId);
 
   const handleWireClick = useCallback((binding: McpBindingEntry, event: React.MouseEvent) => {
@@ -515,12 +506,7 @@ export function CanvasWorkspace({
       flushViewportChange();
       setIsPanning(false);
     };
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
+    return trackWindowDrag(handleMouseMove, handleMouseUp);
   }, [isPanning, viewport.zoom, scheduleViewportChange, flushViewportChange, panStartRef]);
 
   // ── Mouse down: initiate pan or lasso selection ───────────────
@@ -560,15 +546,9 @@ export function CanvasWorkspace({
       onZoomView(null);
     } else {
       onZoomView(viewId);
-      const view = views.find((v) => v.id === viewId);
-      if (view) {
-        const rect = containerRef.current?.getBoundingClientRect();
-        if (rect) {
-          onViewportChange(viewportToCenterView(view, rect.width, rect.height, viewport.zoom));
-        }
-      }
+      handleCenterView(viewId);
     }
-  }, [views, viewport.zoom, zoomedViewId, onZoomView, onViewportChange]);
+  }, [zoomedViewId, onZoomView, handleCenterView]);
 
   // An agent gets one card per canvas (#2415). Picking an agent that already
   // has a card closes the empty picker card and brings the existing card into
@@ -869,8 +849,7 @@ export function CanvasWorkspace({
               icon: <CenterIcon size={14} />,
               onSelect: () => handleCenterViewFromMenu(viewContextMenu.viewId, handleCenterView),
             },
-            ...views.filter((view) => view.id === viewContextMenu.viewId && view.type === 'plugin'
-              && view.pluginWidgetType === 'plugin:group-project:group-project'
+            ...views.filter((view) => view.id === viewContextMenu.viewId && isGroupProjectView(view)
               && typeof view.metadata.groupProjectId === 'string').map((view) => ({
                 id: 'delete-group-project', label: 'Delete group project', danger: true,
                 onSelect: () => setDeleteGroup({ id: view.metadata.groupProjectId as string, name: view.displayName }),

@@ -152,8 +152,6 @@ export const DEFAULT_ANCHOR_WIDTH = 240;
 export const DEFAULT_ANCHOR_HEIGHT = 50;
 /** Anchors have a fixed height — they cannot be resized vertically. */
 export const ANCHOR_HEIGHT = 50;
-export const DEFAULT_STICKY_WIDTH = 250;
-export const DEFAULT_STICKY_HEIGHT = 250;
 export const DEFAULT_ZONE_WIDTH = 600;
 export const DEFAULT_ZONE_HEIGHT = 400;
 export const MIN_ZONE_WIDTH = 300;

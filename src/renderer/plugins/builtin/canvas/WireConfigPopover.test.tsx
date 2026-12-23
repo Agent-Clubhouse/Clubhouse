@@ -323,7 +323,7 @@ describe('WireConfigPopover', () => {
   });
 
   it('does not mirror instruction writes for bidirectional agent-to-agent connections', async () => {
-    const setInstructionsMock = vi.fn().mockResolvedValue(undefined);
+    const setInstructions = vi.spyOn(window.clubhouse.mcpBinding, 'setInstructions');
     const reverseBinding: McpBindingEntry = {
       agentId: 'agent-2',
       targetId: 'agent-1',
@@ -332,7 +332,6 @@ describe('WireConfigPopover', () => {
     };
     useMcpBindingStore.setState({
       bindings: [agentBinding, reverseBinding],
-      setInstructions: setInstructionsMock,
     } as any);
 
     const onUpdateWireDefinition = vi.fn();
@@ -358,7 +357,7 @@ describe('WireConfigPopover', () => {
         instructions: { '*': 'Be concise' }, revision: 'test', replaceAcrossSources: false,
       });
     });
-    expect(setInstructionsMock).not.toHaveBeenCalled();
+    expect(setInstructions).not.toHaveBeenCalled();
     expect(onUpdateWireDefinition).not.toHaveBeenCalled();
   });
 
@@ -463,11 +462,10 @@ describe('WireConfigPopover', () => {
   });
 
   it('does not set instructions on reverse binding for unidirectional connections', async () => {
-    const setInstructionsMock = vi.fn().mockResolvedValue(undefined);
+    const setInstructions = vi.spyOn(window.clubhouse.mcpBinding, 'setInstructions');
     // Only forward binding, no reverse
     useMcpBindingStore.setState({
       bindings: [agentBinding],
-      setInstructions: setInstructionsMock,
     } as any);
 
     const { getByTestId, findByTestId } = render(
@@ -484,6 +482,6 @@ describe('WireConfigPopover', () => {
         instructions: { '*': 'Be concise' }, revision: 'test', replaceAcrossSources: false,
       });
     });
-    expect(setInstructionsMock).not.toHaveBeenCalled();
+    expect(setInstructions).not.toHaveBeenCalled();
   });
 });

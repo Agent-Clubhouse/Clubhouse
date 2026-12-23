@@ -36,6 +36,7 @@ const DIRECTION_LABELS: Record<LayeredDirection, string> = {
 
 const DIRECTIONS: LayeredDirection[] = ['RIGHT', 'DOWN', 'LEFT', 'UP'];
 const ALGORITHMS: ElkAlgorithm[] = ['layered', 'radial', 'force', 'mrtree'];
+const usesDirection = (algorithm: ElkAlgorithm) => algorithm === 'layered' || algorithm === 'mrtree';
 
 const BUTTON_SIZE = 'w-7 h-7';
 
@@ -94,20 +95,18 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
   const [showLayoutMenu, setShowLayoutMenu] = useState(false);
   const algorithm = storedAlgorithm ?? 'layered';
   const direction = storedDirection ?? 'RIGHT';
-  const setAlgorithm = useCallback((alg: ElkAlgorithm) => onElkAlgorithmChange?.(alg), [onElkAlgorithmChange]);
-  const setDirection = useCallback((dir: LayeredDirection) => onElkDirectionChange?.(dir), [onElkDirectionChange]);
 
   const handleLayout = useCallback(() => {
     if (!onAutolayout) return;
-    onAutolayout({ algorithm, direction: algorithm === 'layered' || algorithm === 'mrtree' ? direction : undefined });
+    onAutolayout({ algorithm, direction: usesDirection(algorithm) ? direction : undefined });
   }, [onAutolayout, algorithm, direction]);
 
   const handleAlgorithmSelect = useCallback((alg: ElkAlgorithm) => {
-    setAlgorithm(alg);
+    onElkAlgorithmChange?.(alg);
     if (!onAutolayout) return;
-    onAutolayout({ algorithm: alg, direction: alg === 'layered' || alg === 'mrtree' ? direction : undefined });
+    onAutolayout({ algorithm: alg, direction: usesDirection(alg) ? direction : undefined });
     setShowLayoutMenu(false);
-  }, [onAutolayout, direction]);
+  }, [onElkAlgorithmChange, onAutolayout, direction]);
 
   return (
     <div
@@ -172,7 +171,7 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
       {hasViews && onAutolayout && (
         <div className="relative flex items-center gap-0.5">
           <CanvasIconButton
-            tooltip={`Auto layout (${ALGORITHM_LABELS[algorithm]}${algorithm === 'layered' || algorithm === 'mrtree' ? ' ' + DIRECTION_LABELS[direction] : ''})`}
+            tooltip={`Auto layout (${ALGORITHM_LABELS[algorithm]}${usesDirection(algorithm) ? ' ' + DIRECTION_LABELS[direction] : ''})`}
             size={BUTTON_SIZE}
             testId="canvas-auto-layout"
             onClick={handleLayout}
@@ -223,7 +222,7 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
                 </button>
               ))}
 
-              {(algorithm === 'layered' || algorithm === 'mrtree') && (
+              {usesDirection(algorithm) && (
                 <>
                   <div className="w-full h-px bg-surface-0 my-1" />
                   <div className="h-6 flex items-center px-2 text-xs text-ctp-overlay1">Direction</div>
@@ -232,8 +231,8 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
                       <Tooltip key={dir} content={dir.charAt(0) + dir.slice(1).toLowerCase()}>
                         <button
                           onClick={() => {
-                            setDirection(dir);
-                            if (onAutolayout) onAutolayout({ algorithm, direction: dir });
+                            onElkDirectionChange?.(dir);
+                            onAutolayout({ algorithm, direction: dir });
                           }}
                           aria-pressed={direction === dir}
                           className={`flex-1 h-7 text-center text-[13px] rounded-md transition-colors ${

@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useEffect, useRef, useId } from 'react';
 import type { CanvasWidgetComponentProps, AnnexAPI } from '../../../../shared/plugin-types';
-import type { TopicDigest } from '../../../../shared/group-project-types';
+import type { GroupProject, TopicDigest } from '../../../../shared/group-project-types';
 import type { HumanGroupRolesView } from '../../../../shared/human-group-roles';
 import { useGroupProjectStore } from '../../../stores/groupProjectStore';
 import { useBulletinReadStore } from '../../../stores/bulletinReadStore';
@@ -101,14 +101,17 @@ function CreationForm({
     if (!loaded) loadProjects();
   }, [loaded, loadProjects]);
 
+  const show = useCallback((project: GroupProject) => {
+    onUpdateMetadata({ groupProjectId: project.id, name: project.name, ...(referenceUnresolved && { __groupProjectReferenceUnresolved: false }) });
+  }, [onUpdateMetadata, referenceUnresolved]);
+
   const handleCreate = useCallback(async () => {
     const trimmed = name.trim();
     if (!trimmed || creating) return;
     setCreating(true);
     setError(null);
     try {
-      const project = await create(trimmed, projectId === undefined ? undefined : { projectId });
-      onUpdateMetadata({ groupProjectId: project.id, name: project.name, ...(referenceUnresolved && { __groupProjectReferenceUnresolved: false }) });
+      show(await create(trimmed, projectId === undefined ? undefined : { projectId }));
     } catch (err) {
       // Surface the failure instead of silently resetting the card. The most
       // common cause is an unregistered IPC handler ("No handler registered for
@@ -120,7 +123,7 @@ function CreationForm({
     } finally {
       setCreating(false);
     }
-  }, [name, creating, create, projectId, onUpdateMetadata, referenceUnresolved]);
+  }, [name, creating, create, projectId, show]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -148,7 +151,7 @@ function CreationForm({
           </select>
           <Button disabled={!projects.some((project) => project.id === selectedId)} onClick={() => {
             const project = projects.find((item) => item.id === selectedId);
-            if (project) onUpdateMetadata({ groupProjectId: project.id, name: project.name, ...(referenceUnresolved && { __groupProjectReferenceUnresolved: false }) });
+            if (project) show(project);
           }} className="self-start">Add existing</Button>
         </>
       )}
@@ -226,7 +229,14 @@ function ProjectView({
           <CreationForm projectId={projectId} onUpdateMetadata={onUpdateMetadata} referenceUnresolved />
         </div>
       ) : isExpanded ? (
-        <ExpandedProjectView groupProjectId={groupProjectId} onUpdateMetadata={onUpdateMetadata} ctx={ctx} />
+        <GroupProjectBoard
+          groupProjectId={groupProjectId}
+          ctx={ctx}
+          variant="card"
+          onUpdateMetadata={onUpdateMetadata}
+          headerActions={<OpenGroupProjectButton groupProjectId={groupProjectId} ctx={ctx} />}
+          settingsBand={<GroupProjectDefaultsPanel groupProjectId={groupProjectId} ctx={ctx} includeText />}
+        />
       ) : (
         <ProjectCard groupProjectId={groupProjectId} ctx={ctx} />
       )}
@@ -378,30 +388,6 @@ function MemberRow({ member, lead, onToggleLead }: { member: GroupProjectMember;
         <StarIcon filled={lead} />
       </IconButton>
     </li>
-  );
-}
-
-
-/* ---------- Expanded view: the shared board, with the card's own settings band ---------- */
-
-function ExpandedProjectView({
-  groupProjectId,
-  onUpdateMetadata,
-  ctx,
-}: {
-  groupProjectId: string;
-  onUpdateMetadata: (updates: Record<string, unknown>) => void;
-  ctx: GroupProjectContextValue;
-}) {
-  return (
-    <GroupProjectBoard
-      groupProjectId={groupProjectId}
-      ctx={ctx}
-      variant="card"
-      onUpdateMetadata={onUpdateMetadata}
-      headerActions={<OpenGroupProjectButton groupProjectId={groupProjectId} ctx={ctx} />}
-      settingsBand={<GroupProjectDefaultsPanel groupProjectId={groupProjectId} ctx={ctx} includeText />}
-    />
   );
 }
 

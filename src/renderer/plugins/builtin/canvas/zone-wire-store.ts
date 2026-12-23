@@ -21,6 +21,11 @@ export interface ZoneWireDefinition {
   targetType: 'zone' | 'agent' | 'group-project' | 'browser';
 }
 
+/** A zone wire as it is saved and as a paired computer gets it. */
+export function zoneWireRecord({ id, sourceZoneId, targetId, targetType }: ZoneWireDefinition): ZoneWireDefinition {
+  return { id, sourceZoneId, targetId, targetType };
+}
+
 export function generateZoneWireId(): string {
   return `zw_${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
 }

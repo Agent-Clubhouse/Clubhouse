@@ -69,10 +69,12 @@ export function CanvasSearch({ views, onSelectView }: CanvasSearchProps) {
     }
   }, [isOpen]);
 
-  // Return focus to the workspace so Cmd+F continues to work after close
-  const focusWorkspace = useCallback(() => {
-    const workspace = document.querySelector<HTMLElement>('[data-testid="canvas-workspace"]');
-    workspace?.focus();
+  const close = useCallback(() => {
+    setIsOpen(false);
+    setQuery('');
+    setCycling(false);
+    // Return focus to the workspace so Cmd+F continues to work after close
+    document.querySelector<HTMLElement>('[data-testid="canvas-workspace"]')?.focus();
   }, []);
 
   // Close on click outside
@@ -80,15 +82,12 @@ export function CanvasSearch({ views, onSelectView }: CanvasSearchProps) {
     if (!isOpen) return;
     const handleClick = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-        setQuery('');
-        setCycling(false);
-        focusWorkspace();
+        close();
       }
     };
     document.addEventListener('mousedown', handleClick);
     return () => document.removeEventListener('mousedown', handleClick);
-  }, [isOpen, focusWorkspace]);
+  }, [isOpen, close]);
 
   // Keyboard shortcut: Cmd/Ctrl+F to open search when canvas is focused.
   // Not Ctrl+F on macOS: that moves the caret forward in a text field (#2314).
@@ -110,11 +109,8 @@ export function CanvasSearch({ views, onSelectView }: CanvasSearchProps) {
   /** Navigate to a result and close search (used by click). */
   const handleSelect = useCallback((viewId: string) => {
     onSelectView(viewId);
-    setIsOpen(false);
-    setQuery('');
-    setCycling(false);
-    focusWorkspace();
-  }, [onSelectView, focusWorkspace]);
+    close();
+  }, [onSelectView, close]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
@@ -137,23 +133,9 @@ export function CanvasSearch({ views, onSelectView }: CanvasSearchProps) {
       setCycling(true);
       setSelectedIndex((i) => (i + 1) % filteredViews.length);
     } else if (e.key === 'Escape') {
-      setIsOpen(false);
-      setQuery('');
-      setCycling(false);
-      focusWorkspace();
+      close();
     }
-  }, [filteredViews, selectedIndex, handleSelect, onSelectView, focusWorkspace]);
-
-  const handleToggle = useCallback(() => {
-    setIsOpen((prev) => {
-      if (prev) {
-        setQuery('');
-        setCycling(false);
-        focusWorkspace();
-      }
-      return !prev;
-    });
-  }, [focusWorkspace]);
+  }, [filteredViews, selectedIndex, handleSelect, onSelectView, close]);
 
   const btnClass = 'w-7 h-7 flex items-center justify-center rounded-md text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text transition-colors';
 
@@ -161,7 +143,7 @@ export function CanvasSearch({ views, onSelectView }: CanvasSearchProps) {
     return (
       <Tooltip content={`Search views (${formatShortcut('Meta+F')})`}>
         <button
-          onClick={handleToggle}
+          onClick={() => setIsOpen(true)}
           className={btnClass}
           aria-label={`Search views (${formatShortcut('Meta+F')})`}
           data-testid="canvas-search-toggle"
@@ -205,7 +187,7 @@ export function CanvasSearch({ views, onSelectView }: CanvasSearchProps) {
         )}
         <Tooltip content="Close search">
           <button
-            onClick={handleToggle}
+            onClick={close}
             className={btnClass}
             aria-label="Close search"
             data-testid="canvas-search-close"

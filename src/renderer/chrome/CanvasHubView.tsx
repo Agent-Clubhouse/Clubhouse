@@ -3,6 +3,7 @@ import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
 import { createScopedStorage } from '../plugins/plugin-api-storage';
 import { getProjectCanvasStore, useAppCanvasStore } from '../plugins/builtin/canvas/main';
+import { moveListFocus } from '../components/layers';
 import { requestCanvasHubSelection } from './canvasHubNavigation';
 import { CANVAS_HUB_VIEW_ID } from './coreAppItems';
 import { rendererLog } from '../plugins/renderer-logger';
@@ -101,10 +102,7 @@ export function CanvasSwitcher() {
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
       e.preventDefault();
       if (!open) { setOpen(true); return; }
-      const items = Array.from(root.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
-      const index = items.indexOf(document.activeElement as HTMLElement);
-      const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (index + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-      items[next]?.focus();
+      moveListFocus(e, [...(root.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]);
     }
   }}>
     <button ref={trigger} aria-label={`Switch canvas: ${name}`} aria-haspopup="menu" aria-expanded={open} className={`rounded px-2 py-1 ${focus}`} onClick={() => setOpen(!open)}>{name} ▾</button>

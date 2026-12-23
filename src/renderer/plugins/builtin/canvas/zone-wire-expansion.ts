@@ -9,7 +9,7 @@
  */
 
 import type { CanvasView, AgentCanvasView, ZoneCanvasView } from './canvas-types';
-import type { PluginCanvasView as PluginCanvasViewType } from './canvas-types';
+import { isBrowserView, isGroupProjectView } from './canvas-bindings';
 import type { ZoneWireDefinition } from './zone-wire-store';
 
 export interface ExpandedBinding {
@@ -35,13 +35,12 @@ function agentTargets(views: CanvasView[]): BindingTarget[] {
 
 /** The browsers in a list of views, then its group projects. */
 function toolTargets(views: CanvasView[]): BindingTarget[] {
-  const plugins = views.filter((v): v is PluginCanvasViewType => v.type === 'plugin');
   return [
-    ...plugins
-      .filter((v) => v.pluginWidgetType === 'plugin:browser:webview')
+    ...views
+      .filter(isBrowserView)
       .map((v): BindingTarget => ({ targetId: v.id, targetKind: 'browser', targetName: v.displayName })),
-    ...plugins
-      .filter((v) => v.pluginWidgetType === 'plugin:group-project:group-project' && !!v.metadata?.groupProjectId)
+    ...views
+      .filter((v) => isGroupProjectView(v) && !!v.metadata?.groupProjectId)
       .map((v): BindingTarget => ({ targetId: v.metadata.groupProjectId as string, targetKind: 'group-project', targetName: v.displayName })),
   ];
 }

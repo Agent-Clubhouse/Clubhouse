@@ -10,7 +10,7 @@ import type { CanvasView, Viewport, Size } from './canvas-types';
 import type { PluginCanvasView as PluginCanvasViewType } from './canvas-types';
 import type { PluginAPI, CanvasWidgetMetadata } from '../../../../shared/plugin-types';
 import { getRegisteredWidgetType } from '../../canvas-widget-registry';
-import { screenToCanvas } from './canvas-operations';
+import { rectsOverlap, screenToCanvas, viewToRect } from './canvas-operations';
 
 interface PinnedWidgetBarProps {
   views: CanvasView[];
@@ -61,19 +61,7 @@ export function PinnedWidgetBar({
           const viewportWidth = containerSize.width / viewport.zoom;
           const viewportHeight = containerSize.height / viewport.zoom;
 
-          const doesOverlap = (px: number, py: number) => {
-            for (const other of views) {
-              if (other.id === view.id || other.type === 'zone') continue;
-              const { x: ox, y: oy } = other.position;
-              const ow = other.size.width;
-              const oh = other.size.height;
-              if (px < ox + ow && px + widgetSize.width > ox && py < oy + oh && py + widgetSize.height > oy) {
-                return true;
-              }
-            }
-            return false;
-          };
-
+          const others = views.filter((other) => other.id !== view.id && other.type !== 'zone').map(viewToRect);
           const candidates = [
             { x: viewportCenter.x - widgetSize.width / 2, y: viewportCenter.y - widgetSize.height / 2 },
             { x: viewportCenter.x - viewportWidth / 3, y: viewportCenter.y - viewportHeight / 3 },
@@ -82,13 +70,9 @@ export function PinnedWidgetBar({
             { x: viewportCenter.x + viewportWidth / 3 - widgetSize.width, y: viewportCenter.y + viewportHeight / 3 - widgetSize.height },
           ];
 
-          let finalPos = candidates[0];
-          for (const candidate of candidates) {
-            if (!doesOverlap(candidate.x, candidate.y)) {
-              finalPos = candidate;
-              break;
-            }
-          }
+          const finalPos = candidates.find((candidate) => (
+            !others.some((other) => rectsOverlap({ ...candidate, ...widgetSize }, other))
+          )) ?? candidates[0];
 
           onUpdateView(view.id, { metadata: newMetadata, position: finalPos, size: widgetSize });
         } else {

@@ -3,10 +3,12 @@
  */
 
 import { useState, useCallback, useEffect, useRef } from 'react';
-import type { CanvasView, AgentCanvasView as AgentCanvasViewType, PluginCanvasView as PluginCanvasViewType, ZoneCanvasView as ZoneCanvasViewType, Position, Viewport } from './canvas-types';
+import type { CanvasView, AgentCanvasView as AgentCanvasViewType, ZoneCanvasView as ZoneCanvasViewType, Position, Viewport } from './canvas-types';
 import { screenToCanvas } from './canvas-operations';
+import { isBrowserView, isGroupProjectView, wireEndId } from './canvas-bindings';
 import { useMcpBindingStore } from '../../../stores/mcpBindingStore';
 import { newWireDisabledTools } from '../../../../shared/wire-defaults';
+import { trackWindowDrag } from '../../../utils/window-drag';
 
 export interface WireDragState {
   /** The view initiating the drag (agent or zone). */
@@ -23,16 +25,14 @@ export function isValidWireTarget(source: CanvasView, target: CanvasView): boole
   if (target.id === source.id) return false;
   // Agents and zones can both target agents, browsers, group projects and zones
   if (target.type === 'zone') return true;
-  if (target.type === 'agent' && (target as AgentCanvasViewType).agentId) return true;
-  if (target.type === 'plugin' && (target as PluginCanvasViewType).pluginWidgetType === 'plugin:browser:webview') return true;
-  if (target.type === 'plugin' && (target as PluginCanvasViewType).pluginWidgetType === 'plugin:group-project:group-project' && target.metadata?.groupProjectId) return true;
-  return false;
+  if (target.type === 'agent') return !!target.agentId;
+  return isBrowserView(target) || (isGroupProjectView(target) && !!target.metadata?.groupProjectId);
 }
 
 function targetKind(view: CanvasView): 'agent' | 'browser' | 'group-project' | 'zone' {
   if (view.type === 'zone') return 'zone';
   if (view.type === 'agent') return 'agent';
-  if (view.type === 'plugin' && (view as PluginCanvasViewType).pluginWidgetType === 'plugin:group-project:group-project') return 'group-project';
+  if (isGroupProjectView(view)) return 'group-project';
   return 'browser';
 }
 
@@ -100,10 +100,6 @@ export function useWiring(
     });
   }, []);
 
-  const cancelWireDrag = useCallback(() => {
-    setWireDrag(null);
-  }, []);
-
   // Global mouse tracking during wire drag
   useEffect(() => {
     if (!wireDrag) return;
@@ -128,83 +124,45 @@ export function useWiring(
       const canvasPos = screenToCanvas(e.clientX, e.clientY, rect, viewportRef.current);
       const hitView = hitTestViews(canvasPos, viewsRef.current);
 
-      if (hitView && isValidWireTarget(wireDrag.sourceView, hitView)) {
-        const kind = targetKind(hitView);
-        const isZoneInvolved = wireDrag.sourceView.type === 'zone' || kind === 'zone';
+      const source = wireDrag.sourceView;
 
-        if (isZoneInvolved && onZoneWireRef.current) {
-          // Zone wire — delegate to zone wire handler
-          const sourceIsZone = wireDrag.sourceView.type === 'zone';
-          if (sourceIsZone) {
-            // Zone -> target
-            const resolvedTargetId = kind === 'agent'
-              ? (hitView as AgentCanvasViewType).agentId ?? hitView.id
-              : kind === 'group-project'
-              ? (hitView.metadata?.groupProjectId as string) ?? hitView.id
-              : hitView.id;
-            onZoneWireRef.current(wireDrag.sourceView.id, resolvedTargetId, kind as 'zone' | 'agent' | 'group-project' | 'browser');
-          } else if (wireDrag.sourceView.type === 'agent') {
-            // Agent -> zone: create a zone wire from the zone to the agent
-            // LB-CB-008: extract agentId to a local const for a consistent null guard
-            const sourceAgentId = (wireDrag.sourceView as AgentCanvasViewType).agentId;
-            if (sourceAgentId) {
-              onZoneWireRef.current(hitView.id, sourceAgentId, 'agent');
-            }
-          }
-        } else if (wireDrag.sourceView.type === 'agent') {
-          // Standard agent wire
-          // LB-CB-008: extract agentId once so the null guard and all usages are consistent
-          const agentSource = wireDrag.sourceView as AgentCanvasViewType;
-          const sourceAgentId = agentSource.agentId;
-          if (sourceAgentId) {
-            const resolvedTargetId = kind === 'agent'
-              ? (hitView as AgentCanvasViewType).agentId ?? hitView.id
-              : kind === 'group-project'
-              ? (hitView.metadata?.groupProjectId as string) ?? hitView.id
-              : hitView.id;
-            const projectName = (hitView.metadata?.projectName as string)
-              || (agentSource.metadata?.projectName as string)
-              || undefined;
-            const sourceLabel = agentSource.displayName || agentSource.title;
-            const targetLabel = hitView.displayName || hitView.title;
-            const fwdTarget = {
-              targetId: resolvedTargetId,
-              targetKind: kind as 'agent' | 'browser' | 'group-project',
-              label: targetLabel,
-              agentName: sourceLabel,
-              targetName: targetLabel,
+      if (hitView && isValidWireTarget(source, hitView)) {
+        const kind = targetKind(hitView);
+        const targetId = kind === 'group-project' ? (hitView.metadata?.groupProjectId as string) ?? hitView.id : wireEndId(hitView);
+
+        if ((source.type === 'zone' || kind === 'zone') && onZoneWireRef.current) {
+          if (source.type === 'zone') onZoneWireRef.current(source.id, targetId, kind);
+          // Agent -> zone: create a zone wire from the zone to the agent
+          else if (source.agentId) onZoneWireRef.current(hitView.id, source.agentId, 'agent');
+        } else if (source.type === 'agent' && source.agentId) {
+          const projectName = (hitView.metadata?.projectName as string)
+            || (source.metadata?.projectName as string)
+            || undefined;
+          const existing = bindingsRef.current ?? [];
+          const connect = (from: { id: string; name: string }, to: { id: string; name: string }, toKind: 'agent' | 'browser' | 'group-project') => {
+            const target = {
+              targetId: to.id,
+              targetKind: toKind,
+              label: to.name,
+              agentName: from.name,
+              targetName: to.name,
               projectName,
             };
             // A new agent wire lets its sender read, message and wake; reset needs turning on (#2969).
             // A pair that already has a binding (a helper or Dispatcher wire) keeps its own list.
-            const existing = bindingsRef.current ?? [];
-            const disabledTools = newWireDisabledTools(existing, sourceAgentId, resolvedTargetId, kind);
-            void Promise.resolve(bind(sourceAgentId, fwdTarget)).then(() => {
-              if (disabledTools) return setDisabledTools(sourceAgentId, resolvedTargetId, disabledTools, { start: true });
+            const disabledTools = newWireDisabledTools(existing, from.id, to.id, toKind);
+            void Promise.resolve(bind(from.id, target)).then(() => {
+              if (disabledTools) return setDisabledTools(from.id, to.id, disabledTools, { start: true });
             }).catch(() => {
               // telemetry-exempt: the wire definition keeps the list, and the reconcile loop binds it again
             });
-            onAddWireDefRef.current?.({ agentId: sourceAgentId, ...fwdTarget, ...(disabledTools && { disabledTools }) });
-
-            // Agent-to-agent wires: optionally create reverse direction
-            if (kind === 'agent' && createBidirectional) {
-              const revTarget = {
-                targetId: sourceAgentId,
-                targetKind: 'agent' as const,
-                label: sourceLabel,
-                agentName: targetLabel,
-                targetName: sourceLabel,
-                projectName,
-              };
-              const revDisabled = newWireDisabledTools(existing, resolvedTargetId, sourceAgentId, 'agent');
-              void Promise.resolve(bind(resolvedTargetId, revTarget)).then(() => {
-                if (revDisabled) return setDisabledTools(resolvedTargetId, sourceAgentId, revDisabled, { start: true });
-              }).catch(() => {
-                // telemetry-exempt: as above
-              });
-              onAddWireDefRef.current?.({ agentId: resolvedTargetId, ...revTarget, ...(revDisabled && { disabledTools: revDisabled }) });
-            }
-          }
+            onAddWireDefRef.current?.({ agentId: from.id, ...target, ...(disabledTools && { disabledTools }) });
+          };
+          const from = { id: source.agentId, name: source.displayName || source.title };
+          const to = { id: targetId, name: hitView.displayName || hitView.title };
+          connect(from, to, kind as 'agent' | 'browser' | 'group-project');
+          // Agent-to-agent wires: optionally create reverse direction
+          if (kind === 'agent' && createBidirectional) connect(to, from, 'agent');
         }
       }
 
@@ -217,12 +175,10 @@ export function useWiring(
       }
     };
 
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
+    const stopDrag = trackWindowDrag(handleMouseMove, handleMouseUp);
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
+      stopDrag();
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [wireDrag, containerRef, bind, createBidirectional]);
@@ -230,7 +186,6 @@ export function useWiring(
   return {
     wireDrag,
     startWireDrag,
-    cancelWireDrag,
     isWireDragging: wireDrag !== null,
   };
 }

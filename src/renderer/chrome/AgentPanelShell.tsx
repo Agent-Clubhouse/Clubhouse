@@ -148,6 +148,10 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
   const fileTab = state.innerTabs.files?.tabs.find(tab => tab.id === state.innerTabs.files?.activeTab);
   const label = pluginTab?.label ?? SURFACE_LABELS[state.surface] ?? 'Files';
   const resize = (value: number) => patch({ width: Math.round(Math.max(PANEL_MIN, Math.min(max, value))) });
+  const showTab = (id: string) => {
+    if (state.surface === 'files') useAgentPanelStore.getState().openFile(scope!, id);
+    else patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: id, tabs: tabs!.tabs.map(t => t.id === id && state.surface === 'artifacts' ? { ...t, version: t.pendingVersion ?? t.version, pendingVersion: undefined, changed: false } : t) } } });
+  };
   return <div ref={root} className="relative flex h-full min-w-0 min-h-0" data-testid="agent-panel-shell">
     <div className="flex-1 min-w-0 min-h-0" hidden={expanded} inert={modal || expanded ? true : undefined}>{children}</div>
     {visible && !overlay && !expanded && <div role="separator" tabIndex={0} aria-label="Resize agent panel" aria-orientation="vertical"
@@ -200,12 +204,10 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
               event.preventDefault();
               const index = all.findIndex(t => t.id === tab.id);
               const next = event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length;
-              if (state.surface === 'files') useAgentPanelStore.getState().openFile(scope!, all[next].id);
-              else patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: all[next].id, tabs: tabs!.tabs.map(t => t.id === all[next].id && state.surface === 'artifacts' ? { ...t, version: t.pendingVersion ?? t.version, pendingVersion: undefined, changed: false } : t) } } });
+              showTab(all[next].id);
               (event.currentTarget.closest('[role="tablist"]')?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next])?.focus();
             }}
-            onClick={() => state.surface === 'files' ? useAgentPanelStore.getState().openFile(scope!, tab.id)
-              : patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: tab.id, tabs: tabs!.tabs.map(t => t.id === tab.id && state.surface === 'artifacts' ? { ...t, version: t.pendingVersion ?? t.version, pendingVersion: undefined, changed: false } : t) } } })}>
+            onClick={() => showTab(tab.id)}>
             <span className="max-w-[180px] truncate">{tab.title}</span>{tab.changed && <span aria-label="New activity"> ●</span>}
           </button>
           {tabSurface && <button type="button" aria-label={`Close ${tab.title}`} className="mr-0.5 px-1 rounded hover:bg-surface-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue" onClick={() => {

@@ -6,39 +6,28 @@
  * new effort at its next start, and the setup-changed bar offers Restart.
  * Auto-sleep and the helper template reach a running agent at once (D82, D83).
  */
-import { useEffect, useId, useState } from 'react';
+import { useId } from 'react';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { normalizeIdleSleep } from '../../../shared/idle-sleep';
 import type { ManagedTemplateSettings } from '../../../shared/managed-agents-types';
 import { Field, selectClass } from '../agents/agentSettingsUi';
-import { managed, unwrap, useManagedAction } from './managedApi';
+import { managed, unwrap, useLive, useManagedAction } from './managedApi';
 import {
   EffortSelect, HELPER_TEMPLATE_HELP, HelperTemplateSelect, IDLE_SLEEP_HELP, IdleSleepSelect, effortHelp, useModelEfforts,
 } from './settings-fields';
 
 /**
  * The agent's saved config, read again after each save here and whenever a
- * managed setting or setup changes (a new model clears the effort).
+ * managed setting or setup changes (a new model clears the effort). A failed
+ * first read keeps the rows disabled; a failed refresh keeps the last config.
  */
 function useLiveSetting(projectPath: string, agentId: string) {
-  const [config, setConfig] = useState<DurableAgentConfig | null>(null);
+  const { value: config, reload } = useLive<DurableAgentConfig | null>(() => window.clubhouse.agent.getDurableConfig(projectPath, agentId), [projectPath, agentId]);
   const { busy: saving, error, run } = useManagedAction();
-  const [nonce, setNonce] = useState(0);
-  useEffect(() => {
-    let cancelled = false;
-    const load = () => {
-      window.clubhouse.agent.getDurableConfig(projectPath, agentId)
-        .then((c) => { if (!cancelled) setConfig(c ?? null); })
-        .catch(() => { /* telemetry-exempt: a failed first read keeps the rows disabled; a failed refresh keeps the last config read */ });
-    };
-    load();
-    const off = managed().onChanged(load);
-    return () => { cancelled = true; off(); };
-  }, [projectPath, agentId, nonce]);
   const save = async (settings: ManagedTemplateSettings) => {
     await run(() => unwrap(managed().applySettings(projectPath, agentId, settings)));
     // An error shows under the row, which goes back to the saved value.
-    setNonce((n) => n + 1);
+    reload();
   };
   return { config, saving, error, save };
 }

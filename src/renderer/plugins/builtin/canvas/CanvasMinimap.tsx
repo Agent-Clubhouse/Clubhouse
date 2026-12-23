@@ -15,6 +15,7 @@ import {
 import type { PluginCanvasView } from './canvas-types';
 import { CANVAS_Z } from './canvas-chrome';
 import { AnchorIcon } from './canvas-buttons';
+import { trackWindowDrag } from '../../../utils/window-drag';
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -217,12 +218,7 @@ export function CanvasMinimap({
       });
     };
     const handleMouseUp = () => setDragging(false);
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
+    return trackWindowDrag(handleMouseMove, handleMouseUp);
   }, [dragging, worldBounds, minimapSize, viewport.zoom, onViewportChange]);
 
   // Don't show minimap if no views and container is empty

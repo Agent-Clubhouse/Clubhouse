@@ -1,5 +1,6 @@
 import { AGENT_SETTINGS_PAGES, useAgentSettingsPages } from '../../features/agents/agentSettingsPages';
 import { reportChromeFeature } from '../telemetry';
+import { navRowClass } from './nav-row';
 
 /**
  * An agent's settings pages in the sidebar (#2015), the same pattern as
@@ -7,12 +8,6 @@ import { reportChromeFeature } from '../telemetry';
  * marks a page with unsaved edits. "Shell in worktree" opens the agent's
  * utility shell under the page.
  */
-
-// Same rows as SettingsNav.
-const rowClass = (active: boolean) =>
-  `w-full h-7 pl-3 pr-2 rounded-md flex items-center gap-2 text-[13px] text-left cursor-pointer ${
-    active ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext1 hover:bg-surface-0/60 hover:text-ctp-text'
-  }`;
 
 export function AgentSettingsNav() {
   const page = useAgentSettingsPages((s) => s.page);
@@ -40,7 +35,7 @@ export function AgentSettingsNav() {
               setPage(p);
               reportChromeFeature('agent_settings_page');
             }}
-            className={rowClass(active)}
+            className={navRowClass(active, 'pl-3 gap-2')}
           >
             <span className="truncate">{label}</span>
             {dirty ? (

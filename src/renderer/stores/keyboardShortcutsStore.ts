@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { SHORTCUT_OVERRIDES_KEY } from '../services/removed-home-data';
 import { CHROME_STORAGE_KEY } from '../chrome/storageKey';
 import { reportChromeActionFailed } from '../chrome/telemetry';
+import { omitRecordKey } from './agent/agentUtils';
 
 /** Legacy overrides used only to seed current bindings (docs/chrome-redesign-spec.md §5.3). */
 const OVERRIDES_KEY = SHORTCUT_OVERRIDES_KEY;
@@ -189,29 +190,21 @@ export const useKeyboardShortcutsStore = create<KeyboardShortcutsState>((set, ge
     saveChromeOverrides(overrides);
   }
   const build = (bindings: ShortcutOverrides) => buildShortcuts(CHROME_SHORTCUTS, bindings);
+  const save = (bindings: ShortcutOverrides) => {
+    set({ overrides: bindings, shortcuts: build(bindings), editingId: null });
+    saveChromeOverrides(bindings);
+  };
   return {
     shortcuts: build(overrides),
     editingId: null,
     overrides,
 
-    setBinding: (id, binding) => {
-      const newOverrides = { ...get().overrides, [id]: binding };
-      set({ overrides: newOverrides, shortcuts: build(newOverrides), editingId: null });
-      saveChromeOverrides(newOverrides);
-    },
+    setBinding: (id, binding) => save({ ...get().overrides, [id]: binding }),
 
-    resetBinding: (id) => {
-      const { [id]: _, ...rest } = get().overrides;
-      set({ overrides: rest, shortcuts: build(rest), editingId: null });
-      saveChromeOverrides(rest);
-    },
+    resetBinding: (id) => save(omitRecordKey(get().overrides, id)),
 
-    resetAll: () => {
-      const inert = Object.fromEntries(Object.entries(get().overrides).filter(([id]) => !CHROME_SHORTCUTS.some(def => def.id === id)));
-      set({ overrides: inert, shortcuts: build(inert), editingId: null });
-      saveChromeOverrides(inert);
-    },
-
+    // Overrides for actions this layout doesn't have are kept.
+    resetAll: () => save(Object.fromEntries(Object.entries(get().overrides).filter(([id]) => !CHROME_SHORTCUTS.some(def => def.id === id)))),
 
     startEditing: (id) => set({ editingId: id }),
     stopEditing: () => set({ editingId: null }),

@@ -4,7 +4,7 @@ import { Modal } from '../../components/Modal';
 import { Toggle } from '../../components/Toggle';
 import { Field, SectionHeading, inputClass, selectClass } from '../agents/agentSettingsUi';
 import { isListed, type ManagedAgentSetup, type ManagedConvertPreview, type ManagedPlainPreview } from '../../../shared/managed-agents-types';
-import { errorText, isStale, managed, unwrap, useManagedStatus, useManagedTemplates } from './managedApi';
+import { errorText, isStale, managed, unwrap, useConvertPreview, useManagedAction, useManagedStatus, useManagedTemplates } from './managedApi';
 import { legacyLine, migratedLine, migrationFailedLine, type LegacyUse } from './legacy';
 
 /**
@@ -32,13 +32,7 @@ export function ManagedGeneralSection({ projectPath, agentId, agentName, setup, 
   const [convertOpen, setConvertOpen] = useState(false);
   const [saveAsOpen, setSaveAsOpen] = useState(false);
   const [plainOpen, setPlainOpen] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const run = async (fn: () => Promise<unknown>) => {
-    setBusy(true);
-    setError(null);
-    try { await fn(); } catch (err) { /* telemetry-exempt: shown to the person beside the control */ setError(errorText(err)); } finally { setBusy(false); }
-  };
+  const { busy, error, run } = useManagedAction();
   const templateName = setup?.templateId ? templates.value?.find((t) => t.id === setup.templateId)?.name : undefined;
 
   return (
@@ -138,22 +132,6 @@ export function convertSummary(p: Pick<ManagedConvertPreview, 'blocks' | 'skills
   return parts.length > 0 ? `Becomes: ${parts.join(', ')}.` : 'It has no instructions, skills or MCP servers to bring over yet.';
 }
 
-/** What Keep would bring over, read when the dialog opens. Nothing is written until Switch to managed. */
-function useConvertPreview(projectPath: string, agentId: string): { preview: ManagedConvertPreview | null; error: string | null } {
-  const [preview, setPreview] = useState<ManagedConvertPreview | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    setPreview(null);
-    setError(null);
-    unwrap(managed().previewConvert(projectPath, agentId))
-      .then((p) => { if (!cancelled) setPreview(p); })
-      .catch((err) => { /* telemetry-exempt: shown to the person in the dialog */ if (!cancelled) setError(errorText(err)); });
-    return () => { cancelled = true; };
-  }, [projectPath, agentId]);
-  return { preview, error };
-}
-
 function ConvertDialog({ projectPath, agentId, agentName, templates, busy, error, onCancel, onConvert }: {
   projectPath: string;
   agentId: string;
@@ -166,7 +144,7 @@ function ConvertDialog({ projectPath, agentId, agentName, templates, busy, error
 }) {
   const [keep, setKeep] = useState(true);
   const [templateId, setTemplateId] = useState(templates[0]?.id ?? '');
-  const { preview, error: previewError } = useConvertPreview(projectPath, agentId);
+  const { value: preview, error: previewError } = useConvertPreview(projectPath, agentId);
   return (
     <Modal
       open
@@ -253,8 +231,7 @@ function SwitchToPlainDialog({ projectPath, agentId, agentName, onClose }: {
   const [preview, setPreview] = useState<ManagedPlainPreview | null>(null);
   const [instructions, setInstructions] = useState<'keep' | 'before'>('keep');
   const [mcp, setMcp] = useState<'keep' | 'before'>('keep');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useManagedAction();
   const load = useCallback(() => unwrap(managed().previewUnmanage(projectPath, agentId)).then(setPreview), [projectPath, agentId]);
   useEffect(() => {
     load().catch((err) => { /* telemetry-exempt: shown to the person in the dialog */ setError(errorText(err)); });
@@ -262,21 +239,16 @@ function SwitchToPlainDialog({ projectPath, agentId, agentName, onClose }: {
 
   const submit = async () => {
     if (!preview) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await unwrap(managed().unmanage(projectPath, agentId, {
         restoreInstructions: instructions === 'before', restoreMcp: mcp === 'before', token: preview.token,
       }));
       onClose();
-    } catch (err) {
-      // telemetry-exempt: shown to the person in the dialog
+    }, async (err) => {
       setError(errorText(err));
       // The files changed since: show them as they are now before the person decides again.
       if (isStale(err)) await load().catch(() => { /* the stale message already shows */ });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const i = preview?.instructions;

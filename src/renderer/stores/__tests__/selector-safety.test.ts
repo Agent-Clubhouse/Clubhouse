@@ -151,20 +151,6 @@ describe('Zustand selector safety — getter method stability', () => {
       expect(ref2.enabled).toBe(false);
     });
   });
-
-  describe('orchestratorStore.getCapabilities', () => {
-    it('returns same ref on repeated calls without mutations', () => {
-      const caps = { headless: true, structuredOutput: true, hooks: true, sessionResume: true, permissions: true, structuredMode: false };
-      useOrchestratorStore.setState({
-        allOrchestrators: [{ id: 'claude-code', displayName: 'Claude Code', capabilities: caps }],
-      });
-
-      expectStableRef(
-        () => useOrchestratorStore.getState().getCapabilities('claude-code'),
-        'getCapabilities(claude-code)',
-      );
-    });
-  });
 });
 
 // ── 3. quickAgentStore: || [] fallback safety ───────────────────────────

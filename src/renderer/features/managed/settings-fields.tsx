@@ -5,12 +5,12 @@
  * in its own rows and saves them its own way. Each edits an ordinary agent
  * setting, stored where it always is.
  */
-import { useEffect, useState } from 'react';
 import { isListed } from '../../../shared/managed-agents-types';
 import { AGENT_IDLE_SLEEP_MINUTES, formatIdleMinutes, normalizeIdleSleep, resolveIdleSleep, type AgentIdleSleep } from '../../../shared/idle-sleep';
+import { useReadFor } from '../../hooks/useRead';
 import { effortWord } from '../agents/chat/Composer';
 import { useAppIdleMinutes } from '../agents/details/AutoSleepRow';
-import { managed, unwrap, useManagedTemplates } from './managedApi';
+import { managed, unwrap, useLive, useManagedTemplates } from './managedApi';
 import { autoPickSentence, useAutoPick } from '../settings/helper-auto-pick';
 
 /**
@@ -19,24 +19,14 @@ import { autoPickSentence, useAutoPick } from '../settings/helper-auto-pick';
  * or when the list can't be read.
  */
 export function useModelEfforts(cli: string | undefined, projectPath?: string): { levelsFor: (model: string) => string[]; loading: boolean } {
-  const key = cli ? `${cli}\n${projectPath ?? ''}` : null;
-  const [loaded, setLoaded] = useState<{ key: string; levels: Record<string, string[]> } | null>(null);
-  useEffect(() => {
-    if (!cli || !key) return;
-    let cancelled = false;
-    void unwrap(managed().modelEfforts(cli, projectPath))
-      .then((levels) => { if (!cancelled) setLoaded({ key, levels }); })
-      // telemetry-exempt: the Effort row offers only the CLI default.
-      .catch(() => { if (!cancelled) setLoaded({ key, levels: {} }); });
-    return () => { cancelled = true; };
-  }, [cli, projectPath, key]);
-  const current = loaded && loaded.key === key ? loaded.levels : null;
+  // A list that can't be read leaves the Effort row only the CLI default.
+  const levels = useReadFor<Record<string, string[]>>(!!cli, [cli, projectPath], () => unwrap(managed().modelEfforts(cli!, projectPath)), {});
   return {
     levelsFor: (model: string) => {
       const id = model && model !== 'default' ? model : 'default';
-      return current?.[id] ?? current?.[id.replace(/\[1m\]$/i, '')] ?? [];
+      return levels?.[id] ?? levels?.[id.replace(/\[1m\]$/i, '')] ?? [];
     },
-    loading: !!key && !current,
+    loading: !!cli && !levels,
   };
 }
 
@@ -100,19 +90,7 @@ export function HelperSelectionHelp() {
 
 /** The app's default helper template id, or null until read. */
 export function useDefaultHelperTemplate(): string | null {
-  const [id, setId] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    const load = () => {
-      void unwrap(managed().getDefaultHelperTemplate())
-        .then((v) => { if (!cancelled) setId(v); })
-        .catch(() => { /* telemetry-exempt: the row says "App default" without the name */ });
-    };
-    load();
-    const off = managed().onChanged(load);
-    return () => { cancelled = true; off(); };
-  }, []);
-  return id;
+  return useLive<string | null>(() => unwrap(managed().getDefaultHelperTemplate()), []).value;
 }
 
 /** "Helper template": which template its helpers start from when start_helper names none. Empty is the app's default. A retired built-in shows only while chosen. */

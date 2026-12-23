@@ -1,7 +1,7 @@
 import { ReactNode, RefObject, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from './Button';
-import { isInLayerPortal, isTopModal, pushModal, removeModal } from './layers';
+import { focusables, isInLayerPortal, isTopModal, keepTabInside, pushModal, removeModal } from './layers';
 
 /**
  * The app's dialog (#2014): chrome tokens, a 44px title row with a close
@@ -48,12 +48,6 @@ interface Props {
   children: ReactNode | ((dismiss: () => void) => ReactNode);
 }
 
-const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
-
-function focusables(root: HTMLElement): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => !el.closest('[inert]'));
-}
-
 export function Modal({
   open, onClose, onDismiss, busy = false, dirty = false, title, 'aria-label': ariaLabel, 'aria-describedby': ariaDescribedBy, width = 'w-[360px]', height, backdrop = 'default', backdropTestId, testId,
   footer, padding = 'default', initialFocusRef, children,
@@ -92,13 +86,7 @@ export function Modal({
       if (e.key !== 'Tab' || !panelRef.current) return;
       // Focus in a menu or tooltip portaled from this modal counts as inside; the popup handles Tab.
       if (isInLayerPortal(document.activeElement)) return;
-      const all = focusables(panelRef.current);
-      if (all.length === 0) { e.preventDefault(); panelRef.current.focus(); return; }
-      const first = all[0];
-      const last = all[all.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey && (active === first || !panelRef.current.contains(active))) { e.preventDefault(); last.focus(); }
-      else if (!e.shiftKey && (active === last || !panelRef.current.contains(active))) { e.preventDefault(); first.focus(); }
+      keepTabInside(e, panelRef.current);
     };
     document.addEventListener('keydown', onKey);
     return () => {
