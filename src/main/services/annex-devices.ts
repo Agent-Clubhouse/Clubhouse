@@ -31,7 +31,7 @@ interface Sources {
   addressOf: (fingerprint: string) => string | undefined;
   /** Where a member's join is confirmed, while it isn't everywhere yet (#3061). */
   joinOf?: (fingerprint: string) => membership.NetworkConfirmation | null;
-  /** Removals some members haven't heard of yet. */
+  /** Removals some members haven't heard of yet, or whose device they still list. */
   removals?: membership.NetworkConfirmation[];
   /**
    * Devices with an authenticated network channel open to this machine now (#3608), checked
@@ -278,7 +278,7 @@ export function buildDeviceList(sources: Sources): AnnexDevice[] {
   for (const peer of sources.sessionPeers) add(peer, true);
   for (const peer of sources.peers) add(peer, false);
 
-  // Removed members some others haven't heard about yet: listed until they have.
+  // Removed members some others haven't heard about yet, or still list: listed until neither is so.
   for (const r of sources.removals ?? []) {
     if (seen.has(r.fingerprint)) continue;
     seen.add(r.fingerprint);
@@ -293,7 +293,7 @@ export function buildDeviceList(sources: Sources): AnnexDevice[] {
       pairedAt: '',
       lastSeen: '',
       problem: null,
-      confirmation: { kind: 'removal', confirmedBy: r.confirmedBy.map(nameOf), waitingOn: r.waitingOn.map(nameOf) },
+      confirmation: { kind: 'removal', confirmedBy: r.confirmedBy.map(nameOf), waitingOn: r.waitingOn.map(nameOf), ...(r.stillOn && { stillOn: r.stillOn.map(nameOf) }) },
     });
   }
 
@@ -311,7 +311,7 @@ export function listDevices(): AnnexDevice[] {
  */
 export function removeDevice(fingerprint: string): boolean {
   const peer = annexPeers.getPeer(fingerprint);
-  // A network member is removed everywhere: every member hears before its connections are cut (#3061).
+  // Every member is told of a network member's removal before its connections are cut (#3061); each decides whether it takes it.
   // (forgetSatellite and revokePeer record it too; it's recorded once.)
   if (peer?.role === 'member') membership.noteLocalRemoval(fingerprint);
   // This machine's own connection to it, if it's (or was found as) a satellite here.

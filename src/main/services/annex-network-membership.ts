@@ -9,8 +9,9 @@
  * - Pairing a new desktop with any member makes it a member there; that member
  *   then tells the others, and each of them pins it and connects to it.
  * - Removing a device here tells every member. Each removes it when it hears so
- *   from a member it paired with itself, or from the device being removed. A member
- *   that was off hears on its next connection, from whichever member it reaches.
+ *   from a member it paired with itself, or from the device being removed. Any other
+ *   member keeps the device until it's removed there, and is shown as still having it.
+ *   A member that was off hears on its next connection, and decides the same way.
  * - A removal that names this computer waits for the person here to answer.
  * - Every channel opens with each side's full view (`members`), so the two
  *   catch up both ways. A change is sent to every connected member as a new full
@@ -54,6 +55,8 @@ interface MembershipState {
   removals: NetworkRemoval[];
   /** `join:<fp>` or `remove:<fp>` → fingerprints of members whose view shows it. */
   confirmations: Record<string, string[]>;
+  /** `remove:<fp>` → fingerprints of members whose view still lists that device, for removals made here. */
+  stillOn?: Record<string, string[]>;
   /** Latest rename seen per device (ISO time), so an older one never wins. */
   renamedAt: Record<string, string>;
   /** Names of removed devices, for showing where a removal is confirmed. */
@@ -87,6 +90,7 @@ function state(): MembershipState {
   const s = store.get();
   return {
     removals: s.removals ?? [], confirmations: s.confirmations ?? {}, renamedAt: s.renamedAt ?? {}, removedNames: s.removedNames ?? {}, removedKinds: s.removedKinds ?? {},
+    ...(s.stillOn && { stillOn: s.stillOn }),
     ...(s.selfJoinedAt && { selfJoinedAt: s.selfJoinedAt }),
     ...(s.selfPairing && { selfPairing: s.selfPairing }),
     ...(s.deferredRemovals && { deferredRemovals: s.deferredRemovals }),
@@ -124,15 +128,21 @@ const changeListeners = listenerSet();
 /** Hears every change to the membership (for pushing it to phones, #3062). */
 export const onMembershipChanged = changeListeners.on;
 
-function save(next: MembershipState): void {
+/** Saves, and settles once it's on disk. What's in memory is `next` either way. */
+function write(next: MembershipState): Promise<void> {
   if (next.removals.length > REMOVALS_KEPT) {
     next.removals = [...next.removals].sort((x, y) => Date.parse(y.removedAt) - Date.parse(x.removedAt)).slice(0, REMOVALS_KEPT);
   }
-  void Promise.resolve(store.save(next)).catch((err: unknown) => {
-    logFailure('core:annex', 'Could not save Annex Network state', err);
-  });
+  const written = Promise.resolve(store.save(next));
   devicesChanged();
   changeListeners.emitToCurrent();
+  return written;
+}
+
+function save(next: MembershipState): void {
+  void write(next).catch((err: unknown) => {
+    logFailure('core:annex', 'Could not save Annex Network state', err);
+  });
 }
 
 const lower = (fp: string) => fp.toLowerCase();
@@ -229,13 +239,14 @@ function toMembers(): (fp: string) => boolean {
   return (fp) => members.has(lower(fp));
 }
 
-function sendView(): void {
+/** Sends this computer's view to every connected member, or only to `only`. */
+function sendView(only?: string): void {
   if (!annexSettings.networkEnabled()) return;
   const view = currentView();
   const accepts = toMembers();
   const told: string[] = [];
   networkChannel.broadcast({ v: NETWORK_PROTOCOL_VERSION, type: 'members', members: view.members, removals: view.removals }, (fp) => {
-    if (!accepts(fp)) return false;
+    if (!accepts(fp) || (only !== undefined && lower(fp) !== lower(only))) return false;
     told.push(fp);
     return true;
   });
@@ -429,6 +440,17 @@ function confirm(s: MembershipState, key: string, by: string): boolean {
   return true;
 }
 
+/** Notes whether a member still lists a device removed here. Returns whether that changed. */
+function noteListed(s: MembershipState, key: string, by: string, listed: boolean): boolean {
+  const others = (list: string[] = []) => list.filter((fp) => lower(fp) !== lower(by));
+  const still = s.stillOn?.[key] ?? [];
+  const done = s.confirmations[key] ?? [];
+  if ((others(still).length < still.length) === listed && (others(done).length < done.length) !== listed) return false;
+  s.stillOn = { ...s.stillOn, [key]: listed ? [...others(still), by] : others(still) };
+  s.confirmations[key] = listed ? others(done) : [...others(done), by];
+  return true;
+}
+
 /** Keep bounded removal traffic without granting an unconfirmed sender authority. */
 function deferRemovals(s: MembershipState, sender: AnnexPeer, incoming: NetworkRemoval[]): boolean {
   if (!incoming.length) return false;
@@ -613,10 +635,16 @@ function applyRemoval(removal: NetworkRemoval, from: string, s: MembershipState)
   return true;
 }
 
+/** Whether this machine's own pairing is a later one than a removal of it ends. */
+function pairedSince(removal: NetworkRemoval, s: MembershipState): boolean {
+  const self = s.selfPairing;
+  return !!self && !endsPairing(removal, { pairingId: self.id, joinedAt: self.joinedAt });
+}
+
 /** A removal of this machine from before it last joined is stale: by its pairing when both name one, else by time. */
 function staleForSelf(removal: NetworkRemoval, s: MembershipState): boolean {
-  const self = s.selfPairing;
-  if (removal.pairingId && self) return !endsPairing(removal, { pairingId: self.id, joinedAt: self.joinedAt });
+  if (pairedSince(removal, s)) return true;
+  if (removal.pairingId && s.selfPairing) return false;
   return !!s.selfJoinedAt && Date.parse(removal.removedAt) <= Date.parse(s.selfJoinedAt);
 }
 
@@ -627,20 +655,24 @@ function savedSelfRemoval(value: unknown): NetworkRemoval | undefined {
     && typeof r.removedAt === 'string' && !Number.isNaN(Date.parse(r.removedAt)) ? r as NetworkRemoval : undefined;
 }
 
-/** The request still waiting for an answer: well formed, and about this computer's current pairing. */
+/**
+ * The request still waiting for an answer: well formed, and about this computer's current pairing.
+ * Pairing another device moves `selfJoinedAt` but not that pairing, so the time isn't used here.
+ */
 function openLeaveRequest(s: MembershipState): HeldLeaveRequest | undefined {
   const held = s.leaveRequest;
   if (!held || typeof held.id !== 'string' || typeof held.from !== 'string') return undefined;
   const removal = savedSelfRemoval(held.removal);
-  return removal && !staleForSelf(removal, s) ? held : undefined;
+  return removal && !pairedSince(removal, s) ? held : undefined;
 }
 
 /** Keeps a removal of this computer for the person here to answer. Returns whether there's a new one to ask about. */
 function holdLeaveRequest(removal: NetworkRemoval, from: string, s: MembershipState): boolean {
   if (staleForSelf(removal, s)) return false;
-  // Already agreed to, turned down, or being asked about. Only a newer removal asks again.
+  // Already agreed to, turned down, or being asked about: that covers the pairing it named, whatever the
+  // time on this one. Without a pairing on both, only a newer removal asks again.
   for (const answered of [removalOf(removal.fingerprint, s), savedSelfRemoval(s.declinedRemoval), openLeaveRequest(s)?.removal]) {
-    if (answered && covers(answered, removal)) return false;
+    if (answered && ((answered.pairingId && answered.pairingId === removal.pairingId) || covers(answered, removal))) return false;
   }
   s.leaveRequest = { id: randomUUID(), removal, from, fromName: annexPeers.getPeer(from)?.alias || 'Another device' };
   appLog('core:annex', 'info', 'Asking before leaving the Annex Network at another device\'s request', { meta: { from } });
@@ -748,7 +780,9 @@ function onMessage(from: string, message: NetworkMessage): void {
       changed = addMember(message.member, from, s) || changed;
       break;
     case 'member-removed':
-      changed = applyRemoval(message.removal, from, s) || changed;
+      if (applyRemoval(message.removal, from, s)) changed = true;
+      // Nothing changed here, so no new view goes out: show the member that asked what's listed here.
+      else if (!isSelf(message.removal.fingerprint)) sendView(from);
       break;
     case 'members': {
       for (const removal of message.removals) changed = applyRemoval(removal, from, s) || changed;
@@ -768,6 +802,16 @@ function onMessage(from: string, message: NetworkMessage): void {
         // Theirs confirms ours when it ends the same pairing or a later one (#3107).
         if (ours && `remove:${lower(removal.fingerprint)}` in s.confirmations && covers(removal, ours)) {
           confirmed = confirm(s, `remove:${lower(removal.fingerprint)}`, from) || confirmed;
+        }
+      }
+      // A member that doesn't take a removal from here records nothing, so what it lists decides too.
+      // Only a view that lists this computer counts: a device that isn't in a network with it shows only itself.
+      if (message.members.some((m) => isSelf(m.fingerprint))) {
+        for (const ours of s.removals) {
+          const key = `remove:${lower(ours.fingerprint)}`;
+          if (!(key in s.confirmations)) continue;
+          const seen = theirs.get(lower(ours.fingerprint));
+          confirmed = noteListed(s, key, from, !!seen && endsPairing(ours, seen)) || confirmed;
         }
       }
       break;
@@ -827,7 +871,6 @@ export function vouchFromPhone(phone: string, members: NetworkMember[]): VouchRe
   if (result.added.length > 0) {
     s.selfJoinedAt = now;
     s.removals = s.removals.filter((r) => !isSelf(r.fingerprint));
-    delete s.leaveRequest;
   }
   save(s);
   if (result.added.length > 0) sendView();
@@ -854,8 +897,11 @@ export function noteLocalJoin(fingerprint: string): void {
   // This machine joined (or rejoined) now: any removal of it from before is stale.
   s.selfJoinedAt = new Date().toISOString();
   s.removals = s.removals.filter((r) => !isSelf(r.fingerprint));
-  // If the same pairing is still in question, the next member to say so asks again.
-  delete s.leaveRequest;
+  // A question about leaving stays, unless the device that raised it is the one paired now, or no other
+  // member is left to leave.
+  const asked = openLeaveRequest(s);
+  const other = (fp: string) => lower(fp) !== lower(fingerprint);
+  if (!asked || !other(asked.from) || !memberPeers().some((p) => other(p.fingerprint))) delete s.leaveRequest;
   save(s);
   sendView();
 }
@@ -883,6 +929,7 @@ export function noteLocalRemoval(fingerprint: string): void {
   };
   s.removals = [...s.removals.filter((r) => lower(r.fingerprint) !== lower(fingerprint)), removal];
   s.confirmations[`remove:${lower(fingerprint)}`] = [];
+  if (s.stillOn) s.stillOn = { ...s.stillOn, [`remove:${lower(fingerprint)}`]: [] };
   s.removedNames[lower(fingerprint)] = peer.alias;
   s.removedKinds = { ...(s.removedKinds ?? {}), [lower(fingerprint)]: peer.kind ?? 'desktop' };
   delete s.confirmations[`join:${lower(fingerprint)}`];
@@ -892,18 +939,23 @@ export function noteLocalRemoval(fingerprint: string): void {
   sendView();
 }
 
+/** A request answered with Leave whose answer isn't on disk: still shown, though its members are gone. */
+let unsavedLeave: string | undefined;
+
 /** The removal of this computer waiting for an answer here, if there is one. */
 export function leaveRequest(): AnnexLeaveRequest | null {
   const held = openLeaveRequest(state());
   // With no members left there is no network to leave.
-  return held && memberPeers().length > 0 ? { id: held.id, from: held.fromName } : null;
+  return held && (memberPeers().length > 0 || held.id === unsavedLeave) ? { id: held.id, from: held.fromName } : null;
 }
 
 /**
  * The person here answers: leave the network, or keep this computer in it. False when that
  * request isn't the one waiting any more. Only this ever acts on a removal of this computer.
+ * Settles once the answer is on disk. If it can't be saved it throws and the request waits again;
+ * after Leave the pairings have ended by then, and answering again only saves that.
  */
-export function answerLeaveRequest(id: string, leave: boolean): boolean {
+export async function answerLeaveRequest(id: string, leave: boolean): Promise<boolean> {
   const s = state();
   const held = openLeaveRequest(s);
   if (!held || held.id !== id) return false;
@@ -917,7 +969,18 @@ export function answerLeaveRequest(id: string, leave: boolean): boolean {
     s.declinedRemoval = held.removal;
     appLog('core:annex', 'info', 'Kept this computer in its Annex Network', { meta: { from: held.from } });
   }
-  save(s);
+  try {
+    await write(s);
+  } catch (err) {
+    logFailure('core:annex', 'Could not save the answer about leaving the Annex Network', err);
+    const now = state();
+    now.leaveRequest ??= held;
+    delete now.declinedRemoval;
+    unsavedLeave = leave ? held.id : undefined;
+    save(now);
+    throw new Error('Could not save the answer.');
+  }
+  unsavedLeave = undefined;
   return true;
 }
 
@@ -949,16 +1012,20 @@ export interface NetworkConfirmation {
   confirmedBy: string[];
   /** Members it hasn't reached yet (they may be off). */
   waitingOn: string[];
+  /** For a removal: members that still list the device, so it has to be removed there too. Absent when there are none. */
+  stillOn?: string[];
 }
 
 function confirmationFor(key: string, subject: string, s: MembershipState): NetworkConfirmation {
   const confirmedBy = (s.confirmations[key] ?? []).filter((fp) => lower(fp) !== lower(subject));
   // Phones never open the membership channel, so they can't confirm: only computers are waited on.
-  const waitingOn = memberPeers()
+  const open = memberPeers()
     .filter((p) => p.kind !== 'phone')
     .map((p) => p.fingerprint)
     .filter((fp) => lower(fp) !== lower(subject) && !confirmedBy.some((c) => lower(c) === lower(fp)));
-  return { fingerprint: subject, confirmedBy, waitingOn };
+  const lists = (fp: string) => (s.stillOn?.[key] ?? []).some((c) => lower(c) === lower(fp));
+  const stillOn = open.filter(lists);
+  return { fingerprint: subject, confirmedBy, waitingOn: open.filter((fp) => !lists(fp)), ...(stillOn.length > 0 && { stillOn }) };
 }
 
 /** A join's confirmations, or null when it isn't one this machine tracks. */
@@ -968,13 +1035,13 @@ export function joinConfirmation(fingerprint: string): NetworkConfirmation | nul
   return key in s.confirmations ? confirmationFor(key, fingerprint, s) : null;
 }
 
-/** Removals made on this machine that haven't reached every member yet (ones heard from others aren't tracked here). */
+/** Removals made on this machine that aren't done on every member yet (ones heard from others aren't tracked here). */
 export function pendingRemovals(): NetworkConfirmation[] {
   const s = state();
   return s.removals
     .filter((r) => `remove:${lower(r.fingerprint)}` in s.confirmations)
     .map((r) => ({ ...confirmationFor(`remove:${lower(r.fingerprint)}`, r.fingerprint, s), name: s.removedNames[lower(r.fingerprint)], kind: s.removedKinds?.[lower(r.fingerprint)] }))
-    .filter((c) => c.waitingOn.length > 0);
+    .filter((c) => c.waitingOn.length > 0 || !!c.stillOn);
 }
 
 /** Test helper. */
@@ -982,6 +1049,7 @@ export function resetMembershipForTests(): void {
   unsubscribe?.();
   unsubscribe = null;
   hooks = null;
+  unsavedLeave = undefined;
   store.save({ ...EMPTY });
   knownCertificates.resetKnownCertificatesForTests(knownCertificates.memoryKnownCertificatesForTests());
 }

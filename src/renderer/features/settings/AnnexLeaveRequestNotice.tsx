@@ -29,7 +29,7 @@ export function AnnexLeaveRequestNotice({ devices }: { devices: AnnexDevice[] })
     await window.clubhouse.annex.answerLeaveRequest(request.id, leave);
     // A newer request may have replaced the one answered: show whatever is waiting now.
     setRequest(await window.clubhouse.annex.getLeaveRequest());
-  }, () => "That didn't finish. Try again.");
+  }, () => "Your answer couldn't be saved. Try again.");
 
   return (
     <div className="mt-[22px]">

@@ -457,17 +457,17 @@ describe('the certificate record is on disk before a row ends', () => {
     expect(peers.has(savedId.fingerprint)).toBe(false);
   });
 
-  it('leaves the network only once every certificate is recorded, and keeps asking until then', () => {
+  it('leaves the network only once every certificate is recorded, and keeps asking until then', async () => {
     peers.set(savedId.fingerprint, savedPeer(saved));
     listener!(sender.fingerprint, { v: 1, type: 'member-removed', removal: { ...removal, fingerprint: SELF } });
     const asked = membership.leaveRequest()!;
     disk.text = undefined;
     disk.fail.write = new Error('disk full');
-    expect(() => membership.answerLeaveRequest(asked.id, true)).toThrow();
+    await expect(membership.answerLeaveRequest(asked.id, true)).rejects.toThrow();
     expect(peers.has(savedId.fingerprint)).toBe(true);
     expect(membership.leaveRequest()).toEqual(asked);
     disk.fail = {};
-    expect(membership.answerLeaveRequest(asked.id, true)).toBe(true);
+    expect(await membership.answerLeaveRequest(asked.id, true)).toBe(true);
     expect(peers.size).toBe(0);
   });
 

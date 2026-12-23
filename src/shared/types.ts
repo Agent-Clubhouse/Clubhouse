@@ -1413,7 +1413,7 @@ export interface AnnexPeerListing extends AnnexPeer {
  * - `connecting`: this machine is connecting to it, or looking for it on the network.
  * - `offline`: paired, with no connection now.
  * - `needs-pairing`: refused until it's paired again.
- * - `removing`: removed from the network, and some members haven't heard yet (#3061).
+ * - `removing`: removed here, and some members haven't heard yet or still list it (#3061).
  */
 export type AnnexDeviceState = 'connected' | 'connecting' | 'offline' | 'needs-pairing' | 'removing';
 
@@ -1453,10 +1453,10 @@ export interface AnnexDevice {
   heldTypedHost?: string;
   /**
    * For a network member: where its join, or its removal, is confirmed (#3061).
-   * Names of members whose view shows it, and of those it hasn't reached yet.
-   * Absent once every member has it.
+   * Names of members whose view shows it, of those it hasn't reached yet, and, for a
+   * removal, of those that still list the device. Absent once every member has it.
    */
-  confirmation?: { kind: 'join' | 'removal'; confirmedBy: string[]; waitingOn: string[] };
+  confirmation?: { kind: 'join' | 'removal'; confirmedBy: string[]; waitingOn: string[]; stillOn?: string[] };
 }
 
 /**

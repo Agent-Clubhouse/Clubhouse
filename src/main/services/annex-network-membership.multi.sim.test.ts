@@ -4,7 +4,7 @@
  * messages go through an outbox that a test can cut between any two machines.
  * Kept from the review that found join times moving between members.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const fp = (n: string) => Array.from({ length: 16 }, () => n).join(':');
 const cert = (n: string) => Array.from({ length: 32 }, () => n).join(':');
@@ -291,14 +291,14 @@ describe('four desktops (#3107)', () => {
     expect(worlds.P.ended).toEqual([]);
   });
 
-  it('a removed machine paired again as the server keeps its new pairing', () => {
+  it('a removed machine paired again as the server keeps its new pairing', async () => {
     network(['P', 'A', 'C']);
     removeOn('A', 'P');
     flush();
     // P heard it, and stays until the person there agrees; its pairing then ends.
     expect(worlds.P.ended).toEqual([]);
     expect(selfOf('P')?.id).toBe(PAIRING.P);
-    expect(agreeToLeave('P')).toBe(true);
+    expect(await agreeToLeave('P')).toBe(true);
     expect(selfOf('P')).toBeUndefined();
     expect(has('C', 'P')).toBe(false);
     pairDesktops('C', 'P');
@@ -376,7 +376,46 @@ describe('four desktops (#3107)', () => {
     expect(as('X', () => worlds.X.peers.has(PHONE_FP))).toBe(true);
   });
 
-  it('a machine that learns of its removal inside a view stays until the person there agrees', () => {
+  describe('two computers that joined through a phone', () => {
+    const PHONE_FP = fp('0f');
+    const phone = (owner: Name) => ({ ...peer('X', T0, owner, 'pairing-phone-001'), fingerprint: PHONE_FP, publicKey: `key-${PHONE_FP}`, kind: 'phone', alias: 'Phone' });
+    const removePhone = (who: Name) => { as(who, () => { worlds[who].mod!.noteLocalRemoval(PHONE_FP); worlds[who].peers.delete(PHONE_FP); }); flush(); };
+    const pending = (who: Name) => as(who, () => worlds[who].mod!.pendingRemovals());
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime('2026-11-20T09:00:00.000Z');
+      network(['P', 'A']);
+      for (const [n, o] of [['P', 'A'], ['A', 'P']] as Array<[Name, Name]>) worlds[n].peers.set(FPS[o], { ...peer(o, T0, n, PAIRING[o]), addedBy: PHONE_FP });
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('the phone removed on one is still on the other, and both are done once it is removed there too, later', () => {
+      for (const n of ['P', 'A'] as Name[]) worlds[n].peers.set(PHONE_FP, phone(n));
+      removePhone('P');
+      expect(worlds.A.peers.has(PHONE_FP)).toBe(true);
+      expect(pending('P')).toEqual([expect.objectContaining({ fingerprint: PHONE_FP, confirmedBy: [], waitingOn: [], stillOn: [FPS.A] })]);
+      vi.setSystemTime('2026-11-20T09:05:00.000Z');
+      removePhone('A');
+      expect(pending('A')).toEqual([]);
+      expect(pending('P')).toEqual([]);
+    });
+
+    it('a removal is done on a computer that never listed the device, connected or not', () => {
+      worlds.A.peers.set(PHONE_FP, phone('A'));
+      removePhone('A');
+      expect(pending('A')).toEqual([]);
+      worlds.A.peers.set(PHONE_FP, { ...phone('A'), pairingId: 'pairing-phone-002', pairedAt: '2026-11-20T09:01:00.000Z' });
+      down.add(linkKey('A', 'P'));
+      vi.setSystemTime('2026-11-20T09:05:00.000Z');
+      removePhone('A');
+      expect(pending('A')).toEqual([expect.objectContaining({ waitingOn: [FPS.P] })]);
+      down.clear();
+      open('A', 'P');
+      expect(pending('A')).toEqual([]);
+    });
+  });
+
+  it('a machine that learns of its removal inside a view stays until the person there agrees', async () => {
     network(['P', 'A', 'C']);
     offline('P');
     removeOn('A', 'P');
@@ -384,20 +423,20 @@ describe('four desktops (#3107)', () => {
     as('P', () => worlds.P.listener!(FPS.A, { v: 1, type: 'members', ...as('A', () => worlds.A.provider!()) }));
     expect(worlds.P.ended).toEqual([]);
     expect(has('P', 'A') && has('P', 'C')).toBe(true);
-    expect(agreeToLeave('P')).toBe(true);
+    expect(await agreeToLeave('P')).toBe(true);
     expect(worlds.P.ended.sort()).toEqual(['A', 'C']);
     expect(has('P', 'A')).toBe(false);
     expect(has('P', 'C')).toBe(false);
     expect(selfOf('P')).toBeUndefined();
   });
 
-  it('a removed machine leaves quietly: a member that hadn\'t heard of the removal stays', () => {
+  it('a removed machine leaves quietly: a member that hadn\'t heard of the removal stays', async () => {
     network(['A', 'C', 'X']);
     down.add(linkKey('A', 'C'));
     removeOn('A', 'X');
     flush();
     expect(worlds.X.ended).toEqual([]);
-    expect(agreeToLeave('X')).toBe(true);
+    expect(await agreeToLeave('X')).toBe(true);
     flush();
     expect(worlds.X.ended.sort()).toEqual(['A', 'C']);
     expect(worlds.C.ended).toEqual([]);
