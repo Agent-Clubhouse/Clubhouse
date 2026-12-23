@@ -1060,21 +1060,17 @@ function startRun(server: ControlTarget, principal: AnnexPrincipal, request: Con
 }
 
 /** What the requester that ran it gets. A handler that threw answers 500, as an uncaught failure would; one cut off answers `timeout`. */
-function answerForRun(outcome: RunOutcome, { requireAssertion = false }: { requireAssertion?: boolean } = {}): Stored {
+function answerForRun(outcome: RunOutcome, requireAssertion: boolean): Stored {
   if (outcome.kind === 'complete') return requireAssertion && !outcome.assertRecoveryCurrent ? { kind: 'error', code: 'authorization_revoked' }
     : { kind: 'response', response: outcome.response, ...(outcome.assertRecoveryCurrent && { assertRecoveryCurrent: outcome.assertRecoveryCurrent }) };
   if (outcome.kind === 'failed') return { kind: 'response', response: jsonResponse(500, { error: 'internal_error' }) };
   return { kind: 'error', code: outcome.timedOut ? 'timeout' : 'cancelled' };
 }
 
-/** What a retry gets: only a completed answer is ever replayed. */
+/** What a retry gets: a completed answer within the retention cap, otherwise no replay. */
 function retainedForRun(outcome: RunOutcome): Stored {
-  return outcome.kind === 'complete' && !outcome.assertRecoveryCurrent ? retainedFor(outcome.response) : { kind: 'not_retained' };
-}
-
-/** What a retry gets: the original answer within the retention cap, otherwise no replay. */
-function retainedFor(response: ControlResult): Stored {
-  return response.body.length <= SEEN_RETAIN_MAX_BYTES ? { kind: 'response', response } : { kind: 'not_retained' };
+  return outcome.kind === 'complete' && !outcome.assertRecoveryCurrent && outcome.response.body.length <= SEEN_RETAIN_MAX_BYTES
+    ? { kind: 'response', response: outcome.response } : { kind: 'not_retained' };
 }
 
 function onAbort(signal: AbortSignal, fn: () => void): void {
@@ -1097,7 +1093,7 @@ function runRead(server: ControlTarget, principal: AnnexPrincipal, request: Cont
   const run = startRun(server, principal, request, link);
   if (!run) return Promise.resolve({ kind: 'error', code: 'busy' });
   onAbort(reply, () => run.stop());
-  return untilDone(run.done.then(outcome => answerForRun(outcome, { requireAssertion })), reply, run.deadline);
+  return untilDone(run.done.then(outcome => answerForRun(outcome, requireAssertion)), reply, run.deadline);
 }
 
 /**
@@ -1125,9 +1121,7 @@ function runOnce(server: ControlTarget, principal: AnnexPrincipal, request: Cont
   // Guarded writes answer their original requester once, but neither the body nor its
   // publication witness may enter a completed slot. Its spent id/digest keep the usual TTL.
   void run.done.then((outcome) => slot.finish(guarded ? { kind: 'not_retained' } : retainedForRun(outcome)));
-  return untilDone(run.done.then(outcome => guarded && outcome.kind === 'complete'
-    ? outcome.assertRecoveryCurrent ? { kind: 'response', response: outcome.response, assertRecoveryCurrent: outcome.assertRecoveryCurrent }
-      : { kind: 'error', code: 'authorization_revoked' } : answerForRun(outcome)), reply, run.deadline);
+  return untilDone(run.done.then(outcome => answerForRun(outcome, guarded)), reply, run.deadline);
 }
 
 // ---------------------------------------------------------------------------
