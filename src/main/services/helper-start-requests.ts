@@ -15,6 +15,7 @@ import * as path from 'path';
 import { randomUUID, createHash } from 'crypto';
 import type { HelperStartArgs, HelperStartRequest } from '../../shared/types';
 import type { DisplayReceipt, DisplayValue } from './display-settings';
+import { readWithReceipt } from './display-receipt';
 import { redactChangeText } from './read-only-display-text';
 import { display } from './remote-details-presentation';
 import { PendingRequestQueue } from './pending-request-queue';
@@ -175,20 +176,7 @@ export function readStartRequestsForDisplay(projectPath: string, orchestratorId:
     value.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
     return { result: { state: 'ok', value, inputs }, stamp: source.digest('hex') };
   };
-  const observed = read(), result = observed.result;
-  if (options.receipts) {
-    const signature = JSON.stringify({ state: result.state, value: result.state === 'ok' ? result.value : undefined, stamp: observed.stamp });
-    options.receipts.push({ current: () => {
-      try {
-        const next = read(), now = next.result;
-        return JSON.stringify({ state: now.state, value: now.state === 'ok' ? now.value : undefined, stamp: next.stamp }) === signature;
-      } catch {
-        // telemetry-exempt: a failed display receipt read refuses stale evidence
-        return false;
-      }
-    } });
-  }
-  return result;
+  return readWithReceipt(read, ({ result, stamp }) => ({ state: result.state, value: result.state === 'ok' ? result.value : undefined, stamp }), options.receipts).result;
 }
 
 /** The orchestrators with waiting requests, with their projects. */

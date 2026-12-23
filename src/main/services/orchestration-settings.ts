@@ -3,6 +3,7 @@ import { isHelperAutoRule, type HelperAutoRule } from '../../shared/helper-auto-
 import { randomUUID } from 'crypto';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import { readDisplaySettings, displayInput, type DisplayReceipt, type DisplayValue } from './display-settings';
+import { displayAnswer, readWithReceipt } from './display-receipt';
 import { DEFAULT_CONTROLLER_HELPER_CAP, DEFAULT_GLOBAL_HELPER_CAP, MAX_HELPER_LIMIT } from '../../shared/orchestration-policy';
 import { autoReserve, AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy, readAutoBudgetSetting, type AutoBudgetPolicy, type AutoBudgetRules, type AutoBudgetSetting } from '../../shared/helper-auto-budget';
 import { AUTO_LEVEL_FOLLOWS, AUTO_LEVELS, BUILTIN_PRESETS, PRESET_PROVIDERS, isAutoBoundLevel, normalizeSavedPresets, type AutoLevel, type PresetCell, type PresetProvider, type SavedPresets } from '../../shared/helper-routing';
@@ -382,13 +383,7 @@ function displayField<T>(key: 'globalHelperCap' | 'autoHelpers', fallback: T, va
     const value = Object.prototype.hasOwnProperty.call(evidence.raw, key) ? evidence.raw[key] : fallback;
     return valid(value) ? { state: 'ok', value, inputs } : { state: 'unavailable', inputs };
   };
-  const result = read();
-  const signature = (value: DisplayValue<T>) => JSON.stringify({ state: value.state, value: value.state === 'ok' ? value.value : undefined, source: value.inputs.map(({ field, source }) => ({ field, source })) });
-  if (options.receipts) {
-    const admitted = signature(result);
-    options.receipts.push({ current: () => { try { return signature(read()) === admitted; } catch { return false; } } });
-  }
-  return result;
+  return readWithReceipt(read, displayAnswer, options.receipts);
 }
 
 export function readGlobalHelperCapForDisplay(options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<number> {
@@ -431,16 +426,5 @@ export function readGlobalHelperCapForSettings(options: { receipts?: DisplayRece
     if (!validCap(value)) return { stored: typeof value === 'number' && Number.isFinite(value) ? value : null, effective: null, source: 'app', state: 'unavailable' };
     return { stored: value, effective: value, source: 'app', state: 'ok' };
   };
-  const result = read();
-  if (options.receipts) {
-    const admitted = JSON.stringify(result);
-    options.receipts.push({ current: () => {
-      try { return JSON.stringify(read()) === admitted; }
-      catch {
-        // telemetry-exempt: unavailable evidence invalidates a private receipt without exporting failure details.
-        return false;
-      }
-    } });
-  }
-  return result;
+  return readWithReceipt(read, (value) => value, options.receipts);
 }
