@@ -14,7 +14,7 @@ import { getBaseDirPath } from './base-dir';
 import { managedAgents } from './managed-agents';
 import { builtinTemplates } from './managed-agents/builtins';
 import { managedStateDir } from './managed-agents/state-store';
-import { checkTemplateSettings, pushSettings } from './managed-agents/service';
+import { checkTemplateSettings } from './managed-agents/service';
 import { applyManagedSettings } from './managed-agents/agents';
 import { requiredTemplateConsumerPolicy } from './managed-agents/template-consumer-policy';
 import { readAgentAccessForDisplay, getPermissionMode } from './free-agent-settings';
@@ -130,9 +130,8 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
         const rows = selectedRows(change), preview = await svc.previewTemplatePush(template!.id, change.draft);
         const changesFor = await svc.pushChangesFor(template!.id, change.draft);
         const requirements = rows.map(({ selected, project, agent }) => {
-          const own = changesFor(agent, project.project.path);
           return { projectId: selected.projectId, agentId: agent.id,
-            access: authorizePolicy(agent, pushSettings(agent, own.before, checkTemplateSettings(change.draft.settings), own.changes), project.project.path, authority) };
+            access: authorizePolicy(agent, changesFor(agent, project.project.path).settings, project.project.path, authority) };
         });
         assertLive();
         return { action: change.action, draft: structuredClone(change.draft), consumers: rows.map(r => r.selected), changes: preview.changes.map(c => c.kind === 'setting' ? `${c.label ?? c.key}: ${c.from} → ${c.to}` : c.kind === 'order' ? 'Reorder instruction blocks' : `${c.kind === 'add' ? 'Add' : 'Remove'} ${c.name}`), requiredAccess: requirements };
