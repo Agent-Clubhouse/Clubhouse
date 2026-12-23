@@ -14,7 +14,7 @@
 
 import type { LegacyModelFacts } from './legacy-models';
 import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type PermissionLevel } from '../../../shared/chat/capabilities';
-import type { AuthMethod, Implementation, InitializeResponse, SessionConfigOption, SessionModeState } from './protocol';
+import type { AuthMethod, Implementation, InitializeResponse, SessionConfigOption, SessionConfigSelectOption, SessionModeState } from './protocol';
 
 export interface AcpNegotiated {
   protocolVersion: number;
@@ -86,8 +86,7 @@ export interface AcpModeChoice {
 export function modeChoice(configOptions: readonly SessionConfigOption[], modes: SessionModeState | undefined): AcpModeChoice | undefined {
   const option = selectOption(configOptions, 'mode');
   if (option) {
-    const available = option.options.flatMap((o) => ('group' in o ? o.options : [o])).map((o) => o.value);
-    return { current: option.currentValue, available, via: { configId: option.id } };
+    return { current: option.currentValue, available: flatOptions(option).map((o) => o.value), via: { configId: option.id } };
   }
   if (modes && typeof modes.currentModeId === 'string' && Array.isArray(modes.availableModes)) {
     return { current: modes.currentModeId, available: modes.availableModes.map((m) => m.id), via: 'set_mode' };
@@ -150,6 +149,11 @@ export function negotiate(init: InitializeResponse, clientElicitationForm: boole
 /** The config option for a category, when it's a select (the only kind a picker can drive). */
 export function selectOption(options: readonly SessionConfigOption[], category: string): Extract<SessionConfigOption, { type: 'select' }> | undefined {
   return options.find((o): o is Extract<SessionConfigOption, { type: 'select' }> => o.category === category && o.type === 'select');
+}
+
+/** A select's options, out of any groups. */
+export function flatOptions(option: Extract<SessionConfigOption, { type: 'select' }>): SessionConfigSelectOption[] {
+  return option.options.flatMap((o) => ('group' in o ? o.options : [o]));
 }
 
 export function acpChatCapabilities(

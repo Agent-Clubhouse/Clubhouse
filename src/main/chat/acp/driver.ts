@@ -40,6 +40,7 @@ import { throwIfStartAborted, untilStartAborted } from '../../orchestrators/adap
 import { resolveStructuredSpawn, type StructuredSpawnCommand } from '../../orchestrators/adapters/structured-spawn';
 import {
   acpChatCapabilities,
+  flatOptions,
   levelForMode,
   modeChoice,
   negotiate,
@@ -754,7 +755,7 @@ class AcpDriverSession implements ChatDriverSession {
     // Callers pass the current model with an effort-only change (the UI and Annex do).
     const model = selectOption(this.facts.configOptions, 'model');
     if (!model) throw new Error('This agent offers no model choice');
-    if (!flatValues(model).includes(modelId)) throw new Error(`This agent doesn't offer model "${modelId}"`);
+    if (!flatOptions(model).some((o) => o.value === modelId)) throw new Error(`This agent doesn't offer model "${modelId}"`);
     if (model.currentValue !== modelId) await this.setConfig('model', modelId);
     if (effort) await this.setConfig('thought_level', effort);
   }
@@ -765,7 +766,7 @@ class AcpDriverSession implements ChatDriverSession {
     if (effort === null) throw new Error("This agent can't return effort to its default");
     const option = selectOption(this.facts.configOptions, 'thought_level');
     if (!option) throw new Error('This agent offers no effort choice');
-    if (!flatValues(option).includes(effort)) throw new Error(`This agent doesn't offer effort "${effort}"`);
+    if (!flatOptions(option).some((o) => o.value === effort)) throw new Error(`This agent doesn't offer effort "${effort}"`);
     if (option.currentValue !== effort) await this.setConfig('thought_level', effort);
   }
 
@@ -1156,10 +1157,6 @@ class AcpDriverSession implements ChatDriverSession {
 function steerText(content: ChatContentBlock[]): string {
   const text = content.map((b) => (b.type === 'text' ? b.text : b.type === 'file' ? `[${b.name ?? b.path}]` : b.type === 'image' ? '[image]' : `[${b.uri}]`)).join(' ').trim();
   return text.length > 2000 ? `${text.slice(0, 2000)}…` : text;
-}
-
-function flatValues(option: Extract<SessionConfigOption, { type: 'select' }>): string[] {
-  return option.options.flatMap((o) => ('group' in o ? o.options : [o])).map((o) => o.value);
 }
 
 const ACP_RATE_LIMIT_MESSAGE = /rate.?limit|usage\s+limit|(?:quota\b.*?(?:exceed|exhaust|limit|reach)|(?:exceed|exhaust|reach)\w*\s+(?:your\s+|the\s+)?quota\b)|resource_exhausted|too\s+many\s+requests|(?:http(?:\/\d(?:\.\d)?)?\s+429\b|status(?:[_\s]?code)?\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests)|(?:usage|rate|quota|plan|window|5-?hour|five-?hour|weekly)\s+limit\s+reached|(?:hit|reached)\s+(?:your|the)\s+(?:usage|rate|quota|plan|window|5-?hour|five-?hour|weekly)\s+limit/i;
