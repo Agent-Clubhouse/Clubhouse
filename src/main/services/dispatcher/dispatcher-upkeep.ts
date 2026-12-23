@@ -192,21 +192,17 @@ interface Resolver {
 function relocate(root: string, page: string, file: string, files: Resolver): { file: string; anchor?: string } | null {
   const paths = memoryPaths(root);
   const name = path.basename(safeDecode(file));
+  const inMonth = (week: string) => {
+    const monthFile = path.join(paths.timeline, `${monthOfWeek(week)}.md`);
+    return files.exists(monthFile) ? { file: monthFile, anchor: week.toLowerCase() } : null;
+  };
   const day = DAY_FILE.exec(name);
   if (day) {
     const { week } = isoWeekOf(day[1]);
     const weekFile = path.join(paths.timeline, `${week}.md`);
-    if (files.exists(weekFile)) return { file: weekFile, anchor: day[1] };
-    const monthFile = path.join(paths.timeline, `${monthOfWeek(week)}.md`);
-    if (files.exists(monthFile)) return { file: monthFile, anchor: week.toLowerCase() };
-    return null;
+    return files.exists(weekFile) ? { file: weekFile, anchor: day[1] } : inMonth(week);
   }
-  if (WEEK_FILE.test(name)) {
-    const week = name.slice(0, -3);
-    const monthFile = path.join(paths.timeline, `${monthOfWeek(week)}.md`);
-    if (files.exists(monthFile)) return { file: monthFile, anchor: week.toLowerCase() };
-    return null;
-  }
+  if (WEEK_FILE.test(name)) return inMonth(name.slice(0, -3));
   // A page linked by its title, or one that went to the archive.
   for (const candidate of candidates(root, page, file)) {
     if (!insideMemory(root, candidate)) continue;
@@ -291,6 +287,24 @@ async function archiveTarget(root: string, folder: string, name: string): Promis
   }
 }
 
+/** Move a page to the archive with its history and its dates. False when it is gone, or `stillDue` refuses it as it is under its lock. */
+async function archivePage(
+  root: string, folder: string, page: string, stillDue: (text: string, mtimeMs: number) => boolean = () => true,
+): Promise<boolean> {
+  const to = await archiveTarget(root, folder, path.basename(page));
+  return withMemoryPageLock(page, root, async (file) => {
+    const current = await readIfExists(file);
+    if (current === null) return false;
+    const stat = await fsp.stat(file);
+    if (!stillDue(current, stat.mtimeMs)) return false;
+    const target = toPosix(path.relative(root, to));
+    await memoryWrite(target, current, 'archive', root, { preserveFreshness: true, timestamps: stat });
+    await moveMemoryHistory(page, target, root);
+    await fsp.rm(file);
+    return true;
+  });
+}
+
 /** The files a topic's Source line or a page's links cite outside memory. */
 function citedFiles(root: string, page: string, text: string): string[] {
   const out = new Set<string>();
@@ -337,18 +351,9 @@ export async function runMemoryUpkeep(now: Date, options: UpkeepOptions = {}): P
   report.retiredCalls = [];
   for (const { page, parts } of await retiredCallLogs(root)) {
     for (const from of [...parts, page]) {
-      const to = await archiveTarget(root, CALLS_DIR, path.basename(from));
-      await withMemoryPageLock(from, root, async (file) => {
-        const current = await readIfExists(file);
-        if (current === null) return;
-        const stat = await fsp.stat(file);
-        const target = toPosix(path.relative(root, to));
-        await memoryWrite(target, current, 'archive', root, { preserveFreshness: true, timestamps: stat });
-        await moveMemoryHistory(from, target, root);
-        await fsp.rm(file);
-        report.retiredCalls!.push(from);
-        report.changed = true;
-      });
+      if (!await archivePage(root, CALLS_DIR, from)) continue;
+      report.retiredCalls.push(from);
+      report.changed = true;
     }
   }
   report.pendingCallSummaries = await pendingCallSummaries(root);
@@ -417,21 +422,14 @@ export async function runMemoryUpkeep(now: Date, options: UpkeepOptions = {}): P
   }
   for (const p of pages) {
     if (kept.has(p.page)) continue;
-    const to = await archiveTarget(root, 'topics', path.basename(p.page));
-    await withMemoryPageLock(p.page, root, async (from) => {
-      const current = await readIfExists(from);
-      if (current === null) return;
-      const stat = await fsp.stat(from);
+    const archived = await archivePage(root, 'topics', p.page, (current, mtimeMs) => {
       const topic = parseTopicPage(current);
-      if (topic?.status !== 'unconfirmed' || hasConflictNotes(current)
-        || now.getTime() - topicUpdatedAt(topic, stat.mtimeMs, now.getTime()) < staleMs) return;
-      await memoryWrite(toPosix(path.relative(root, to)), current, 'archive', root,
-        { preserveFreshness: true, timestamps: stat });
-      await moveMemoryHistory(p.page, toPosix(path.relative(root, to)), root);
-      await fsp.rm(from);
-      report.archived.push(p.page);
-      report.changed = true;
+      return topic?.status === 'unconfirmed' && !hasConflictNotes(current)
+        && now.getTime() - topicUpdatedAt(topic, mtimeMs, now.getTime()) >= staleMs;
     });
+    if (!archived) continue;
+    report.archived.push(p.page);
+    report.changed = true;
   }
 
   // 4. Cited files that are gone.
