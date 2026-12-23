@@ -102,14 +102,11 @@ function getElkOptions(opts?: ElkLayoutOptions): Record<string, string> {
 
 /**
  * Auto-pick the most-connected node as the root for radial layout.
- * If `gpHubIds` is provided, prefer those as the root (GP hub cards
- * are natural centers for hub-spoke topologies).
  * @internal Exported for testing.
  */
 export function pickRootNode(
   cards: Array<{ id: string }>,
   edges: Array<{ source: string; target: string }>,
-  gpHubIds?: string[],
 ): string | undefined {
   if (cards.length === 0) return undefined;
   const degree = new Map<string, number>();
@@ -117,20 +114,6 @@ export function pickRootNode(
   for (const edge of edges) {
     degree.set(edge.source, (degree.get(edge.source) ?? 0) + 1);
     degree.set(edge.target, (degree.get(edge.target) ?? 0) + 1);
-  }
-
-  // Prefer GP hub card if present and has connections
-  if (gpHubIds && gpHubIds.length > 0) {
-    let bestHub: string | undefined;
-    let bestHubDeg = -1;
-    for (const hubId of gpHubIds) {
-      const deg = degree.get(hubId) ?? 0;
-      if (deg > bestHubDeg) {
-        bestHubDeg = deg;
-        bestHub = hubId;
-      }
-    }
-    if (bestHub && bestHubDeg > 0) return bestHub;
   }
 
   let maxId = cards[0].id;
@@ -319,13 +302,9 @@ export async function layoutElk(input: ElkLayoutInput): Promise<ElkLayoutResult>
   }
 
   // For radial layout, determine root node:
-  // Priority: explicit rootId (selected card) > layoutCenterId (stored) > auto-detect
+  // the selected or stored center card, or the one with the most connections.
   let rootId: string | undefined;
-  if (options?.algorithm === 'radial') {
-    rootId = options.rootId
-      ?? options.layoutCenterId
-      ?? pickRootNode(cards, edges);
-  }
+  if (options?.algorithm === 'radial') rootId = options.rootId ?? pickRootNode(cards, edges);
 
   // Build a set of card ids that belong to a zone for quick lookup.
   const zoneChildIds = new Set(zones.flatMap((z) => z.childIds));

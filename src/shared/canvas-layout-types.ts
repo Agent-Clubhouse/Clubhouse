@@ -9,8 +9,6 @@ export interface ElkLayoutOptions {
   direction?: LayeredDirection;
   /** Root node ID for radial algorithm. If omitted, auto-picks the most-connected node. */
   rootId?: string;
-  /** Preferred center card ID set via "Set as Layout Center" context menu. */
-  layoutCenterId?: string;
 }
 
 export interface ElkLayoutInput {
