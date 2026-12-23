@@ -377,15 +377,14 @@ async function gitOp<T>(op: GitOp, fn: () => Promise<Attempt<T>>): Promise<T> {
 function opRun(op: GitOp, args: string[], cwd: string): Promise<GitOpResult> {
   return gitOp(op, () => runResultDetailed(args, cwd, undefined, op));
 }
+const noRemote = () => refused('No remote configured', 'no_remote');
+const unknownBranch = () => refused('Could not determine the current branch. Refresh git status and try again.');
+const detachedHead = (verb: string) => refused(`HEAD is detached. Check out a branch to ${verb} it.`);
 
-const noRemote = (): Attempt<GitOpResult> => ({
-  value: { ok: false, message: 'No remote configured' },
-  failure: { errorType: 'no_remote', timedOut: false },
-});
-
-const unknownBranch = (): Attempt<GitOpResult> => ({
-  value: { ok: false, message: 'Could not determine the current branch. Refresh git status and try again.' },
-  failure: { errorType: 'validation', timedOut: false },
+/** An operation that failed without a git command failing. */
+const refused = (message: string, errorType: GitFailure['errorType'] = 'validation'): Attempt<GitOpResult> => ({
+  value: { ok: false, message },
+  failure: { errorType, timedOut: false },
 });
 
 /**
@@ -629,11 +628,6 @@ export async function commit(dirPath: string, message: string): Promise<GitOpRes
  */
 const NETWORK_OP_TIMEOUT_MS = 10 * 60_000;
 
-const detachedHead = (verb: string): Attempt<GitOpResult> => ({
-  value: { ok: false, message: `HEAD is detached. Check out a branch to ${verb} it.` },
-  failure: { errorType: 'validation', timedOut: false },
-});
-
 /** Push or pull the branch with its upstream remote, else origin, else the only remote (#4459). */
 function transfer(dirPath: string, op: 'push' | 'pull', verb: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
   return gitOp(op, async () => {
@@ -834,7 +828,7 @@ export async function discardFile(dirPath: string, filePath: string, isUntracked
         return { value: { ok: true, message: 'Deleted untracked file' } };
       } catch (err: any) {
         // A filesystem error, not a git exit; the span still records the failure.
-        return { value: { ok: false, message: err?.message || 'Failed to delete file' }, failure: { errorType: 'nonzero_exit', timedOut: false } };
+        return refused(err?.message || 'Failed to delete file', 'nonzero_exit');
       } finally {
         invalidateGitQueryCache();
       }
@@ -1456,9 +1450,7 @@ export async function openPullRequest(dirPath: string, url: string, open: (url: 
     const remoteUrl = remote ? await tryGitExec(['remote', 'get-url', '--', remote], dirPath, 'open_pr') : null;
     const repo = remoteUrl ? githubRepoOf(remoteUrl) : null;
     const href = repo ? pullRequestHref(url, repo) : null;
-    if (!href) {
-      return { value: { ok: false, message: 'That page isn\u2019t this repository\u2019s pull request on GitHub.' }, failure: { errorType: 'validation', timedOut: false } };
-    }
+    if (!href) return refused('That page isn\u2019t this repository\u2019s pull request on GitHub.');
     // The parsed, normalized URL, never the raw string that was checked.
     await beforeEffect?.();
     await open(href);
