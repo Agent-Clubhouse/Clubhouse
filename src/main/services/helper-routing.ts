@@ -3,10 +3,7 @@ import { providerAvailabilityForDisplay } from './provider-availability-display'
 import { antigravityAutoQuota, antigravityBucketWindowName, antigravityGroupForModel, parseFiniteMs, poolLabel, poolQuota, quotaPools } from '../../shared/helper-routing';
 export { antigravityAutoQuota };
 import { isHelperAutoRuleChange } from '../../shared/helper-auto-rules';
-import { preparePressure } from './helper-burn-pressure';
 import { AUTO_RESERVE_PROVIDERS, autoReserve, isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
-import { forecastHistory } from '../telemetry/helper-decision-ledger';
-import type { PressureDecision } from '../../shared/helper-burn-pressure';
 import { quotaHistoryV2 } from './quota-history';
 import {
   aggregateLocalAndPeerForecasts,
@@ -80,7 +77,7 @@ import { forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, pe
 import { setRoutingPolicyListener } from './helper-routing-changes';
 import { mixedPoolSummary } from './provider-quota-summary';
 import { checkHelperEffort, checkHelperModel, modelListFor } from './model-check';
-import { peekHelperCalibrationModel, peekHelperRoutingModel } from './helper-model-catalog';
+import { peekHelperRoutingModel } from './helper-model-catalog';
 import * as orchestrationSettings from './orchestration-settings';
 import { appendSettingsAudit, type SettingsAuditSurface, type SettingsAuditValue } from './settings-audit';
 import { AUTO_TIERS, decideAutoProvider, type AutoCandidate, type AutoDecision } from './helper-auto-policy';
@@ -284,7 +281,6 @@ interface AutoOption {
   provider: AutoCandidateProvider;
   cell: AutoCell;
   configuredCell: PresetCell;
-  configuredGeneration?: string;
   quota: QuotaView;
   /** Provider: see candidateKey. A pool other than the preset's own has its own key (poolKey). */
   key: string;
@@ -486,7 +482,7 @@ function poolModel(list: Awaited<ReturnType<typeof modelListFor>>, pool: string,
  * with fewer than two pools, or a preset model whose pool can't be told.
  */
 async function poolOptions(
-  base: Pick<AutoOption, 'provider' | 'configuredCell' | 'configuredGeneration'> & { cell: ResolvedCell },
+  base: Pick<AutoOption, 'provider' | 'configuredCell'> & { cell: ResolvedCell },
   raw: QuotaView,
   homeModel: string | undefined,
   now: number,
@@ -514,7 +510,6 @@ async function poolOptions(
     out.push({
       provider: base.provider,
       configuredCell: base.configuredCell,
-      ...(base.configuredGeneration !== undefined && { configuredGeneration: base.configuredGeneration }),
       cell: isHome ? base.cell : { cell: { model, effort: null }, source: 'auto', fallback: 'none' },
       quota: pool.quota,
       key: isHome ? candidateKey(provider) : poolKey(provider, pool.id),
@@ -545,14 +540,6 @@ function antigravityRoutingModel(provider: string, model: string, now: number): 
 }
 
 async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> {
-  try {
-    await orchestrationSettings.ensurePresetCellGenerations({
-      antigravityEnabled: !!getProvider('antigravity-cli') && (getOrchestratorSettings().enabled ?? []).includes('antigravity-cli'),
-    });
-  } catch (err) {
-    // telemetry-exempt: missing metadata leaves shadow calibration cold, not routing unavailable.
-    appLog('core:mcp', 'warn', 'Could not initialize helper calibration generations', { meta: { error: errorType(err) } });
-  }
   const { orchestratorCli } = request;
   const difficulty = request.difficulty as HelperDifficulty;
   const enabled = getOrchestratorSettings().enabled ?? [];
@@ -586,21 +573,20 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
       eligibility: (context) => context,
       resolve: async () => {
         const configuredCell = { ...(orchestrationSettings.getPresets()[provider]?.[difficulty] ?? BUILTIN_PRESETS[provider][difficulty]) };
-        const configuredGeneration = orchestrationSettings.getPresetCellGeneration(provider, difficulty);
         const { resolved } = await resolveCell(provider, difficulty);
-        return resolved ? { resolved, configuredCell, configuredGeneration } : null;
+        return resolved ? { resolved, configuredCell } : null;
       },
-      readQuota: async ({ resolved, configuredCell, configuredGeneration }) => {
+      readQuota: async ({ resolved, configuredCell }) => {
         const now = Date.now();
         const modelForGroup = antigravityRoutingModel(provider, resolved.cell.model, now);
         const raw = await readProviderQuota(provider, { model: resolved.cell.model });
-        const pooled = await poolOptions({ provider, cell: resolved, configuredCell, configuredGeneration }, raw, modelForGroup, now, poolSkips);
+        const pooled = await poolOptions({ provider, cell: resolved, configuredCell }, raw, modelForGroup, now, poolSkips);
         if (pooled) {
           return { quota: raw, value: pooled, refusalReason: pooled.length === 0 ? poolSkips.find((p) => p.provider === provider)?.code ?? 'quota_incomplete' : null };
         }
         const quota = antigravityAutoQuota(provider, raw, now, modelForGroup ? { model: modelForGroup } : {});
         const incomplete = providerDescriptor(provider)?.helperRouting.requireKnownWeeklyQuota === true && (quota.state === 'unknown' || !quota.weekly);
-        return { quota, value: incomplete ? [] : [{ provider, cell: resolved, configuredCell, configuredGeneration, quota, key: candidateKey(provider) }], refusalReason: incomplete ? 'quota_incomplete' as const : autoQuotaRefusal(quota) };
+        return { quota, value: incomplete ? [] : [{ provider, cell: resolved, configuredCell, quota, key: candidateKey(provider) }], refusalReason: incomplete ? 'quota_incomplete' as const : autoQuotaRefusal(quota) };
       },
     });
     // Quota exclusions remain options for the helper's budget/pacing policy.
@@ -733,18 +719,11 @@ function autoDecisionRecord(args: {
   load: Readonly<Record<string, AutoLoad>>;
   decision?: AutoDecision;
   routing?: HelperRouting;
-  pressure?: PressureDecision;
   taskProfile?: HelperTaskProfile;
 }): HelperDecisionRecord {
   const { decisionId, now, difficulty, orchestratorCli, options, skipped, load, decision, routing } = args;
   const evaluations = new Map((decision?.evaluations ?? []).map((e) => [e.key, e]));
   const chosenKey = decision?.ok ? decision.key : undefined;
-  const chosenOption = options.find((option) => option.key === chosenKey);
-  const currentGeneration = chosenOption ? orchestrationSettings.getPresetCellGeneration(chosenOption.provider, difficulty) : undefined;
-  const confirmedGeneration = chosenOption?.configuredGeneration === currentGeneration ? currentGeneration : undefined;
-  const identity = chosenOption ? peekHelperCalibrationModel(chosenOption.provider, chosenOption.cell.cell.model, now) : undefined;
-  const identityReason = !chosenOption ? undefined : chosenOption.cell.fallback !== 'none' ? 'unverified_mapping'
-    : !confirmedGeneration ? 'missing_generation' : identity?.reason;
   const loadOf = (provider: string) => load[provider] ?? { live: 0, reserved: 0 };
   const candidateRecord = (option: AutoOption, providerSkip: HelperRoutingSkip | undefined): DecisionCandidate => {
     const id = option.provider;
@@ -795,7 +774,6 @@ function autoDecisionRecord(args: {
   const budgetRules = orchestrationSettings.getAutoBudgetRules();
   return {
     decisionId,
-    ...(args.pressure && { pressure: args.pressure }),
     ...(decision?.ok && decision.burnPacing && { burnPacing: decision.burnPacing }),
     ...(args.taskProfile && { taskProfile: args.taskProfile }),
     decidedAtMs: now,
@@ -810,12 +788,6 @@ function autoDecisionRecord(args: {
     ...(routing && { source: routing.source, reason: routing.reason }),
     fallback: routing?.fallback ?? 'candidate_skipped',
     mappingRevision: helperRoutingRevision(),
-    ...(routing && chosenOption && {
-      calibrationIdentityReason: identityReason,
-      ...(identityReason === 'cached_catalog' && identity?.model && confirmedGeneration && {
-        calibration: { revision: confirmedGeneration, model: identity.model },
-      }),
-    }),
     mappingFingerprint: mappingFingerprint(options),
     mappingKind: sources.size === 0 ? 'none' : sources.size > 1 ? 'mixed' : sources.has('custom_mapping') ? 'custom' : 'builtin',
     settings: { autoEnabled: true, enabledProviders: enabled.length > 0 ? enabled.length : getAllProviders().length,
@@ -889,7 +861,6 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
   });
   const keySkipped: Record<string, HelperRoutingSkip> = {};
   const eligible = options.filter((option) => {
-    const currentGeneration = orchestrationSettings.getPresetCellGeneration(option.provider, difficulty);
     const cliDisabled = enabled.length > 0 && !enabled.includes(option.provider);
     const policySkip = cliDisabled ? undefined : autoPolicySkip(option.provider, autoAllowed(option.provider));
     const incomplete = option.pool
@@ -901,9 +872,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       : policySkip ? policySkip
         : isProviderCoolingDownNow(option.provider, now) ? 'cooling_down'
           : incomplete || trialTaken ? 'quota_incomplete'
-            : !sameCell(option.configuredCell, orchestrationSettings.getPresets()[option.provider]?.[difficulty] ?? BUILTIN_PRESETS[option.provider][difficulty])
-              || (option.configuredGeneration !== undefined && currentGeneration !== undefined
-                && option.configuredGeneration !== currentGeneration) ? 'mapping_changed' : undefined;
+            : !sameCell(option.configuredCell, orchestrationSettings.getPresets()[option.provider]?.[difficulty] ?? BUILTIN_PRESETS[option.provider][difficulty]) ? 'mapping_changed' : undefined;
     if (!code) return true;
     keySkipped[option.key] = code;
     return false;
@@ -914,9 +883,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
   }
   const total = (provider: string) => (load[provider]?.live ?? 0) + (load[provider]?.reserved ?? 0);
   const decisionId = randomUUID();
-  const history = forecastHistory();
   const budgetRules = orchestrationSettings.getAutoBudgetRules();
-  const pressures = new Map<string, PressureDecision>();
   const weeklyHistoryKeyFor = (o: AutoOption, pool: string): string => {
     if (providerDescriptor(o.provider)?.helperRouting.quotaPools && o.quota.buckets?.length) {
       const weeklyBucket = o.quota.buckets.find((b) => b.group === pool && antigravityBucketWindowName(b.window) === 'week');
@@ -932,16 +899,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       || o.quota.incompleteWindows?.includes('fiveHour')
       || hasUnusableAntigravityFiveHourBucket(o.provider, o.quota, modelForGroup);
     const observed = recordQuota(o.quota, o.cell.cell.model);
-    const identity = peekHelperCalibrationModel(o.provider, o.cell.cell.model, now);
-    const generation = orchestrationSettings.getPresetCellGeneration(o.provider, difficulty);
     const planIdentity = peekQuotaCalibrationPlan(o.provider, now);
-    const pressure = o.cell.fallback === 'none' && generation && generation === o.configuredGeneration && identity.model
-      ? preparePressure({ decisionId, decidedAtMs: now, provider: o.provider, model: o.cell.cell.model,
-        effort: o.cell.cell.effort ?? null, difficulty, taskProfile, calibration: { model: identity.model, revision: generation } },
-      history, total(o.provider), observed, now, planIdentity) : undefined;
-    if (pressure) pressures.set(o.key, pressure);
-    const qualified = pressure && pressure.windows.every((w) => w.band)
-      && !o.quota.unreadableWindows?.length && !o.quota.otherWindows?.length && !o.quota.modelWindows?.length;
     const modelGroup = o.pool ?? primaryPacingModelGroup(o.provider, o.quota, modelForGroup);
     const pacingRatio = fiveHour ? peekQuotaPacingRatio(o.provider, planIdentity?.plan, modelGroup, now) : undefined;
     const weeklyUsedBp = percentBp(weekly?.usedPercent);
@@ -986,8 +944,6 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       })()
       : undefined;
     return {
-      ...(qualified && { expectedBurnBp: pressure.windows.find((w) => w.name === 'weekly')?.band?.meanBp,
-        remainingPressure: pressure.windows.map((w) => ({ name: w.name, resetsAtMs: w.resetsAtMs, usedBp: w.usedBp, upperBp: w.band!.upperBp })) }),
       budgetQuota: { ...observed, windows: observed.windows ?? [],
         complete: !o.quota.unreadableWindows?.length && !o.quota.incompleteWindows?.length },
       ...(burnForecast && { burnForecast }),
@@ -1010,7 +966,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       ...(o.untried && { untried: true as const }),
     };
   });
-  const decision = decideAutoProvider({ now, candidates, cursors: rotationCursors(), options: { useBurnForecasts: true, usePacing: true, budget: budgetRules, providerRules: orchestrationSettings.getHelperAutoRules() } });
+  const decision = decideAutoProvider({ now, candidates, cursors: rotationCursors(), options: { usePacing: true, budget: budgetRules, providerRules: orchestrationSettings.getHelperAutoRules() } });
   const poolContext = { keySkipped, ...(poolSkips && { poolSkips }) };
   if (decision.ok === false) return noCandidate(difficulty, skipped, options, orchestratorCli, { now, load, decision, ...poolContext, ...(cooldownCleared && { cooldownCleared }) });
   const chosen = options.find((o) => o.key === decision.key)!;
@@ -1069,7 +1025,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       ...(!providerDescriptor(decision.provider)?.helperRouting.allowsDefaultModelPreset || cell.cell.model !== 'default' ? { model: cell.cell.model } : {}),
       ...(effort && { effort }),
       routing,
-      decision: autoDecisionRecord({ decisionId, now, difficulty, orchestratorCli, options, skipped, ...poolContext, ...(cooldownCleared && { cooldownCleared }), load, decision, routing, pressure: pressures.get(chosen.key), taskProfile }),
+      decision: autoDecisionRecord({ decisionId, now, difficulty, orchestratorCli, options, skipped, ...poolContext, ...(cooldownCleared && { cooldownCleared }), load, decision, routing, taskProfile }),
       ...(cell.warning && { warning: cell.warning }),
     },
   };

@@ -72,7 +72,9 @@ export interface AutoBudgetReceipt {
   usableBp?: number;
   resetsAtMs?: number;
   urgency: 'none' | 'within_48h' | 'within_24h';
+  /** Always `unavailable` now: phones and older desktops still get the field. Older saved receipts can say `qualified`. */
   forecast: 'unavailable' | 'qualified';
+  /** `predicted_reserve` is only on older saved receipts. */
   block?: 'invalid_policy' | 'incomplete_quota' | 'observed_reserve' | 'predicted_reserve';
   /** Which quota window tripped `observed_reserve` or `predicted_reserve`. */
   blockingWindow?: 'weekly' | 'fiveHour' | 'model' | 'other';

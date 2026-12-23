@@ -38,7 +38,6 @@ export interface SimSubscription {
   outsidePerHour?: number;
   /** When it can be chosen: a provider removed, then back. Default always. */
   available?: (t: number) => boolean;
-  expectedBurnBp?: number;
 }
 
 export interface SimConfig {
@@ -157,8 +156,7 @@ export function runReplay(config: SimConfig): SimResult {
     for (let n = config.arrivals(t); n > 0; n--) {
       const candidates: AutoCandidate[] = subs.filter((s) => s.available?.(t) ?? true).map((s) => {
         const load = running.filter((r) => r.key === s.key).length;
-        const forecast = s.expectedBurnBp !== undefined ? { expectedBurnBp: s.expectedBurnBp } : {};
-        if (s.unreadable) return { key: s.key, provider: s.provider, quotaState: 'unknown', quotaUnknownReason: s.unknownReason ?? 'read_failed', verified: true, load, ...forecast };
+        if (s.unreadable) return { key: s.key, provider: s.provider, quotaState: 'unknown', quotaUnknownReason: s.unknownReason ?? 'read_failed', verified: true, load };
         const reading = seen.get(s.key)!;
         const fiveHit = s.fiveHourCapacity !== undefined && s.fiveHourUsed >= s.fiveHourCapacity;
         const weekHit = s.used >= s.capacity;
@@ -173,7 +171,7 @@ export function runReplay(config: SimConfig): SimResult {
         const worstPercent = hasFive ? Math.max(reading.percent, reading.fivePercent!) : reading.percent;
         const pacingRatio = hasFive ? pacingTracker.ratioFor(s.provider, s.plan, 'default', t) : undefined;
         return {
-          key: s.key, provider: s.provider, verified: true, load, ...forecast,
+          key: s.key, provider: s.provider, verified: true, load,
           quotaState: stateFor(worstPercent, weekHit || fiveHit),
           quotaLimitingWindow: limitingWindow,
           weekly: { usedPercent: reading.percent, resetsAtMs: reading.resetsAt },

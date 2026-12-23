@@ -1,19 +1,15 @@
 import { applyEdits, findNodeAtLocation, modify, parseTree } from 'jsonc-parser';
 import { isHelperAutoRule, type HelperAutoRule } from '../../shared/helper-auto-rules';
-import { randomUUID } from 'crypto';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import { readDisplaySettings, displayInput, type DisplayReceipt, type DisplayValue } from './display-settings';
 import { displayAnswer, readWithReceipt } from './display-receipt';
 import { DEFAULT_CONTROLLER_HELPER_CAP, DEFAULT_GLOBAL_HELPER_CAP, MAX_HELPER_LIMIT } from '../../shared/orchestration-policy';
 import { autoReserve, AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy, readAutoBudgetSetting, type AutoBudgetPolicy, type AutoBudgetRules, type AutoBudgetSetting } from '../../shared/helper-auto-budget';
-import { AUTO_LEVEL_FOLLOWS, AUTO_LEVELS, BUILTIN_PRESETS, PRESET_PROVIDERS, isAutoBoundLevel, normalizeSavedPresets, type AutoLevel, type PresetCell, type PresetProvider, type SavedPresets } from '../../shared/helper-routing';
-import { isExperimentalProvider } from '../../shared/providers/descriptors';
+import { normalizeSavedPresets, type SavedPresets } from '../../shared/helper-routing';
 import { GlobalHelperCapChangedError } from './orchestration-settings-errors';
 import { isRecord } from '../../shared/records';
 
 export { GlobalHelperCapChangedError };
-
-type PresetCellGenerations = Partial<Record<PresetProvider, Partial<Record<AutoLevel, string>>>>;
 
 /** App-wide orchestration settings (#2228). Per-agent policy lives on the durable config. */
 export interface OrchestrationSettings {
@@ -25,8 +21,6 @@ export interface OrchestrationSettings {
   helperPresets?: SavedPresets;
   /** Moves on each presets write, so a stale edit can be refused. */
   helperPresetsRevision?: number;
-  /** Calibration-only identities. Public settings revisions keep their existing meaning. */
-  helperPresetCellGenerations?: PresetCellGenerations;
   /** "Auto provider" for orchestrators that don't set it themselves (#2671). Off unless the user turns it on. */
   autoHelpers?: boolean;
   /** Copilot is allowed as Auto's last resort unless explicitly turned off (#3279). */
@@ -44,41 +38,6 @@ function validCap(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_HELPER_LIMIT;
 }
 
-function readCellGenerations(raw: unknown): PresetCellGenerations {
-  const result: PresetCellGenerations = {};
-  if (!raw || typeof raw !== 'object') return result;
-  for (const provider of PRESET_PROVIDERS) {
-    const row = (raw as Record<string, unknown>)[provider];
-    if (!row || typeof row !== 'object') continue;
-    for (const level of AUTO_LEVELS) {
-      const value = (row as Record<string, unknown>)[level];
-      if (typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value)) {
-        (result[provider] ??= {})[level] = value;
-      }
-    }
-  }
-  return result;
-}
-
-function configuredCell(presets: SavedPresets, provider: PresetProvider, level: AutoLevel): PresetCell {
-  return presets[provider]?.[level] ?? (isAutoBoundLevel(level)
-    ? configuredCell(presets, provider, AUTO_LEVEL_FOLLOWS[level])
-    : BUILTIN_PRESETS[provider][level]);
-}
-
-function nextCellGenerations(current: OrchestrationSettings, presets: SavedPresets, providers: readonly PresetProvider[] = PRESET_PROVIDERS): PresetCellGenerations {
-  const result: PresetCellGenerations = {};
-  for (const provider of providers) {
-    for (const level of AUTO_LEVELS) {
-      const before = configuredCell(current.helperPresets ?? {}, provider, level);
-      const after = configuredCell(presets, provider, level);
-      const previous = current.helperPresetCellGenerations?.[provider]?.[level];
-      (result[provider] ??= {})[level] = previous && before.model === after.model && before.effort === after.effort ? previous : randomUUID();
-    }
-  }
-  return result;
-}
-
 /** The in-memory read model. Saves never serialize it; see writeChanges. */
 function normalizeSettings(raw: Record<string, unknown>): OrchestrationSettings {
   return {
@@ -87,7 +46,6 @@ function normalizeSettings(raw: Record<string, unknown>): OrchestrationSettings 
     ...(validCap(raw.controllerHelperCap) && { controllerHelperCap: raw.controllerHelperCap }),
     helperPresets: normalizeSavedPresets(raw.helperPresets),
     helperPresetsRevision: validRevision(raw.helperPresetsRevision),
-    helperPresetCellGenerations: readCellGenerations(raw.helperPresetCellGenerations),
     autoHelpers: raw.autoHelpers === true,
     copilotAuto: raw.copilotAuto !== false,
     ...(raw.helperAutoBudget !== undefined && { helperAutoBudget: raw.helperAutoBudget }),
@@ -99,7 +57,7 @@ const store = createSettingsStore<OrchestrationSettings>(
   { globalHelperCap: DEFAULT_GLOBAL_HELPER_CAP },
   normalizeSettings,
   // Presets and Auto have rows of their own, with reasons.
-  { atomic: true, rollBackFailedSaves: true, displaySnapshot: true, audit: { key: 'orchestration', keys: ['globalHelperCap', 'controllerHelperCap'], ignore: ['helperPresets', 'helperPresetsRevision', 'helperPresetCellGenerations', 'autoHelpers', 'copilotAuto', 'helperAutoBudget', 'helperAutoRules'] } },
+  { atomic: true, rollBackFailedSaves: true, displaySnapshot: true, audit: { key: 'orchestration', keys: ['globalHelperCap', 'controllerHelperCap'], ignore: ['helperPresets', 'helperPresetsRevision', 'autoHelpers', 'copilotAuto', 'helperAutoBudget', 'helperAutoRules'] } },
 );
 
 let pendingWrites = 0;
@@ -198,7 +156,7 @@ async function writeChanges(update: (current: OrchestrationSettings) => Orchestr
   }
 }
 
-/** Routing sees committed mappings and generations, never the store's attempted write cache. */
+/** Routing sees committed mappings, never the store's attempted write cache. */
 async function publishWrite(write: () => Promise<OrchestrationSettings>, restriction?: PendingRestriction): Promise<void> {
   if (pendingWrites === 0) publishedSettings = store.get();
   pendingWrites++;
@@ -313,53 +271,9 @@ export function getPresetsRevision(): number {
   return getSettings().helperPresetsRevision ?? 0;
 }
 
-export function getPresetCellGeneration(provider: PresetProvider, level: AutoLevel): string | undefined {
-  return getSettings().helperPresetCellGenerations?.[provider]?.[level];
-}
-
-let cellGenerationInitialization: Promise<void> | undefined;
-
-/** Once, outside the start lock. Missing or legacy metadata starts cold, never at a guessed revision. */
-export async function ensurePresetCellGenerations(options: { antigravityEnabled?: boolean } = {}): Promise<void> {
-  // A disabled experimental provider must not turn complete legacy metadata into a write.
-  if (cellGenerationInitialization) await cellGenerationInitialization;
-  const legacy = PRESET_PROVIDERS.filter((provider) => !isExperimentalProvider(provider));
-  const complete = (providers: readonly PresetProvider[]) => providers.every((provider) => AUTO_LEVELS.every((level) => getPresetCellGeneration(provider, level)));
-  if (complete(legacy) && (!options.antigravityEnabled || complete(['antigravity-cli']))) return;
-  const initializing = (async () => {
-    if (!complete(legacy)) {
-      // Existing legacy initialization retains its existing behavior; not a migration of saved choices here.
-      await publishWrite(() => writeChanges((current) => ({ ...current,
-        helperPresetCellGenerations: { ...current.helperPresetCellGenerations, ...nextCellGenerations(current, current.helperPresets ?? {}, legacy) },
-      })));
-    }
-    if (!options.antigravityEnabled || complete(['antigravity-cli'])) return;
-    await publishWrite(async () => {
-      if (!store.updateStoredText) throw new Error('Metadata text updates unavailable');
-      return store.updateStoredText((original) => {
-        const generations = JSON.parse(original).helperPresetCellGenerations;
-        if (!isRecord(generations)) throw new Error('Invalid generation record');
-        const agy = generations['antigravity-cli'];
-        if (agy !== undefined && !isRecord(agy)) throw new Error('Invalid Antigravity generation record');
-        const current = readCellGenerations(generations);
-        let text = original;
-        for (const level of AUTO_LEVELS) {
-          if (current['antigravity-cli']?.[level]) continue;
-          // No formatting pass: unrelated fields, literals and whitespace retain their exact bytes.
-          text = applyEdits(text, modify(text, ['helperPresetCellGenerations', 'antigravity-cli', level], randomUUID(), {}));
-        }
-        return text;
-      });
-    });
-  })();
-  cellGenerationInitialization = initializing;
-  try { await initializing; }
-  finally { if (cellGenerationInitialization === initializing) cellGenerationInitialization = undefined; }
-}
-
 /** Save presets checked by services/helper-routing.ts, moving the revision. */
 export async function savePresets(presets: SavedPresets): Promise<void> {
-  await saveRevised((current) => ({ helperPresets: presets, helperPresetCellGenerations: nextCellGenerations(current, presets) }));
+  await saveRevised(() => ({ helperPresets: presets }));
 }
 
 export function getGlobalHelperCap(): number {

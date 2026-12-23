@@ -76,14 +76,14 @@ const metricNames = (s: Sink) => [
 ].sort();
 
 describe('multi-destination fan-out', () => {
-  it('keeps calibration identities local across buffered/live paths and destination filters', async () => {
+  it('keeps local-only helper identities local across buffered/live paths and destination filters', async () => {
     const azure = sink(), otlp = sink(), activity = sink();
     const recorded: string[] = [];
     setLocalSink({ ...passThroughSink('standard'), event: (name) => recorded.push(name) });
     const attrs = [
-      ATTR.helperCalibrationRevisionHash('private-cell-generation'),
-      ATTR.helperCalibrationModelHash('private-canonical-model'),
-      ATTR.helperCalibrationIdentityReason('cached_catalog'),
+      ATTR.helperMappingRevisionHash('private-mapping-revision'),
+      ATTR.helperModelHash('private-model'),
+      ATTR.helperMappingKind('custom'),
     ];
     beginPending();
     tel.event('clubhouse.helper.decision', attrs, { localOnly: true });

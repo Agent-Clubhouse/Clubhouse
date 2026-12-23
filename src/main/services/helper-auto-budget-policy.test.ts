@@ -15,15 +15,10 @@ function candidate(provider = A, used = 82, hours: number | null = 24): AutoCand
       { name: 'fiveHour', usedBp: 1000, resetsAtMs: NOW + 5 * HOUR },
     ] } };
 }
-function forecast(c: AutoCandidate, mean: number, upper = mean): AutoCandidate {
-  return { ...c, expectedBurnBp: mean, remainingPressure: c.budgetQuota!.windows.map((w) => ({
-    name: w.name, usedBp: w.usedBp!, resetsAtMs: w.resetsAtMs, upperBp: w.name === 'weekly' ? upper : 0,
-  })) };
-}
 const copilot = (): AutoCandidate => ({ key: 'copilot-cli', provider: 'copilot-cli', verified: true, load: 0,
   quotaState: 'unknown', quotaUnknownReason: 'not_supported' });
 const decide = (candidates: AutoCandidate[], options: AutoPolicyInput['options'] = {}, cursors = {}) =>
-  decideAutoProvider({ now: NOW, candidates, cursors, options: { useBurnForecasts: true, budget: rules(), ...options } });
+  decideAutoProvider({ now: NOW, candidates, cursors, options: { budget: rules(), ...options } });
 
 describe('opt-in reset-aware Auto admission and selection', () => {
   it('promotes usable near-reset budget above the old low tier without requiring burn history', () => {
@@ -42,24 +37,16 @@ describe('opt-in reset-aware Auto admission and selection', () => {
       expect(result).toMatchObject({ ok: true, key: urgency === 'none' ? B : A });
     });
 
-  it('AR1: equal urgency/reset uses comparable pressure, then load and rotation across original quota tiers', () => {
-    const a = forecast(candidate(), 100), b = forecast(candidate(B, 20, 24), 6800, 6900);
-    const result = decide([a, b]);
-    expect(result).toMatchObject({ ok: true, key: A, tier: 'low' });
-    expect(result.evaluations.map((e) => e.score.pressureBp)).toEqual([8300, 8800]);
-    expect(result.evaluations.map((e) => e.budget?.forecast)).toEqual(['qualified', 'qualified']);
-    const equal = forecast(candidate(B, 20, 24), 6300, 6400);
-    expect(decide([{ ...a, load: 1 }, equal])).toMatchObject({ ok: true, key: B, tie: { byLoad: true } });
-    expect(decide([a, equal], {}, { [tieSetKey([A, B])]: A })).toMatchObject({ ok: true, key: B });
-  });
-
-  it.each(['A', 'B', 'both', 'disabled'])('falls back to observed weekly pressure for cold/partial coverage (%s)', (cold) => {
-    let a = forecast(candidate(), 100), b = forecast(candidate(B, 20, 24), 6800, 6900);
-    if (cold === 'A' || cold === 'both') a = { ...a, expectedBurnBp: undefined, remainingPressure: undefined };
-    if (cold === 'B' || cold === 'both') b = { ...b, expectedBurnBp: undefined, remainingPressure: undefined };
-    const result = decide([a, b], { useBurnForecasts: cold !== 'disabled' });
-    expect(result).toMatchObject({ ok: true, key: B });
-    expect(result.evaluations.map((e) => e.score.pressureBp)).toEqual([8200, 2000]);
+  it('AR1: equal urgency/reset compares observed weekly use, then load and rotation, across original quota tiers', () => {
+    const weekly = decide([candidate(), candidate(B, 20, 24)]);
+    expect(weekly).toMatchObject({ ok: true, key: B });
+    expect(weekly.evaluations.map((e) => [e.tier, e.score.pressureBp])).toEqual([['low', 8200], ['headroom', 2000]]);
+    // Equal weekly use, but A's five-hour window puts it in the low tier.
+    const a = candidate(A, 50, 24), b = candidate(B, 50, 24);
+    a.budgetQuota!.windows[1].usedBp = 8500;
+    expect(decide([a, b])).toMatchObject({ ok: true, key: A, tier: 'low' });
+    expect(decide([{ ...a, load: 1 }, b])).toMatchObject({ ok: true, key: B, tie: { byLoad: true } });
+    expect(decide([a, b], {}, { [tieSetKey([A, B])]: A })).toMatchObject({ ok: true, key: B });
   });
 
   it('enforces each configurable provider reserve at equality without automatic relaxation', () => {
@@ -88,16 +75,6 @@ describe('opt-in reset-aware Auto admission and selection', () => {
     expect(decide([candidate(A, 100)]).evaluations[0].excluded).toBe('auto_reserve');
   });
 
-  it('admits against one aggregate upper bound and rejects before concurrent/inflight pressure hits reserve', () => {
-    expect(decide([forecast(candidate(A, 88), 100, 199)])).toMatchObject({ ok: true });
-    const result = decide([forecast(candidate(A, 88), 100, 200)]);
-    expect(result).toMatchObject({ ok: false });
-    expect(result.evaluations[0].budget).toMatchObject({ block: 'predicted_reserve', forecast: 'qualified' });
-    const partial = forecast(candidate(A, 88), 100, 200); partial.remainingPressure!.pop();
-    expect(decide([partial])).toMatchObject({ ok: true });
-    expect(decide([partial]).evaluations[0].budget?.forecast).toBe('unavailable');
-  });
-
   it('requires fresh complete usage, but missing weekly reset disables only urgency', () => {
     expect(decide([candidate(A, 82, null), candidate(B, 20, 144)])).toMatchObject({ ok: true, key: B });
     expect(decide([candidate(A, 82, null)]).evaluations[0].budget?.urgency).toBe('none');
@@ -109,7 +86,7 @@ describe('opt-in reset-aware Auto admission and selection', () => {
     expect(decide([missing]).evaluations[0].excluded).toBe('quota_incomplete');
   });
 
-  it('invalidates expired windows and prior reset-epoch inflight forecasts, rather than inventing reset capacity', () => {
+  it('invalidates expired windows, rather than inventing reset capacity', () => {
     const expired = classifyQuota([{ name: 'week', usedPercent: 40, resetsAt: NOW, asOf: NOW - 1 },
       { name: '5h', usedPercent: 10, resetsAt: NOW + HOUR, asOf: NOW }], NOW);
     expect(expired.incompleteWindows).toEqual(['weekly']);
@@ -117,11 +94,6 @@ describe('opt-in reset-aware Auto admission and selection', () => {
     a.budgetQuota = { asOfMs: NOW, complete: !expired.incompleteWindows?.length,
       windows: [{ name: 'fiveHour', usedBp: 1000, resetsAtMs: NOW + HOUR }] };
     expect(decide([a]).evaluations[0].excluded).toBe('quota_incomplete');
-    // Same percentage and window name cannot transfer a previous epoch's group bound into the new window.
-    const newEpoch = forecast(candidate(A, 88), 100, 200);
-    newEpoch.remainingPressure![0].resetsAtMs = NOW + 7 * 24 * HOUR;
-    expect(decide([newEpoch])).toMatchObject({ ok: true });
-    expect(decide([newEpoch]).evaluations[0].budget?.forecast).toBe('unavailable');
   });
 
   it('keeps unverified urgency and unknown Copilot unscored, and refuses when every candidate is out', () => {
@@ -138,7 +110,7 @@ describe('opt-in reset-aware Auto admission and selection', () => {
   });
 });
 
-it('reports which window held a provider back for observed and predicted reserves (#4769)', () => {
+it('reports which window held a provider back at its reserve (#4769)', () => {
   const obs = candidate(A, 40, 120);
   obs.budgetQuota!.windows[1] = { name: 'fiveHour', usedBp: 9200, resetsAtMs: NOW + 2 * HOUR };
   const obsDecision = decide([obs, candidate(B, 50, 144)]);
@@ -147,22 +119,6 @@ it('reports which window held a provider back for observed and predicted reserve
     excluded: 'auto_reserve',
     blockingWindow: 'fiveHour',
     budget: { block: 'observed_reserve', blockingWindow: 'fiveHour' },
-  });
-
-  // Weekly is below ceiling even with forecast, but fiveHour trips predicted_reserve.
-  const pred = candidate(A, 80, 24);
-  pred.budgetQuota!.windows[1] = { name: 'fiveHour', usedBp: 8600, resetsAtMs: NOW + 2 * HOUR };
-  pred.expectedBurnBp = 100;
-  pred.remainingPressure = [
-    { name: 'weekly', usedBp: 8000, resetsAtMs: NOW + 24 * HOUR, upperBp: 200 },
-    { name: 'fiveHour', usedBp: 8600, resetsAtMs: NOW + 2 * HOUR, upperBp: 500 },
-  ];
-  const predDecision = decide([pred, candidate(B, 50, 144)]);
-  expect(predDecision).toMatchObject({ ok: true, provider: B });
-  expect(predDecision.evaluations[0]).toMatchObject({
-    excluded: 'auto_reserve',
-    blockingWindow: 'fiveHour',
-    budget: { block: 'predicted_reserve', blockingWindow: 'fiveHour' },
   });
 });
 
@@ -375,11 +331,11 @@ describe('burn-rate-aware coast-to-reset pacing (#5935 Phase 2)', () => {
   });
 });
 
-it('provider rules cannot bypass observed or predicted reserves', () => {
+it('provider rules cannot bypass reserves', () => {
   const preference = { id: 'reserve', provider: 'claude-code' as const, startMs: NOW, endMs: NOW + HOUR, createdAtMs: NOW, zone: 'UTC' };
-  for (const a of [candidate(A, 95), forecast(candidate(A, 90), 100, 600)]) {
+  for (const a of [candidate(A, 95), candidate(A, 90)]) {
     const result = decideAutoProvider({ now: NOW, candidates: [a, candidate(B, 20, 144)], cursors: {},
-      options: { budget: rules(), providerRules: [preference], useBurnForecasts: true } });
+      options: { budget: rules(), providerRules: [preference] } });
     expect(result).toMatchObject({ ok: true, provider: B });
     expect(result).not.toHaveProperty('appliedRule');
   }

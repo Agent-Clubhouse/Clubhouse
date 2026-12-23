@@ -106,7 +106,7 @@ describe('run usage meter', () => {
     start('s2');
     start('s1');
     expect(seen.filter((u) => u.event.type === 'session_started').map((u) => u.event.sessionId)).toEqual(['s1', 's2', 's1']);
-    expect(readRunUsage('a', ['s1'], 1)).toEqual({ finals: [], hasOpenTurns: false, authErrors: 0, rateLimitErrors: 0, quotaErrors: 0 });
+    expect(readRunUsage('a', ['s1'], 1)).toEqual({ finals: [], authErrors: 0, rateLimitErrors: 0, quotaErrors: 0 });
     endTurn('t2', 2);
     expect(samples(seen).map((s) => [s.turnIndex, s.figures.input])).toEqual([[1, 1], [1, 2]]);
   });
@@ -137,7 +137,7 @@ describe('run usage meter', () => {
     const reading = readRunUsage('a', ['s1'], 50);
     expect(reading).toEqual({
       finals: [expect.objectContaining({ kind: 'final', measuredAtMs: 50, figures: { input: 900, output: 90 } })],
-      hasOpenTurns: true, authErrors: 1, rateLimitErrors: 1, quotaErrors: 0,
+      authErrors: 1, rateLimitErrors: 1, quotaErrors: 0,
     });
     expect(readRunUsage('a', ['s1'], 50)).toEqual(reading);
     emit('session_ended', { reason: 'stopped' });
@@ -156,7 +156,7 @@ describe('run usage meter', () => {
     emit('session_ended', { reason: 'stopped' }, undefined, 's2');
     expect(ends).toEqual([2]);
     expect(readRunUsage('a', ['s1', 's2'], 1).finals.map((s) => s.figures.input)).toEqual([5]);
-    expect(readRunUsage('b', ['s1'], 1)).toEqual({ finals: [], hasOpenTurns: false, authErrors: 0, rateLimitErrors: 0, quotaErrors: 0 });
+    expect(readRunUsage('b', ['s1'], 1)).toEqual({ finals: [], authErrors: 0, rateLimitErrors: 0, quotaErrors: 0 });
   });
 
   it('keeps feeding the others when one listener throws', () => {
