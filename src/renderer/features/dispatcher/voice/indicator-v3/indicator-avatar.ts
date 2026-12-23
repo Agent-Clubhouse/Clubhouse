@@ -1,4 +1,5 @@
-import { rgbCss, type IndicatorV2Palette } from '../indicator-v2/indicator-v2-palette';
+import { rgbCss } from '../indicator/indicator-palette';
+import type { IndicatorV2Palette } from '../indicator-v2/indicator-v2-palette';
 import type { IndicatorV2Layout } from '../indicator-v2/indicator-v2-state';
 
 /**
