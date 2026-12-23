@@ -5,6 +5,7 @@ import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useChromeStore } from '../chromeStore';
 import { orderProjects } from './treeModel';
 import { FoldChevron } from './FoldChevron';
+import { navRowClass } from './nav-row';
 import { useSettingsCategories, isSettingsPageActive, type SettingsCategory } from '../../panels/AccessoryPanel';
 import { useSettingsHost } from '../../features/settings/settingsHostStore';
 import type { SettingsSubPage } from '../../../shared/types';
@@ -14,11 +15,6 @@ import type { SettingsSubPage } from '../../../shared/types';
  * then every project with its own pages, as in today's settings picker. The
  * selected page renders in the pane.
  */
-
-const rowClass = (active: boolean, indent: string) =>
-  `w-full h-7 ${indent} pr-2 rounded-md flex items-center text-[13px] text-left cursor-pointer ${
-    active ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext1 hover:bg-surface-0/60 hover:text-ctp-text'
-  }`;
 
 export function SettingsNav() {
   const settingsContext = useUIStore((s) => s.settingsContext);
@@ -54,7 +50,7 @@ export function SettingsNav() {
         aria-current={active ? 'page' : undefined}
         data-testid={context === 'app' ? `settings-nav-app-${page}` : `settings-nav-project-page-${page}`}
         onClick={() => open(context, page)}
-        className={rowClass(active, indent)}
+        className={navRowClass(active, indent)}
       >
         <span className="truncate">{label}</span>
       </button>
@@ -96,7 +92,7 @@ export function SettingsNav() {
                   aria-expanded={expanded}
                   data-testid={`settings-nav-project-${p.id}`}
                   onClick={() => (expanded ? open('app', app[0]?.page ?? 'about') : open(p.id, 'project'))}
-                  className={rowClass(false, 'pl-1.5')}
+                  className={navRowClass(false, 'pl-1.5')}
                 >
                   <span className="text-ctp-overlay1 mr-1.5 flex-shrink-0"><FoldChevron open={expanded} /></span>
                   <span className="truncate font-medium">{p.displayName || p.name}</span>

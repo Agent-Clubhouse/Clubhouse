@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SatelliteConnection, SatelliteState } from '../../stores/annexClientStore';
 import { holdChromeSurface } from '../telemetry';
+import { ChevronDown } from './FoldChevron';
 import { useClickOutside } from './useClickOutside';
 import type { ShowFilter } from './networkTree';
 import { describeHostAvailability } from '../../../shared/annex-host-availability';
@@ -28,12 +29,6 @@ function StateDot({ state, attention }: { state: SatelliteState | 'local'; atten
     : attention ? 'bg-ctp-warning' : state === 'disconnected' ? 'bg-surface-2' : 'bg-ctp-warning';
   return <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${color}`} />;
 }
-
-const Chevron = (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M6 9l6 6 6-6" />
-  </svg>
-);
 
 const itemClass = 'w-full px-3 py-1.5 flex items-center gap-2 text-left text-xs text-ctp-subtext1 hover:bg-surface-0 hover:text-ctp-text cursor-pointer';
 
@@ -109,7 +104,7 @@ export function ShowMenu({ satellites, show, needsByHost, onShow, onRetry, onAnn
         {hidden > 0 && (
           <span className="ml-auto text-ctp-warning">{hidden} elsewhere<span className="sr-only">, waiting on computers not shown</span></span>
         )}
-        <span className={`${hidden > 0 ? '' : 'ml-auto'} text-ctp-overlay1`}>{Chevron}</span>
+        <span className={`${hidden > 0 ? '' : 'ml-auto'} text-ctp-overlay1`}>{ChevronDown}</span>
       </button>
       {open && (
         <div ref={menuRef} onKeyDown={onMenuKeyDown} role="menu" aria-label="Show" data-testid="show-menu-list" className="absolute left-2 right-2 top-8 z-dropdown py-1 rounded-lg border border-surface-1 bg-ctp-mantle shadow-xl">

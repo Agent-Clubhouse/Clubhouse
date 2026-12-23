@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Project } from '../../../shared/types';
+import { ChevronDown } from '../sidebar/FoldChevron';
 import { ProjectSquare } from '../sidebar/ProjectGroup';
 import { useClickOutside } from '../sidebar/useClickOutside';
 
@@ -12,9 +13,6 @@ import { useClickOutside } from '../sidebar/useClickOutside';
 const RECENT = 3;
 const ALL_SHOWN = 5;
 
-const ChevronDown = (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
-);
 const Check = (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7" /></svg>
 );

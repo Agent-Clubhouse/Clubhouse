@@ -5,17 +5,13 @@ import { searchHelpTopics, type HelpSearchResult } from '../../features/help/hel
 import type { HelpSection } from '../../features/help/help-content';
 import { openWelcomeTour } from '../../features/welcome-tour/welcomeTourStore';
 import { FoldChevron } from './FoldChevron';
+import { navRowClass } from './nav-row';
 
 /**
  * Help in the sidebar (#2017, decided 2026-10-17): a search field, then the
  * topic groups as collapsible rows, built-in first and plugins below. Typing
  * replaces the groups with matching topics; the open article stays in the pane.
  */
-
-const rowClass = (active: boolean, indent: string) =>
-  `w-full h-7 ${indent} pr-2 rounded-md flex items-center gap-1.5 text-[13px] text-left cursor-pointer ${
-    active ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext1 hover:bg-surface-0/60 hover:text-ctp-text'
-  }`;
 
 /** Words from the classic layout that have no topic in the new shell, and where those things went. */
 const RETIRED_TERMS: Array<[RegExp, string]> = [
@@ -84,7 +80,7 @@ export function HelpNav() {
           aria-expanded={isOpen}
           data-testid={`help-nav-section-${s.id}`}
           onClick={() => toggle(s.id)}
-          className={rowClass(false, 'pl-2')}
+          className={navRowClass(false, 'pl-2 gap-1.5')}
         >
           <span className="text-ctp-overlay1 flex-shrink-0"><FoldChevron open={isOpen} /></span>
           <span className="truncate font-medium">{s.title}</span>
@@ -99,7 +95,7 @@ export function HelpNav() {
               aria-current={active ? 'page' : undefined}
               data-testid={`help-nav-topic-${t.id}`}
               onClick={() => open(s.id, t.id)}
-              className={rowClass(active, 'pl-[30px]')}
+              className={navRowClass(active, 'pl-[30px] gap-1.5')}
             >
               <span className="truncate">{t.title}</span>
             </button>
@@ -193,7 +189,7 @@ export function HelpNav() {
       </nav>
       {/* The 1.0 welcome tour (#2814) comes back from here. */}
       <div className="flex-shrink-0 px-1.5 pt-1.5 pb-2 border-t border-surface-0">
-        <button type="button" data-testid="help-nav-welcome-tour" onClick={() => void openWelcomeTour()} className={rowClass(false, 'pl-2')}>
+        <button type="button" data-testid="help-nav-welcome-tour" onClick={() => void openWelcomeTour()} className={navRowClass(false, 'pl-2 gap-1.5')}>
           <span className="truncate">Welcome tour</span>
         </button>
       </div>
