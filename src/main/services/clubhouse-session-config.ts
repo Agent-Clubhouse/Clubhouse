@@ -295,30 +295,25 @@ function isStrictExecHook(exec: string, args: unknown): boolean {
   return hasPost || hasHeader;
 }
 
+/** The field a hook runs, the fields Clubhouse may write beside it, and what makes it Clubhouse's own. The first field present decides. */
+const HOOK_FORMS: ReadonlyArray<[field: string, beside: string[], isStrict: (run: string, args: unknown) => boolean]> = [
+  ['bash', ['timeoutSec'], isStrictHookCommand],
+  ['powershell', ['timeoutSec'], isStrictPowerShellHookCommand],
+  ['exec', ['args', 'timeoutSec'], isStrictExecHook],
+  ['command', ['async', 'timeout'], isStrictHookCommand],
+];
+
 function isStrictClubhouseHookEntry(entry: unknown): boolean {
   if (!isRecord(entry)) return false;
   if (isCopilotClubhouseHookEntry(entry)) return true;
   const kind = entry.type ?? 'command';
   if (kind !== 'command') return false;
 
-  if ('bash' in entry) {
-    return onlyKeys(entry, ['type', 'bash', 'timeoutSec'])
-      && typeof entry.bash === 'string'
-      && isStrictHookCommand(entry.bash);
-  }
-  if ('powershell' in entry) {
-    return onlyKeys(entry, ['type', 'powershell', 'timeoutSec'])
-      && typeof entry.powershell === 'string'
-      && isStrictPowerShellHookCommand(entry.powershell);
-  }
-  if ('exec' in entry) {
-    return onlyKeys(entry, ['type', 'exec', 'args', 'timeoutSec'])
-      && typeof entry.exec === 'string'
-      && isStrictExecHook(entry.exec, entry.args);
-  }
-  return onlyKeys(entry, ['type', 'command', 'async', 'timeout'])
-    && typeof entry.command === 'string'
-    && isStrictHookCommand(entry.command);
+  const form = HOOK_FORMS.find(([field]) => field in entry);
+  if (!form) return false;
+  const [field, beside, isStrict] = form;
+  const run = entry[field];
+  return onlyKeys(entry, ['type', field, ...beside]) && typeof run === 'string' && isStrict(run, entry.args);
 }
 
 function stringHasUnrecognizedCallback(text: string): boolean {
