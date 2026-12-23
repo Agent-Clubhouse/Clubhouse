@@ -177,20 +177,14 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     const disk = await readSessionConfigDiskFile(wt, rel);
     const reconciled = reconcileSessionConfigDiffOrThrow(rel, headEntry?.raw ?? null, disk?.raw ?? null);
 
-    if (disk === null) {
-      if (headEntry !== null || stagedEntries.length > 0) {
-        ops.push({ kind: 'remove', path: rel });
-      }
+    if (disk === null || (!reconciled.changed && headEntry === null)) {
+      if (headEntry !== null || stagedEntries.length > 0) ops.push({ kind: 'remove', path: rel });
       continue;
     }
 
-    if (!reconciled.changed) {
-      if (headEntry !== null) {
-        if (stagedEntries.length !== 1 || stagedEntries[0].oid !== headEntry.oid || stagedEntries[0].mode !== headEntry.mode) {
-          ops.push({ kind: 'restore-head', path: rel, mode: headEntry.mode, oid: headEntry.oid });
-        }
-      } else if (stagedEntries.length > 0) {
-        ops.push({ kind: 'remove', path: rel });
+    if (!reconciled.changed && headEntry !== null) {
+      if (stagedEntries.length !== 1 || stagedEntries[0].oid !== headEntry.oid || stagedEntries[0].mode !== headEntry.mode) {
+        ops.push({ kind: 'restore-head', path: rel, mode: headEntry.mode, oid: headEntry.oid });
       }
       continue;
     }
