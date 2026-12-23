@@ -22,6 +22,7 @@ import { useProjectStore } from '../../../stores/projectStore';
 import { useUIStore } from '../../../stores/uiStore';
 import { openSettingsPage } from '../../../stores/openSettingsPage';
 import { startRequestsFor, useHelperStartRequestStore } from '../../../stores/helperStartRequestStore';
+import { useRead } from '../../../hooks/useRead';
 import { sameProjectPath } from '../../../utils/project-path';
 import { isDispatcherProjectId } from '../../dispatcher/dispatcherStore';
 import { closeDispatcher, openDispatcher } from '../../dispatcher/dispatcherNav';
@@ -81,7 +82,6 @@ export function useProjectAgentConfigs(projectPath: string | undefined, projectI
     .filter((a) => a.projectId === projectId && a.kind === 'durable')
     .map((a) => `${a.id}:${a.status}:${a.parentAgentId ?? ''}:${a.creationFailed ? 'f' : ''}`)
     .join(','));
-  const [configs, setConfigs] = useState<DurableAgentConfig[] | null>(null);
   const [nonce, setNonce] = useState(0);
   useEffect(() => {
     if (!projectPath) return;
@@ -89,16 +89,11 @@ export function useProjectAgentConfigs(projectPath: string | undefined, projectI
       if (sameProjectPath(changed, projectPath)) setNonce((n) => n + 1);
     });
   }, [projectPath]);
-  useEffect(() => {
-    if (!projectPath) { setConfigs(null); return; }
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.agent.listDurable(projectPath)).then(
-      (list) => { if (alive) setConfigs(Array.isArray(list) ? list as DurableAgentConfig[] : []); },
-      // The cards say there are no helpers rather than break details.
-      () => { if (alive) setConfigs([]); },
-    );
-    return () => { alive = false; };
-  }, [projectPath, railKey, nonce]);
+  // A failed read says there are no helpers rather than break details.
+  const [configs] = useRead<DurableAgentConfig[] | null>(!!projectPath, async () => {
+    const list = await window.clubhouse.agent.listDurable(projectPath!);
+    return Array.isArray(list) ? list as DurableAgentConfig[] : [];
+  }, null, [projectPath, railKey, nonce], []);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   return { configs, reload };
 }
@@ -109,24 +104,14 @@ export function useProjectAgentConfigs(projectPath: string | undefined, projectI
  * project (#2514). Null for a top-level agent and until loaded.
  */
 export function useHelperLink(agent: Agent, projectPath: string | undefined): { parentAgentId: string; parentProjectPath?: string; disposable: boolean; routing?: HelperRouting } | null {
-  const [link, setLink] = useState<{ id: string; parentAgentId?: string; parentProjectPath?: string; disposable: boolean; routing?: HelperRouting } | null>(null);
   const local = agent.kind === 'durable' && !!projectPath;
-  useEffect(() => {
-    if (!local || !projectPath) { setLink(null); return; }
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.agent.getDurableConfig(projectPath, agent.id)).then(
-      (config: DurableAgentConfig | null | undefined) => {
-        if (alive) {
-          setLink({
-            id: agent.id, parentAgentId: config?.parentAgentId, parentProjectPath: config?.parentProjectPath || undefined, disposable: !!config?.disposable, routing: config?.routing,
-          });
-        }
-      },
-      // No helper header; the agent's view still works.
-      () => { if (alive) setLink(null); },
-    );
-    return () => { alive = false; };
-  }, [local, projectPath, agent.id, agent.parentAgentId, agent.parentProjectPath]);
+  // Without an answer there's no helper header; the agent's view still works.
+  const [link] = useRead(local, async () => {
+    const config: DurableAgentConfig | null | undefined = await window.clubhouse.agent.getDurableConfig(projectPath!, agent.id);
+    return {
+      id: agent.id, parentAgentId: config?.parentAgentId, parentProjectPath: config?.parentProjectPath || undefined, disposable: !!config?.disposable, routing: config?.routing,
+    };
+  }, null, [projectPath, agent.id, agent.parentAgentId, agent.parentProjectPath]);
   const loaded = link?.id === agent.id;
   const parentAgentId = (loaded ? link.parentAgentId : undefined) ?? (local ? agent.parentAgentId : undefined);
   if (!parentAgentId) return null;
@@ -164,11 +149,8 @@ export interface OrchestrationState {
   setCrossProjectHelpers: (on: boolean) => Promise<void>;
   /** Null clears this agent's own switch, so it follows Settings > Smart selection. */
   setAutoHelpers: (on: boolean | null) => Promise<void>;
-  /** "Connect to Dispatcher" (#2534). */
-  setConnectToDispatcher: (on: boolean) => Promise<void>;
   /** The turn-off dialog finished; `policy` is the new one when it went off. */
   finishTurnOff: (policy?: ResolvedOrchestrationPolicy) => void;
-  reload: () => void;
 }
 
 /**
@@ -176,8 +158,6 @@ export interface OrchestrationState {
  * card and both Helpers settings pages.
  */
 export function useOrchestration(projectPath: string | undefined, agent: Pick<Agent, 'id' | 'name' | 'status'>): OrchestrationState {
-  const [policy, setPolicyState] = useState<ResolvedOrchestrationPolicy | null>(null);
-  const [access, setAccess] = useState<HelperAccessResolution | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -188,16 +168,10 @@ export function useOrchestration(projectPath: string | undefined, agent: Pick<Ag
   const agentRef = useRef(agent);
   agentRef.current = agent;
 
-  useEffect(() => {
-    if (!projectPath) { setPolicyState(null); return; }
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.agent.getOrchestrationPolicy(projectPath, agent.id)).then(
-      (p) => { if (alive) setPolicyState(p ?? null); },
-      // The card shows orchestration as unavailable.
-      () => { if (alive) setPolicyState(null); },
-    );
-    return () => { alive = false; };
-  }, [projectPath, agent.id, nonce]);
+  // Null shows orchestration as unavailable.
+  const [policy, setPolicyState] = useRead<ResolvedOrchestrationPolicy | null>(
+    !!projectPath, () => window.clubhouse.agent.getOrchestrationPolicy(projectPath!, agent.id), null, [projectPath, agent.id, nonce],
+  );
 
   // The policy follows the agent's config, which can change from elsewhere.
   useEffect(() => {
@@ -209,17 +183,10 @@ export function useOrchestration(projectPath: string | undefined, agent: Pick<Ag
     return () => { offConfigs?.(); };
   }, [projectPath]);
 
-  // The ceiling follows the orchestrator's live level, so re-read as it starts and stops.
-  useEffect(() => {
-    if (!projectPath) { setAccess(null); return; }
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.agent.resolveHelperAccess(projectPath, agent.id)).then(
-      (r) => { if (alive) setAccess(r ?? null); },
-      // The access row shows no ceiling line.
-      () => { if (alive) setAccess(null); },
-    );
-    return () => { alive = false; };
-  }, [projectPath, agent.id, running, policy?.access, nonce]);
+  // The ceiling follows the orchestrator's live level, so re-read as it starts and stops. Null shows no ceiling line.
+  const [access] = useRead<HelperAccessResolution | null>(
+    !!projectPath, () => window.clubhouse.agent.resolveHelperAccess(projectPath!, agent.id), null, [projectPath, agent.id, running, policy?.access, nonce],
+  );
 
   // Another agent's note or error never shows on this one.
   useEffect(() => { setNote(null); setError(null); setTurnOff(null); }, [agent.id]);
@@ -269,22 +236,15 @@ export function useOrchestration(projectPath: string | undefined, agent: Pick<Ag
     await setPolicy({ autoHelpers: on });
   }, [setPolicy]);
 
-  const setConnectToDispatcher = useCallback(async (on: boolean) => {
-    setNote(null);
-    await setPolicy({ connectToDispatcher: on });
-  }, [setPolicy]);
-
   const finishTurnOff = useCallback((next?: ResolvedOrchestrationPolicy) => {
     setTurnOff(null);
     if (next) setPolicyState(next);
     else setNonce((n) => n + 1);
   }, []);
 
-  const reload = useCallback(() => setNonce((n) => n + 1), []);
-
   return useMemo(() => ({
-    policy, access, globalCap, saving, error, note, turnOff, setPolicy, setOrchestrate, setCrossProjectHelpers, setAutoHelpers, setConnectToDispatcher, finishTurnOff, reload,
-  }), [policy, access, globalCap, saving, error, note, turnOff, setPolicy, setOrchestrate, setCrossProjectHelpers, setAutoHelpers, setConnectToDispatcher, finishTurnOff, reload]);
+    policy, access, globalCap, saving, error, note, turnOff, setPolicy, setOrchestrate, setCrossProjectHelpers, setAutoHelpers, finishTurnOff,
+  }), [policy, access, globalCap, saving, error, note, turnOff, setPolicy, setOrchestrate, setCrossProjectHelpers, setAutoHelpers, finishTurnOff]);
 }
 
 // ── Start approvals (#2234) ─────────────────────────────────────────────

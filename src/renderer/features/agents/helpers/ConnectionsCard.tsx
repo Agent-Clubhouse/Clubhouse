@@ -32,6 +32,7 @@ import { parseAgentAddress } from '../../../../shared/agent-address';
 import { RemoteConnections, remoteConnections } from './RemoteConnections';
 import { ConnectionPicker } from './ConnectionPicker';
 import { reportChromeActionFailed } from '../../../chrome/telemetry';
+import { useRead } from '../../../hooks/useRead';
 
 export type ConnectionDirection = 'two-way' | 'to' | 'from';
 
@@ -322,17 +323,10 @@ export function ConnectionsCard({ agent, helperIds, parentId, open, onToggle, on
  * and the bindings change. Empty when nothing can be disconnected.
  */
 function useToolConnectionPairs(active: boolean, bindings: readonly McpBindingEntry[]): ReadonlySet<string> {
-  const [pairs, setPairs] = useState<ReadonlySet<string>>(() => new Set());
-  useEffect(() => {
-    if (!active) { setPairs(new Set()); return; }
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.mcpBinding.getToolConnections()).then(
-      (list) => { if (alive) setPairs(new Set((list ?? []).map((p) => pairKey(p.agentId, p.targetId)))); },
-      // The card stays read-only.
-      () => { if (alive) setPairs(new Set()); },
-    );
-    return () => { alive = false; };
-  }, [active, bindings]);
+  // The card stays read-only when they can't be read.
+  const [pairs] = useRead<ReadonlySet<string>>(active, async () => (
+    new Set((await window.clubhouse.mcpBinding.getToolConnections() ?? []).map((p) => pairKey(p.agentId, p.targetId)))
+  ), new Set(), [bindings]);
   return pairs;
 }
 
@@ -361,34 +355,12 @@ function useConnectionSources(active: boolean, agentId: string, bindings: readon
   return read;
 }
 
-/** Saved per-direction permissions touching the agent (D129), re-read like the sources. */
+/** Saved per-direction permissions touching the agent (D129), re-read like the sources. Without them the view falls back to the live bindings' lists. */
 function useConnectionGrants(active: boolean, agentId: string, bindings: readonly McpBindingEntry[], removals: number): readonly SavedDirection[] {
-  const [grants, setGrants] = useState<readonly SavedDirection[]>([]);
-  useEffect(() => {
-    if (!active) { setGrants([]); return; }
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.mcpBinding.getConnectionGrants(agentId)).then(
-      (list) => { if (alive) setGrants(list ?? []); },
-      // The view falls back to the live bindings' lists.
-      () => { if (alive) setGrants([]); },
-    );
-    return () => { alive = false; };
-  }, [active, agentId, bindings, removals]);
-  return grants;
+  return useRead<readonly SavedDirection[]>(active, () => window.clubhouse.mcpBinding.getConnectionGrants(agentId), [], [agentId, bindings, removals])[0];
 }
 
 /** The Dispatcher's links, re-read like the tool pairs. Empty when they can't be read. */
 function useDispatcherLinks(active: boolean, bindings: readonly McpBindingEntry[], removals: number): readonly DispatcherLink[] {
-  const [links, setLinks] = useState<readonly DispatcherLink[]>([]);
-  useEffect(() => {
-    if (!active) { setLinks([]); return; }
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.mcpBinding.getDispatcherLinks()).then(
-      (list) => { if (alive) setLinks(list ?? []); },
-      // The card shows the wires it has.
-      () => { if (alive) setLinks([]); },
-    );
-    return () => { alive = false; };
-  }, [active, bindings, removals]);
-  return links;
+  return useRead<readonly DispatcherLink[]>(active, () => window.clubhouse.mcpBinding.getDispatcherLinks(), [], [bindings, removals])[0];
 }

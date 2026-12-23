@@ -5,7 +5,8 @@
 // doesn't say "not on a canvas" just because nothing was opened yet. Once a
 // store has loaded it is the source of truth: it has edits not yet saved.
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
+import { useRead } from '../../../hooks/useRead';
 import type { Agent } from '../../../../shared/types';
 import type { CanvasMembership } from '../../../../shared/canvas-index-types';
 import { findAgentCanvasHits } from '../../../../shared/canvas-persistence';
@@ -55,15 +56,10 @@ export function useAgentCanvases(agent: Agent): CanvasHit[] {
   // A remote project's canvas lives on its satellite, not on this disk.
   const localProjectId = agent.projectId && !isRemoteProjectId(agent.projectId) ? agent.projectId : null;
   const needIndex = !appLoaded || (!!localProjectId && !projectLoaded);
-  const [indexed, setIndexed] = useState<CanvasMembership[]>([]);
-  useEffect(() => {
-    if (!needIndex) return;
-    let cancelled = false;
-    Promise.resolve(window.clubhouse.canvas?.getAgentCanvases?.(agent.id, localProjectId))
-      .then((hits) => { if (!cancelled) setIndexed(Array.isArray(hits) ? hits : []); })
-      .catch(() => { if (!cancelled) setIndexed([]); });
-    return () => { cancelled = true; };
-  }, [agent.id, localProjectId, needIndex]);
+  const [indexed] = useRead<CanvasMembership[]>(needIndex, async () => {
+    const hits = await window.clubhouse.canvas?.getAgentCanvases?.(agent.id, localProjectId);
+    return Array.isArray(hits) ? hits : [];
+  }, [], [agent.id, localProjectId]);
 
   return useMemo(() => mergeCanvasHits({
     project: projectLoaded || !localProjectId ? hitsIn(projectCanvases, agent.id, 'project') : null,

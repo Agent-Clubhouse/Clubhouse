@@ -16,7 +16,7 @@ import { ExecutionPolicyFields } from '../ExecutionPolicyFields';
  * and an agent with a session to lose asks first.
  */
 
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
 import type { Agent, DurableConfigUpdates, QuickRunChanges } from '../../../../shared/types';
 import type { ChatSessionView, ChatViewState } from '../../../stores/chatStore';
 import { useAgentStore } from '../../../stores/agentStore';
@@ -24,6 +24,7 @@ import { useOrchestratorStore } from '../../../stores/orchestratorStore';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { Button } from '../../../components/Button';
 import { useEffectiveOrchestrators } from '../../../hooks/useEffectiveOrchestrators';
+import { useReadFor } from '../../../hooks/useRead';
 import { useModelOptions } from '../../../hooks/useModelOptions';
 import { useContextWindowOptions } from '../../../hooks/useContextWindowOptions';
 import { ContextWindowSelect, contextSummary, contextWindowHelp, contextStatusLine, sessionModelLine } from '../ContextWindowField';
@@ -115,28 +116,9 @@ type Read<T> = { state: 'pending' } | { state: 'failed' } | { state: 'done'; val
 const PENDING = { state: 'pending' } as const;
 const FAILED = { state: 'failed' } as const;
 
-/**
- * One read keyed by `key`; a change of key drops the old value at once,
- * unless the old key starts with `keepWithin`: then the last answer stays
- * until the new one comes, so a control fed by it doesn't blink out.
- */
-function useRead<T>(key: string | null, read: () => Promise<T>, keepWithin?: string): Read<T> {
-  const [result, setResult] = useState<{ key: string; read: Read<T> } | null>(null);
-  const readRef = useRef(read);
-  readRef.current = read;
-  useEffect(() => {
-    if (!key) return;
-    let alive = true;
-    Promise.resolve().then(() => readRef.current()).then(
-      (value) => { if (alive) setResult({ key, read: { state: 'done', value } }); },
-      // telemetry-exempt: the row says it couldn't read; the full settings page shows the details.
-      () => { if (alive) setResult({ key, read: FAILED }); },
-    );
-    return () => { alive = false; };
-  }, [key]);
-  if (!key || !result) return PENDING;
-  if (result.key === key) return result.read;
-  return keepWithin && result.key.startsWith(keepWithin) && result.read.state === 'done' ? result.read : PENDING;
+/** One read keyed by `key`. A failure shows on its row; the full settings page shows the details. */
+function useRowRead<T>(key: string | null, read: () => Promise<T>): Read<T> {
+  return useReadFor<Read<T>>(!!key, [key], async () => ({ state: 'done', value: await read() }), FAILED) ?? PENDING;
 }
 
 /**
@@ -255,8 +237,8 @@ function AgentSettingsCard({ agent, chat, projectPath, provider, autoSleep }: Se
   const folder = agent.worktreePath || projectPath;
   const readKey = open && local && loaded && folder ? `${agent.id}\n${folder}` : null;
   const mcpIds = config?.mcpIds;
-  const mcp = useRead(readKey && `${readKey}\n${(mcpIds ?? []).join(',')}:${mcpIds === undefined}`, () => readMcpNames(folder!, projectPath!, agent.id, mcpIds));
-  const instructions = useRead(readKey, () => window.clubhouse.agentSettings.readInstructions(folder!, projectPath));
+  const mcp = useRowRead(readKey && `${readKey}\n${(mcpIds ?? []).join(',')}:${mcpIds === undefined}`, () => readMcpNames(folder!, projectPath!, agent.id, mcpIds));
+  const instructions = useRowRead(readKey, () => window.clubhouse.agentSettings.readInstructions(folder!, projectPath));
 
   // Saved values once the config has loaded (main drops unset ones); the agent's own until then.
   const saved = loaded && config ? config : null;

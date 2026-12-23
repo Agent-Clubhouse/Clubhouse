@@ -11,6 +11,7 @@
  */
 
 import { isRemoteAgentId } from '../../../stores/remoteProjectStore';
+import { useRead } from '../../../hooks/useRead';
 import { useContext, useEffect, useState } from 'react';
 import type { ChatFileInfo, ContentBlock } from '../../../../shared/chat';
 import { attachmentName } from './attachments';
@@ -115,13 +116,8 @@ function AttachedImage({ agentId, block, name, onOpen }: { agentId: string; bloc
 }
 
 function AttachedFile({ agentId, block, name }: { agentId: string; block: FileBlock; name: string }) {
-  const [info, setInfo] = useState<ChatFileInfo | undefined>(undefined);
+  const [info] = useRead<ChatFileInfo | undefined>(true, () => statChatFile(agentId, block.path), undefined, [agentId, block.path]);
   const openPreview = useOpenFilePreview();
-  useEffect(() => {
-    let cancelled = false;
-    void statChatFile(agentId, block.path).then((v) => { if (!cancelled) setInfo(v); });
-    return () => { cancelled = true; };
-  }, [agentId, block.path]);
   const kind = info?.exists ? info.kind : undefined;
   useEffect(() => { if (kind === 'audio' || kind === 'video') installSinglePlayback(); }, [kind]);
   if (kind === 'audio' || kind === 'video') {

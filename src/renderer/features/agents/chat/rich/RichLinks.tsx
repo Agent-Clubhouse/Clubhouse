@@ -18,6 +18,7 @@ import { formatAgo } from '../../states/format';
 import { fetchGithubRef, peekGithubRef, resolveGithubRepo, resolveRemoteGithubRepo } from './github-ref-client';
 import { findLinkTokens, githubLabel, parseGithubUrl, type GithubRef, type LinkToken } from './link-tokens';
 import { useRichChatContent } from './rich-flag';
+import { useReadFor } from '../../../../hooks/useRead';
 import { enrichTextNodes, type TextMatcher } from './text-enrich';
 import { fileMatcher, hydrateFileChips, useFileChips } from './FileChips';
 import { findFilePaths, wholeFilePath } from './file-paths';
@@ -363,19 +364,13 @@ export function RichLinkProvider({ agentId, children }: { agentId: string; child
   // A remote chat asks its host, never this computer's git. The Dispatcher's folder is no repository.
   const hostProject = useRemoteProjectStore((s) => s.remoteAgents[agentId]?.projectId);
   const remoteProject = remote && hostProject && !isDispatcherProjectId(parseNamespacedId(hostProject)?.agentId) ? hostProject : undefined;
-  const [repo, setRepo] = useState<string | null>(null);
+  const repo = useReadFor(
+    enabled && !!(dir || remoteProject), [dir, remoteProject],
+    async () => (dir ? resolveGithubRepo(dir) : resolveRemoteGithubRepo(remoteProject!)), null,
+  );
   const [card, setCard] = useState<CardState | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hovered = useRef<HTMLAnchorElement | null>(null);
-
-  useEffect(() => {
-    setRepo(null);
-    const lookup = !enabled ? undefined : dir ? resolveGithubRepo(dir) : remoteProject ? resolveRemoteGithubRepo(remoteProject) : undefined;
-    if (!lookup) return;
-    let cancelled = false;
-    void lookup.then((r) => { if (!cancelled) setRepo(r); });
-    return () => { cancelled = true; };
-  }, [enabled, dir, remoteProject]);
 
   const clear = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } };
 

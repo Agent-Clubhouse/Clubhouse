@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Agent, HelperInProject, Project } from '../../../../shared/types';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useProjectStore } from '../../../stores/projectStore';
+import { useRead } from '../../../hooks/useRead';
 import { findProjectByPath } from '../../../utils/project-path';
 
 /** A project's name as the sidebar shows it, or the folder name for one that isn't open. */
@@ -52,22 +53,16 @@ export function useHelpersEverywhere(projectPath: string | undefined, agentId: s
     .filter((a) => a.kind === 'durable' && a.parentAgentId === agentId)
     .map((a) => `${a.id}:${a.projectId}:${a.status}:${a.creationFailed ? 'f' : ''}`)
     .join(','));
-  const [helpers, setHelpers] = useState<HelperInProject[] | null>(null);
   const [nonce, setNonce] = useState(0);
   useEffect(() => {
     if (!projectPath) return;
     return window.clubhouse.agent.onConfigsChanged?.(() => setNonce((n) => n + 1));
   }, [projectPath]);
-  useEffect(() => {
-    if (!projectPath) { setHelpers(null); return; }
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.agent.listHelpers(projectPath, agentId, false, true)).then(
-      (list) => { if (alive) setHelpers(Array.isArray(list) ? list : []); },
-      // The card says there are no helpers rather than break details.
-      () => { if (alive) setHelpers([]); },
-    );
-    return () => { alive = false; };
-  }, [projectPath, agentId, railKey, nonce]);
+  // A failed read says there are no helpers rather than break details.
+  const [helpers] = useRead<HelperInProject[] | null>(!!projectPath, async () => {
+    const list = await window.clubhouse.agent.listHelpers(projectPath!, agentId, false, true);
+    return Array.isArray(list) ? list : [];
+  }, null, [projectPath, agentId, railKey, nonce], []);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   return { helpers, reload };
 }

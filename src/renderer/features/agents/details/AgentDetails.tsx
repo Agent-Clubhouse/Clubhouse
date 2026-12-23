@@ -26,6 +26,7 @@ import { useOrchestratorStore } from '../../../stores/orchestratorStore';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { dispatcherWiresAgentId, isDispatcherAgent, useLocalProject } from '../../dispatcher/dispatcherStore';
 import { Tooltip } from '../../../components/Tooltip';
+import { useReadFor } from '../../../hooks/useRead';
 import { jumpToCanvas, useAgentCanvases } from './agent-canvases';
 import { CanvasMembershipList } from './CanvasMembershipList';
 import { getOrchestratorLabel } from '../orchestrator-colors';
@@ -78,18 +79,12 @@ export function agentCwd(agent: Agent, projectPath: string | undefined): string 
 export function useProjectPath(projectId: string | undefined): string | undefined {
   // The Dispatcher's folder too (#2538): it's in no project.
   const known = useLocalProject(projectId)?.path;
-  const [fetched, setFetched] = useState<{ id: string; path: string | undefined } | null>(null);
-  useEffect(() => {
-    if (known || !projectId || isRemoteProjectId(projectId) || !window.clubhouse.window?.isPopout?.()) return;
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.project.list()).then(
-      (projects) => { if (alive) setFetched({ id: projectId, path: (projects as Project[]).find((p) => p.id === projectId)?.path }); },
-      // telemetry-exempt: the cards that need the folder say so; the rest work without it.
-      () => { /* no folder */ },
-    );
-    return () => { alive = false; };
-  }, [known, projectId]);
-  return known ?? (fetched?.id === projectId ? fetched.path : undefined);
+  // When it can't be read, the cards that need the folder say so; the rest work without it.
+  const fetched = useReadFor(
+    !known && !!projectId && !isRemoteProjectId(projectId) && !!window.clubhouse.window?.isPopout?.(), [projectId],
+    async () => (await window.clubhouse.project.list() as Project[]).find((p) => p.id === projectId)?.path, undefined,
+  );
+  return known ?? fetched ?? undefined;
 }
 
 /** Minimum gap between branch reads while an agent is busy (each tool event bumps the refresh key). */

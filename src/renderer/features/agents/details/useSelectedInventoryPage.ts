@@ -1,9 +1,10 @@
 /** Shared selected-card transport/epoch boundary; no local inventory or writes. */
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteAgentDetails } from '../../../../shared/remote-agent-details';
 import type { ControllerReadResult } from '../../../../shared/controller-chat';
 import { isRemoteRowPagedInventoryPage, type RemoteInventoryQuery, type RemoteInventorySource } from '../../../../shared/remote-inventory-page';
+import { useReadFor } from '../../../hooks/useRead';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { remoteDetailsAddress } from './remote-details-address';
 type Result = ControllerReadResult<RemoteAgentDetails> | { status: 'loading' };
@@ -31,20 +32,14 @@ export function useSelectedInventoryPage({ agent, details, status, freshnessKey,
   const [navigation, setNavigation] = useState<{ identity: string; query: RemoteInventoryQuery; revision: number } | null>(null);
   const selected = navigation?.identity === identity ? navigation : null, query = selected?.query;
   const key = `${identity}:${query?.source ?? ''}:${query?.offset ?? 0}:${query?.selection ?? ''}:${selected?.revision ?? 0}`;
-  const [read, setRead] = useState<{ key: string; snapshot: typeof snapshot; result: Result } | null>(null);
-  const refused = useRef(onRefused); refused.current = onRefused;
-  useEffect(() => {
-    if (!open || !eligible || !query || !address || !details?.inventorySources?.includes(query.source)) return;
-    let active = true;
-    Promise.resolve().then(() => window.clubhouse.annexClient.agentDetails(address.satelliteId, address.agentId, query)).then(
-      (result) => { if (active) { setRead({ key, snapshot, result }); if (result.status === 'forbidden') refused.current?.(); } },
-      // telemetry-exempt: safe display state only; no host errors/local fallback.
-      () => { if (active) setRead({ key, snapshot, result: { status: 'error' } }); },
-    );
-    return () => { active = false; };
-  }, [open, eligible, query, key, snapshot, address?.satelliteId, address?.agentId, details?.inventorySources]);
+  // Safe display state only; no host errors/local fallback.
+  const read = useReadFor<Result>(
+    open && eligible && !!query && !!address && !!details?.inventorySources?.includes(query.source), [key, snapshot],
+    () => window.clubhouse.annexClient.agentDetails(address!.satelliteId, address!.agentId, query), { status: 'error' },
+    { again: [details?.inventorySources], onAnswer: (answer) => { if (answer.status === 'forbidden') onRefused?.(); } },
+  );
   const result: Result = !eligible ? { status: !connected ? 'offline' : status === 'ok' ? 'unavailable' : status } as Result
-    : read?.key === key && read.snapshot === snapshot ? read.result : { status: 'loading' };
+    : read ?? { status: 'loading' };
   const response = result.status === 'ok' && result.value.agentId === address?.agentId && result.value.inventoryPages === 1 && result.value.inventoryPageOnly === true && isRemoteRowPagedInventoryPage(result.value.inventoryPage) ? result.value.inventoryPage : undefined;
   const page = query && response?.source === query.source && response.offset === (query.offset ?? 0)
     && (response.state !== 'recorded' || !query.selection || response.selection === query.selection) ? response : undefined;

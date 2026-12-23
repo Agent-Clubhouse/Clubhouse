@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteAgentDetails } from '../../../../shared/remote-agent-details';
 import type { ControllerReadResult } from '../../../../shared/controller-chat';
 import type { RemoteConnectionDetailsQuery as RemoteDetailsQuery, RemoteConnectionPage, RemoteConnectionPageSource } from '../../../../shared/remote-details-query';
+import { useReadFor } from '../../../hooks/useRead';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { remoteDetailsAddress } from './remote-details-address';
 import { DetailsCard, CardNote } from './DetailsCard';
@@ -51,20 +52,14 @@ export function RemoteConnectionsCard({ agent, details, status, freshnessKey, di
   const [retry, setRetry] = useState(0);
   const [manageOpen, setManageOpen] = useState(false);
   const key = `${identity}:${query?.source ?? ''}:${query?.projectOffset ?? 0}:${query?.offset ?? 0}:${retry}`;
-  const [read, setRead] = useState<{ key: string; snapshot: typeof snapshot; result: Result } | null>(null);
   const eligible = connected && status === 'ok' && !!details && details.agentId === agentId;
-  useEffect(() => {
-    if (!open || !eligible || !query || !satelliteId || !agentId || details?.connectionPages !== 1) return;
-    let active = true;
-    Promise.resolve().then(() => window.clubhouse.annexClient.agentDetails(satelliteId, agentId, query)).then(
-      (result) => { if (active) setRead({ key, snapshot, result }); },
-      // telemetry-exempt: display status only; no raw host errors/local fallback.
-      () => { if (active) setRead({ key, snapshot, result: { status: 'error' } }); },
-    );
-    return () => { active = false; };
-  }, [open, eligible, query, satelliteId, agentId, details?.connectionPages, key, snapshot]);
+  // Display status only; no raw host errors/local fallback.
+  const read = useReadFor<Result>(
+    open && eligible && !!query && !!satelliteId && !!agentId && details?.connectionPages === 1, [key, snapshot],
+    () => window.clubhouse.annexClient.agentDetails(satelliteId!, agentId!, query), { status: 'error' }, { again: [query] },
+  );
   const result: Result = !address ? { status: 'unavailable' } : !connected ? { status: 'offline' } : !eligible ? { status: status === 'ok' ? 'loading' : status } as Result
-    : read?.key === key && read.snapshot === snapshot ? read.result : { status: 'loading' };
+    : read ?? { status: 'loading' };
   const candidate = result.status === 'ok' && result.value.agentId === agentId && (result.value.connectionPageEnvelope !== 1 || result.value.connectionPageOnly === true) ? result.value.cards.find((c) => c.id === 'connections') : undefined;
   const page = candidate?.connectionPage;
   const current = query && page?.source === query.source && page.offset === (query.offset ?? 0) && page.projectOffset === (query.projectOffset ?? 0) ? candidate : undefined;
