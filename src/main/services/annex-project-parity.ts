@@ -364,7 +364,7 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
   });
 
   /** Desktops on v0.43.0 still offer to review a stopped import's retirement, and show this message. */
-  const refuseImportRetirement = withBody(() => undefined, async () => ok({
+  const refuseImportRetirement = withBody((): undefined => undefined, async () => ok({
     ok: false, reason: 'not_supported',
     message: 'Clubhouse on this computer no longer asks to retire stopped imports. It drops the old ones that downloaded nothing by itself. Files and projects are kept.',
   }));

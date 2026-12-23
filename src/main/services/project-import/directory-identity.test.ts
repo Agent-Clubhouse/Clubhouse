@@ -493,7 +493,7 @@ describe('repository import provenance beside projects.json (#4523)', () => {
       ...(i === 2 && { retiredBy: randomUUID() }) }));
     fs.mkdirSync(temp.base, { recursive: true });
     fs.writeFileSync(registry(), JSON.stringify({ version: 1, projects: [], repositoryImports: entries }));
-    const outcomes = new Map([[entries[0].importId, 'live' as const], [entries[3].importId, 'finished' as const]]);
+    const outcomes = new Map<string, 'live' | 'finished'>([[entries[0].importId, 'live'], [entries[3].importId, 'finished']]);
     for (let i = 0; i < 3; i++) {
       await projectStore.reserveRepositoryImport(at(`new-${i}`), randomUUID(), 'dispatcher', (importId) => outcomes.get(importId));
     }
