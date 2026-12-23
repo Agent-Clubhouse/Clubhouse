@@ -324,7 +324,7 @@ export const MAX_TIMER_MS = 60 * 1000;
 /** How long to wait after a reconnect before trusting a fresh peer snapshot. */
 export const REMOTE_RECONNECT_GRACE_MS = 90_000;
 /** Ordinary timer lateness is not evidence of computer sleep. */
-export const CLOCK_JUMP_TOLERANCE_MS = 60 * 1000;
+const CLOCK_JUMP_TOLERANCE_MS = 60 * 1000;
 const INACTIVITY_EVENTS: ReadonlySet<ActionEventKind> = new Set([
   'agent.idle', 'agent.no_progress', 'agent.message_queued', 'agent.waiting', 'group_project.board_idle', 'device.offline',
 ]);

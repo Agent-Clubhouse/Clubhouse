@@ -5,7 +5,7 @@
 
 import { listenerSet } from '../util/listener-set';
 
-export type LocalQueueDropReason =
+type LocalQueueDropReason =
   | 'removed'
   | 'clearContext'
   | 'session_close'

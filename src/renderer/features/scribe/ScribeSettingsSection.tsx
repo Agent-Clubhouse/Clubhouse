@@ -57,7 +57,7 @@ export function ScribeSettingsSection() {
           <>
             <SettingsToggleField
               label="Enable Scribe"
-              help="Let the Dispatcher start Scribes: helpers that watch agents for a set time and take notes. They can only read. Turning this off stops the running ones; their notes stay."
+              help="Let the Dispatcher start Scribes: helpers that watch agents for a set time and take notes. Scribes are instructed to observe and report only, and Codex runs them read-only. Turning this off stops the running ones; their notes stay."
               checked={overview.enabled}
               disabled={busy}
               onChange={(on) => void run('Could not change that.', () => api.setEnabled(on))}

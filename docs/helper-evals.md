@@ -5,8 +5,8 @@ it, what it used and how its work turned out (#5937). Records are written by
 `src/main/services/helper-evals-store.ts` to `~/.clubhouse/helper-evals/`, kept
 for 90 days, and never exported. The roll-up
 (`src/main/services/helper-evals-rollup.ts`) groups them by task, difficulty,
-provider, model and effort. It comes with `scribe_calibration_summary` when
-`includeHelperEvals` is true.
+provider, model and effort. No tool or screen returns it now: only Scribe's judge
+did, and that is gone.
 
 Capture runs after `hand_off`, `dispose_helper` or the user's own disposal has
 moved on. It never delays or fails them. A failure is logged as
@@ -99,9 +99,8 @@ repository named without its owner isn't recognized.
 
 ## Later changes that may be fixes
 
-The roll-up that `scribe_calibration_summary` returns with `includeHelperEvals`
-also looks for changes that may have fixed a helper's merged work within 7 days
-(`src/main/services/helper-later-fixes.ts`).
+The roll-up also looks for changes that may have fixed a helper's merged work
+within 7 days (`src/main/services/helper-later-fixes.ts`).
 
 **They are candidates, not confirmed defects.** Most changes to the same files are
 planned follow-up work, and many real fixes don't say so in their title. In
@@ -164,7 +163,8 @@ numbers, never titles or file names.
 
 ## Blinding
 
-Scribe's judge gets the blinded roll-up. `usage`, `verdict`, the links and later
+The roll-up can be blinded for a judge
+(`src/main/services/helper-evals-blinding.ts`). `usage`, `verdict`, the links and later
 fixes stay out of it, because a gap, a model or a pull request could name what the labels hide.
 Coverage is only `known` or `unknown`, and of the tokens only input and output are
 given, both or neither: which other figures are missing, and why, depends on the CLI. Turns

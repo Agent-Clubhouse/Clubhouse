@@ -9,7 +9,7 @@ import { agentRegistry } from '../agent-registry';
 import { callerRunningAccess } from '../clubhouse-mcp/access-ceiling';
 
 /** Providers verified in Clubhouse to enforce independent `sandbox: 'read-only'` + `approvalPolicy: 'never'`. */
-export const VERIFIED_READ_ONLY_SANDBOX_PROVIDERS: ReadonlySet<string> = new Set(['codex-cli']);
+const VERIFIED_READ_ONLY_SANDBOX_PROVIDERS: ReadonlySet<string> = new Set(['codex-cli']);
 
 /** Read-only, never asking. */
 export const READ_ONLY_POLICY: Readonly<ExecutionPolicy> = { sandbox: 'read-only', approvalPolicy: 'never' };
