@@ -270,11 +270,10 @@ export function PluginImportDialog({ open, onClose, onImported }: {
   onImported: (plugin: InertManagedPartSummary) => void;
 }) {
   const [results, setResults] = useState<ManagedPluginDiscoveryResult[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<{ projectPath: string; projectName: string; candidate: ManagedPluginDiscoveryCandidate } | null>(null);
   const [preview, setPreview] = useState<ManagedPluginImportPreview | null>(null);
   const [copyName, setCopyName] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { busy, error, setError, run } = useManagedAction();
   const { value: library } = useManagedPlugins(open);
   const [sharedTarget, setSharedTarget] = useState('');
   const [impact, setImpact] = useState<ManagedPluginImpactPreview | null>(null);
@@ -290,57 +289,39 @@ export function PluginImportDialog({ open, onClose, onImported }: {
     return readThen(() => unwrap(managed().discoverPlugins()), setResults, (err) => setError(errorText(err)));
   }, [open]);
 
-  const inspectCandidate = async (projPath: string, projName: string, candidate: ManagedPluginDiscoveryCandidate) => {
+  const inspectCandidate = (projPath: string, projName: string, candidate: ManagedPluginDiscoveryCandidate) => {
     setSelected({ projectPath: projPath, projectName: projName, candidate });
     setPreview(null);
-    setError(null);
-    setBusy(true);
-    try {
+    return run(async () => {
       const p = await unwrap(managed().previewPluginImport(projPath, candidate.id));
       setPreview(p);
       setCopyName(p.suggestedName);
-    } catch (err) {
-      // telemetry-exempt: shown in the dialog
-      setError(errorText(err));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const commitImport = async () => {
     if (!selected || !copyName.trim()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const imported = await unwrap(managed().importPlugin(selected.projectPath, selected.candidate.id, copyName.trim()));
-      onImported(imported);
+    await run(async () => {
+      onImported(await unwrap(managed().importPlugin(selected.projectPath, selected.candidate.id, copyName.trim())));
       onClose();
-    } catch (err) {
-      // telemetry-exempt: shown in the dialog
-      setError(errorText(err));
-      setBusy(false);
-    }
+    });
   };
 
   const reviewShared = async () => {
     if (!selected || !sharedTarget) return;
-    setBusy(true); setError(null);
-    try { setImpact(await unwrap(managed().previewPluginImpact({ operation: 'reimport', pluginId: sharedTarget,
-      projectPath: selected.projectPath, candidateId: selected.candidate.id }))); }
-    catch (err) { /* telemetry-exempt: shown in import review */ setError(errorText(err)); }
-    finally { setBusy(false); }
+    await run(async () => setImpact(await unwrap(managed().previewPluginImpact({ operation: 'reimport', pluginId: sharedTarget,
+      projectPath: selected.projectPath, candidateId: selected.candidate.id }))));
   };
   const commitShared = async () => {
     if (!impact?.confirmationToken) return;
-    setBusy(true); setError(null);
-    try {
-      const receipt = await unwrap(managed().commitPluginImpact(impact.pluginId, impact.confirmationToken, impact.targetPlanDigest));
+    const { pluginId, confirmationToken, targetPlanDigest } = impact;
+    await run(async () => {
+      const receipt = await unwrap(managed().commitPluginImpact(pluginId, confirmationToken, targetPlanDigest));
       if (receipt.status === 'partial') { setError(`Shared revision ${receipt.revision} committed; cleanup failed for ${receipt.consumers.filter(consumer => consumer.status === 'failed').map(consumer => consumer.id).join(', ')}. Inspect these setups before retrying.`); setImpact(null); return; }
       const plugin = (library ?? []).find(item => item.id === receipt.pluginId);
       if (plugin) onImported({ ...plugin, revision: receipt.revision });
       onClose();
-    } catch (err) { /* telemetry-exempt: shown in shared review */ setError(errorText(err)); }
-    finally { setBusy(false); }
+    });
   };
   const totalCandidates = (results ?? []).reduce((sum, r) => sum + r.candidates.length, 0);
 
