@@ -46,6 +46,12 @@ export function takeHookSessionId(agentId: string, provider: string, since: numb
   return entry && entry.provider === provider && entry.at >= since ? entry.sessionId : undefined;
 }
 
+/** The id the hooks of the live run `run` (its nonce) reported, left in place for when the run ends. */
+export function peekHookSessionId(agentId: string, provider: string, run: string | undefined): string | undefined {
+  const entry = reported.get(agentId);
+  return run && entry?.run === run && entry.provider === provider ? entry.sessionId : undefined;
+}
+
 /** For tests. */
 export function clearHookSessionIds(): void {
   reported.clear();

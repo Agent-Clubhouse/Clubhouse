@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { clearHookSessionIds, noteHookSessionId, takeHookSessionId } from './hook-session-ids';
+import { clearHookSessionIds, noteHookSessionId, peekHookSessionId, takeHookSessionId } from './hook-session-ids';
 
 describe('hook-reported session ids', () => {
   beforeEach(() => clearHookSessionIds());
@@ -35,6 +35,17 @@ describe('hook-reported session ids', () => {
     hook('new', 'started');
     nested();
     expect(taken()).toBe('new');
+  });
+
+  it('shows a live run its id without taking it, and never an earlier run\'s', () => {
+    noteHookSessionId('a1', 'claude-code', 'own', 1000, { id: 'run-1' });
+    expect(peekHookSessionId('a1', 'claude-code', 'run-1')).toBe('own');
+    expect(peekHookSessionId('a1', 'claude-code', 'run-2')).toBeUndefined();
+    expect(peekHookSessionId('a1', 'claude-code', undefined)).toBeUndefined();
+    expect(peekHookSessionId('a1', 'codex-cli', 'run-1')).toBeUndefined();
+    noteHookSessionId('a2', 'antigravity-cli', 'conv', 1000);
+    expect(peekHookSessionId('a2', 'antigravity-cli', undefined)).toBeUndefined();
+    expect(takeHookSessionId('a1', 'claude-code', 0)).toBe('own');
   });
 
   it('never gives an earlier run\'s id or another provider\'s', () => {

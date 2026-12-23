@@ -14,6 +14,7 @@ import { getProvider, isSessionCapable } from '../../orchestrators';
 import type { OrchestratorProvider, PasteSubmitTiming } from '../../orchestrators';
 import { DEFAULT_PASTE_TIMING } from '../../orchestrators/paste-timing';
 import { agentRegistry } from '../agent-registry';
+import { peekHookSessionId } from '../hook-session-ids';
 import * as permissionQueue from '../annex-permission-queue';
 import { onAgentExit } from '../agent-exit-broadcast';
 import { hookTurnActivity, hookTurnState, onHookTurnChange, HOOK_TURN_STALE_MS } from '../app-event-bus';
@@ -198,11 +199,12 @@ export class PtyAgentRuntime implements AgentRuntime {
     throw new Error('Agents in the Terminal view answer questions in the terminal');
   }
 
-  /** The id the CLI printed into the terminal, when the provider can recognise it. */
+  /** The id the CLI printed into the terminal, when the provider can recognise it, or this run's hooks reported. */
   getNativeSessionId(): string | undefined {
     const provider = this.provider();
     if (!provider || !isSessionCapable(provider)) return undefined;
-    return provider.extractSessionId(ptyManager.getBuffer(this.agentId) ?? '') ?? undefined;
+    return provider.extractSessionId(ptyManager.getBuffer(this.agentId) ?? '')
+      ?? peekHookSessionId(this.agentId, provider.id, agentRegistry.get(this.agentId)?.nonce);
   }
 
   /** Observe every source used by getTurnState; no periodic terminal/status reads. */

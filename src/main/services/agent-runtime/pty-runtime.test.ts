@@ -8,9 +8,10 @@ vi.mock('../pty-manager', () => pty);
 const input = vi.hoisted(() => ({ writeChunkedBracketedPaste: vi.fn(async () => {}), submitAfterPaste: vi.fn(async () => {}), sleep: vi.fn(async () => {}) }));
 vi.mock('./pty-input', () => input);
 const timing = { initialDelayMs: 1200, retryDelayMs: 400, finalCheckDelayMs: 300, chunkSize: 256, chunkDelayMs: 40, postEndMarkerDelayMs: 200 };
-vi.mock('../../orchestrators', () => ({ getProvider: () => ({ getPasteSubmitTiming: () => timing, getExitCommand: () => '/quit\r' }) }));
-const registry = vi.hoisted(() => ({ markConversationStart: vi.fn(), provider: 'copilot-cli' }));
-vi.mock('../agent-registry', () => ({ agentRegistry: { get: () => ({ orchestrator: registry.provider, runtime: 'pty', projectPath: '/p' }), markConversationStart: registry.markConversationStart } }));
+const session = vi.hoisted(() => ({ printed: null as string | null }));
+vi.mock('../../orchestrators', () => ({ isSessionCapable: () => true, getProvider: (id: string) => ({ id, getPasteSubmitTiming: () => timing, getExitCommand: () => '/quit\r', extractSessionId: () => session.printed }) }));
+const registry = vi.hoisted(() => ({ markConversationStart: vi.fn(), provider: 'copilot-cli', nonce: 'run-1' }));
+vi.mock('../agent-registry', () => ({ agentRegistry: { get: () => ({ orchestrator: registry.provider, runtime: 'pty', projectPath: '/p', nonce: registry.nonce }), markConversationStart: registry.markConversationStart } }));
 const queueListeners = vi.hoisted(() => new Set<() => void>());
 const exits = vi.hoisted(() => new Set<(id: string) => void>());
 vi.mock('../agent-exit-broadcast', () => ({ onAgentExit: (listener: (id: string) => void) => { exits.add(listener); return () => { exits.delete(listener); }; } }));
@@ -20,6 +21,7 @@ vi.mock('../annex-permission-queue', () => queue);
 import { PtyAgentRuntime, contentToText } from './pty-runtime';
 import { runAgentWork } from '../launch-gate';
 import { publishFromHookEvent, resetAppEventBus, HOOK_TURN_STALE_MS } from '../app-event-bus';
+import { clearHookSessionIds, noteHookSessionId, takeHookSessionId } from '../hook-session-ids';
 
 beforeEach(() => { vi.clearAllMocks(); registry.provider = 'copilot-cli'; });
 
@@ -43,6 +45,24 @@ describe('PtyAgentRuntime', () => {
       expect(input.submitAfterPaste).toHaveBeenCalledOnce();
       expect(rt.getState()).toBe('waiting_input');
     } finally { terminalPromptState.clear('a1'); }
+  });
+
+  it('gives the session id a running Claude agent\'s hooks reported, unless one was printed or it is an earlier run\'s', () => {
+    clearHookSessionIds();
+    try {
+      registry.provider = 'claude-code';
+      expect(rt.getNativeSessionId()).toBeUndefined();
+      noteHookSessionId('a1', 'claude-code', 'hooked', undefined, { id: 'run-1' });
+      expect(rt.getNativeSessionId()).toBe('hooked');
+      session.printed = 'printed';
+      expect(rt.getNativeSessionId()).toBe('printed');
+      session.printed = null;
+      registry.nonce = 'run-2';
+      expect(rt.getNativeSessionId()).toBeUndefined();
+      registry.nonce = 'run-1';
+      expect(takeHookSessionId('a1', 'claude-code', 0)).toBe('hooked');
+      expect(rt.getNativeSessionId()).toBeUndefined();
+    } finally { registry.nonce = 'run-1'; session.printed = null; clearHookSessionIds(); }
   });
 
   it('reports the turn its hooks show, and unknown where they show none (#4647)', () => {

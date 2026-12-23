@@ -71,6 +71,7 @@ import { getDurableConfig } from './agent-config';
 import * as headlessManager from './headless-manager';
 import { getAgentRuntime } from './agent-runtime';
 import type { AgentRuntime } from '../../shared/chat';
+import { clearHookSessionIds, noteHookSessionId, takeHookSessionId } from './hook-session-ids';
 import { closeLaunches, reopenLaunches, runAgentWork } from './launch-gate';
 import { getDispatcherChatPath, getDispatcherPath } from './dispatcher/dispatcher-paths';
 
@@ -795,6 +796,35 @@ describe('restart-session-service', () => {
       // which picks the wrong conversation when agents share a directory.
       expect(entry.sessionId).toBe('newest-session');
       expect(entry.sessionStarted).toBe(true);
+    });
+
+    it('gives two agents that share a folder their own conversations, by their hooks', async () => {
+      clearHookSessionIds();
+      vi.mocked(isSessionCapable).mockReturnValue(true);
+      vi.mocked(getProvider).mockReturnValue({
+        id: 'claude-code',
+        capabilities: { sessionResume: true },
+        extractSessionId: vi.fn().mockReturnValue(null),
+        listSessions: vi.fn().mockResolvedValue(['nested', 'second', 'first', 'old'].map((sessionId) => ({ sessionId, startedAt: 'a', lastActiveAt: 'b' }))),
+      } as never);
+      for (const [id, nonce, reported, run] of [
+        ['agent-first', 'n1', 'first', 'n1'],
+        ['agent-second', 'n2', 'second', 'n2'],
+        // Its hooks last spoke in an earlier run, or of a session not on disk yet: the newest one, as without them.
+        ['agent-earlier', 'n3', 'old', 'n0'],
+        ['agent-unsaved', 'n4', 'not-on-disk', 'n4'],
+      ]) {
+        agentRegistry.register(id, { runtime: 'pty', projectPath: '/proj', orchestrator: 'claude-code', nonce } as never);
+        noteHookSessionId(id, 'claude-code', reported, undefined, { id: run });
+      }
+      try {
+        await captureSessionState(new Map());
+        const { sessions } = JSON.parse(await fsp.readFile(statePath, 'utf-8')) as { sessions: Array<{ agentId: string; sessionId: string }> };
+        expect(Object.fromEntries(sessions.map((entry) => [entry.agentId, entry.sessionId]))).toEqual({
+          'agent-first': 'first', 'agent-second': 'second', 'agent-earlier': 'nested', 'agent-unsaved': 'nested',
+        });
+        expect(takeHookSessionId('agent-first', 'claude-code', 0)).toBe('first');
+      } finally { clearHookSessionIds(); }
     });
 
     // #2074: an agent still starting at restart has no session; resuming would
