@@ -1,4 +1,5 @@
 import { initialsTextColor } from '../../../shared/agent-avatar';
+import type { DiffLine } from '../../../shared/line-diff';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import { WILDCARDS } from './managedApi';
 import { Button } from '../../components/Button';
@@ -64,4 +65,25 @@ export function droppedEnvText(names: string[]): string {
 export function DroppedEnvNote({ names, testId, className = '' }: { names?: string[]; testId: string; className?: string }) {
   if (!names || names.length === 0) return null;
   return <p data-testid={testId} className={`text-xs text-ctp-warning ${className}`}>{droppedEnvText(names)}</p>;
+}
+
+/** Two versions of a part, line by line: a minus sign on the lines only in theirs, a plus sign on the lines only in yours. */
+export function VersionDiff({ diff, label, testId }: { diff: DiffLine[]; label: string; testId: string }) {
+  return (
+    <pre
+      data-testid={testId}
+      aria-label={label}
+      className="mt-2 max-h-80 overflow-auto px-2.5 py-2 rounded-md border border-surface-0 bg-ctp-mantle font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap break-words"
+    >
+      {diff.map((l, i) => (
+        <div
+          key={i}
+          data-kind={l.kind}
+          className={l.kind === 'theirs' ? 'text-ctp-error' : l.kind === 'yours' ? 'text-ctp-success' : 'text-ctp-subtext0'}
+        >
+          {l.kind === 'theirs' ? '- ' : l.kind === 'yours' ? '+ ' : '  '}{l.text || ' '}
+        </div>
+      ))}
+    </pre>
+  );
 }

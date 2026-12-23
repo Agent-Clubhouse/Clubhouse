@@ -11,9 +11,8 @@ import {
   type ProjectPartsInventory,
 } from '../../../shared/managed-agents-types';
 import { errorText, isRefusal, managed, ManagedUiError, partKindLabel, unwrap, useManagedAction, useProjectParts } from './managedApi';
-import { DroppedEnvNote } from './parts-ui';
+import { DroppedEnvNote, VersionDiff } from './parts-ui';
 import { lineDiff, partAsText } from './stale-edit';
-import { VersionDiff } from './StaleEditDialog';
 
 function stateText(item: ProjectPartItem): string {
   switch (item.state) {

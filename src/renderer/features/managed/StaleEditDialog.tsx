@@ -3,29 +3,8 @@ import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
 import type { ManagedPart } from '../../../shared/managed-agents-types';
 import { changedLine } from './attribution';
-import type { DiffLine } from '../../../shared/line-diff';
+import { VersionDiff } from './parts-ui';
 import { lineDiff, partAsText, type PartVersion } from './stale-edit';
-
-/** Two versions of a part, line by line: a minus sign on the lines only in theirs, a plus sign on the lines only in yours. */
-export function VersionDiff({ diff, label, testId }: { diff: DiffLine[]; label: string; testId: string }) {
-  return (
-    <pre
-      data-testid={testId}
-      aria-label={label}
-      className="mt-2 max-h-80 overflow-auto px-2.5 py-2 rounded-md border border-surface-0 bg-ctp-mantle font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap break-words"
-    >
-      {diff.map((l, i) => (
-        <div
-          key={i}
-          data-kind={l.kind}
-          className={l.kind === 'theirs' ? 'text-ctp-error' : l.kind === 'yours' ? 'text-ctp-success' : 'text-ctp-subtext0'}
-        >
-          {l.kind === 'theirs' ? '- ' : l.kind === 'yours' ? '+ ' : '  '}{l.text || ' '}
-        </div>
-      ))}
-    </pre>
-  );
-}
 
 /**
  * A part changed after it was opened, in another window or by the Dispatcher
