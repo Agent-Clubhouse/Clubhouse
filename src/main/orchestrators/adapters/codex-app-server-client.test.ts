@@ -12,7 +12,6 @@ import {
   CodexAppServerClient,
   CODEX_RPC_INTERNAL_ERROR,
   CODEX_RPC_METHOD_NOT_FOUND,
-  textInput,
   type CodexAppServerClientOpts,
 } from './codex-app-server-client';
 import { RpcError } from './rpc-error';
@@ -24,10 +23,15 @@ import {
   isKnownNotificationMethod,
   isKnownServerRequestMethod,
   type ServerNotification,
+  type UserInput,
 } from './codex-protocol';
 import * as fx from './codex-protocol/__fixtures__/app-server-session';
 
 const mockSpawn = vi.mocked(spawn);
+
+function textInput(text: string): UserInput {
+  return { type: 'text', text, text_elements: [] };
+}
 
 /** Simple EventEmitter-based mock streams for synchronous data delivery */
 function createMockProcess() {
@@ -266,7 +270,7 @@ describe('CodexAppServerClient', () => {
       const onExit = vi.fn();
       const client = await startClient({ onExit });
 
-      const promise = client.threadList();
+      const promise = client.requestRaw('thread/list', {});
       mockProc.emit('exit', 1, null);
 
       await expect(promise).rejects.toThrow('Process exited');
@@ -302,7 +306,7 @@ describe('CodexAppServerClient', () => {
       const client = await startClient({ onLog });
 
       mockProc.stderr.emit('data', 'fatal error\n');
-      const pending = client.threadList();
+      const pending = client.requestRaw('thread/list', {});
       mockProc.emit('exit', 1, null);
       await expect(pending).rejects.toThrow('Process exited');
 
@@ -315,7 +319,7 @@ describe('CodexAppServerClient', () => {
       const client = await startClient({ onLog, rpcTimeoutMs: 100 });
       vi.useFakeTimers();
       try {
-        const promise = client.threadList();
+        const promise = client.requestRaw('thread/list', {});
         vi.advanceTimersByTime(200);
 
         await expect(promise).rejects.toThrow("RPC request 'thread/list' timed out after 100ms");
@@ -329,7 +333,7 @@ describe('CodexAppServerClient', () => {
       const client = await startClient({ rpcTimeoutMs: 5000 });
       vi.useFakeTimers();
       try {
-        const promise = client.threadList();
+        const promise = client.requestRaw('thread/list', {});
         emitMessage(mockProc, { id: 2, result: fx.threadListResult });
         expect(await promise).toEqual(fx.threadListResult);
         vi.advanceTimersByTime(10_000);
@@ -371,24 +375,6 @@ describe('CodexAppServerClient', () => {
       });
       expect(initialized).toEqual({ method: 'initialized' });
       expect(result).toEqual(fx.initializeResult);
-      expect(client.serverInfo).toEqual(fx.initializeResult);
-    });
-
-    it('passes clientInfo, experimentalApi and notification opt-outs through', async () => {
-      const client = new CodexAppServerClient({
-        binary: 'codex',
-        args: [],
-        clientInfo: { name: 'my-app', title: null, version: '2.0.0' },
-        experimentalApi: true,
-        optOutNotificationMethods: ['thread/started'],
-      });
-      setTimeout(() => autoRespondInit(mockProc), 0);
-      await client.start();
-
-      expect(sentMessages(mockProc)[0].params).toEqual({
-        clientInfo: { name: 'my-app', title: null, version: '2.0.0' },
-        capabilities: { experimentalApi: true, requestAttestation: false, optOutNotificationMethods: ['thread/started'] },
-      });
     });
 
     it('rejects start() if the handshake fails', async () => {
@@ -396,7 +382,6 @@ describe('CodexAppServerClient', () => {
       setTimeout(() => emitMessage(mockProc, { id: 1, error: { code: -32603, message: 'Internal error' } }), 0);
 
       await expect(client.start()).rejects.toThrow('RPC error -32603: Internal error');
-      expect(client.serverInfo).toBeNull();
     });
 
     it('logs spawn and handshake completion', async () => {
@@ -418,8 +403,6 @@ describe('CodexAppServerClient', () => {
     it.each([
       ['threadStart', 'thread/start', { cwd: 'workspace', approvalPolicy: 'on-request', sandbox: 'workspace-write' }, fx.threadStartResult],
       ['threadResume', 'thread/resume', { threadId: fx.THREAD_ID, excludeTurns: true }, fx.threadResumeResult],
-      ['threadList', 'thread/list', { limit: 20, cwd: 'workspace' }, fx.threadListResult],
-      ['threadRead', 'thread/read', { threadId: fx.THREAD_ID }, { thread: fx.thread }],
       ['turnStart', 'turn/start', { threadId: fx.THREAD_ID, input: [textInput('hi')] }, fx.turnStartResult],
     ] as const)('%s sends %s and resolves its result', async (fn, method, params, result) => {
       const client = await startClient();
@@ -453,16 +436,6 @@ describe('CodexAppServerClient', () => {
       expect(onLog).toHaveBeenCalledWith('debug', 'RPC request → thread/start', { id: expect.any(Number), method: 'thread/start' });
       // The request itself still carries the config.
       expect(lastSent(mockProc)).toMatchObject({ params: { config: { mcp_servers: { remote: { http_headers: { Authorization: 'Bearer s3cr3t-token' } } } } } });
-    });
-
-    it('threadList defaults to empty params', async () => {
-      const client = await startClient();
-      void client.threadList();
-      expect(lastSent(mockProc)).toEqual({ id: 2, method: 'thread/list', params: {} });
-    });
-
-    it('textInput builds a v2 text UserInput', () => {
-      expect(textInput('hello')).toEqual({ type: 'text', text: 'hello', text_elements: [] });
     });
 
     it('tracks the active turn from turn/started and turn/completed', async () => {
@@ -530,7 +503,7 @@ describe('CodexAppServerClient', () => {
       expect(client.getActiveTurnId(fx.THREAD_ID)).toBe(fx.SECOND_TURN_ID);
     });
 
-    it('turnSteer defaults expectedTurnId to the active turn', async () => {
+    it('turnSteer expects the active turn', async () => {
       const client = await startClient();
       emitMessage(mockProc, fx.completedTurnNotifications[1]);
 
@@ -546,8 +519,9 @@ describe('CodexAppServerClient', () => {
 
     it('turnSteer surfaces the server rejecting a stale expectedTurnId', async () => {
       const client = await startClient();
+      emitMessage(mockProc, fx.completedTurnNotifications[1]);
 
-      const promise = client.turnSteer(fx.THREAD_ID, [textInput('x')], 'stale-turn');
+      const promise = client.turnSteer(fx.THREAD_ID, [textInput('x')]);
       emitMessage(mockProc, { id: 2, error: { code: -32600, message: 'expected turn mismatch' } });
 
       await expect(promise).rejects.toMatchObject({ code: -32600 });
@@ -731,7 +705,7 @@ describe('CodexAppServerClient', () => {
         const client = await startClient({ onCodexServerRequest: vi.fn() });
         emitMessage(mockProc, fx.commandApprovalRequest);
 
-        client.respondToCommandApproval(fx.commandApprovalRequest.id, decision);
+        client.respondToServerRequest(fx.commandApprovalRequest.id, 'item/commandExecution/requestApproval', { decision });
 
         expect(lastSent(mockProc)).toEqual({ id: 0, result: { decision } });
         expect(client.getOpenServerRequests().size).toBe(0);
@@ -744,7 +718,7 @@ describe('CodexAppServerClient', () => {
       emitMessage(mockProc, fx.fileChangeApprovalRequest);
       expect(onCodexServerRequest).toHaveBeenCalledWith(fx.fileChangeApprovalRequest);
 
-      client.respondToFileChangeApproval(fx.fileChangeApprovalRequest.id, decision);
+      client.respondToServerRequest(fx.fileChangeApprovalRequest.id, 'item/fileChange/requestApproval', { decision });
 
       expect(lastSent(mockProc)).toEqual({ id: 1, result: { decision } });
     });
@@ -803,7 +777,7 @@ describe('CodexAppServerClient', () => {
       const client: CodexAppServerClient = await startClient({
         onLog,
         onCodexServerRequest: async (req) => {
-          client.respondToCommandApproval(req.id, 'accept');
+          client.respondToServerRequest(req.id, 'item/commandExecution/requestApproval', { decision: 'accept' });
           throw new Error('after answering');
         },
       });
@@ -820,7 +794,7 @@ describe('CodexAppServerClient', () => {
       let answer: () => void = () => {};
       const client: CodexAppServerClient = await startClient({
         onCodexServerRequest: (req) => new Promise<void>((resolve) => {
-          answer = () => { client.respondToCommandApproval(req.id, 'decline'); resolve(); };
+          answer = () => { client.respondToServerRequest(req.id, 'item/commandExecution/requestApproval', { decision: 'decline' }); resolve(); };
         }),
       });
 
@@ -835,7 +809,7 @@ describe('CodexAppServerClient', () => {
     it('does not double-answer when the handler answered before throwing', async () => {
       const client: CodexAppServerClient = await startClient({
         onCodexServerRequest: (req) => {
-          client.respondToCommandApproval(req.id, 'decline');
+          client.respondToServerRequest(req.id, 'item/commandExecution/requestApproval', { decision: 'decline' });
           throw new Error('after answering');
         },
       });

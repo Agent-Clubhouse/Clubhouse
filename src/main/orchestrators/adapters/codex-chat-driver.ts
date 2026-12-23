@@ -23,7 +23,7 @@ import {
   type ChatSendReceipt,
 } from '../../../shared/chat/runtime';
 import { AsyncQueue } from './async-queue';
-import { CodexAppServerClient, NoActiveCodexTurnError } from './codex-app-server-client';
+import { CodexAppServerClient, NoActiveCodexTurnError, ProcessExitedError, type RpcRequestOptions } from './codex-app-server-client';
 import { CodexChatEventMapper, toCodexInput, toCodexMcpServers } from './codex-chat-events';
 import {
   type JsonValue,
@@ -38,7 +38,6 @@ import {
 } from './codex-protocol';
 import { resolveStructuredSpawn } from './structured-spawn';
 import { throwIfStartAborted, untilStartAborted } from './start-abort';
-import { ProcessExitedError, type RpcRequestOptions } from './ndjson-rpc-base';
 import { RpcError } from './rpc-error';
 
 type LogFn = (level: 'debug' | 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
@@ -513,17 +512,14 @@ class CodexChatSession implements ChatDriverSession {
           }
         }
         : undefined;
-      const onHandoffEntered = () => {
-        handoffEntered = true;
-        options?.onHandoffEntered?.();
-      };
       const rpcOptions: RpcRequestOptions = {
         ...(beforeWrite && { beforeWrite }),
-        onHandoffEntered,
+        onHandoffEntered: () => {
+          handoffEntered = true;
+          options?.onHandoffEntered?.();
+        },
       };
       return {
-        beforeWrite,
-        onHandoffEntered,
         rpcOptions,
         classify(err: unknown, steer = false): unknown {
           if (!handoffEntered) {
@@ -591,7 +587,7 @@ class CodexChatSession implements ChatDriverSession {
     if (delivery === 'steer' && this.client.getActiveTurnId(threadId)) {
       const steerCtrl = makeRpcControls();
       try {
-        await this.client.turnSteer(threadId, input, undefined, steerCtrl.beforeWrite, steerCtrl.onHandoffEntered);
+        await this.client.turnSteer(threadId, input, steerCtrl.rpcOptions);
         return toChatSendReceipt({ boundary: 'chat', delivery: 'steer' });
       } catch (err) {
         const classified = steerCtrl.classify(err, true);
@@ -620,7 +616,7 @@ class CodexChatSession implements ChatDriverSession {
     const startCtrl = makeRpcControls();
     try {
       const turnParams = { threadId, input, ...overrides };
-      const { turn } = await this.client.turnStart(turnParams, startCtrl.beforeWrite, startCtrl.onHandoffEntered);
+      const { turn } = await this.client.turnStart(turnParams, startCtrl.rpcOptions);
       return toChatSendReceipt({ boundary: 'chat', delivery: 'prompt', nativeTurn: { id: turn.id, completed: turn.status !== 'inProgress' || turn.id === this.lastEndedTurnId } });
     } catch (err) {
       this.nextTurn = { ...overrides, ...this.nextTurn };

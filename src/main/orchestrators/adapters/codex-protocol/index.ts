@@ -24,8 +24,6 @@ import type { GetAccountRateLimitsResponse } from './generated/v2/GetAccountRate
 import type { McpServerElicitationRequestResponse } from './generated/v2/McpServerElicitationRequestResponse';
 import type { PermissionsRequestApprovalResponse } from './generated/v2/PermissionsRequestApprovalResponse';
 import type { ModelListResponse } from './generated/v2/ModelListResponse';
-import type { ThreadListResponse } from './generated/v2/ThreadListResponse';
-import type { ThreadReadResponse } from './generated/v2/ThreadReadResponse';
 import type { ThreadResumeResponse } from './generated/v2/ThreadResumeResponse';
 import type { ThreadStartResponse } from './generated/v2/ThreadStartResponse';
 import type { ToolRequestUserInputResponse } from './generated/v2/ToolRequestUserInputResponse';
@@ -38,33 +36,23 @@ import { CODEX_SERVER_NOTIFICATION_METHODS, CODEX_SERVER_REQUEST_METHODS } from 
 export { CODEX_APP_SERVER_SCHEMA_VERSION, CODEX_APP_SERVER_GENERATE_COMMAND } from './generated-meta';
 export { CODEX_SERVER_NOTIFICATION_METHODS, CODEX_SERVER_REQUEST_METHODS };
 
-export type { ClientRequest, InitializeResponse, ServerNotification, ServerRequest };
+export type { InitializeResponse, ServerNotification, ServerRequest };
 export type { ThreadStartResponse, ThreadResumeResponse };
 export type { JsonValue } from './generated/serde_json/JsonValue';
-export type { InitializeParams } from './generated/InitializeParams';
-export type { ClientInfo } from './generated/ClientInfo';
 export type { RequestId } from './generated/RequestId';
-export type { AskForApproval } from './generated/v2/AskForApproval';
 export type { SandboxMode } from './generated/v2/SandboxMode';
 export type { SandboxPolicy } from './generated/v2/SandboxPolicy';
 export type { ReviewTarget } from './generated/v2/ReviewTarget';
-export type { ReviewStartResponse } from './generated/v2/ReviewStartResponse';
 export type { Model } from './generated/v2/Model';
-export type { ModelListResponse };
 export type { Thread } from './generated/v2/Thread';
 export type { ThreadItem } from './generated/v2/ThreadItem';
 export type { ThreadStatus } from './generated/v2/ThreadStatus';
 export type { ThreadStartParams } from './generated/v2/ThreadStartParams';
 export type { ThreadResumeParams } from './generated/v2/ThreadResumeParams';
-export type { ThreadListParams } from './generated/v2/ThreadListParams';
-export type { ThreadReadParams } from './generated/v2/ThreadReadParams';
 export type { Turn } from './generated/v2/Turn';
 export type { TurnStatus } from './generated/v2/TurnStatus';
 export type { TurnError } from './generated/v2/TurnError';
 export type { TurnStartParams } from './generated/v2/TurnStartParams';
-export type { TurnSteerParams } from './generated/v2/TurnSteerParams';
-export type { TurnInterruptParams } from './generated/v2/TurnInterruptParams';
-export type { TurnPlanStep } from './generated/v2/TurnPlanStep';
 export type { UserInput } from './generated/v2/UserInput';
 export type { ThreadTokenUsage } from './generated/v2/ThreadTokenUsage';
 export type { TokenUsageBreakdown } from './generated/v2/TokenUsageBreakdown';
@@ -72,10 +60,8 @@ export type { RateLimitSnapshot } from './generated/v2/RateLimitSnapshot';
 export type { CodexErrorInfo } from './generated/v2/CodexErrorInfo';
 export type {
   CommandExecutionApprovalDecision,
-  CommandExecutionRequestApprovalParams,
   FileChangeApprovalDecision,
 };
-export type { FileChangeRequestApprovalParams } from './generated/v2/FileChangeRequestApprovalParams';
 
 // ── Client → server requests ────────────────────────────────────────────────
 
@@ -89,8 +75,6 @@ export interface CodexResponseMap {
   'initialize': InitializeResponse;
   'thread/start': ThreadStartResponse;
   'thread/resume': ThreadResumeResponse;
-  'thread/list': ThreadListResponse;
-  'thread/read': ThreadReadResponse;
   'turn/start': TurnStartResponse;
   'turn/steer': TurnSteerResponse;
   'turn/interrupt': TurnInterruptResponse;
@@ -107,15 +91,9 @@ export type CodexResponse<M extends CodexClientRequestMethod> =
 
 export type CodexNotificationMethod = ServerNotification['method'];
 
-export type CodexNotificationParams<M extends CodexNotificationMethod> =
-  Extract<ServerNotification, { method: M }>['params'];
-
 // ── Server → client requests ────────────────────────────────────────────────
 
 export type CodexServerRequestMethod = ServerRequest['method'];
-
-export type CodexServerRequestParams<M extends CodexServerRequestMethod> =
-  Extract<ServerRequest, { method: M }>['params'];
 
 /** What the client must answer each server request with. */
 export interface CodexServerRequestResultMap {
