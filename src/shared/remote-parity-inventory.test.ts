@@ -378,6 +378,10 @@ it('names no remote equivalent for library edits nothing remote can make, and le
   for (const channel of [IPC.MANAGED.DELETE_PART, IPC.MANAGED.CREATE_AGENT, IPC.MANAGED.ADD_PROJECT_TEMPLATE]) {
     expect(REMOTE_PARITY_INVENTORY[channel].kind, channel).toBe('host-only');
   }
+  // An agent's own remote settings can still do these three.
+  for (const channel of [IPC.MANAGED.CREATE_PART, IPC.MANAGED.UPDATE_PART, IPC.MANAGED.FORK_PART]) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { path: '/api/v1/managed-parts/operations' } } });
+  }
   expect(Object.entries(REMOTE_PARITY_INVENTORY).filter(([id, row]) => id.startsWith('managed:') && row.kind === 'legacy-unclassified')).toEqual([]);
 });
 

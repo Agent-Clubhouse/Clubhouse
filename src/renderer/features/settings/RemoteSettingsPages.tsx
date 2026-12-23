@@ -574,7 +574,7 @@ export function RemoteManagedPartLibraryView({ kind, ...page }: RemotePageProps 
       </SettingsSection>
 
       <SettingsSection title="Editing library parts">
-        <SettingsField label="Create, edit or delete" help={remoteChannelReason('managed:update-part', hostName)} disabled />
+        <SettingsField label="Create or edit" help={remoteChannelReason('managed:update-part', hostName)} disabled />
         <SettingsField label="Delete part" help={remoteChannelReason('managed:delete-part', hostName)} disabled />
       </SettingsSection>
     </SettingsPage>
