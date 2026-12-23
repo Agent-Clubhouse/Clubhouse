@@ -2476,6 +2476,8 @@ export async function quarantineSession(projectPath: string, agentId: string, se
 /** Maximum number of sessions to keep in history per agent */
 const MAX_SESSION_HISTORY = 50;
 
+const mostRecentFirst = (a: SessionInfo, b: SessionInfo) => new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime();
+
 /** Add or update a session entry in the agent's session history */
 export async function addSessionEntry(projectPath: string, agentId: string, entry: SessionInfo, beforeCommit?: () => void): Promise<void> {
   await getDurableConfig(projectPath, agentId, { forLaunch: true });
@@ -2485,29 +2487,20 @@ export async function addSessionEntry(projectPath: string, agentId: string, entr
 
   beforeCommit?.();
 
-  if (!agent.sessionHistory) {
-    agent.sessionHistory = [];
-  }
+  agent.sessionHistory ??= [];
 
   // Update existing entry or add new one
   const idx = agent.sessionHistory.findIndex((s) => s.sessionId === entry.sessionId);
   if (idx >= 0) {
     // Preserve existing friendly name if the new entry doesn't have one
-    const existing = agent.sessionHistory[idx];
-    agent.sessionHistory[idx] = {
-      ...entry,
-      friendlyName: entry.friendlyName || existing.friendlyName,
-    };
+    agent.sessionHistory[idx] = { ...entry, friendlyName: entry.friendlyName || agent.sessionHistory[idx].friendlyName };
   } else {
     agent.sessionHistory.push(entry);
   }
 
   // Trim to max size (keep most recent)
   if (agent.sessionHistory.length > MAX_SESSION_HISTORY) {
-    agent.sessionHistory.sort((a, b) =>
-      new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime()
-    );
-    agent.sessionHistory = agent.sessionHistory.slice(0, MAX_SESSION_HISTORY);
+    agent.sessionHistory = agent.sessionHistory.sort(mostRecentFirst).slice(0, MAX_SESSION_HISTORY);
   }
 
   // Preserve late history, but never restore an old provider's resume pointer
@@ -2559,10 +2552,7 @@ export async function updateSessionName(projectPath: string, agentId: string, se
 export async function getSessionHistory(projectPath: string, agentId: string): Promise<SessionInfo[]> {
   const agent = await getDurableConfig(projectPath, agentId);
   if (!agent?.sessionHistory) return [];
-  // Return sorted by most recently active first
-  return [...agent.sessionHistory].sort((a, b) =>
-    new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime()
-  );
+  return [...agent.sessionHistory].sort(mostRecentFirst);
 }
 
 // ---------------------------------------------------------------------------
