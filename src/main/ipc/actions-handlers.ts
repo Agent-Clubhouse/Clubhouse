@@ -3,11 +3,10 @@
  * as the person: actions it creates are owned by "You".
  */
 
-import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import * as actions from '../services/actions';
-import { booleanArg, objectArg, stringArg, withHostSender } from './validation';
-import { handle } from './handle';
+import { booleanArg, objectArg, stringArg } from './validation';
+import { handle, handleNoArgs } from './handle';
 
 let registered = false;
 
@@ -15,8 +14,8 @@ export function registerActionsHandlers(): void {
   if (registered) return;
   registered = true;
 
-  ipcMain.handle(IPC.ACTIONS.LIST, withHostSender(() => actions.listActions(), IPC.ACTIONS.LIST));
-  ipcMain.handle(IPC.ACTIONS.USAGE, withHostSender(() => actions.actionUsage(), IPC.ACTIONS.USAGE));
+  handleNoArgs(IPC.ACTIONS.LIST, () => actions.listActions());
+  handleNoArgs(IPC.ACTIONS.USAGE, () => actions.actionUsage());
   handle(IPC.ACTIONS.CREATE,
     [objectArg<Record<string, unknown>>(), stringArg({ minLength: 1, maxLength: 200, optional: true })],
     (input, groupProjectId) => groupProjectId ? actions.createGroupProjectAction(input, groupProjectId) : actions.createAction(input, { kind: 'user' }));

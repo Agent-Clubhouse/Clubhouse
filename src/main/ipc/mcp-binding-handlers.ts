@@ -21,7 +21,7 @@ import { watchPeerPages } from '../services/dispatcher/dispatcher-peer-pages';
 import { federationDirection } from '../services/dispatcher-federation-policy';
 import { auditChanged } from '../services/settings-audit';
 import { watchSessionQuota } from '../services/provider-quota';
-import { BrowserWindow, ipcMain } from 'electron';
+import { BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { watchMcpCallers } from '../services/orchestration-policy';
 import { bindingManager, bridgeServer } from '../services/clubhouse-mcp';
@@ -59,7 +59,7 @@ import { dispatcherWireBindingSource, watchDispatcherWires } from '../services/d
 import { watchAgentCards } from '../services/dispatcher/dispatcher-agent-cards-watch';
 import { dispatcherConnectionSource, isRemovalUnsaved, listDispatcherLinksForUser, watchDispatcherConnections } from '../services/dispatcher-connections';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { stringArg, objectArg, arrayArg, booleanArg, withHostSender } from './validation';
+import { stringArg, objectArg, arrayArg, booleanArg } from './validation';
 import { handle, handleNoArgs, handleWithEvent, type Handle } from './handle';
 import { listConnectionSources, removeConnectionSource } from '../services/connection-sources';
 import type { ConnectionSourceKind } from '../../shared/connection-sources';
@@ -299,15 +299,8 @@ export function registerMcpBindingHandlers(): void {
       await removeSourceAcrossMachines(agentId, address, kind);
     });
 
-  ipcMain.handle(IPC.MCP_BINDING.GET_TOOL_CONNECTIONS, withHostSender((event) => {
-    assertCallerIsAppWindow(event);
-    return listSoleOwnedPairs(ORCHESTRATOR_CONNECTION_SOURCE_ID);
-  }, IPC.MCP_BINDING.GET_TOOL_CONNECTIONS));
-
-  ipcMain.handle(IPC.MCP_BINDING.GET_DISPATCHER_LINKS, withHostSender((event) => {
-    assertCallerIsAppWindow(event);
-    return listDispatcherLinksForUser({ strict: true });
-  }, IPC.MCP_BINDING.GET_DISPATCHER_LINKS));
+  fromWindow(IPC.MCP_BINDING.GET_TOOL_CONNECTIONS, [], () => listSoleOwnedPairs(ORCHESTRATOR_CONNECTION_SOURCE_ID));
+  fromWindow(IPC.MCP_BINDING.GET_DISPATCHER_LINKS, [], () => listDispatcherLinksForUser({ strict: true }));
 
   // Agents across machines (#3064): the user connects an agent here with one on another machine.
   fromWindow(IPC.MCP_BINDING.CONNECT_ACROSS_MACHINES,
