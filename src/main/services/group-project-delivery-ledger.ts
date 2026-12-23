@@ -423,7 +423,7 @@ function validateLedger(raw: unknown): PersistedDeliveryLedger {
   const attempts = validateDistinct(raw.attempts, validateRecord, (attempt) => attempt.attemptId, 'attemptId');
   if (raw.compacted === undefined) return { version: LEDGER_VERSION, attempts };
   if (!Array.isArray(raw.compacted)) throw new DeliveryLedgerUnavailableError('Invalid compacted summaries in delivery ledger.');
-  const compacted = validateDistinct(raw.compacted, validateCompactedSummary, summaryKey, 'compacted summary key');
+  const compacted = validateDistinct<CompactedRecipientSummary>(raw.compacted, validateCompactedSummary, summaryKey, 'compacted summary key');
   return { version: LEDGER_VERSION, attempts, ...(compacted.length > 0 && { compacted }) };
 }
 
