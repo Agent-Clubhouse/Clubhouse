@@ -64,17 +64,16 @@ export async function passthroughHostModule() {
       memberships.set(id, structuredClone(next));
       return { membership: structuredClone(next), seq: 0 };
     }),
-    ensureMemberAdmission: vi.fn(async (id: string, name: string, address: string) => {
-      const key = `${id}:${address}`;
-      if (admissions.has(key)) return;
-      admissions.add(key);
-      await optional<(id: string) => Promise<void>>(bulletin, 'ensureProjectChannels')?.(id);
-      await optional<(id: string, name: string, address: string) => Promise<string>>(bulletin, 'ensureInboxChannel')?.(id, name, address);
-      const project = await registry.get(id) as { name: string } | null;
-      await board(id).postMessage('system', 'system', `${name} joined project "${project?.name || id}"`);
-    }),
     ensureMemberAdmissions: vi.fn(async (id: string, candidates: Array<{ name: string; address: string }>) => {
-      for (const member of candidates) await groupProjectHost.ensureMemberAdmission(id, member.name, member.address);
+      for (const { name, address } of candidates) {
+        const key = `${id}:${address}`;
+        if (admissions.has(key)) continue;
+        admissions.add(key);
+        await optional<(id: string) => Promise<void>>(bulletin, 'ensureProjectChannels')?.(id);
+        await optional<(id: string, name: string, address: string) => Promise<string>>(bulletin, 'ensureInboxChannel')?.(id, name, address);
+        const project = await registry.get(id) as { name: string } | null;
+        await board(id).postMessage('system', 'system', `${name} joined project "${project?.name || id}"`);
+      }
     }),
     setMemberResolver: vi.fn(),
     resolveMembers: vi.fn(async () => []),

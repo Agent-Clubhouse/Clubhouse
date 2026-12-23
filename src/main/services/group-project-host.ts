@@ -1710,11 +1710,6 @@ class GroupProjectHostService {
     return true;
   }
 
-  /** Single joins share the same admission transaction as automatic batches. */
-  async ensureMemberAdmission(id: string, name: string, address: string): Promise<void> {
-    return this.ensureMemberAdmissions(id, [{ name, address }]);
-  }
-
   /** One sequenced board change per reconcile, with fresh membership checked under its lock. */
   ensureMemberAdmissions(id: string, candidates: ReadonlyArray<{ name: string; address: string }>): Promise<void> {
     const running = this.admissionBatches.get(id);
