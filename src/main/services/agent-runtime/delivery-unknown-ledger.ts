@@ -35,6 +35,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { app } from 'electron';
 import { orIfMissing } from '../../util/missing-file';
+import { withOpenFile, writeDurable } from '../../util/open-file';
 import type { DurableCommit, QueueStateData } from '../../../shared/chat';
 import { errorText } from '../../../shared/error-text';
 import { keyedSerialQueue } from '../../util/serial-queue';
@@ -84,19 +85,12 @@ export const DELIVERY_UNKNOWN_LEDGER_MAX = 1000;
 const nodeIo: LedgerIo = {
   mkdir: async (dir) => { await fsp.mkdir(dir, { recursive: true }); },
   readFile: (file) => fsp.readFile(file, 'utf-8'),
-  async writeDurable(file, content) {
-    const handle = await fsp.open(file, 'w');
-    try {
-      await handle.writeFile(content, 'utf-8');
-      await handle.sync();
-    } finally { await handle.close(); }
-  },
+  writeDurable,
   rename: (from, to) => fsp.rename(from, to),
   async syncDirectory(dir) {
     // Windows can't open a folder to flush it; the rename is already durable there once it returns.
     if (process.platform === 'win32') return;
-    const handle = await fsp.open(dir, 'r');
-    try { await handle.sync(); } finally { await handle.close(); }
+    await withOpenFile(dir, 'r', (handle) => handle.sync());
   },
   unlink: (file) => fsp.unlink(file),
 };

@@ -32,6 +32,7 @@ import { cwdKey } from './copilot-session-store';
 import { createCodexHeadlessNormalizer } from './codex-headless-events';
 import { isInjectedClubhouseBridge } from '../services/clubhouse-mcp/injection';
 import { cliStateDir, homePath, testModelProbesDisabled, validateHookUrl, buildHookCurlCommand } from './shared';
+import { readAt, withOpenFile } from '../util/open-file';
 import { getShellEnvironment, refreshShellEnvironment } from '../util/shell';
 import { appLog } from '../services/log-service';
 import { logFailure } from '../services/log-failure';
@@ -694,14 +695,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     try {
       // The meta record is the first line; read a bounded prefix rather than
       // the whole transcript, which can be megabytes.
-      const handle = await fsp.open(filePath, 'r');
-      try {
-        const buf = Buffer.alloc(ROLLOUT_META_READ_BYTES);
-        const { bytesRead } = await handle.read(buf, 0, ROLLOUT_META_READ_BYTES, 0);
-        raw = buf.subarray(0, bytesRead).toString('utf-8');
-      } finally {
-        await handle.close();
-      }
+      raw = (await withOpenFile(filePath, 'r', (handle) => readAt(handle, 0, ROLLOUT_META_READ_BYTES))).toString('utf-8');
     } catch (err) {
       if ((err as NodeJS.ErrnoException | null | undefined)?.code !== 'ENOENT') {
         tel.exception(Object.assign(new Error('codex_session_metadata_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
