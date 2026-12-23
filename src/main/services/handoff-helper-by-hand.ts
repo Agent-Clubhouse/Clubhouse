@@ -1,5 +1,5 @@
 import { canonical } from '../../shared/canonical';
-import { evaluateGrant, widerOrSame, type Grant, type GrantCaller } from '../../shared/agent-grants';
+import { evaluateGrant, type Grant, type GrantCaller } from '../../shared/agent-grants';
 import type { HandoffAgent } from '../../shared/handoffs';
 import type { McpToolResult } from './clubhouse-mcp/types';
 import type { HandoffByHandApproval, HandoffByHandNeed } from './handoff-by-hand';
@@ -7,6 +7,7 @@ import { createManagedAgent, prepareManagedAgentCreation } from './managed-agent
 import { managedAgents } from './managed-agents';
 import { withDispatcherCatalogWrites } from './asset-catalog/store';
 import { createDispatcherManagedAgent } from './clubhouse-mcp/dispatcher-bootstrap';
+import { capToHeld, connectionReadEvidence } from './clubhouse-mcp/grant-check';
 import { localHandoffAgent } from './handoff-host';
 import * as fs from 'node:fs';
 import { captureReadOnlyProjectWitness } from './read-only-agent-target-witness';
@@ -43,15 +44,9 @@ export async function createReceivingHelperByHand(context: Context, project: { i
   const prepare = async () => {
     const prepared = await prepareManagedAgentCreation(project.path, input, checkAccess);
     if (prepared.settings.grants) {
-      const rank = { off: 0, ask: 1, allow: 2 };
-      prepared.settings.grants = prepared.settings.grants.map(g => {
-        if (g.mode === null || g.mode === 'off') return g;
-        const target = project.path !== context.projectPath && g.target.kind === 'project' && g.target.project === 'own'
-          ? { kind: 'project' as const, project: 'any' as const } : g.target;
-        const mode = grants.filter(h => h.action === g.action && widerOrSame(h.target, target))
-          .reduce<'off' | 'ask' | 'allow'>((best, h) => rank[h.mode] > rank[best] ? h.mode : best, 'off');
-        return rank[mode] >= rank[g.mode] ? g : { ...g, mode };
-      });
+      // The saved actor may be asleep, so its grants are the ones read for this handoff.
+      prepared.settings.grants = capToHeld(grants, () => connectionReadEvidence(agentId, { caller, grants }),
+        prepared.settings.grants, { elsewhere: project.path !== context.projectPath });
     }
     current();
     return prepared;
