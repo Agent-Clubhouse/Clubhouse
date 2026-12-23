@@ -23,7 +23,8 @@ import { errorText, managed, unwrap, useManagedAction, useManagedPlugins } from 
 import { PluginImpactDialog } from './ImpactDialog';
 import { AgentDot, DroppedEnvNote } from './parts-ui';
 
-const GRID = 'grid grid-cols-[minmax(0,1fr)_minmax(0,140px)_minmax(0,140px)] gap-x-4 items-center';
+/** The columns of a library list, for its header and rows. */
+export const LIBRARY_GRID = 'grid grid-cols-[minmax(0,1fr)_minmax(0,140px)_minmax(0,140px)] gap-x-4 items-center';
 
 function formatLabel(format: ManagedPluginFormat): string {
   // An import format, not a provider id: `antigravity` has no descriptor.
@@ -35,7 +36,15 @@ function shortDigest(sha: string): string {
   return sha.length > 12 ? sha.slice(0, 12) : sha;
 }
 
-function updatedText(updatedAt: string): string {
+export function LibraryColumns() {
+  return (
+    <div className={`${LIBRARY_GRID} px-3 pb-1 text-xs text-ctp-overlay1`} aria-hidden>
+      <span>Name</span><span>Used by</span><span>Updated</span>
+    </div>
+  );
+}
+
+export function updatedAgo(updatedAt: string): string {
   const t = Date.parse(updatedAt);
   return Number.isFinite(t) ? formatAgo(t) : '';
 }
@@ -538,9 +547,7 @@ export function PluginLibrarySection() {
       {error && <p role="alert" className={`${settingsError} mb-2`}>{error}</p>}
       {lifecycleError && <p role="alert" className={settingsError}>{lifecycleError}</p>}
       {notice && <p role="status" className={settingsHelp}>{notice}</p>}
-      <div className={`${GRID} px-3 pb-1 text-xs text-ctp-overlay1`} aria-hidden>
-        <span>Name</span><span>Used by</span><span>Updated</span>
-      </div>
+      <LibraryColumns />
       <ul className="border-t border-surface-0" data-testid="managed-plugin-rows">
         {plugins === null && !error && <li className={`${settingsHelp} px-3 py-3`}>Loading…</li>}
         {shown.map((p) => {
@@ -552,7 +559,7 @@ export function PluginLibrarySection() {
                 type="button"
                 aria-expanded={open}
                 onClick={() => setSelected(open ? null : p.id)}
-                className={`${GRID} w-full px-3 py-2 text-left cursor-pointer hover:bg-surface-0/60`}
+                className={`${LIBRARY_GRID} w-full px-3 py-2 text-left cursor-pointer hover:bg-surface-0/60`}
               >
                 <span className="min-w-0">
                   <span className="block text-[13px] text-ctp-text truncate">{p.name}</span>
@@ -563,7 +570,7 @@ export function PluginLibrarySection() {
                 <span className="text-xs text-ctp-overlay1 truncate">
                   {p.usedBy.length === 0 ? 'No agents' : `${p.usedBy.length} agent${p.usedBy.length === 1 ? '' : 's'}`}
                 </span>
-                <span className="text-xs text-ctp-overlay1 truncate">{updatedText(p.updatedAt)}</span>
+                <span className="text-xs text-ctp-overlay1 truncate">{updatedAgo(p.updatedAt)}</span>
               </button>
               {open && <>
                 <div className="flex gap-2 px-3 py-2">
