@@ -311,7 +311,7 @@ These are not CLI permission requests (`permission_request` chat events, answere
 {"requestId":"grant_…","kind":"call","projectId":"__dispatcher__","agent":{"agentId":"durable_dispatcher","name":"Dispatcher"},
  "actions":["device.manage"],"actionLabels":["Manage devices"],"where":"the app","toolName":"remove_device","target":null,
  "summary":"Wants to run remove_device, which needs: Manage devices on the app.",
- "detail":"Remove Phone (phone, in this network). A device in the network goes from every device in it, and comes back only when a person pairs it again.",
+ "detail":"Remove Phone (phone, in this network). A device in the network goes from this computer and from the computers paired directly with this one. Another computer may keep it until it is removed there too. It comes back here only when a person pairs it again.",
  "arguments":"{\n  \"id\": \"aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99\"\n}","reason":"You said the phone was lost.",
  "allowEffect":"Allow runs this one call when it tries again. Its permissions stay as they are.",
  "requestedAt":"2027-01-15T07:58:00.000Z","expiresAt":"2027-01-16T07:58:00.000Z","answers":["allow_once","decline"]}

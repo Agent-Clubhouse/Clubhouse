@@ -44,7 +44,7 @@ const places: GrantRequestPlaces = { projects: [{ id: 'proj', path: '/p' }], dis
 const PHONE_ID = 'ab:cd:ef:01';
 const REMOVE_ARGS = { id: PHONE_ID };
 /** What remove_device's describer says for it, in full. */
-const REMOVE_LINE = 'Remove Phone (phone, in this network). A device in the network goes from every device in it, and comes back only when a person pairs it again.';
+const REMOVE_LINE = 'Remove Phone (phone, in this network). A device in the network goes from this computer and from the computers paired directly with this one. Another computer may keep it until it is removed there too. It comes back here only when a person pairs it again.';
 
 /** An Ask-first call, as ask-first.ts records it for Manage devices (#3068). */
 function callRequest(agentId = 'a1', projectPath = '/p', at = NOW - 60_000, args: Record<string, unknown> = REMOVE_ARGS): string {
