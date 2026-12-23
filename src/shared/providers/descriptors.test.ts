@@ -264,7 +264,7 @@ describe('Antigravity descriptor', () => {
   });
 
   it('declares no session history, since the transcript format is undocumented', () => {
-    expect(d.features.common.session_history.support).toBe('unsupported');
+    expect(d.sessionHistory).toBe('unsupported');
   });
 });
 
