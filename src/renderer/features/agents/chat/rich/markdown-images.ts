@@ -24,8 +24,9 @@
 import { marked, type Token } from 'marked';
 import type { ChatLocalImageDenial, ChatLocalImageResult } from '../../../../../shared/chat';
 import { localMarkdownLinks } from '../../../../utils/local-markdown-links';
+import { ipcErrorMessage } from '../../../../utils/ipc-error';
 import { sanitizeMarkdownHtml } from '../../../../utils/safe-markdown';
-import { dataUrlOf, hostOf, loadThumbnail } from './media';
+import { dataUrlOf, hostOf, loadThumbnail, THUMB_MAX, thumbBox } from './media';
 
 const ATTR = 'data-chat-remote-image';
 /** A local image waiting for main: the source as written. */
@@ -124,37 +125,31 @@ function nameOf(src: string): string {
   return src.split(/[\\/]/).pop() || src;
 }
 
-/** A local image before main answered: its caption and "Loading image…". */
-function makeLocalPlaceholder(doc: Document, src: string, alt: string): HTMLSpanElement {
+/** An image's caption (its alt text, else its file name) and a note on it, in place of the image. */
+function makeNote(doc: Document, kind: string, src: string, alt: string, note: string): HTMLSpanElement {
   const span = doc.createElement('span');
-  span.className = 'chat-local-image inline-flex items-baseline gap-1.5 max-w-full text-[12.5px]';
-  span.setAttribute(LOCAL_ATTR, src);
-  span.setAttribute(ALT_ATTR, alt);
-  span.title = src;
+  span.className = `${kind} inline-flex items-baseline gap-1.5 max-w-full text-[12.5px]`;
+  if (src) span.title = src;
   const caption = doc.createElement('span');
   caption.className = 'truncate min-w-0 text-ctp-subtext1';
   caption.textContent = alt || nameOf(src);
   const status = doc.createElement('span');
   status.className = 'text-ctp-overlay1 flex-shrink-0';
-  status.textContent = 'Loading image…';
+  status.textContent = note;
   span.append(caption, status);
   return span;
 }
 
-/** An image that isn't shown: its caption and why. */
-function makeNotShown(doc: Document, src: string, alt: string, why: string): HTMLSpanElement {
-  const span = doc.createElement('span');
-  span.className = 'chat-image-not-shown inline-flex items-baseline gap-1.5 max-w-full text-[12.5px]';
-  if (src) span.title = src;
-  const caption = doc.createElement('span');
-  caption.className = 'truncate min-w-0 text-ctp-subtext1';
-  caption.textContent = alt || nameOf(src);
-  const reason = doc.createElement('span');
-  reason.className = 'text-ctp-overlay1 flex-shrink-0';
-  reason.textContent = why;
-  span.append(caption, reason);
+/** A local image before main answered: its caption and "Loading image…". */
+function makeLocalPlaceholder(doc: Document, src: string, alt: string): HTMLSpanElement {
+  const span = makeNote(doc, 'chat-local-image', src, alt, 'Loading image…');
+  span.setAttribute(LOCAL_ATTR, src);
+  span.setAttribute(ALT_ATTR, alt);
   return span;
 }
+
+/** An image that isn't shown: its caption and why. */
+const makeNotShown = (doc: Document, src: string, alt: string, why: string) => makeNote(doc, 'chat-image-not-shown', src, alt, why);
 
 /**
  * `html` with its images made safe to insert; the same string when it has
@@ -215,8 +210,6 @@ export function importLocal(agentId: string, src: string): Promise<ChatLocalImag
   return result;
 }
 
-/** Largest thumbnail edge in CSS pixels, as for tool images. */
-const THUMB_MAX = 240;
 const THUMB_CLASS = 'chat-local-image-thumb inline-flex align-middle items-center justify-center rounded-md border border-surface-0 bg-ctp-mantle overflow-hidden hover:border-surface-2 cursor-zoom-in';
 
 function makeThumb(doc: Document, image: { mediaRef: string; mimeType: string; width?: number; height?: number }, thumb: string | null, alt: string): HTMLButtonElement {
@@ -232,11 +225,8 @@ function makeThumb(doc: Document, image: { mediaRef: string; mimeType: string; w
     return button;
   }
   button.className = THUMB_CLASS;
-  if (image.width && image.height) {
-    const scale = Math.min(1, THUMB_MAX / Math.max(image.width, image.height));
-    button.style.width = `${Math.max(16, Math.round(image.width * scale))}px`;
-    button.style.height = `${Math.max(16, Math.round(image.height * scale))}px`;
-  }
+  const box = thumbBox(image);
+  if (box) Object.assign(button.style, { width: `${box.width}px`, height: `${box.height}px` });
   const img = doc.createElement('img');
   img.src = thumb;
   img.alt = alt;
@@ -315,7 +305,7 @@ export function handleRemoteImageClick(event: React.MouseEvent<HTMLElement>): bo
   }, (err: unknown) => {
     // telemetry-exempt: shown on the button; the link itself is still in the title.
     button.disabled = false;
-    const message = err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : '';
+    const message = err instanceof Error ? ipcErrorMessage(err) : '';
     if (label) label.textContent = message || "Couldn't load the image";
   });
   return true;

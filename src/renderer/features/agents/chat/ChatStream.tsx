@@ -154,6 +154,14 @@ function SubagentJump({ subagentId, onOpen }: { subagentId: string; onOpen: (id:
   );
 }
 
+function PagerButton({ onClick, testId, children }: { onClick: () => void; testId: string; children: string }) {
+  return (
+    <button type="button" onClick={onClick} className="self-center h-7 px-3 rounded-md bg-surface-0 text-ctp-subtext1 text-[12px]" data-testid={testId}>
+      {children}
+    </button>
+  );
+}
+
 function sameItems<T>(a: readonly T[], b: readonly T[]): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
@@ -311,6 +319,9 @@ function useFrameState(state: ChatViewState): ChatViewState {
   }, []);
   return shown.current;
 }
+
+/** Where a window with this block in its middle starts. */
+const windowAround = (index: number, tailStart: number) => Math.max(0, Math.min(index - Math.floor(CHAT_STREAM_WINDOW_SIZE / 2), tailStart));
 
 function targetBlockIndex(blocks: StreamBlock[], subagentId: string): number {
   return blocks.findIndex((block) => (
@@ -474,6 +485,15 @@ const ChatStreamInner = memo(function ChatStreamInner({
     pinned.current = false;
   }, [logScroll]);
 
+  /** Shows other rows. The reader is going elsewhere: don't let their old place pull the window back. */
+  const moveWindow = useCallback((why: string, to: number, then?: NonNullable<typeof pendingScroll.current>) => {
+    leaveBottom(why);
+    anchor.current = null;
+    if (then) pendingScroll.current = then;
+    setFollowTail(false);
+    setWindowStart(Math.max(0, to));
+  }, [leaveBottom]);
+
   /** At the bottom there is no place to go back to: everything saved about one goes. */
   const resumeFollowing = useCallback((why: string) => {
     const wasPinned = pinned.current;
@@ -568,16 +588,13 @@ const ChatStreamInner = memo(function ChatStreamInner({
       // A scrollbar can swallow the release, so a move with no button down ends the drag too.
       if (pointerHeld.current && (e.type !== 'pointermove' || (e as PointerEvent).buttons === 0)) pointerHeld.current = false;
     };
+    const releases = ['pointerup', 'pointercancel', 'pointermove'] as const;
     window.addEventListener('keydown', onKey, true);
-    window.addEventListener('pointerup', onRelease, true);
-    window.addEventListener('pointercancel', onRelease, true);
-    window.addEventListener('pointermove', onRelease, true);
+    for (const type of releases) window.addEventListener(type, onRelease, true);
     window.addEventListener('blur', onRelease);
     return () => {
       window.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('pointerup', onRelease, true);
-      window.removeEventListener('pointercancel', onRelease, true);
-      window.removeEventListener('pointermove', onRelease, true);
+      for (const type of releases) window.removeEventListener(type, onRelease, true);
       window.removeEventListener('blur', onRelease);
     };
   }, [noteUserInput]);
@@ -591,7 +608,7 @@ const ChatStreamInner = memo(function ChatStreamInner({
     if (followTail || pinned.current) return;
     const index = anchor.current ? blocks.findIndex((b) => b.key === anchor.current!.key) : -1;
     if (index >= 0 && (index < start || index >= end)) {
-      setWindowStart(Math.max(0, Math.min(index - Math.floor(CHAT_STREAM_WINDOW_SIZE / 2), tailStart)));
+      setWindowStart(windowAround(index, tailStart));
     } else if (blocks.length > previous.length && previous.end === previous.length && end < blocks.length && (index < 0 || index - tailStart >= WINDOW_OVERSCAN)) {
       setWindowStart(tailStart);
     }
@@ -618,9 +635,7 @@ const ChatStreamInner = memo(function ChatStreamInner({
     [blocks, jumpRequest],
   );
   const jumpTargetOutsideWindow = jumpTargetIndex >= 0 && (jumpTargetIndex < start || jumpTargetIndex >= end);
-  const jumpWindowStart = jumpTargetOutsideWindow
-    ? Math.max(0, Math.min(jumpTargetIndex - Math.floor(CHAT_STREAM_WINDOW_SIZE / 2), tailStart))
-    : null;
+  const jumpWindowStart = jumpTargetOutsideWindow ? windowAround(jumpTargetIndex, tailStart) : null;
   const jumpTargetStatus = jumpTargetIndex < 0 ? 'missing' : jumpTargetOutsideWindow ? 'outside' : 'visible';
 
   useEffect(() => {
@@ -630,11 +645,7 @@ const ChatStreamInner = memo(function ChatStreamInner({
       return;
     }
     if (jumpTargetStatus === 'outside') {
-      leaveBottom('jump');
-      // The reader is going elsewhere: don't let their old place pull the window back.
-      anchor.current = null;
-      setFollowTail(false);
-      setWindowStart(jumpWindowStart!);
+      moveWindow('jump', jumpWindowStart!);
       return;
     }
     const root = scroller.current;
@@ -653,7 +664,7 @@ const ChatStreamInner = memo(function ChatStreamInner({
     const t = setTimeout(clear, JUMP_HIGHLIGHT_MS);
     // A newer jump (or unmount) clears this one's outline straight away.
     return () => { clearTimeout(t); clear(); };
-  }, [jumpRequest, jumpTargetStatus, jumpTargetIndex, jumpWindowStart, leaveBottom, noteUserInput]);
+  }, [jumpRequest, jumpTargetStatus, jumpTargetIndex, jumpWindowStart, leaveBottom, moveWindow, noteUserInput]);
 
   const onScroll = () => {
     const el = scroller.current;
@@ -734,14 +745,12 @@ const ChatStreamInner = memo(function ChatStreamInner({
     if (index < 0) return;
     const root = scroller.current;
     const key = blocks[index].key;
-    leaveBottom('previous-next');
-    setFollowTail(false);
     if (index < start || index >= end) {
-      pendingScroll.current = { key };
-      anchor.current = null;
-      setWindowStart(Math.max(0, Math.min(index - Math.floor(CHAT_STREAM_WINDOW_SIZE / 2), tailStart)));
+      moveWindow('previous-next', windowAround(index, tailStart), { key });
       return;
     }
+    leaveBottom('previous-next');
+    setFollowTail(false);
     // Stop following without letting the window jump: it holds where it is.
     setWindowStart(start);
     const row = rowElement(key);
@@ -772,22 +781,8 @@ const ChatStreamInner = memo(function ChatStreamInner({
   }, [announce]);
 
   // Older rows replace the window, so read on from where they meet the ones just left.
-  const showOlder = () => {
-    leaveBottom('show-older');
-    anchor.current = null;
-    pendingScroll.current = { edge: 'bottom' };
-    setFollowTail(false);
-    setWindowStart(Math.max(0, start - CHAT_STREAM_WINDOW_SIZE));
-  };
-
-  const showLater = () => {
-    const next = Math.min(tailStart, start + CHAT_STREAM_WINDOW_SIZE);
-    leaveBottom('show-later');
-    anchor.current = null;
-    pendingScroll.current = { edge: 'top' };
-    setFollowTail(false);
-    setWindowStart(next);
-  };
+  const showOlder = () => moveWindow('show-older', start - CHAT_STREAM_WINDOW_SIZE, { edge: 'bottom' });
+  const showLater = () => moveWindow('show-later', Math.min(tailStart, start + CHAT_STREAM_WINDOW_SIZE), { edge: 'top' });
 
   const showLatest = (why: string) => {
     navStop.current = null;
@@ -818,25 +813,9 @@ const ChatStreamInner = memo(function ChatStreamInner({
       className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-7 pt-5 pb-10" data-testid="chat-stream">
       <div ref={content} className="mx-auto w-full min-w-0 max-w-[740px] flex flex-col gap-2.5 min-h-full justify-end">
         {announce && <div className="sr-only" aria-live="polite" aria-atomic="true" data-testid="chat-live-region">{announcement}</div>}
-        {start > 0 && (
-          <button
-            type="button"
-            onClick={showOlder}
-            className="self-center h-7 px-3 rounded-md bg-surface-0 text-ctp-subtext1 text-[12px]"
-            data-testid="chat-window-older"
-          >
-            Show older messages
-          </button>
-        )}
+        {start > 0 && <PagerButton onClick={showOlder} testId="chat-window-older">Show older messages</PagerButton>}
         {start === 0 && onShowEarlier && (
-          <button
-            type="button"
-            onClick={() => { leaveBottom('show-earlier'); captureAnchor(); onShowEarlier(); }}
-            className="self-center h-7 px-3 rounded-md bg-surface-0 text-ctp-subtext1 text-[12px]"
-            data-testid="chat-show-earlier"
-          >
-            Show earlier
-          </button>
+          <PagerButton onClick={() => { leaveBottom('show-earlier'); captureAnchor(); onShowEarlier(); }} testId="chat-show-earlier">Show earlier</PagerButton>
         )}
         {blocks.length === 0 && (emptyState ?? (
           <div className="text-center text-[13px] text-ctp-overlay0 py-10">{emptyMessage}</div>
@@ -874,16 +853,7 @@ const ChatStreamInner = memo(function ChatStreamInner({
           </FileChipProvider>
           </RichLinkProvider>
         </TranscriptExpansionProvider>
-        {!atTail && (
-          <button
-            type="button"
-            onClick={showLater}
-            className="self-center h-7 px-3 rounded-md bg-surface-0 text-ctp-subtext1 text-[12px]"
-            data-testid="chat-window-later"
-          >
-            Show later messages
-          </button>
-        )}
+        {!atTail && <PagerButton onClick={showLater} testId="chat-window-later">Show later messages</PagerButton>}
       </div>
     </div>
     {(stops.length > 1 || showLatestButton) && (

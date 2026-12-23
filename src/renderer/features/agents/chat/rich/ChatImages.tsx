@@ -11,23 +11,15 @@ import { readThen } from '../../../../hooks/useRead';
 import type { ChatImage } from '../../../../../shared/chat';
 import { Modal } from '../../../../components/Modal';
 import { Button } from '../../../../components/Button';
+import { ipcErrorMessage } from '../../../../utils/ipc-error';
 import { ImageIcon } from '../icons';
-import { dataUrlOf, hostOf, loadFullImage, loadThumbnail, revealLabel, thumbnailOf, type MediaBytes, type Thumbnail } from './media';
+import { dataUrlOf, hostOf, loadFullImage, loadThumbnail, revealLabel, THUMB_MAX, thumbBox, thumbnailOf, type MediaBytes, type Thumbnail } from './media';
 
 /**
  * The agent whose images the transcript shows, when rich chat content is on;
  * null (the default) shows none, so the transcript renders as it did before.
  */
 export const ChatMediaContext = createContext<string | null>(null);
-
-/** Largest thumbnail edge in CSS pixels. */
-const THUMB_MAX = 240;
-
-function boxFor(image: ChatImage): { width: number; height: number } | undefined {
-  if (!image.width || !image.height) return undefined;
-  const scale = Math.min(1, THUMB_MAX / Math.max(image.width, image.height));
-  return { width: Math.max(16, Math.round(image.width * scale)), height: Math.max(16, Math.round(image.height * scale)) };
-}
 
 /** True once the element is near the viewport (at once without IntersectionObserver). */
 export function useNearViewport(): [React.RefObject<HTMLButtonElement | null>, boolean] {
@@ -74,7 +66,6 @@ function StoredThumb({ agentId, image, onOpen }: { agentId: string; image: ChatI
     if (!near) return;
     return readThen(() => loadThumbnail(agentId, image.mediaRef), setLoaded);
   }, [near, agentId, image.mediaRef]);
-  const box = boxFor(image);
   const src = loaded?.thumb;
   if (loaded && !loaded.thumb) return <ViewChip onOpen={onOpen} />;
   if (loaded === null) return <UnavailableChip />;
@@ -83,7 +74,7 @@ function StoredThumb({ agentId, image, onOpen }: { agentId: string; image: ChatI
       ref={ref}
       type="button"
       className={`${THUMB_FRAME} hover:border-surface-2 cursor-zoom-in`}
-      style={box ? { width: box.width, height: box.height } : { minWidth: 64, minHeight: 48, maxWidth: THUMB_MAX, maxHeight: THUMB_MAX }}
+      style={thumbBox(image) ?? { minWidth: 64, minHeight: 48, maxWidth: THUMB_MAX, maxHeight: THUMB_MAX }}
       onClick={onOpen}
       aria-label="Open image"
       data-testid="chat-image-thumb"
@@ -104,8 +95,7 @@ function RemoteThumb({ image, onOpen }: { image: ChatImage & { uri: string }; on
       setState({ status: 'loaded', bytes, thumb: await thumbnailOf(bytes) });
     } catch (err) {
       // telemetry-exempt: shown in place; the user can still open the link elsewhere.
-      const message = err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'The image could not be loaded';
-      setState({ status: 'error', message });
+      setState({ status: 'error', message: err instanceof Error ? ipcErrorMessage(err) : 'The image could not be loaded' });
     }
   };
   if (state.status === 'loaded' && !state.thumb) return <ViewChip onOpen={() => onOpen(state.bytes)} />;

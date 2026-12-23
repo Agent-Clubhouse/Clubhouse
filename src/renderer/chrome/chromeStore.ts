@@ -308,12 +308,16 @@ function persistChromeState(state: PersistedFields): void {
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 export const useChromeStore = create<ChromeState>((set, get) => {
-  const schedulePersist = () => {
+  const save = (patch: Partial<ChromeState>) => {
+    set(patch);
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = setTimeout(() => {
       persistTimer = null;
       persistChromeState(get());
     }, PERSIST_DEBOUNCE_MS);
+  };
+  const saveChanged = (patch: Partial<PersistedFields>) => {
+    if (Object.entries(patch).some(([field, value]) => get()[field as keyof PersistedFields] !== value)) save(patch);
   };
   /**
    * Pins, inactive marks, activity and the idle window change through the
@@ -324,8 +328,7 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     const current = pickProjectState(get());
     const next = applyProjectStateOp(current, op);
     if (next === current) return;
-    set(next);
-    schedulePersist();
+    save(next);
     projectStateSync?.send(op);
   };
 
@@ -369,8 +372,7 @@ export const useChromeStore = create<ChromeState>((set, get) => {
       if (sidebarCollapsed) return;
       const next = clampSidebarWidth(sidebarWidth + delta);
       if (next === sidebarWidth) return;
-      set({ sidebarWidth: next });
-      schedulePersist();
+      save({ sidebarWidth: next });
     },
 
     markActivity: (projectId, at = Date.now()) => projectOp({ type: 'markActivity', projectId, at }),
@@ -379,17 +381,9 @@ export const useChromeStore = create<ChromeState>((set, get) => {
 
     setIdleDays: (days) => projectOp({ type: 'setIdleDays', days }),
 
-    setProjectSort: (sort) => {
-      if (get().projectSort === sort) return;
-      set({ projectSort: sort });
-      schedulePersist();
-    },
+    setProjectSort: (sort) => saveChanged({ projectSort: sort }),
 
-    setAgentSort: (sort) => {
-      if (get().agentSort === sort) return;
-      set({ agentSort: sort });
-      schedulePersist();
-    },
+    setAgentSort: (sort) => saveChanged({ agentSort: sort }),
 
     markProjectInactive: (projectId) => projectOp({ type: 'setInactive', projectId, inactive: true, at: Date.now() }),
 
@@ -398,30 +392,19 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     markAgentActivity: (agentId, at = Date.now()) => {
       const last = get().agentActivity[agentId];
       if (last !== undefined && at - last < ACTIVITY_WRITE_INTERVAL_MS) return;
-      set({ agentActivity: { ...get().agentActivity, [agentId]: at } });
-      schedulePersist();
+      save({ agentActivity: { ...get().agentActivity, [agentId]: at } });
     },
 
-    toggleIdleOpen: () => {
-      set({ idleOpen: !get().idleOpen });
-      schedulePersist();
-    },
+    toggleIdleOpen: () => save({ idleOpen: !get().idleOpen }),
 
     setLocalDispatcherOpen: (localDispatcherOpen) => {
       if (get().localDispatcherOpen === localDispatcherOpen) return;
       set({ localDispatcherOpen });
       persistChromeState(get());
     },
-    setLastProjectId: (projectId) => {
-      if (get().lastProjectId === projectId) return;
-      set({ lastProjectId: projectId });
-      schedulePersist();
-    },
+    setLastProjectId: (projectId) => saveChanged({ lastProjectId: projectId }),
 
-    toggleSidebar: () => {
-      set({ sidebarCollapsed: !get().sidebarCollapsed });
-      schedulePersist();
-    },
+    toggleSidebar: () => save({ sidebarCollapsed: !get().sidebarCollapsed }),
 
     togglePinned: (projectId) => projectOp({ type: 'setPinned', projectId, pinned: !get().pinnedProjectIds.includes(projectId) }),
 
@@ -433,8 +416,7 @@ export const useChromeStore = create<ChromeState>((set, get) => {
       const current = get().collapsedProjectIds;
       const has = current.includes(projectId);
       if (has === collapsed) return;
-      set({ collapsedProjectIds: collapsed ? [...current, projectId] : current.filter((id) => id !== projectId) });
-      schedulePersist();
+      save({ collapsedProjectIds: collapsed ? [...current, projectId] : current.filter((id) => id !== projectId) });
     },
 
     toggleCollapseAll: (projectIds) => {
@@ -445,14 +427,10 @@ export const useChromeStore = create<ChromeState>((set, get) => {
       } else {
         projectIds.forEach((id) => current.add(id));
       }
-      set({ collapsedProjectIds: [...current] });
-      schedulePersist();
+      save({ collapsedProjectIds: [...current] });
     },
 
-    toggleAgentCollapsed: (agentId) => {
-      set({ collapsedAgentIds: toggled(get().collapsedAgentIds, agentId) });
-      schedulePersist();
-    },
+    toggleAgentCollapsed: (agentId) => save({ collapsedAgentIds: toggled(get().collapsedAgentIds, agentId) }),
 
     forgetAgents: (agentIds) => {
       const gone = new Set(agentIds);
@@ -460,31 +438,28 @@ export const useChromeStore = create<ChromeState>((set, get) => {
       const collapsedAgentIds = s.collapsedAgentIds.filter((id) => !gone.has(id));
       const hadActivity = agentIds.some((id) => id in s.agentActivity);
       if (collapsedAgentIds.length === s.collapsedAgentIds.length && !hadActivity) return;
-      set({
+      save({
         collapsedAgentIds,
         agentActivity: hadActivity ? Object.fromEntries(Object.entries(s.agentActivity).filter(([id]) => !gone.has(id))) : s.agentActivity,
       });
-      schedulePersist();
     },
 
     toggleFold: (projectId, fold) => {
-      set({
+      save({
         expandedFolds: toggled(get().expandedFolds, foldKey(projectId, fold)),
         // A toggle is the user's say on this fold, whatever closed it before.
         ...(fold === 'sleeping' ? { sleepingFoldsClosedAway: get().sleepingFoldsClosedAway.filter((id) => id !== projectId) } : {}),
       });
-      schedulePersist();
     },
 
     closeFold: (projectId, fold, whileAway = false) => {
       const key = foldKey(projectId, fold);
       const current = get().expandedFolds;
       if (!current.includes(key)) return;
-      set({
+      save({
         expandedFolds: current.filter((k) => k !== key),
         ...(whileAway && fold === 'sleeping' ? { sleepingFoldsClosedAway: [...get().sleepingFoldsClosedAway, projectId] } : {}),
       });
-      schedulePersist();
     },
 
     takeSleepingFoldClosedAway: (projectId) => {
@@ -494,10 +469,7 @@ export const useChromeStore = create<ChromeState>((set, get) => {
       return true;
     },
 
-    toggleSleepingFoldPinned: (projectId) => {
-      set({ pinnedSleepingFolds: toggled(get().pinnedSleepingFolds, projectId) });
-      schedulePersist();
-    },
+    toggleSleepingFoldPinned: (projectId) => save({ pinnedSleepingFolds: toggled(get().pinnedSleepingFolds, projectId) }),
 
     forgetProjectsWithPrefix: (prefix) => {
       const s = get();
@@ -518,21 +490,19 @@ export const useChromeStore = create<ChromeState>((set, get) => {
       const gone = new Set(projectIds);
       const s = get();
       projectOp({ type: 'forget', projectIds });
-      set({
+      save({
         collapsedProjectIds: s.collapsedProjectIds.filter((id) => !gone.has(id)),
         expandedFolds: s.expandedFolds.filter((key) => !gone.has(key.slice(0, key.lastIndexOf(':')))),
         pinnedSleepingFolds: s.pinnedSleepingFolds.filter((id) => !gone.has(id)),
         sleepingFoldsClosedAway: s.sleepingFoldsClosedAway.filter((id) => !gone.has(id)),
         lastProjectId: s.lastProjectId && gone.has(s.lastProjectId) ? null : s.lastProjectId,
       });
-      schedulePersist();
     },
 
     replaceProjectState: (state) => {
       const current = pickProjectState(get());
       if (JSON.stringify(current) === JSON.stringify(state)) return;
-      set(state);
-      schedulePersist();
+      save(state);
     },
   };
 });

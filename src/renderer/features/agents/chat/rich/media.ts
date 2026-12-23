@@ -7,6 +7,8 @@
  * viewer. Data URLs are built by FileReader, off the main thread too.
  */
 
+/** Largest thumbnail edge in CSS pixels. */
+export const THUMB_MAX = 240;
 /** Thumbnail edge in device pixels (240 CSS px at 2x). */
 const THUMB_PX = 480;
 /** Images this small are their own thumbnail. */
@@ -16,15 +18,19 @@ const THUMB_CACHE_CHARS = 16 * 1024 * 1024;
 
 export interface MediaBytes { mimeType: string; data: Uint8Array }
 
-/** The bytes as a data: URL, encoded by FileReader rather than on the main thread. */
-export function dataUrlOf({ mimeType, data }: MediaBytes): Promise<string> {
+/** A file as a data: URL, encoded by FileReader rather than on the main thread. */
+export function blobDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(reader.error ?? new Error('Could not read the image'));
-    reader.readAsDataURL(new Blob([data as BlobPart], { type: mimeType }));
+    reader.readAsDataURL(blob);
   });
 }
+
+const blobOf = ({ mimeType, data }: MediaBytes) => new Blob([data as BlobPart], { type: mimeType });
+
+export const dataUrlOf = (bytes: MediaBytes): Promise<string> => blobDataUrl(blobOf(bytes));
 
 /** The site an image or link is on. */
 export function hostOf(uri: string): string {
@@ -40,20 +46,31 @@ export function revealLabel(): string {
   return window.clubhouse?.platform === 'darwin' ? 'Show in Finder' : window.clubhouse?.platform === 'win32' ? 'Show in Explorer' : 'Show in folder';
 }
 
+/** The size a thumbnail takes on the page, when the image's own size is known. */
+export function thumbBox({ width, height }: { width?: number; height?: number }): { width: number; height: number } | undefined {
+  if (!width || !height) return undefined;
+  const scale = Math.min(1, THUMB_MAX / Math.max(width, height));
+  return { width: Math.max(16, Math.round(width * scale)), height: Math.max(16, Math.round(height * scale)) };
+}
+
+/** A picture drawn no larger than `edge`, as a data: URL. WebP keeps transparency (screenshots, generated art with alpha) and encodes small. */
+export function drawnSmall(picture: CanvasImageSource, width: number, height: number, edge: number, quality: number, type = 'image/webp'): string | null {
+  const scale = Math.min(1, edge / Math.max(width, height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(picture, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL(type, quality);
+}
+
 async function scaled(bytes: MediaBytes): Promise<string | null> {
   if (typeof createImageBitmap !== 'function') return bytes.data.byteLength <= INLINE_BYTES ? dataUrlOf(bytes) : null;
-  const bitmap = await createImageBitmap(new Blob([bytes.data as BlobPart], { type: bytes.mimeType }));
+  const bitmap = await createImageBitmap(blobOf(bytes));
   try {
-    const scale = Math.min(1, THUMB_PX / Math.max(bitmap.width, bitmap.height));
-    if (scale === 1 && bytes.data.byteLength <= INLINE_BYTES) return dataUrlOf(bytes);
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    // WebP keeps transparency (screenshots, generated art with alpha) and encodes small.
-    return canvas.toDataURL('image/webp', 0.85);
+    if (Math.max(bitmap.width, bitmap.height) <= THUMB_PX && bytes.data.byteLength <= INLINE_BYTES) return dataUrlOf(bytes);
+    return drawnSmall(bitmap, bitmap.width, bitmap.height, THUMB_PX, 0.85);
   } finally {
     bitmap.close();
   }

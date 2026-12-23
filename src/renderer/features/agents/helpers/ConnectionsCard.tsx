@@ -86,38 +86,28 @@ export function agentConnections(
     .filter((l) => l.status === 'suspended' && !bindings.some((b) => b.agentId === l.agentId && b.targetId === l.targetId))
     .map((l) => ({ agentId: l.agentId, targetId: l.targetId, targetKind: 'agent', label: l.targetName, agentName: l.agentName, targetName: l.targetName }));
   const familyOf = (id: string): Connection['family'] => (family.helperIds.has(id) ? 'helper' : id === family.parentId ? 'parent' : null);
+  /** Adds a direction to the row of the connection's other end, making the row if it's the first. */
+  const add = (pair: { agentId: string; targetId: string }, kind: Connection['kind'], name: string, inspectionOnly?: true) => {
+    const direction = pair.agentId === agentId ? 'to' : 'from';
+    const id = direction === 'to' ? pair.targetId : pair.agentId;
+    const pairs = [{ agentId: pair.agentId, targetId: pair.targetId }];
+    const existing = rows.get(id);
+    if (existing) {
+      if (existing.direction !== direction) existing.direction = 'two-way';
+      existing.pairs.push(...pairs);
+      return;
+    }
+    rows.set(id, {
+      id, kind, direction, pairs, toolMade: false, ...(inspectionOnly && { inspectionOnly }),
+      name: kind === 'agent' ? dispatcherAgentDisplayName(id, name, dispatcher) : name,
+      family: kind === 'agent' ? familyOf(id) : null,
+    });
+  };
   for (const b of [...bindings, ...suspended]) {
     // A wire to an agent on another machine is listed with those (#3064).
     if (parseAgentAddress(b.targetId).machine) continue;
-    if (b.agentId === agentId) {
-      const existing = rows.get(b.targetId);
-      if (existing) {
-        if (existing.direction === 'from') existing.direction = 'two-way';
-        existing.pairs.push({ agentId: b.agentId, targetId: b.targetId });
-        continue;
-      }
-      rows.set(b.targetId, {
-        pairs: [{ agentId: b.agentId, targetId: b.targetId }],
-        toolMade: false,
-        id: b.targetId,
-        name: b.targetKind === 'group-project' ? (b.projectName || b.targetName || b.label)
-          : b.targetKind === 'agent' ? dispatcherAgentDisplayName(b.targetId, b.targetName || b.label, dispatcher) : (b.targetName || b.label),
-        kind: b.targetKind,
-        direction: 'to',
-        family: b.targetKind === 'agent' ? familyOf(b.targetId) : null,
-      });
-    } else if (b.targetKind === 'agent' && b.targetId === agentId) {
-      const existing = rows.get(b.agentId);
-      if (existing) {
-        if (existing.direction === 'to') existing.direction = 'two-way';
-        existing.pairs.push({ agentId: b.agentId, targetId: b.targetId });
-        continue;
-      }
-      rows.set(b.agentId, {
-        id: b.agentId, name: dispatcherAgentDisplayName(b.agentId, b.agentName || b.agentId, dispatcher), kind: 'agent', direction: 'from', family: familyOf(b.agentId),
-        pairs: [{ agentId: b.agentId, targetId: b.targetId }], toolMade: false,
-      });
-    }
+    if (b.agentId === agentId) add(b, b.targetKind, (b.targetKind === 'group-project' && b.projectName) || b.targetName || b.label);
+    else if (b.targetKind === 'agent' && b.targetId === agentId) add(b, 'agent', b.agentName || b.agentId);
   }
   const listed = new Set([...rows.values()].flatMap((row) => row.pairs.map((pair) => pairKey(pair.agentId, pair.targetId))));
   for (const pair of inspectionPairs) {
@@ -125,19 +115,7 @@ export function agentConnections(
       || !pair.sources.some((source) => source.kind === 'dispatcher_auto') || parseAgentAddress(pair.targetId).machine) continue;
     const outgoing = pair.agentId === agentId;
     if (!outgoing && pair.targetId !== agentId) continue;
-    const id = outgoing ? pair.targetId : pair.agentId;
-    const direction = outgoing ? 'to' : 'from';
-    const existing = rows.get(id);
-    if (existing) {
-      if (existing.direction !== direction) existing.direction = 'two-way';
-      existing.pairs.push({ agentId: pair.agentId, targetId: pair.targetId });
-    } else {
-      rows.set(id, {
-        id, name: dispatcherAgentDisplayName(id, outgoing ? pair.inspection.targetName : pair.inspection.agentName, dispatcher),
-        kind: 'agent', direction, family: familyOf(id), pairs: [{ agentId: pair.agentId, targetId: pair.targetId }],
-        toolMade: false, inspectionOnly: true,
-      });
-    }
+    add(pair, 'agent', outgoing ? pair.inspection.targetName : pair.inspection.agentName, true);
     listed.add(pairKey(pair.agentId, pair.targetId));
   }
   for (const row of rows.values()) {

@@ -180,7 +180,7 @@ export function ControllerAskCard({ agentId, snapshot, kind, requestId, name }: 
   };
   if (kind === 'question') {
     const question = snapshot.questions.find((ask) => ask.requestId === requestId);
-    return question ? <QuestionCard request={question} busy={busy} autoFocus={false} onAnswer={send} /> : null;
+    return question ? <QuestionCard request={question} busy={busy} onAnswer={send} /> : null;
   }
   if (!permission) return null;
   const command = commandForRequest(context.items, permission);
@@ -193,6 +193,6 @@ export function ControllerAskCard({ agentId, snapshot, kind, requestId, name }: 
     {context.plan && <PlanDocumentCard item={context.plan} />}
     <FullRequest input={context.input} />
     {context.complete && context.noMoreDetails && <p className="text-xs text-ctp-subtext0">The CLI gave no more details.</p>}
-    <PermissionCard request={{ ...permission, contentUnavailable: context.unavailable }} queueSize={1} agentName={name} busy={busy} allowDisabled={!context.complete} autoFocus={false} onRespond={send} plan={context.plan} diffs={context.diffs} command={command} />
+    <PermissionCard request={{ ...permission, contentUnavailable: context.unavailable }} queueSize={1} agentName={name} busy={busy} allowDisabled={!context.complete} onRespond={send} plan={context.plan} diffs={context.diffs} command={command} />
   </div>;
 }

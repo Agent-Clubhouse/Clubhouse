@@ -528,7 +528,6 @@ export function ChromeSidebar() {
     }
     return map;
   }, [treeAgents, network]);
-  const isRemoteProject = useCallback((projectId: string) => hostOf(projectId) !== null, []);
   // Linked copies share Pin and Mark inactive across computers.
   const isLinkedProject = useCallback((projectId: string) => !!linkGroupOf(links, projectId), [links]);
   // A short label for an agent on another machine, and whether that machine is offline; none for this machine's.
@@ -1035,7 +1034,6 @@ export function ChromeSidebar() {
           onOpenSettings={openProjectSettings}
           onCloseProject={closeProjectFromUi}
           onReorderAgents={reorderProjectAgents}
-          isRemoteProject={isRemoteProject}
           isLinkedProject={isLinkedProject}
           agentMachine={agentMachine}
           projectMachines={projectMachines}
