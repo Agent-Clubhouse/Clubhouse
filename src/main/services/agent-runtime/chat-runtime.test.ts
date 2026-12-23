@@ -4300,7 +4300,7 @@ describe('held message diagnostics (#3297)', () => {
         old.emit({ type: 'turn_ended', turnId: `synthetic-${i}`, data: { stopReason: 'end_turn' } });
         await flush();
       }
-      const submissions = (runtime as unknown as { nativeSubmissions: WeakMap<object, { observed: Map<string, unknown> }> }).nativeSubmissions.get(old);
+      const submissions = (runtime as unknown as { sessionRecords: WeakMap<object, { submissions: { observed: Map<string, unknown> } }> }).sessionRecords.get(old)?.submissions;
       expect(submissions?.observed.size).toBeGreaterThan(0);
       expect(submissions?.observed.size).toBeLessThanOrEqual(64);
       expect(submissions?.observed.has('native-79')).toBe(true);
