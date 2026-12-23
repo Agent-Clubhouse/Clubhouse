@@ -122,12 +122,6 @@ export function settleAutoDecision(decisionId: string, result: HelperSpawnResult
   else reservations.delete(decisionId);
 }
 
-/** The decision a helper's reservation belongs to, if it has one still held. */
-export function autoDecisionFor(helperId: string): string | undefined {
-  for (const [decisionId, reservation] of reservations) if (reservation.helperId === helperId) return decisionId;
-  return undefined;
-}
-
 /** A helper agent-config has just written as no longer a live helper: whatever it held is released. */
 export function forgetAutoHelper(helperId: string): void {
   for (const [decisionId, reservation] of reservations) if (reservation.helperId === helperId) reservations.delete(decisionId);

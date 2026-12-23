@@ -220,7 +220,6 @@ const mockBroadcastToAllWindows = vi.fn();
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (...args: unknown[]) => mockBroadcastToAllWindows(...args),
   setChannelPolicy: vi.fn(),
-  clearChannelPolicy: vi.fn(),
   clearAllPolicies: vi.fn(),
   flushAllPending: vi.fn(),
   pendingCount: vi.fn(() => 0),

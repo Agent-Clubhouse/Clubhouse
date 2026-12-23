@@ -57,7 +57,6 @@ describe('reservations', () => {
     // Before the row exists.
     expect(S.reservedLoad(none)).toEqual({ 'claude-code': 1 });
     S.commitAutoDecision('d1', 'h1');
-    expect(S.autoDecisionFor('h1')).toBe('d1');
     // The row counts it now, so the reservation doesn't.
     expect(S.reservedLoad(live('h1'))).toEqual({});
     S.settleAutoDecision('d1', 'started');
@@ -67,7 +66,6 @@ describe('reservations', () => {
     expect(S.reservationSummary()).toMatchObject({ held: 1, startedPending: 1 });
     // Seen live: reconciled, once. The row counts it from now on.
     expect(S.reservedLoad(live('h1'))).toEqual({});
-    expect(S.autoDecisionFor('h1')).toBeUndefined();
     expect(S.reservedLoad(none)).toEqual({});
     expect(S.reservationSummary()).toEqual({ held: 0, startedPending: 0 });
   });
@@ -153,7 +151,6 @@ describe('reservations', () => {
     S.reserveAutoDecision('d1', { provider: 'codex-cli', key: 'codex-cli:default', rotation: { cursorKey: 's', key: 'codex-cli:default' } });
     S.commitAutoDecision('d1', 'h1');
     S.commitAutoDecision('d1', 'h2');
-    expect(S.autoDecisionFor('h1')).toBe('d1');
     expect(W.saves).toBe(1);
     S.settleAutoDecision('d1', 'spawn_failed');
     S.settleAutoDecision('d1', 'started');
