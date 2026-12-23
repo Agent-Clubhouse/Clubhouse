@@ -3,23 +3,12 @@
  * mode is activated, without introducing a circular dependency between
  * `safe-mode.ts` and `plugin-broker.ts` or disturbing `safe-mode` test mocks.
  */
-type SafeModeActivatedListener = () => void;
+import { listenerSet } from '../util/listener-set';
 
-const listeners = new Set<SafeModeActivatedListener>();
+const listeners = listenerSet();
 
-export function onSafeModeActivated(listener: SafeModeActivatedListener): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+export const onSafeModeActivated = listeners.on;
 
 export function emitSafeModeActivated(): void {
-  for (const listener of Array.from(listeners)) {
-    try {
-      listener();
-    } catch {
-      // telemetry-exempt: listener failures must never interrupt safe-mode startup
-    }
-  }
+  listeners.emitToCurrent();
 }

@@ -9,6 +9,7 @@
  */
 
 import type { AnnexDeliveryState } from '../../shared/annex-delivery';
+import { listenerSet } from '../util/listener-set';
 
 export const SCRIBE_QUEUE_STATES = [
   'queued',
@@ -61,8 +62,8 @@ export interface AnnexDeliveryTransition {
 export type LocalQueueListener = (transition: LocalQueueTransition) => void;
 export type AnnexDeliveryListener = (transition: AnnexDeliveryTransition) => void;
 
-const localListeners = new Set<LocalQueueListener>();
-const annexListeners = new Set<AnnexDeliveryListener>();
+const localListeners = listenerSet<Parameters<LocalQueueListener>>();
+const annexListeners = listenerSet<Parameters<AnnexDeliveryListener>>();
 
 export function normalizeLocalQueueState(
   status: LocalQueueTransition['status'],
@@ -104,40 +105,20 @@ export function normalizeAnnexDeliveryState(state: AnnexDeliveryState): ScribeQu
   }
 }
 
-export function onLocalQueueTransition(listener: LocalQueueListener): () => void {
-  localListeners.add(listener);
-  return () => { localListeners.delete(listener); };
-}
+export const onLocalQueueTransition = localListeners.on;
 
-export function onAnnexDeliveryTransition(listener: AnnexDeliveryListener): () => void {
-  annexListeners.add(listener);
-  return () => { annexListeners.delete(listener); };
-}
+export const onAnnexDeliveryTransition = annexListeners.on;
 
 export function emitLocalQueueTransition(transition: LocalQueueTransition): void {
-  if (localListeners.size === 0) return;
-  for (const listener of [...localListeners]) {
-    try {
-      listener(transition);
-    } catch {
-      // telemetry-exempt: a failing queue observer must never interrupt message delivery
-    }
-  }
+  localListeners.emitToCurrent(transition);
 }
 
 export function emitAnnexDeliveryTransition(transition: AnnexDeliveryTransition): void {
-  if (annexListeners.size === 0) return;
-  for (const listener of [...annexListeners]) {
-    try {
-      listener(transition);
-    } catch {
-      // telemetry-exempt: a failing delivery observer must never interrupt outbox commits
-    }
-  }
+  annexListeners.emitToCurrent(transition);
 }
 
 export function hasQueueTelemetryListeners(): boolean {
-  return localListeners.size > 0 || annexListeners.size > 0;
+  return localListeners.size() > 0 || annexListeners.size() > 0;
 }
 
 export function resetQueueTelemetryForTesting(): void {

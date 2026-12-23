@@ -1,6 +1,7 @@
 import { serialQueue } from '../util/serial-queue';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import type { ReplicaChange } from './replica-network';
+import { listenerSet } from '../util/listener-set';
 
 interface ReplicaConfig<R, S extends { records: R[] }> {
   read(): S;
@@ -24,14 +25,9 @@ interface ReplicaConfig<R, S extends { records: R[] }> {
 export function createReplicaStore<R, S extends { records: R[] } = { records: R[] }>(config: ReplicaConfig<R, S>) {
   let state: S | undefined;
   const pending = serialQueue();
-  const listeners = new Set<(change: ReplicaChange) => void>();
+  const listeners = listenerSet<[change: ReplicaChange]>((error) => { config.observerFailed(error); });
   const get = (): S => state ??= config.read();
-  const notify = (change: ReplicaChange): void => {
-    for (const listener of listeners) {
-      try { listener(change); }
-      catch (error) { config.observerFailed(error); } // telemetry-exempt: domain reports observer failures
-    }
-  };
+  const notify = listeners.emit;
   const update = <T = void>(change: (previous: S) => S, source?: string, current: () => boolean = () => true,
     before?: (previous: S, next: S) => void, committed?: () => void, result?: () => T): Promise<T> => pending(async () => {
     if (!current()) throw new Error(config.pairingChanged);
@@ -70,10 +66,7 @@ export function createReplicaStore<R, S extends { records: R[] } = { records: R[
       const incoming = config.parseIncoming(raw);
       return update((previous) => config.merge(previous, incoming), source, current);
     },
-    onChange(listener: (change: ReplicaChange) => void): () => void {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
+    onChange: listeners.on,
     settled: (): Promise<void> => pending.settled(),
   };
 }

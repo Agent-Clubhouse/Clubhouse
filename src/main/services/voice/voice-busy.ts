@@ -4,6 +4,7 @@
  * Kept apart from the session service so the phone broker can check it without importing the
  * desktop call (and its consent arbiter).
  */
+import { listenerSet } from '../../util/listener-set';
 
 /** User-facing refusal when Dispatcher Chat input is locked during an active voice call (#5929). */
 export const VOICE_CALL_ACTIVE_MESSAGE =
@@ -14,7 +15,7 @@ let otherVoiceBusy: () => boolean = () => false;
 let groupVoiceBusy: () => boolean = () => false;
 let dispatcherChatIdCheck: (agentId: string | undefined | null) => boolean = () => false;
 let lastNotifiedActive = false;
-const busyListeners = new Set<(active: boolean) => void>();
+const busyListeners = listenerSet<[active: boolean]>();
 
 /** The session service says whether a desktop call is on or starting. */
 export function setDesktopVoiceBusy(check: () => boolean): void {
@@ -67,23 +68,14 @@ export function isAnyVoiceCallActive(): boolean {
  * Subscribe to transitions of `isAnyVoiceCallActive()`. Listeners fire only
  * when the boolean active state changes; a failing listener never blocks others.
  */
-export function onVoiceBusyChanged(listener: (active: boolean) => void): () => void {
-  busyListeners.add(listener);
-  return () => { busyListeners.delete(listener); };
-}
+export const onVoiceBusyChanged = busyListeners.on;
 
 /** Notify subscribers if `isAnyVoiceCallActive()` transitioned since the last notification. */
 export function notifyVoiceBusyChanged(): void {
   const active = isAnyVoiceCallActive();
   if (active === lastNotifiedActive) return;
   lastNotifiedActive = active;
-  for (const listener of [...busyListeners]) {
-    try {
-      listener(active);
-    } catch {
-      // telemetry-exempt: one failing voice-busy listener must not block other listeners.
-    }
-  }
+  busyListeners.emitToCurrent(active);
 }
 
 /**

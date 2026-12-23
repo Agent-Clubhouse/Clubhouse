@@ -67,6 +67,7 @@ export { appendSection } from './dispatcher-skills';
 import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
+import { listenerSet } from '../../util/listener-set';
 import { serialQueue } from '../../util/serial-queue';
 import { IPC } from '../../../shared/ipc-channels';
 import { AGENT_COLORS } from '../../../shared/name-generator';
@@ -196,8 +197,7 @@ let generation = 0;
 let lastBroadcast = '';
 let stopWatching: (() => void) | null = null;
 
-type DispatcherListener = (state: DispatcherState) => void;
-const listeners = new Set<DispatcherListener>();
+const listeners = listenerSet<[state: DispatcherState]>((err) => { logFailure(NS, 'Dispatcher change listener failed', err); });
 
 /**
  * The Dispatcher's agent id: the one its connections, links and grants are
@@ -793,24 +793,14 @@ export async function completeDispatcherSetup(
  * Called with the new state whenever the gate, the agent id or its config
  * changes. Listeners run synchronously. Returns an unsubscribe function.
  */
-export function onDispatcherChanged(listener: DispatcherListener): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+export const onDispatcherChanged = listeners.on;
 
 function emitChanged(): void {
   const state = getDispatcherState();
   const key = JSON.stringify(state);
   if (key === lastBroadcast) return;
   lastBroadcast = key;
-  for (const listener of listeners) {
-    try {
-      listener(state);
-    } catch (err) {
-      // telemetry-exempt: logged; one listener must not stop the others
-      logFailure(NS, 'Dispatcher change listener failed', err);
-    }
-  }
+  listeners.emit(state);
 }
 
 // Broadcast Dispatcher state whenever a desktop or Annex voice call starts or ends (#5929).

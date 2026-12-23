@@ -20,6 +20,7 @@ import {
   type ProjectStateChange,
   type ProjectStateOp,
 } from '../../shared/project-state';
+import { listenerSet } from '../util/listener-set';
 
 interface StoredProjectState extends ProjectState {
   version: 1;
@@ -36,7 +37,11 @@ const store = createSettingsStore<StoredProjectState>(
 /** Windows remembered for acks. A window reload is a new client; the oldest are dropped. */
 const MAX_CLIENTS = 32;
 const acked = new Map<string, number>();
-const listeners = new Set<(change: ProjectStateChange) => void>();
+const listeners = listenerSet<[change: ProjectStateChange]>((err) => {
+  appLog('core:project-state', 'warn', 'Project state listener failed', {
+    meta: { error: err instanceof Error ? err.message : String(err) },
+  });
+});
 
 const pick = (s: StoredProjectState): ProjectState => ({
   pinnedProjectIds: [...s.pinnedProjectIds],
@@ -54,10 +59,7 @@ export function isProjectStateReady(): boolean {
 }
 
 /** Called with every change, from any window or a phone. Returns the unsubscribe. */
-export function onProjectStateChange(listener: (change: ProjectStateChange) => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+export const onProjectStateChange = listeners.on;
 
 /** The latest write, for tests to wait on. */
 let lastWrite: Promise<void> = Promise.resolve();
@@ -72,16 +74,7 @@ function save(next: StoredProjectState): void {
 
 function notify(): void {
   const change: ProjectStateChange = { state: getProjectState(), acked: Object.fromEntries(acked) };
-  for (const listener of listeners) {
-    try {
-      listener(change);
-    } catch (err) {
-      // telemetry-exempt: logged; the change is saved, and the other listeners still run.
-      appLog('core:project-state', 'warn', 'Project state listener failed', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
-    }
-  }
+  listeners.emit(change);
 }
 
 /**

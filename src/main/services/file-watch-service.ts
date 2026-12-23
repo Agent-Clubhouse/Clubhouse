@@ -5,21 +5,15 @@ import { IPC } from '../../shared/ipc-channels';
 import { tel } from '../telemetry/facade';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { WATCH_NOISE_DIRS } from '../../shared/file-watch-noise';
+import { listenerSet } from '../util/listener-set';
 
-const fileChangeListeners = new Set<() => void>();
+const fileChangeListeners = listenerSet();
 
 /** Observe existing watches; subscribers never create additional filesystem watches. */
-export function onWatchedFileChange(listener: () => void): () => void {
-  fileChangeListeners.add(listener);
-  return () => { fileChangeListeners.delete(listener); };
-}
+export const onWatchedFileChange = fileChangeListeners.on;
 
 function notifyFileChange(): void {
-  for (const listener of fileChangeListeners) {
-    try { listener(); } catch {
-      // telemetry-exempt: a subscriber must not interrupt watcher delivery.
-    }
-  }
+  fileChangeListeners.emit();
 }
 
 type FileEventType = 'created' | 'modified' | 'deleted';

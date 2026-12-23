@@ -47,6 +47,7 @@ import {
   type EventOptions,
   type LocalTelemetrySink,
 } from './types';
+import { listenerSet } from '../util/listener-set';
 
 export const PENDING_BUFFER_CAP = 500;
 export const DEFAULT_FLUSH_TIMEOUT_MS = 3000;
@@ -297,26 +298,16 @@ function toLocal(call: (sink: LocalTelemetrySink) => void): void {
 
 // --- Runtime change notifications ------------------------------------------
 
-type RuntimeListener = () => void;
-const runtimeListeners = new Set<RuntimeListener>();
+const runtimeListeners = listenerSet();
 
 /**
  * Called whenever telemetry starts, stops or its startup is abandoned, so
  * renderers can be told to start or stop recording. Returns an unsubscribe.
  */
-export function onRuntimeChange(listener: RuntimeListener): () => void {
-  runtimeListeners.add(listener);
-  return () => runtimeListeners.delete(listener);
-}
+export const onRuntimeChange = runtimeListeners.on;
 
 function notifyRuntimeChange(): void {
-  for (const l of runtimeListeners) {
-    try {
-      l();
-    } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
-      // A listener must never break telemetry start/stop.
-    }
-  }
+  runtimeListeners.emit();
 }
 
 // --- Lifecycle (used by bootstrap.ts and tests) ----------------------------
@@ -389,13 +380,7 @@ export async function flushBeforeExit(timeoutMs = DEFAULT_FLUSH_TIMEOUT_MS): Pro
   // Every caller of flushBeforeExit is an intentional exit (quit, restart,
   // update relaunch). Crash paths use forceFlushTelemetry instead, so these
   // listeners can mark the session as cleanly ended.
-  for (const l of exitListeners) {
-    try {
-      l();
-    } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
-      // Never block an exit.
-    }
-  }
+  exitListeners.emit();
   await forceFlushTelemetry(timeoutMs);
 }
 
@@ -418,13 +403,10 @@ export function flushForOsSessionEnd(timeoutMs = DEFAULT_FLUSH_TIMEOUT_MS): void
   }
 }
 
-const exitListeners = new Set<() => void>();
+const exitListeners = listenerSet();
 
 /** Run synchronously at the start of every intentional exit. */
-export function onIntentionalExit(listener: () => void): () => void {
-  exitListeners.add(listener);
-  return () => exitListeners.delete(listener);
-}
+export const onIntentionalExit = exitListeners.on;
 
 /**
  * Flush without marking the session as cleanly ended. Used by crash

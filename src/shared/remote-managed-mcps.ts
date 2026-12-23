@@ -1,5 +1,5 @@
-import { isManagedPartTarget, sameManagedPartTarget, type ManagedPartTarget, type ManagedPartAction, type ManagedPartResult } from './remote-managed-parts';
-import { isRevision, isHostOperationAdmission, isHostOperationReceipt, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
+import { managedPartReceiptCheck, type ManagedPartTarget, type ManagedPartAction, type ManagedPartReceipt } from './remote-managed-parts';
+import { isRevision, isHostOperationAdmission, type HostOperationAdmission } from './remote-host-operation';
 import { MANAGED_SKILL_CONTROL_BYTES, isLocalPartChange, isManagedPartView, isManagedSkillChange, isManagedSkillHeader, type ManagedPayloadDescriptor } from './remote-managed-payloads';
 import { isRecord, onlyKeys } from './records';
 /** MCP content has native validation only; byte/session/expiry limits belong to staging admission. */
@@ -15,7 +15,7 @@ export interface ManagedMcpChange { target: ManagedPartTarget; revision: string;
 export interface LocalManagedMcpChange extends Omit<ManagedMcpChange, 'stage'> { readProof: string; draft?: ManagedMcpDraft }
 export interface ManagedMcpSummary { action: ManagedPartAction; name: string; description: string; serverKey: string; transport: 'stdio' | 'http' | 'sse'; payloadHash: string; shared: boolean; stageDigest?: string }
 export type ManagedMcpAdmission = HostOperationAdmission<ManagedMcpSummary>;
-export type ManagedMcpReceipt = HostOperationReceipt<ManagedPartTarget, ManagedPartResult>;
+export type ManagedMcpReceipt = ManagedPartReceipt;
 const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
 /** Structural shape only, with no remote-only command/URL/argument/env count or byte cap. */
 export function isManagedMcpDraft(v: unknown): v is ManagedMcpDraft {
@@ -48,11 +48,4 @@ export function isLocalManagedMcpAdmission(v: unknown, change: LocalManagedMcpCh
   return isHostOperationAdmission(v, (s): s is ManagedMcpSummary => mcpSummary(s, change.action) && (!change.draft
     || s.name === change.draft.name.trim() && s.description === change.draft.description.trim() && s.serverKey === change.draft.content.serverKey && s.transport === change.draft.content.transport));
 }
-export function isManagedMcpReceipt(v: unknown, target: ManagedPartTarget, operation: string): v is ManagedMcpReceipt {
-  return isHostOperationReceipt(v, operation, MANAGED_MCPS_PREFIX, isManagedPartTarget, (r): r is ManagedPartResult => isRecord(r)
-    && onlyKeys(r, ['partId', 'complete', 'catalog', 'metadata', 'selection']) && (r.partId === undefined || isManagedPartTarget({ ...target, partId: r.partId })) && typeof r.complete === 'boolean'
-    && ['committed', 'not_changed', 'unknown'].includes(String(r.catalog)) && ['saved', 'not_changed', 'unknown'].includes(String(r.metadata))
-    && ['observed', 'not_requested', 'unknown', 'conflict'].includes(String(r.selection))
-    && (!r.complete || !!r.partId && r.catalog !== 'unknown' && r.metadata !== 'unknown' && (r.selection === 'observed' || r.selection === 'not_requested')))
-    && sameManagedPartTarget(v.subject, target) && (v.applied !== true || v.result !== undefined) && (v.applied !== false || v.result === undefined);
-}
+export const isManagedMcpReceipt = managedPartReceiptCheck(MANAGED_MCPS_PREFIX);

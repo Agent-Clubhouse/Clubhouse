@@ -13,6 +13,7 @@ import { onDevicesChanged } from './annex-device-signal';
 import { getDispatcherAgentId, isDispatcherEnabled, onDispatcherChanged } from './dispatcher/dispatcher-service';
 import { federationDisplayName, onFederationControllersChanged, remoteFederationController } from './dispatcher-federation';
 import { federationStatus } from './dispatcher-federation-policy';
+import { listenerSet } from '../util/listener-set';
 
 type Connected = (machine: string) => boolean;
 type LastConfirmed = (machine: string) => string | undefined;
@@ -20,7 +21,7 @@ type LastConfirmed = (machine: string) => string | undefined;
 let connected: Connected = () => false;
 let lastConfirmed: LastConfirmed = () => undefined;
 let last = '';
-const listeners = new Set<() => void>();
+const listeners = listenerSet();
 
 function presenceFor(peer: ReturnType<typeof listPeers>[number]): RemoteDispatcherPresence {
   const machineId = peer.fingerprint.toLowerCase();
@@ -75,18 +76,13 @@ export function remoteDispatcherLabelFor(machineId: string): string | undefined 
 }
 
 /** Hear when the snapshot changes. Fires only for a real change. */
-export function onDispatcherPresenceChanged(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+export const onDispatcherPresenceChanged = listeners.on;
 
 function recompute(): void {
   const next = JSON.stringify(getDispatcherPresence());
   if (next === last) return;
   last = next;
-  for (const listener of [...listeners]) {
-    try { listener(); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-  }
+  listeners.emitToCurrent();
 }
 
 /**

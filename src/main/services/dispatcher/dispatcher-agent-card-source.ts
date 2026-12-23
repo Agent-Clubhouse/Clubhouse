@@ -12,6 +12,7 @@
 import type { AgentCardFields, AgentCardView } from '../../../shared/dispatcher-agent-card';
 import type { DisplayReceipt, DisplayValue } from '../display-settings';
 import type { DisplayAgentCard } from './dispatcher-agent-card-display';
+import { listenerSet } from '../../util/listener-set';
 
 export interface AgentCardSource {
   /** The agent's card, or null when Clubhouse has never asked it for one. */
@@ -25,7 +26,7 @@ export interface AgentCardSource {
 export const AGENT_CARDS_UNAVAILABLE = 'Agent descriptions aren\'t available yet.';
 
 let source: AgentCardSource | null = null;
-const listeners = new Set<(agentId: string) => void>();
+const listeners = listenerSet<[agentId: string]>();
 
 /** Register the service that keeps the cards. Null takes it away (tests). */
 export function setAgentCardSource(next: AgentCardSource | null): void {
@@ -34,19 +35,10 @@ export function setAgentCardSource(next: AgentCardSource | null): void {
 
 /** Tell Details an agent's card changed: the agent answered, or the user saved an edit. */
 export function notifyAgentCardChanged(agentId: string): void {
-  for (const listener of [...listeners]) {
-    try {
-      listener(agentId);
-    } catch {
-      // telemetry-exempt: one listener's failure doesn't stop the others; Details re-reads on its next change
-    }
-  }
+  listeners.emitToCurrent(agentId);
 }
 
-export function onAgentCardChanged(listener: (agentId: string) => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+export const onAgentCardChanged = listeners.on;
 
 export async function readAgentCardView(agentId: string): Promise<AgentCardView | null> {
   return source ? source.status(agentId) : null;

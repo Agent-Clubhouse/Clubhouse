@@ -27,6 +27,7 @@ import { errorText } from '../../shared/error-text';
 import { assertAgentWorkOpen } from './launch-gate';
 import { registerShellSessionLookup } from './pty-shell-sessions';
 import { publishAgentInputReady } from './agent-input-ready';
+import { listenerSet } from '../util/listener-set';
 
 /** Pattern matching common API key environment variable names. */
 const API_KEY_ENV_PATTERN = /^(ANTHROPIC_API_KEY|OPENAI_API_KEY|GOOGLE_API_KEY|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|AZURE_OPENAI_API_KEY|MISTRAL_API_KEY|COHERE_API_KEY|HUGGING_FACE_TOKEN|HF_TOKEN)$/;
@@ -58,13 +59,10 @@ export interface TerminalScreenActivity {
   timestamp: number;
 }
 
-const screenActivityListeners = new Set<(agentId: string) => void>();
+const screenActivityListeners = listenerSet<[agentId: string]>();
 
 /** Local read-only status notification; independent of Annex and carries no terminal text. */
-export function onTerminalScreenActivity(listener: (agentId: string) => void): () => void {
-  screenActivityListeners.add(listener);
-  return () => { screenActivityListeners.delete(listener); };
-}
+export const onTerminalScreenActivity = screenActivityListeners.on;
 
 export function getTerminalScreenActivity(agentId: string): Readonly<TerminalScreenActivity> | undefined {
   const status = sessions.get(agentId)?.screenActivity;
@@ -455,10 +453,7 @@ function mirrorOutput(session: ManagedSession, data: string, seq = session.outpu
       ? { kind: 'notification', message: status.message, terminalPrompt: status.terminalPrompt, timestamp: status.timestamp }
       : { kind: 'notification', terminalState: status.state === 'working' ? 'working' : 'idle', timestamp: status.timestamp };
     session.screenActivity = { state: status.terminalPrompt ? 'waiting_input' : status.state === 'working' ? 'working' : 'idle', timestamp: status.timestamp };
-    for (const listener of screenActivityListeners) {
-      try { listener(session.agentId); }
-      catch { /* telemetry-exempt: a read-only status subscriber must not interrupt terminal output or other subscribers. */ }
-    }
+    screenActivityListeners.emit(session.agentId);
     broadcastToAllWindows(IPC.AGENT.HOOK_EVENT, session.agentId, event);
     annexEventBus.emitHookEvent(session.agentId, event);
   };

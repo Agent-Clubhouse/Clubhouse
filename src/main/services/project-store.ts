@@ -19,6 +19,7 @@ import { publishAppEvent } from './app-event-bus';
 import { getBaseDirPath } from './base-dir';
 import { auditChanges, type AuditKeyFormat } from './settings-audit';
 import { moveFinishedQuickAgents } from './finished-quick-agents-store';
+import { listenerSet } from '../util/listener-set';
 
 const CURRENT_VERSION = 1;
 
@@ -764,30 +765,21 @@ async function readProjects(): Promise<Project[]> {
   }
 }
 
-type ProjectsChangeListener = () => void;
-const projectsChangeListeners = new Set<ProjectsChangeListener>();
+const projectsChangeListeners = listenerSet((err) => {
+  appLog('core:project-store', 'warn', 'Project change listener failed', {
+    meta: { error: err instanceof Error ? err.message : String(err) },
+  });
+});
 
 /**
  * Listen for changes to the project list: a project added, removed, renamed
  * or otherwise updated. Listeners run synchronously after the write and may
  * be called for changes they don't care about. Returns an unsubscribe function.
  */
-export function onProjectsChanged(listener: ProjectsChangeListener): () => void {
-  projectsChangeListeners.add(listener);
-  return () => { projectsChangeListeners.delete(listener); };
-}
+export const onProjectsChanged = projectsChangeListeners.on;
 
 function notifyProjectsChanged(): void {
-  for (const listener of projectsChangeListeners) {
-    try {
-      listener();
-    } catch (err) {
-      // telemetry-exempt: logged; a listener's failure must not fail the project write
-      appLog('core:project-store', 'warn', 'Project change listener failed', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
-    }
-  }
+  projectsChangeListeners.emit();
 }
 
 let projectUpdateQueue: Promise<unknown> = Promise.resolve();

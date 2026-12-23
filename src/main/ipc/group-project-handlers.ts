@@ -1,6 +1,6 @@
 import { deliverToAgent } from '../services/deliver-to-agent';
 import { AgentStoppingError } from '../services/agent-runtime/agent-stopping';
-import { humanRoleWindow } from '../services/human-role-window';
+import { humanRoleWindow, humanWindowScopes } from '../services/human-role-window';
 import { humanGroupRoles } from '../services/human-group-roles';
 import { isHumanGroupRoleChange } from '../../shared/human-group-roles';
 import { withSettingsSurface } from '../services/settings-audit';
@@ -32,7 +32,6 @@ import { injectPtyText } from '../services/agent-runtime/pty-input';
 import { getProvider } from '../orchestrators';
 import type { PasteSubmitTiming } from '../orchestrators';
 import { createManagedGroupProject, groupProjectDeletion as deletion, previewGroupProjectDeletion } from '../services/group-project-management';
-import { randomBytes } from 'crypto';
 import * as annexClient from '../services/annex-client';
 import { reviewedOperationHandler, withReadProof } from './reviewed-operation-handler';
 import { isGroupBoardChange, isGroupBoardTarget } from '../../shared/remote-group-board';
@@ -49,27 +48,7 @@ class GroupBoardHumanWindowError extends Error {
     this.name = 'GroupBoardHumanWindowError';
   }
 }
-const boardWindows = new WeakMap<Electron.WebContents, annexClient.GroupBoardWindowScope>();
-function boardWindow(event: Electron.IpcMainInvokeEvent): annexClient.GroupBoardWindowScope {
-  const sender = event.sender, frame = event.senderFrame, window = BrowserWindow.fromWebContents(sender);
-  const refuse = (): never => { throw new GroupBoardHumanWindowError(); };
-  if (!window || window.isDestroyed() || sender.isDestroyed() || !frame || frame !== sender.mainFrame) return refuse();
-  const existing = boardWindows.get(sender);
-  if (existing) { existing.current(); return existing; }
-  const controller = new AbortController();
-  const scope: annexClient.GroupBoardWindowScope = { nonce: randomBytes(16).toString('hex'), signal: controller.signal,
-    current() {
-      if (controller.signal.aborted || sender.isDestroyed() || window.isDestroyed() || frame !== sender.mainFrame
-        || BrowserWindow.fromWebContents(sender) !== window) refuse();
-    } };
-  const retire = () => {
-    controller.abort();
-    if (boardWindows.get(sender) === scope) boardWindows.delete(sender);
-    sender.off('destroyed', retire); sender.off('did-start-navigation', retire);
-  };
-  sender.once('destroyed', retire); sender.on('did-start-navigation', retire);
-  boardWindows.set(sender, scope); return scope;
-}
+const boardWindow = humanWindowScopes(() => new GroupBoardHumanWindowError());
 function broadcastChanged(): void {
   groupProjectHost.list().then((projects) => {
     broadcastToAllWindows(IPC.GROUP_PROJECT.CHANGED, projects);

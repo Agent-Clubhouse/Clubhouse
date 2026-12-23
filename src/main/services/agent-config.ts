@@ -75,6 +75,7 @@ import { type SavedBeforeDelete, saveWorktreeBeforeDelete, saveRefusedMessage, s
 import { writeAgentIconFile } from './agent-icon-files';
 import { projectIdentity, reassignForeignAgentIds, syncAgentIdClaims, copyIconsForReassignedAgents, agentIdOwners, isSameProject, generateDurableId, projectKey } from './agent-ids';
 import { clubhouseDir, isInsideDispatcherHelpersDir, resolveAgentWorktreePath, agentsDir, type WorktreePlan, assertControllerHelperStore, planControllerHelperWorktree, planDurableWorktree } from './agent-worktree-plan';
+import { listenerSet } from '../util/listener-set';
 export { resolveAgentWorktreePath, branchFromProblem } from './agent-worktree-plan';
 export { projectKey, isSameProject } from './agent-ids';
 export { readAgentIconData, agentIconFilePath, writeAgentIconFile } from './agent-icon-files';
@@ -1300,7 +1301,9 @@ export interface AgentConfigWritePrecondition {
 }
 /** Called after a native acceptance or a filesystem observation; opaque origins are optional. */
 export type AgentConfigChangeListener = (projectPath: string, origin?: symbol) => void;
-const agentConfigChangeListeners = new Set<AgentConfigChangeListener>();
+const agentConfigChangeListeners = listenerSet<Parameters<AgentConfigChangeListener>>((err, projectPath) => {
+  logFailure('core:agent-config', 'Agent config change listener failed', err, { projectPath });
+});
 
 /**
  * Listen for changes to a project's agents: every in-app write, and external
@@ -1308,10 +1311,7 @@ const agentConfigChangeListeners = new Set<AgentConfigChangeListener>();
  * be called for writes that changed nothing they care about. Returns an
  * unsubscribe function.
  */
-export function onAgentConfigChanged(listener: AgentConfigChangeListener): () => void {
-  agentConfigChangeListeners.add(listener);
-  return () => { agentConfigChangeListeners.delete(listener); };
-}
+export const onAgentConfigChanged = agentConfigChangeListeners.on;
 
 /**
  * Bumped on every agent config change and every cache clear, so a cache built
@@ -1326,15 +1326,8 @@ export function agentConfigGeneration(): number {
 
 function notifyAgentConfigChanged(projectPath: string, origin?: symbol): void {
   configGeneration++;
-  for (const listener of agentConfigChangeListeners) {
-    try {
-      if (origin === undefined) listener(projectPath);
-      else listener(projectPath, origin);
-    } catch (err) {
-      // telemetry-exempt: logged; a listener's failure must not fail the config write
-      logFailure('core:agent-config', 'Agent config change listener failed', err, { projectPath });
-    }
-  }
+  if (origin === undefined) agentConfigChangeListeners.emit(projectPath);
+  else agentConfigChangeListeners.emit(projectPath, origin);
 }
 
 /** Flush any pending writes for a project path immediately */
@@ -2633,13 +2626,10 @@ const CREATION_HEARTBEAT_MS = 30_000;
 const CREATION_LEASE_MS = 2 * 60_000;
 
 export type DurableCreationListener = (event: DurableCreationEvent) => void;
-const creationListeners = new Set<DurableCreationListener>();
+const creationListeners = listenerSet<Parameters<DurableCreationListener>>();
 
 /** Listen to the stages of asynchronous creations, and to interrupted ones found at launch. Returns the unsubscribe function. */
-export function onDurableCreationEvent(listener: DurableCreationListener): () => void {
-  creationListeners.add(listener);
-  return () => { creationListeners.delete(listener); };
-}
+export const onDurableCreationEvent = creationListeners.on;
 
 function emitCreationEvent(
   projectPath: string,
@@ -2658,13 +2648,7 @@ function emitCreationEvent(
     ...(reason !== undefined ? { reason } : {}),
     ...(config ? { config } : {}),
   };
-  for (const listener of creationListeners) {
-    try {
-      listener(event);
-    } catch {
-      // telemetry-exempt: one listener never breaks the others or the creation.
-    }
-  }
+  creationListeners.emit(event);
 }
 
 interface ActiveCreation {

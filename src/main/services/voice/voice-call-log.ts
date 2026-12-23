@@ -21,6 +21,7 @@ import { isVoiceEnabled, resolveVoiceKey, type VoiceApiKey } from './voice-crede
 import { LIVE_REDACTED, redactLiveText } from './live-redaction';
 import type { VoiceEvent } from './backend';
 import { VOICE_TRANSCRIPT_MAX_TURNS, VOICE_TRANSCRIPT_MAX_TURN_CHARS, type VoiceTranscriptTurn } from '../../../shared/voice';
+import { listenerSet } from '../../util/listener-set';
 
 const NS = 'voice:bridge';
 
@@ -170,7 +171,9 @@ export function redactCallLog(log: VoiceCallLog): VoiceCallLog {
   };
 }
 
-const sinks = new Set<(log: VoiceCallLog) => void>();
+const sinks = listenerSet<[log: VoiceCallLog]>((err) => {
+  appLog(NS, 'warn', 'Voice call log listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+});
 
 /**
  * Where a live call's transcript so far is kept, so a crash or a quit that
@@ -206,10 +209,7 @@ function journalSafely(run: (j: VoiceCallJournal) => void): void {
  * Told once per call that ended with something said, while voice is on. The
  * log is unredacted: the sink must call redactCallLog before keeping or showing it.
  */
-export function onVoiceCallLog(sink: (log: VoiceCallLog) => void): () => void {
-  sinks.add(sink);
-  return () => { sinks.delete(sink); };
-}
+export const onVoiceCallLog = sinks.on;
 
 /** How soon, at most this often, words heard on a live call reach whoever is showing them. */
 export const LIVE_TRANSCRIPT_EVERY_MS = 250;
@@ -464,12 +464,7 @@ export function followCall(callId: string): {
       // The sink stores it and then drops the journal; a crash before then leaves the journal for the next start.
       journalSafely((j) => j.save(log));
       setImmediate(() => {
-        for (const sink of sinks) {
-          try { sink(log); } catch (err) {
-            // telemetry-exempt: a listener's failure is logged by kind; the others still get the call.
-            appLog(NS, 'warn', 'Voice call log listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
-          }
-        }
+        sinks.emit(log);
       });
     },
   };

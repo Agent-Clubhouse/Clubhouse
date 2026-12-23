@@ -1,6 +1,6 @@
 import type { SkillAssetPayload } from './asset-catalog-types';
-import { isManagedPartTarget, sameManagedPartTarget, type ManagedPartTarget, type ManagedPartAction, type ManagedPartResult } from './remote-managed-parts';
-import { isRevision, isOperationId, isHostOperationAdmission, isHostOperationReceipt, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
+import { isManagedPartTarget, sameManagedPartTarget, managedPartReceiptCheck, type ManagedPartTarget, type ManagedPartAction, type ManagedPartReceipt } from './remote-managed-parts';
+import { isRevision, isOperationId, isHostOperationAdmission, type HostOperationAdmission } from './remote-host-operation';
 import { isRecord, onlyKeys } from './records';
 /** Private staged managed skills. Limits match the native catalog, including JSON escaping. */
 export const MANAGED_SKILLS_PREFIX = 'managed_skills';
@@ -31,7 +31,7 @@ export interface ManagedSkillChange { target: ManagedPartTarget; revision: strin
 export interface LocalManagedSkillChange extends Omit<ManagedSkillChange, 'stage'> { readProof: string; draft?: ManagedSkillDraft }
 export interface ManagedSkillSummary { action: ManagedPartAction; name: string; description: string; skillName: string; files: number; bytes: number; payloadHash: string; shared: boolean; stageDigest?: string }
 export type ManagedSkillAdmission = HostOperationAdmission<ManagedSkillSummary>;
-export type ManagedSkillReceipt = HostOperationReceipt<ManagedPartTarget, ManagedPartResult>;
+export type ManagedSkillReceipt = ManagedPartReceipt;
 const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
 const integer = (v: unknown, max: number) => Number.isSafeInteger(v) && Number(v) >= 0 && Number(v) <= max;
 /** Cheap structural bounds before main encodes a draft. Native validation still decides admission. */
@@ -111,11 +111,4 @@ export function isLocalManagedSkillAdmission(v: unknown, change: LocalManagedSki
   return isHostOperationAdmission(v, (s): s is ManagedSkillSummary => skillSummary(s, change.action) && (!change.draft
     || s.name === change.draft.name.trim() && s.description === change.draft.description.trim() && s.skillName === change.draft.content.skillName && s.files === change.draft.content.files.length));
 }
-export function isManagedSkillReceipt(v: unknown, target: ManagedPartTarget, operation: string): v is ManagedSkillReceipt {
-  return isHostOperationReceipt(v, operation, MANAGED_SKILLS_PREFIX, isManagedPartTarget, (r): r is ManagedPartResult => isRecord(r)
-    && onlyKeys(r, ['partId', 'complete', 'catalog', 'metadata', 'selection']) && (r.partId === undefined || isManagedPartTarget({ ...target, partId: r.partId })) && typeof r.complete === 'boolean'
-    && ['committed', 'not_changed', 'unknown'].includes(String(r.catalog)) && ['saved', 'not_changed', 'unknown'].includes(String(r.metadata))
-    && ['observed', 'not_requested', 'unknown', 'conflict'].includes(String(r.selection))
-    && (!r.complete || !!r.partId && r.catalog !== 'unknown' && r.metadata !== 'unknown' && (r.selection === 'observed' || r.selection === 'not_requested')))
-    && sameManagedPartTarget(v.subject, target) && (v.applied !== true || v.result !== undefined) && (v.applied !== false || v.result === undefined);
-}
+export const isManagedSkillReceipt = managedPartReceiptCheck(MANAGED_SKILLS_PREFIX);

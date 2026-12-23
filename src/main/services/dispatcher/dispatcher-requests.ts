@@ -32,6 +32,7 @@ import { appLog } from '../log-service';
 import { deadlineTimer } from '../timing';
 import type { ChatEvent, MessageDelivery, TurnStopReason } from '../../../shared/chat';
 import type { NewsKind } from './dispatcher-triage';
+import { listenerSet } from '../../util/listener-set';
 
 const NS = 'core:dispatcher';
 
@@ -160,7 +161,7 @@ let requests: DispatcherRequest[] | null = null;
 let loaded = false;
 const saves = serialQueue();
 const timer = deadlineTimer(() => checkRequestTimeouts(), { unref: true, wakeEachStep: true });
-const listeners = new Set<() => void>();
+const listeners = listenerSet((err) => { logFailure(NS, 'Dispatcher request listener failed', err); });
 
 export type RequestEndedHandler = (request: DispatcherRequest, ending: RequestEnding, detail?: string) => void;
 let endedHandler: RequestEndedHandler | null = null;
@@ -243,14 +244,7 @@ function changed(now = Date.now()): void {
   requests = requests.filter((r) => now - r.handedOffAt < REQUEST_TTL_MS).slice(-REQUESTS_MAX);
   save();
   schedule();
-  for (const listener of listeners) {
-    try {
-      listener();
-    } catch (err) {
-      // telemetry-exempt: logged; one listener must not stop the others
-      logFailure(NS, 'Dispatcher request listener failed', err);
-    }
-  }
+  listeners.emit();
 }
 
 function copy(r: DispatcherRequest): DispatcherRequest {
@@ -277,10 +271,7 @@ export function requestsUnderWay(): number {
 }
 
 /** Hear of every change to the requests. Returns a function that stops listening. */
-export function onRequestsChanged(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+export const onRequestsChanged = listeners.on;
 
 /**
  * Who tells the chat that a request ended without an answer. Timeouts run
