@@ -14,6 +14,8 @@ export interface TrackedTurnContext {
 /** Tell `context` about an agent's turns, from chat events and from CLI hooks. Returns the function that stops the listening. */
 export function trackAgentTurns(agentId: string, context: TrackedTurnContext, on: {
   chatTurn: (turnId: string | undefined) => void;
+  /** After work the provider started itself has begun. */
+  systemTurn?: () => void;
   hookTurn: (prompt: boolean) => void;
   deleted: () => void;
 }): () => void {
@@ -27,7 +29,7 @@ export function trackAgentTurns(agentId: string, context: TrackedTurnContext, on
     if (event.type === 'turn_started') {
       context.ownSession(event.sessionId);
       chatTurn = { sessionId: event.sessionId, turnId: event.turnId, system: event.data.trigger === 'system' };
-      if (chatTurn.system) context.startSystem();
+      if (chatTurn.system) { context.startSystem(); on.systemTurn?.(); }
       else on.chatTurn(event.turnId);
     }
     if (event.type === 'turn_ended' && context.sessionId() === event.sessionId && chatTurn?.sessionId === event.sessionId && chatTurn.turnId === event.turnId) {

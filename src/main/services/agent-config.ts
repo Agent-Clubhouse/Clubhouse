@@ -4799,7 +4799,8 @@ async function mutateGuardedRecord(
   precondition: ManagedSetupCommitPrecondition | undefined,
   fields: Parameters<typeof writeCreationMutation>[8],
   fn: (agent: DurableAgentConfig) => void,
-  deferWrites: Parameters<typeof writeCreationMutation>[4] = false,
+  /** Asked when the write happens, not when the change was requested. */
+  deferWrites: () => Parameters<typeof writeCreationMutation>[4] = () => false,
 ): Promise<DurableAgentConfig> {
   const scope = currentCreationGit();
   // Preparation may let the file watcher replace a clean cache. Read the
@@ -4815,7 +4816,7 @@ async function mutateGuardedRecord(
   const before = scope ? cloneAgent(agent) : undefined;
   const persistenceBefore = precondition?.persistence ? cloneAgent(agent) : undefined;
   fn(agent);
-  await writeCreationMutation(projectPath, agents, agent, before, deferWrites, precondition?.accepted, precondition?.persistence, persistenceBefore, fields);
+  await writeCreationMutation(projectPath, agents, agent, before, deferWrites(), precondition?.accepted, precondition?.persistence, persistenceBefore, fields);
   return agent;
 }
 
@@ -4887,7 +4888,7 @@ async function setManagedSetupInner(projectPath: string, agentId: string, setup:
     } else {
       delete agent.managed;
     }
-  }, activeCreations.get(agentId)?.deferWritesUntilReady);
+  }, () => activeCreations.get(agentId)?.deferWritesUntilReady);
   await auditChanges('agent', 'agent', agentId, managedBefore, managedAuditFields(agent), MANAGED_AUDIT_CATALOG);
 }
 

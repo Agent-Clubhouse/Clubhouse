@@ -281,6 +281,7 @@ export function startFederationTurnTracking(agentId: string): () => void {
   const context = createFederationTurnContext(); agents.set(agentId, context);
   const stopEvents = trackAgentTurns(agentId, context, {
     chatTurn: (turnId) => { context.start(true, 'chat', turnId); startedInput(agentId, context); },
+    systemTurn: () => startedInput(agentId, context),
     hookTurn: (prompt) => { context.start(prompt, 'hook'); startedInput(agentId, context); },
     deleted: () => stopTracking(),
   });
