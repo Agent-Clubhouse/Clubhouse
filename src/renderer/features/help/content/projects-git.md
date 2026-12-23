@@ -24,7 +24,7 @@ Available through the project's Git UI:
 
 Checkout, Stage/Unstage, Commit, Push, Pull, Diff, Stash/Pop, Create Branch
 
-These execute standard Git commands — fully compatible with other Git tools. Stage and Stage all leave out the session config Clubhouse writes into agent worktrees, such as its own entry in `.mcp.json`. Your own entries in those files are staged.
+These execute standard Git commands — fully compatible with other Git tools. Stage and Stage all leave out the session config Clubhouse writes into agent worktrees, such as its own entry in `.mcp.json`. Your own entries in those files are staged. If a file you committed has only Clubhouse's entries left, Stage all keeps your version; to stage its deletion, use Stage on that file.
 
 ## Worktrees
 
