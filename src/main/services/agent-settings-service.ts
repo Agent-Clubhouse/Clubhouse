@@ -579,10 +579,7 @@ async function writeSettings(projectPath: string, settings: ProjectSettings, pre
     backupPath: `${file}.bak`,
     backup: prior.state === 'good' ? { kind: 'body', body: prior.raw } : { kind: 'preserve' },
     backupMode,
-    precondition: precondition ? {
-      prepare: async () => {},
-      check: precondition,
-    } : undefined,
+    precondition: precondition && { prepare: async () => {}, check: precondition },
   });
 }
 
@@ -970,42 +967,22 @@ export async function writeLaunchWrapper(
   options?: { clearCatalogSnapshot?: boolean },
 ): Promise<void> {
   await updateSettings(projectPath, (settings) => {
-    if (wrapper) {
-      settings.launchWrapper = wrapper;
-    } else {
-      delete settings.launchWrapper;
-      if (options?.clearCatalogSnapshot) {
-        delete settings.wrapperCatalogSnapshot;
-      }
-    }
+    settings.launchWrapper = wrapper;
+    if (!wrapper && options?.clearCatalogSnapshot) delete settings.wrapperCatalogSnapshot;
   }, precondition);
 }
 
-/**
- * Write the MCP catalog to .clubhouse/settings.json.
- */
-export async function writeMcpCatalog(
-  projectPath: string,
-  catalog: McpCatalogEntry[],
-  precondition?: () => void,
-): Promise<void> {
-  await updateSettings(projectPath, (settings) => {
-    settings.mcpCatalog = catalog;
-  }, precondition);
-}
-
-/**
- * Write project default MCP IDs to .clubhouse/settings.json.
- */
-export async function writeDefaultMcps(
-  projectPath: string,
-  mcpIds: string[],
-  precondition?: () => void,
-): Promise<void> {
-  await updateSettings(projectPath, (settings) => {
-    settings.defaultMcps = mcpIds;
-  }, precondition);
-}
+/** Saves one field of .clubhouse/settings.json; undefined removes it. */
+const settingWriter = <Field extends keyof ProjectSettings>(field: Field) => (
+  async (projectPath: string, value: ProjectSettings[Field], precondition?: () => void): Promise<void> => {
+    await updateSettings(projectPath, (settings) => { settings[field] = value; }, precondition);
+  }
+);
+export const writeMcpCatalog = settingWriter('mcpCatalog');
+/** The project's default MCP IDs. */
+export const writeDefaultMcps = settingWriter('defaultMcps');
+/** The last-acknowledged wrapper catalog snapshot. */
+export const writeWrapperCatalogSnapshot = settingWriter('wrapperCatalogSnapshot');
 
 /**
  * Read the last-acknowledged wrapper catalog snapshot from .clubhouse/settings.json.
@@ -1014,20 +991,6 @@ export async function writeDefaultMcps(
 export async function readWrapperCatalogSnapshot(projectPath: string): Promise<WrapperCatalogSnapshot | undefined> {
   const settings = await readSettings(projectPath);
   return settings.wrapperCatalogSnapshot;
-}
-
-/**
- * Write the wrapper catalog snapshot to .clubhouse/settings.json.
- * Pass undefined to remove the snapshot.
- */
-export async function writeWrapperCatalogSnapshot(projectPath: string, snapshot: WrapperCatalogSnapshot | undefined): Promise<void> {
-  await updateSettings(projectPath, (settings) => {
-    if (snapshot) {
-      settings.wrapperCatalogSnapshot = snapshot;
-    } else {
-      delete settings.wrapperCatalogSnapshot;
-    }
-  });
 }
 
 export async function readMcpConfigs(projectPath: string): Promise<Record<string, Record<string, string>>> {
