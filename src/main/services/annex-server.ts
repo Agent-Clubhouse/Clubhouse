@@ -11782,24 +11782,17 @@ async function applyCanvasMutationServerSide(
   const project = await findProjectById(projectId);
   if (!project) return 'not_written';
 
-  // Read current canvas state
-  const raw = await readPluginStorageKey({
-    pluginId: 'canvas',
-    scope: 'project-local',
-    key: 'canvas-instances',
-    projectPath: project.path,
-  });
+  const saved = (key: string) => readPluginStorageKey({ pluginId: 'canvas', scope: 'project-local', key, projectPath: project.path });
+  const emptyCanvas = (id: string): CanvasInstanceJSON =>
+    ({ id, name: 'Canvas', views: [], viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 0, zoomedViewId: null });
 
+  // Read current canvas state
+  const raw = await saved('canvas-instances');
   let canvases: CanvasInstanceJSON[] = Array.isArray(raw) && raw.length > 0
     ? (raw as CanvasInstanceJSON[])
-    : [{ id: canvasId, name: 'Canvas', views: [], viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 0, zoomedViewId: null }];
+    : [emptyCanvas(canvasId)];
 
-  const activeIdRaw = await readPluginStorageKey({
-    pluginId: 'canvas',
-    scope: 'project-local',
-    key: 'canvas-active-id',
-    projectPath: project.path,
-  });
+  const activeIdRaw = await saved('canvas-active-id');
   let activeCanvasId = (typeof activeIdRaw === 'string' && activeIdRaw) || canvases[0]?.id || canvasId;
 
   // Apply the mutation to the JSON data
@@ -11808,7 +11801,7 @@ async function applyCanvasMutationServerSide(
   switch (type) {
     case 'addCanvas': {
       const newId = `hub_${randomUUID().slice(0, 8)}`;
-      canvases.push({ id: newId, name: 'Canvas', views: [], viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 0, zoomedViewId: null });
+      canvases.push(emptyCanvas(newId));
       activeCanvasId = newId;
       break;
     }
@@ -11835,86 +11828,67 @@ async function applyCanvasMutationServerSide(
       // View-level mutations — find the target canvas
       const canvas = canvases.find((c) => c.id === canvasId);
       if (!canvas) return 'not_written';
+      const find = (id: unknown) => canvas.views.find((v: any) => v.id === id);
+      const add = (title: string, fields: Record<string, unknown>) => {
+        canvas.views.push({ id: `cv_${randomUUID().slice(0, 8)}`, ...fields, title, displayName: title, zIndex: canvas.nextZIndex, metadata: {} });
+        canvas.nextZIndex++;
+      };
 
       switch (type) {
         case 'addView': {
-          const viewId = `cv_${randomUUID().slice(0, 8)}`;
-          canvas.views.push({
-            id: viewId,
+          add(mutation.viewType === 'anchor' ? 'Anchor' : 'Agent', {
             type: mutation.viewType as string || 'agent',
             position: mutation.position || { x: 200, y: 200 },
             size: { width: 480, height: 480 },
-            title: mutation.viewType === 'anchor' ? 'Anchor' : 'Agent',
-            displayName: mutation.viewType === 'anchor' ? 'Anchor' : 'Agent',
-            zIndex: canvas.nextZIndex,
-            metadata: {},
           });
-          canvas.nextZIndex++;
           break;
         }
         case 'addPluginView': {
-          const viewId = `cv_${randomUUID().slice(0, 8)}`;
-          const defaultSize = mutation.defaultSize as { width: number; height: number } | undefined;
-          canvas.views.push({
-            id: viewId,
+          add(mutation.label as string || 'Plugin', {
             type: 'plugin',
             pluginId: mutation.pluginId,
             pluginWidgetType: mutation.qualifiedType,
             position: mutation.position || { x: 300, y: 300 },
-            size: defaultSize || { width: 480, height: 480 },
-            title: mutation.label as string || 'Plugin',
-            displayName: mutation.label as string || 'Plugin',
-            zIndex: canvas.nextZIndex,
-            metadata: {},
+            size: mutation.defaultSize || { width: 480, height: 480 },
           });
-          canvas.nextZIndex++;
           break;
         }
         case 'removeView': {
-          const viewId = mutation.viewId as string;
-          canvas.views = canvas.views.filter((v: any) => v.id !== viewId);
+          canvas.views = canvas.views.filter((v: any) => v.id !== mutation.viewId);
           break;
         }
         case 'moveView': {
-          const viewId = mutation.viewId as string;
-          const pos = mutation.position as { x: number; y: number };
-          const view = canvas.views.find((v: any) => v.id === viewId);
-          if (view) view.position = pos;
+          const view = find(mutation.viewId);
+          if (view) view.position = mutation.position;
           break;
         }
         case 'moveViews': {
           const positions = mutation.positions as Record<string, { x: number; y: number }>;
           if (positions) {
             for (const [vid, pos] of Object.entries(positions)) {
-              const view = canvas.views.find((v: any) => v.id === vid);
+              const view = find(vid);
               if (view) view.position = pos;
             }
           }
           break;
         }
         case 'resizeView': {
-          const viewId = mutation.viewId as string;
-          const size = mutation.size as { width: number; height: number };
-          const view = canvas.views.find((v: any) => v.id === viewId);
-          if (view) view.size = size;
+          const view = find(mutation.viewId);
+          if (view) view.size = mutation.size;
           break;
         }
         case 'updateView': {
-          const viewId = mutation.viewId as string;
-          const updates = mutation.updates as Record<string, unknown>;
-          const idx = canvas.views.findIndex((v: any) => v.id === viewId);
-          if (idx >= 0 && updates) {
+          const updates = mutation.updates as Record<string, unknown>, view = find(mutation.viewId);
+          if (view && updates) {
             // Strip namespace prefixes from agent/project IDs — controllers
             // send namespaced IDs (remote||satId||origId) but the satellite
             // stores original IDs so its own renderer can resolve them.
-            const cleaned = stripNamespacedIds(updates);
-            canvas.views[idx] = { ...canvas.views[idx], ...cleaned };
+            canvas.views[canvas.views.indexOf(view)] = { ...view, ...stripNamespacedIds(updates) };
           }
           break;
         }
         case 'focusView': {
-          const viewId = mutation.viewId as string;
-          const view = canvas.views.find((v: any) => v.id === viewId);
+          const view = find(mutation.viewId);
           if (view) {
             view.zIndex = canvas.nextZIndex;
             canvas.nextZIndex++;
