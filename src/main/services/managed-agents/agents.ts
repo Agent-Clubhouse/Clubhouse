@@ -17,8 +17,7 @@ import { resolveOrchestrator } from '../agent-system';
 import { contextWindowCheck } from '../context-window';
 import { legacyClubhouseModeEnabled, materializedDefaults, materializedInstructions, type MaterializedDefaults } from './legacy-migration';
 import type { DurableAgentConfig } from '../../../shared/types';
-import { MANAGED_WILDCARDS, replaceManagedWildcards } from '../../../shared/wildcard-replacer';
-import { buildWildcardContext } from '../agent-wildcards';
+import { MANAGED_WILDCARDS } from '../../../shared/wildcard-replacer';
 import { antigravityInstructionsTooLargeMessage, evaluateAntigravityInstructionsBudget } from './antigravity-instructions';
 import type {
   ManagedAgentSetup,
@@ -35,7 +34,7 @@ import { adoptNativeMcpServer, MAX_SKILL_BUNDLE_BYTES, MAX_SKILL_FILES, validate
 import { CLUBHOUSE_MCP_PART_ID } from '../../../shared/managed-agents-types';
 import { managedAgents } from './index';
 import { BUILTIN_BLOCK_IDS } from './builtins';
-import { ManagedError } from './service';
+import { ManagedError, measuredInstructions } from './service';
 import {
   backupInstructions,
   clearAwaitingFirstStart,
@@ -51,6 +50,7 @@ import { appLog } from '../log-service';
 import { skillsFolderOf } from '../../../shared/skills-folder';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { joinNames } from '../../../shared/join-names';
+import { pickTruthy } from '../../../shared/records';
 import { applyTemplateGrants, type TemplateGrantCap } from '../agent-grants-service';
 
 export interface CreateManagedAgentInput {
@@ -142,16 +142,10 @@ export async function applyManagedSettings(
     precondition = { prepare: async () => { await original?.prepare(); await human.prepare(); }, check: () => { original?.check(); human.check(); } };
   }
   const updates: Parameters<typeof agentConfig.updateDurableConfig>[2] = {};
-  if (settings.orchestrator !== undefined) updates.orchestrator = settings.orchestrator;
-  if (settings.model !== undefined) updates.model = settings.model;
-  if (settings.effort !== undefined) updates.effort = settings.effort;
-  if (settings.contextWindow !== undefined) updates.contextWindow = settings.contextWindow;
-  if (settings.sandbox !== undefined) updates.sandbox = settings.sandbox;
-  if (settings.approvalPolicy !== undefined) updates.approvalPolicy = settings.approvalPolicy;
-  if (settings.access !== undefined) updates.access = settings.access;
-  else if (settings.freeAgentMode !== undefined) updates.freeAgentMode = settings.freeAgentMode;
-  if (settings.idleSleep !== undefined) updates.idleSleep = settings.idleSleep;
-  if (settings.helperTemplateId !== undefined) updates.helperTemplateId = settings.helperTemplateId;
+  const access = settings.access !== undefined ? 'access' : 'freeAgentMode';
+  for (const key of ['orchestrator', 'model', 'effort', 'contextWindow', 'sandbox', 'approvalPolicy', access, 'idleSleep', 'helperTemplateId'] as const) {
+    if (settings[key] !== undefined) Object.assign(updates, { [key]: settings[key] });
+  }
   if (settings.orchestration && Object.keys(settings.orchestration).length > 0) {
     // Policy refusals must leave the model and other native settings untouched.
     const options = {
@@ -228,9 +222,7 @@ export async function prepareManagedAgentCreation(projectPath: string, input: Cr
     await service.checkSetup(setup, {
       projectId,
       providerId: settings.orchestrator,
-      ...(providerDescriptor(settings.orchestrator)?.hasManagedInstructionsByteBudget && {
-        renderInstructions: (raw) => replaceManagedWildcards(raw, buildWildcardContext(draft, projectPath)),
-      }),
+      ...measuredInstructions(settings.orchestrator, draft, projectPath),
     });
   }
   return { settings, setup };
@@ -285,12 +277,8 @@ export async function createManagedAgent(
     await service.saveSetup(projectPath, config.id, setup);
     // What createDurable doesn't take: orchestration, effort, auto-sleep, the helper template and permissions.
     const rest: ManagedTemplateSettings = {
-      ...(settings.sandbox && { sandbox: settings.sandbox }),
-      ...(settings.approvalPolicy && { approvalPolicy: settings.approvalPolicy }),
+      ...pickTruthy(settings, ['sandbox', 'approvalPolicy', 'effort', 'idleSleep', 'helperTemplateId']),
       ...(settings.orchestration && Object.keys(settings.orchestration).length > 0 && { orchestration: settings.orchestration }),
-      ...(settings.effort && { effort: settings.effort }),
-      ...(settings.idleSleep && { idleSleep: settings.idleSleep }),
-      ...(settings.helperTemplateId && { helperTemplateId: settings.helperTemplateId }),
       ...(settings.grants?.length && { grants: settings.grants }),
     };
     if (Object.keys(rest).length > 0) await applyManagedSettings(projectPath, config.id, rest,
@@ -322,11 +310,7 @@ async function createPlainAgent(projectPath: string, input: CreateManagedAgentIn
   const config = await createAgentRecord(projectPath, input, { ...settings, orchestrator });
   if (hasExecutionPolicy(settings) || (settings.orchestration && Object.keys(settings.orchestration).length > 0)) {
     try {
-      await applyManagedSettings(projectPath, config.id, {
-        ...(settings.sandbox && { sandbox: settings.sandbox }),
-        ...(settings.approvalPolicy && { approvalPolicy: settings.approvalPolicy }),
-        ...(settings.orchestration && { orchestration: settings.orchestration }),
-      });
+      await applyManagedSettings(projectPath, config.id, pickTruthy(settings, ['sandbox', 'approvalPolicy', 'orchestration']));
     } catch (err) {
       // Leave no half-made agent: its settings didn't apply, so remove it with the folder and branch it was just given.
       await agentConfig.deleteDurable(projectPath, config.id).catch(() => {});
@@ -717,9 +701,7 @@ export async function convertToManaged(
       await service.checkSetup(setup, {
         projectId,
         providerId: provider.id,
-        ...(providerDescriptor(provider.id)?.hasManagedInstructionsByteBudget && {
-          renderInstructions: (raw) => replaceManagedWildcards(raw, buildWildcardContext(agent, projectPath)),
-        }),
+        ...measuredInstructions(provider.id, agent, projectPath),
       });
     }
     return switchWith(projectPath, agent, provider, await readInstructionsOf(provider, agent.worktreePath), async () => {
@@ -739,9 +721,9 @@ export async function convertToManaged(
     });
   }
   const plan = await planConvert(projectPath, agent, agent.worktreePath, provider);
-  if (providerDescriptor(provider.id)?.hasManagedInstructionsByteBudget && plan.keepInstructions) {
-    const rendered = replaceManagedWildcards(plan.instructions, buildWildcardContext(agent, projectPath));
-    const budget = evaluateAntigravityInstructionsBudget(rendered);
+  const { renderInstructions } = measuredInstructions(provider.id, agent, projectPath);
+  if (renderInstructions && plan.keepInstructions) {
+    const budget = evaluateAntigravityInstructionsBudget(renderInstructions(plan.instructions));
     if (!budget.fits) {
       throw new ManagedError('invalid', antigravityInstructionsTooLargeMessage(budget.bytes, 'save'));
     }

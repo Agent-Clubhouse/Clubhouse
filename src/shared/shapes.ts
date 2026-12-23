@@ -72,3 +72,7 @@ export const exactRecord = <F extends Fields>(fields: F): Check<RecordOf<F>> => 
   const fits = openRecord(fields);
   return (value: unknown): value is RecordOf<F> => isRecord(value) && Object.keys(value).length === count && fits(value);
 };
+
+/** A copy of a record that fits: the described fields and nothing else, in the order written, without the undefined ones. */
+export const copyFields = <T extends object>(fields: { [K in keyof T]-?: unknown }, record: T): T =>
+  Object.fromEntries(Object.keys(fields).map((name) => [name, record[name as keyof T]]).filter(([, value]) => value !== undefined)) as T;

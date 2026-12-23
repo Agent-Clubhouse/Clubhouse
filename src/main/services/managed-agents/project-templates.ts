@@ -37,7 +37,7 @@ import {
 import type { CatalogEntry } from '../../../shared/asset-catalog-types';
 import { entries, missing, readFile, refuseDuplicateKeys, safeName, SourceError, sourceProblem } from './discovery';
 import { addedParts, projectPartKey, readRepoParts, registeredProject, type PartMeta, type ProjectRef } from './project-parts';
-import { builtinPart, checkTemplateSettings, ManagedError, type ManagedAgentsService } from './service';
+import { builtinPart, checkTemplateSettings, freeName, ManagedError, type ManagedAgentsService } from './service';
 import type { ManagedSetupCommitPrecondition } from '../agent-config';
 import type { SettingsCommitPrecondition } from '../settings-store';
 import { isRecord } from '../../../shared/records';
@@ -331,9 +331,7 @@ export async function reviewProjectTemplate(service: ProjectTemplatesService, pr
   const all = await service.diffTemplateSettings(base, r.file.settings ?? {});
   const settings = all.filter((c) => c.kind === 'setting' && !isAuthorityKey(c.key));
   const permissions = all.filter((c) => c.kind === 'setting' && isAuthorityKey(c.key));
-  const taken = new Set((await service.listTemplates()).map((t) => t.name.toLowerCase()));
-  let suggestedName = r.file.name;
-  for (let n = 2; taken.has(suggestedName.toLowerCase()) && n < 1000; n++) suggestedName = `${r.file.name} ${n}`;
+  const suggestedName = freeName(r.file.name, new Set((await service.listTemplates()).map((t) => t.name.toLowerCase())));
   let push: ProjectTemplateReview['push'];
   if (r.current && !r.refs.some((x) => x.unresolved)) push = await service.previewTemplatePush(r.current.id, r.next);
   return {
@@ -362,11 +360,11 @@ export async function addProjectTemplate(
   refuseUnresolved(r.refs);
   const name = choice.name.trim();
   if (!name || nameIssues(name).length > 0 || redactSecretValues(name) !== name) throw new ManagedError('invalid', 'Check the name.');
-  const input = { name, description: r.file.description ?? '', setup: r.next.setup, settings: r.next.settings };
-  const project = { source: { kind: 'project' as const, projectId: r.project.id, key }, projectHash: r.hash };
-  const made = precondition
-    ? await service.saveTemplate(input, project, precondition)
-    : await service.saveTemplate(input, project);
+  const made = await service.saveTemplate(
+    { name, description: r.file.description ?? '', setup: r.next.setup, settings: r.next.settings },
+    { source: { kind: 'project', projectId: r.project.id, key }, projectHash: r.hash },
+    precondition,
+  );
   appLog('core:managed', 'info', 'Project template added', { meta: { templateId: made.id, permissions: choice.approvePermissions } });
   return made;
 }
@@ -397,13 +395,11 @@ export async function updateProjectTemplate(
   if (r.current?.id !== templateId) throw new ManagedError('not_found', 'It isn\'t a template from this project.');
   if (r.hash !== hash) throw new ManagedError('stale', 'It changed in the repository since you reviewed it. Review it again.');
   refuseUnresolved(r.refs);
-  const results = commitPrecondition
-    ? await service.pushTemplate(templateId, r.next, choice.targets, {
-      precondition: () => commitPrecondition.setupPrecondition,
-      checkTemplateWrite: () => commitPrecondition.templatePrecondition.check(),
-      templatePrecondition: commitPrecondition.templatePrecondition,
-    })
-    : await service.pushTemplate(templateId, r.next, choice.targets);
+  const results = await service.pushTemplate(templateId, r.next, choice.targets, commitPrecondition && {
+    precondition: () => commitPrecondition.setupPrecondition,
+    checkTemplateWrite: () => commitPrecondition.templatePrecondition.check(),
+    templatePrecondition: commitPrecondition.templatePrecondition,
+  });
   const failed: Array<{ agentId: string; message: string }> = [];
   const applied: Array<{ projectPath: string; agentId: string }> = [];
   for (const t of results) {
@@ -428,7 +424,6 @@ export async function keepProjectTemplate(
   const project = await registeredProject(projectPath);
   const template = (await service.listTemplates()).find((t) => t.id === templateId);
   if (!template?.source || template.source.projectId !== project.id) throw new ManagedError('not_found', 'It isn\'t a template from this project.');
-  if (precondition) await service.setTemplateProjectHash(templateId, { keptHash: hash }, precondition);
-  else await service.setTemplateProjectHash(templateId, { keptHash: hash });
+  await service.setTemplateProjectHash(templateId, { keptHash: hash }, precondition);
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  closedRecord, exactRecord, isBoolean, isString, listOf, matching, nullable, oneOf, openRecord, optional, text, whole, type Checked,
+  closedRecord, copyFields, exactRecord, isBoolean, isString, listOf, matching, nullable, oneOf, openRecord, optional, text, whole, type Checked,
 } from './shapes';
 
 describe('single values', () => {
@@ -106,5 +106,12 @@ describe('records', () => {
     const received: unknown = line;
     expect(isLine(received) ? received.points[1].label?.toUpperCase() : null).toBe('B');
     expect(isLine({ ...line, points: [{ x: 1, y: 1 }] })).toBe(false);
+  });
+
+  it('copy the described fields in the order written, without the undefined ones', () => {
+    const received: { x: number; y: number; label?: string } = Object.assign({ label: undefined, y: 2, x: 1 }, { extra: true });
+    const copy = copyFields({ x: whole(0), y: whole(0), label: optional(text(80)) }, received);
+    expect(JSON.stringify(copy)).toBe('{"x":1,"y":2}');
+    expect('label' in copy).toBe(false);
   });
 });

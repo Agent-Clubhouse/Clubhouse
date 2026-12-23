@@ -9,7 +9,6 @@ import { isHelperDifficulty } from '../helper-routing';
 import { cronToPresetFields, presetToCron } from './describe';
 import {
   ACTION_EVENT_KINDS,
-  ACTION_STEP_KINDS,
   APP_EVENT_KINDS,
   DEVICE_EVENT_KINDS,
   GIT_EVENT_KINDS,
@@ -34,6 +33,7 @@ import {
   type SchedulePreset,
 } from './types';
 import { isRecord } from '../records';
+import { isBoolean, matching, oneOf, openRecord, optional, whole } from '../shapes';
 
 /** Typed errors, so an agent can explain a refusal. */
 export type ActionErrorCode =
@@ -57,8 +57,20 @@ export const MAX_TEXT_LENGTH = 20_000;
 
 type Result<T> = { ok: true; value: T; error?: undefined } | { ok: false; error: string; value?: undefined };
 
-/** Pass a failure on with the caller's result type. */
-const fail = (r: { error?: string }): { ok: false; error: string } => ({ ok: false, error: r.error ?? 'Invalid input.' });
+function refuse(error: string): never {
+  throw new ActionError('invalid_input', error);
+}
+
+/** Run a reader that refuses by throwing, as a result. */
+function resultOf<T>(read: () => T): Result<T> {
+  try {
+    return { ok: true, value: read() };
+  } catch (err) {
+    // telemetry-exempt: the refusal is the result; anything else is thrown on.
+    if (err instanceof ActionError) return { ok: false, error: err.message };
+    throw err;
+  }
+}
 
 /** Ids, branch names, provider and model names. */
 export const MAX_ID_LENGTH = 200;
@@ -67,207 +79,178 @@ const MAX_CRON_LENGTH = 100;
 const MAX_ONCE_AT = Date.UTC(3000, 0, 1);
 
 const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= MAX_ID_LENGTH;
+const isInstant = (v: unknown): v is number => typeof v === 'number' && v > 0 && v <= MAX_ONCE_AT;
+const isDelayMinutes = whole(0, MAX_DELAY_MINUTES);
+const isDelaySeconds = whole(0, MAX_DELAY_MINUTES * 60);
+const isCoalesceSeconds = optional(whole(MIN_COALESCE_SECONDS, MAX_COALESCE_SECONDS));
+const isAbsenceMinutes = optional(whole(MIN_ABSENCE_MINUTES));
+const isLocalTime = optional(matching(/^([01]\d|2[0-3]):[0-5]\d$/));
+const isFlag = optional(isBoolean);
+const isThrottle = optional(openRecord({ maxRuns: whole(1), perMinutes: whole(1, MAX_DELAY_MINUTES) }));
+const isDelivery = optional(oneOf('queue', 'steer'));
+const isMaxWait = optional(whole(1, MAX_DELAY_MINUTES));
 
-function text(v: unknown, field: string, required: boolean): Result<string | undefined> {
-  if (v === undefined || v === null || v === '') {
-    return required ? { ok: false, error: `${field} is required.` } : { ok: true, value: undefined };
-  }
-  if (typeof v !== 'string') return { ok: false, error: `${field} must be text.` };
-  if (required && !v.trim()) return { ok: false, error: `${field} is required.` };
-  if (v.length > MAX_TEXT_LENGTH) return { ok: false, error: `${field} is longer than ${MAX_TEXT_LENGTH} characters.` };
-  return { ok: true, value: v };
+/** Events that only happen after a wait, with what to ask for when none is given. */
+const WAIT_NEEDED: Partial<Record<ActionEventKind, string>> = {
+  'agent.message_queued': 'Say how long a message must remain queued.',
+  'agent.no_progress': 'Say how much time without progress to wait for.',
+  'agent.idle': 'Say how much idle time to wait for.',
+  'group_project.board_idle': 'Say how much idle time to wait for.',
+};
+
+function optionalText(v: unknown, field: string): string | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  if (typeof v !== 'string') refuse(`${field} must be text.`);
+  if (v.length > MAX_TEXT_LENGTH) refuse(`${field} is longer than ${MAX_TEXT_LENGTH} characters.`);
+  return v;
 }
 
-function validateSource(event: ActionEventKind, raw: unknown): Result<ActionEventSource> {
+function requiredText(v: unknown, field: string): string {
+  if (typeof v === 'string' && !v.trim()) refuse(`${field} is required.`);
+  return optionalText(v, field) ?? refuse(`${field} is required.`);
+}
+
+function readSource(event: ActionEventKind, raw: unknown): ActionEventSource {
   if (GROUP_PROJECT_EVENT_KINDS.includes(event)) {
-    if (!isRecord(raw) || raw.kind !== 'group_project' || !nonEmpty(raw.groupProjectId)) return { ok: false, error: 'Choose a group project to watch.' };
-    if (raw.topic !== undefined && (!nonEmpty(raw.topic) || event !== 'group_project.message_posted')) return { ok: false, error: 'A topic filter is only for posted messages.' };
-    return { ok: true, value: { kind: 'group_project', groupProjectId: raw.groupProjectId, ...(typeof raw.topic === 'string' && { topic: raw.topic.trim() }) } };
+    if (!isRecord(raw) || raw.kind !== 'group_project' || !nonEmpty(raw.groupProjectId)) refuse('Choose a group project to watch.');
+    if (raw.topic !== undefined && (!nonEmpty(raw.topic) || event !== 'group_project.message_posted')) refuse('A topic filter is only for posted messages.');
+    return { kind: 'group_project', groupProjectId: raw.groupProjectId, ...(typeof raw.topic === 'string' && { topic: raw.topic.trim() }) };
   }
-  if (isRecord(raw) && raw.kind === 'group_project') return { ok: false, error: 'A group project source is only for group project events.' };
+  if (isRecord(raw) && raw.kind === 'group_project') refuse('A group project source is only for group project events.');
   if (DEVICE_EVENT_KINDS.includes(event)) {
-    if (!isRecord(raw) || raw.kind !== 'device') return { ok: false, error: 'Device events need a device source.' };
-    if (raw.deviceId !== undefined && !nonEmpty(raw.deviceId)) return { ok: false, error: 'Give a device id from list_devices, or leave it out for any device.' };
-    if (raw.deviceKind !== undefined && raw.deviceKind !== 'computer' && raw.deviceKind !== 'phone') return { ok: false, error: 'The device kind must be computer or phone.' };
-    return { ok: true, value: {
+    if (!isRecord(raw) || raw.kind !== 'device') refuse('Device events need a device source.');
+    if (raw.deviceId !== undefined && !nonEmpty(raw.deviceId)) refuse('Give a device id from list_devices, or leave it out for any device.');
+    if (raw.deviceKind !== undefined && raw.deviceKind !== 'computer' && raw.deviceKind !== 'phone') refuse('The device kind must be computer or phone.');
+    return {
       kind: 'device',
       ...(typeof raw.deviceId === 'string' && { deviceId: raw.deviceId.trim().toLowerCase() }),
       ...((raw.deviceKind === 'computer' || raw.deviceKind === 'phone') && { deviceKind: raw.deviceKind }),
-    } };
+    };
   }
-  if (isRecord(raw) && raw.kind === 'device') return { ok: false, error: 'A device source is only for device events.' };
+  if (isRecord(raw) && raw.kind === 'device') refuse('A device source is only for device events.');
   if (isRecord(raw) && raw.kind === 'any') {
-    return ANY_AGENT_EVENT_KINDS.includes(event)
-      ? { ok: true, value: { kind: 'any' } }
-      : { ok: false, error: 'Any readable agent is only for finished or failed turns and quick agent finishes.' };
+    if (!ANY_AGENT_EVENT_KINDS.includes(event)) refuse('Any readable agent is only for finished or failed turns and quick agent finishes.');
+    return { kind: 'any' };
   }
   if (APP_EVENT_KINDS.includes(event)) {
     if (event.startsWith('project.') && isRecord(raw) && raw.kind === 'project' && nonEmpty(raw.projectId)) {
-      return { ok: true, value: { kind: 'project', projectId: raw.projectId } };
+      return { kind: 'project', projectId: raw.projectId };
     }
-    return { ok: true, value: { kind: 'app' } };
+    return { kind: 'app' };
   }
-  if (!isRecord(raw)) return { ok: false, error: 'The trigger needs an agent or a project to watch.' };
-  if (raw.kind === 'agent' && nonEmpty(raw.agentId)) return { ok: true, value: { kind: 'agent', agentId: raw.agentId } };
-  if (raw.kind === 'project' && nonEmpty(raw.projectId)) return { ok: true, value: { kind: 'project', projectId: raw.projectId } };
-  return { ok: false, error: 'The trigger needs an agent or a project to watch.' };
+  if (isRecord(raw) && raw.kind === 'agent' && nonEmpty(raw.agentId)) return { kind: 'agent', agentId: raw.agentId };
+  if (isRecord(raw) && raw.kind === 'project' && nonEmpty(raw.projectId)) return { kind: 'project', projectId: raw.projectId };
+  refuse('The trigger needs an agent or a project to watch.');
 }
 
-export function validateTrigger(raw: unknown): Result<ActionTrigger> {
-  if (!isRecord(raw)) return { ok: false, error: 'A trigger is required.' };
+function readTrigger(raw: unknown): ActionTrigger {
+  if (!isRecord(raw)) refuse('A trigger is required.');
   if (raw.kind === 'schedule') {
     const preset: SchedulePreset = SCHEDULE_PRESETS.includes(raw.preset as never) ? raw.preset as SchedulePreset : 'cron';
-    if (typeof raw.cron !== 'string') return { ok: false, error: 'A schedule needs a cron line.' };
-    if (raw.cron.length > MAX_CRON_LENGTH) return { ok: false, error: `The schedule line is longer than ${MAX_CRON_LENGTH} characters.` };
+    if (typeof raw.cron !== 'string') refuse('A schedule needs a cron line.');
+    if (raw.cron.length > MAX_CRON_LENGTH) refuse(`The schedule line is longer than ${MAX_CRON_LENGTH} characters.`);
     const parsed = parseCron(raw.cron);
-    if (!parsed.ok) return fail(parsed);
+    if (!parsed.ok) refuse(parsed.error);
     const cron = raw.cron.trim().split(/\s+/).join(' ');
     // A preset label must match its line, or the form would show a time the schedule doesn't use.
     const presetCron = preset === 'cron' ? null : presetToCron(preset, cronToPresetFields(preset, cron));
     const missed: MissedRunRule = MISSED_RUN_RULES.includes(raw.missed as never) ? raw.missed as MissedRunRule : 'skip';
-    return { ok: true, value: { kind: 'schedule', preset: presetCron === cron ? preset : 'cron', cron, missed } };
+    return { kind: 'schedule', preset: presetCron === cron ? preset : 'cron', cron, missed };
   }
   if (raw.kind === 'once') {
-    if (typeof raw.at !== 'number' || !Number.isFinite(raw.at) || raw.at <= 0 || raw.at > MAX_ONCE_AT) {
-      return { ok: false, error: 'A one-time action needs a date and time.' };
-    }
-    return { ok: true, value: { kind: 'once', at: Math.floor(raw.at) } };
+    if (!isInstant(raw.at)) refuse('A one-time action needs a date and time.');
+    return { kind: 'once', at: Math.floor(raw.at) };
   }
   if (raw.kind === 'event') {
-    if (!ACTION_EVENT_KINDS.includes(raw.event as never)) return { ok: false, error: 'Pick what should happen.' };
+    if (!ACTION_EVENT_KINDS.includes(raw.event as never)) refuse('Pick what should happen.');
     const event = raw.event as ActionEventKind;
-    const source = validateSource(event, raw.source);
-    if (!source.ok) return fail(source);
-    let delayMinutes: number | undefined;
-    if (raw.delayMinutes !== undefined && raw.delayMinutes !== null && raw.delayMinutes !== 0) {
-      if (typeof raw.delayMinutes !== 'number' || !Number.isInteger(raw.delayMinutes) || raw.delayMinutes < 0 || raw.delayMinutes > MAX_DELAY_MINUTES) {
-        return { ok: false, error: `The wait must be a whole number of minutes, up to ${MAX_DELAY_MINUTES}.` };
-      }
-      delayMinutes = raw.delayMinutes;
+    const source = readSource(event, raw.source);
+    const { delaySeconds = 0, coalesceSeconds, absenceMinutes, afterLocalTime, oncePerDay, throttle } = raw;
+    const delayMinutes = raw.delayMinutes ?? 0;
+    if (!isDelayMinutes(delayMinutes)) refuse(`The wait must be a whole number of minutes, up to ${MAX_DELAY_MINUTES}.`);
+    if (raw.delaySeconds !== undefined && raw.delayMinutes !== undefined) refuse('Set the delay in seconds or minutes, not both.');
+    if (!isDelaySeconds(delaySeconds)) refuse(`The wait must be a whole number of seconds, up to ${MAX_DELAY_MINUTES * 60}.`);
+    const waits = delayMinutes > 0 || delaySeconds > 0;
+    const waitNeeded = WAIT_NEEDED[event];
+    if (waitNeeded && !waits) refuse(waitNeeded);
+    if (source.kind === 'any' && (raw.delayMinutes !== undefined || raw.delaySeconds !== undefined)) {
+      refuse('Any readable agent uses its coalescing window instead of Wait first.');
     }
-    let delaySeconds: number | undefined;
-    if (raw.delaySeconds !== undefined) {
-      if (raw.delayMinutes !== undefined) return { ok: false, error: 'Set the delay in seconds or minutes, not both.' };
-      if (typeof raw.delaySeconds !== 'number' || !Number.isInteger(raw.delaySeconds) || raw.delaySeconds < 0 || raw.delaySeconds > MAX_DELAY_MINUTES * 60) {
-        return { ok: false, error: `The wait must be a whole number of seconds, up to ${MAX_DELAY_MINUTES * 60}.` };
-      }
-      if (raw.delaySeconds) delaySeconds = raw.delaySeconds;
-    }
-    if (event === 'agent.message_queued' && !delayMinutes && !delaySeconds) return { ok: false, error: 'Say how long a message must remain queued.' };
-    if (event === 'agent.no_progress' && !delayMinutes && !delaySeconds) return { ok: false, error: 'Say how much time without progress to wait for.' };
-    if ((event === 'agent.idle' || event === 'group_project.board_idle') && !delayMinutes && !delaySeconds) return { ok: false, error: 'Say how much idle time to wait for.' };
-    if (source.value.kind === 'any' && (raw.delayMinutes !== undefined || raw.delaySeconds !== undefined)) {
-      return { ok: false, error: 'Any readable agent uses its coalescing window instead of Wait first.' };
-    }
-    let coalesceSeconds: number | undefined;
-    if (raw.coalesceSeconds !== undefined) {
-      if (delayMinutes || delaySeconds) return { ok: false, error: 'Choose either a delay or a coalescing window, not both.' };
-      if (typeof raw.coalesceSeconds !== 'number' || !Number.isInteger(raw.coalesceSeconds) || raw.coalesceSeconds < MIN_COALESCE_SECONDS || raw.coalesceSeconds > MAX_COALESCE_SECONDS) {
-        return { ok: false, error: `The coalescing window must be whole seconds, from ${MIN_COALESCE_SECONDS} to ${MAX_COALESCE_SECONDS}.` };
-      }
-      coalesceSeconds = raw.coalesceSeconds;
-    }
-    let branch: string | undefined;
-    if (GIT_EVENT_KINDS.includes(event) && nonEmpty(raw.branch)) branch = raw.branch.trim();
-    let absenceMinutes: number | undefined;
-    if (raw.absenceMinutes !== undefined) {
-      if (event !== 'app.returned') return { ok: false, error: 'An absence threshold is only for Clubhouse returning to use.' };
-      if (typeof raw.absenceMinutes !== 'number' || !Number.isSafeInteger(raw.absenceMinutes) || raw.absenceMinutes < MIN_ABSENCE_MINUTES) {
-        return { ok: false, error: `The absence must be a whole number of minutes, at least ${MIN_ABSENCE_MINUTES}.` };
-      }
-      absenceMinutes = raw.absenceMinutes;
-    }
-    if (raw.afterLocalTime !== undefined && (typeof raw.afterLocalTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(raw.afterLocalTime))) {
-      return { ok: false, error: 'The local time must be HH:MM, from 00:00 to 23:59.' };
-    }
-    if (raw.oncePerDay !== undefined && typeof raw.oncePerDay !== 'boolean') return { ok: false, error: 'Once per calendar day must be true or false.' };
-    let throttle: { maxRuns: number; perMinutes: number } | undefined;
-    if (raw.throttle !== undefined) {
-      if (!isRecord(raw.throttle) || typeof raw.throttle.maxRuns !== 'number' || !Number.isSafeInteger(raw.throttle.maxRuns) || raw.throttle.maxRuns <= 0
-        || typeof raw.throttle.perMinutes !== 'number' || !Number.isSafeInteger(raw.throttle.perMinutes) || raw.throttle.perMinutes <= 0 || raw.throttle.perMinutes > MAX_DELAY_MINUTES) {
-        return { ok: false, error: `Throttle needs positive whole runs and minutes, up to ${MAX_DELAY_MINUTES} minutes.` };
-      }
-      throttle = { maxRuns: raw.throttle.maxRuns, perMinutes: raw.throttle.perMinutes };
-    }
+    if (coalesceSeconds !== undefined && waits) refuse('Choose either a delay or a coalescing window, not both.');
+    if (!isCoalesceSeconds(coalesceSeconds)) refuse(`The coalescing window must be whole seconds, from ${MIN_COALESCE_SECONDS} to ${MAX_COALESCE_SECONDS}.`);
+    if (absenceMinutes !== undefined && event !== 'app.returned') refuse('An absence threshold is only for Clubhouse returning to use.');
+    if (!isAbsenceMinutes(absenceMinutes)) refuse(`The absence must be a whole number of minutes, at least ${MIN_ABSENCE_MINUTES}.`);
+    if (!isLocalTime(afterLocalTime)) refuse('The local time must be HH:MM, from 00:00 to 23:59.');
+    if (!isFlag(oncePerDay)) refuse('Once per calendar day must be true or false.');
+    if (!isThrottle(throttle)) refuse(`Throttle needs positive whole runs and minutes, up to ${MAX_DELAY_MINUTES} minutes.`);
     return {
-      ok: true, value: {
-        kind: 'event', event, source: source.value, ...(delayMinutes && { delayMinutes }), ...(branch && { branch }),
-        ...(delaySeconds && { delaySeconds }),
-        ...(absenceMinutes !== undefined && { absenceMinutes }),
-        ...(typeof raw.afterLocalTime === 'string' && { afterLocalTime: raw.afterLocalTime }),
-        ...(typeof raw.oncePerDay === 'boolean' && { oncePerDay: raw.oncePerDay }),
-        ...(coalesceSeconds !== undefined && { coalesceSeconds }),
-        ...(throttle && { throttle }),
-      },
+      kind: 'event', event, source, ...(delayMinutes && { delayMinutes }),
+      ...(GIT_EVENT_KINDS.includes(event) && nonEmpty(raw.branch) && { branch: raw.branch.trim() }),
+      ...(delaySeconds && { delaySeconds }),
+      ...(absenceMinutes !== undefined && { absenceMinutes }),
+      ...(afterLocalTime !== undefined && { afterLocalTime }),
+      ...(oncePerDay !== undefined && { oncePerDay }),
+      ...(coalesceSeconds !== undefined && { coalesceSeconds }),
+      ...(throttle && { throttle: { maxRuns: throttle.maxRuns, perMinutes: throttle.perMinutes } }),
     };
   }
-  return { ok: false, error: 'The trigger must be a schedule, an event, or once.' };
+  refuse('The trigger must be a schedule, an event, or once.');
 }
 
-export function validateStep(raw: unknown, index: number): Result<ActionStep> {
+export const validateTrigger = (raw: unknown): Result<ActionTrigger> => resultOf(() => readTrigger(raw));
+
+function readStep(raw: unknown, index: number): ActionStep {
   const label = `Step ${index + 1}`;
-  if (!isRecord(raw) || !ACTION_STEP_KINDS.includes(raw.kind as never)) return { ok: false, error: `${label} needs a type.` };
-  const needAgent = (): Result<string> => nonEmpty(raw.agentId) ? { ok: true, value: raw.agentId } : { ok: false, error: `${label} needs an agent.` };
+  if (!isRecord(raw)) refuse(`${label} needs a type.`);
+  const agentId = () => nonEmpty(raw.agentId) ? raw.agentId : refuse(`${label} needs an agent.`);
+  const message = () => requiredText(raw.text, `${label}’s message`);
   switch (raw.kind) {
-    case 'group_post': {
-      if (!nonEmpty(raw.topic)) return { ok: false, error: `${label} needs a topic.` };
-      const body = text(raw.text, `${label}’s message`, true); if (!body.ok) return fail(body);
-      return { ok: true, value: { kind: 'group_post', topic: raw.topic.trim(), text: body.value as string } };
-    }
-    case 'group_tap': {
-      const agentId = needAgent(); if (!agentId.ok) return fail(agentId);
-      const body = text(raw.text, `${label}’s message`, true); if (!body.ok) return fail(body);
-      return { ok: true, value: { kind: 'group_tap', agentId: agentId.value, text: body.value as string } };
-    }
+    case 'group_post':
+      if (!nonEmpty(raw.topic)) refuse(`${label} needs a topic.`);
+      return { kind: 'group_post', topic: raw.topic.trim(), text: message() };
+    case 'group_tap':
+      return { kind: 'group_tap', agentId: agentId(), text: message() };
     case 'wake': {
-      const agentId = needAgent(); if (!agentId.ok) return fail(agentId);
-      const prompt = text(raw.prompt, `${label}’s prompt`, false); if (!prompt.ok) return fail(prompt);
-      return { ok: true, value: { kind: 'wake', agentId: agentId.value, ...(prompt.value?.trim() && { prompt: prompt.value }) } };
+      const target = agentId();
+      const prompt = optionalText(raw.prompt, `${label}’s prompt`);
+      return { kind: 'wake', agentId: target, ...(prompt?.trim() && { prompt }) };
     }
     case 'message': {
-      const agentId = needAgent(); if (!agentId.ok) return fail(agentId);
-      const t = text(raw.text, `${label}’s message`, true); if (!t.ok) return fail(t);
-      if (raw.delivery !== undefined && raw.delivery !== 'queue' && raw.delivery !== 'steer') return { ok: false, error: `${label} delivery must be queue or steer.` };
-      if (raw.latestOnly !== undefined && typeof raw.latestOnly !== 'boolean') return { ok: false, error: `${label} latestOnly must be true or false.` };
-      if (raw.maxWaitMinutes !== undefined && (typeof raw.maxWaitMinutes !== 'number' || !Number.isSafeInteger(raw.maxWaitMinutes) || raw.maxWaitMinutes <= 0 || raw.maxWaitMinutes > MAX_DELAY_MINUTES)) {
-        return { ok: false, error: `${label} max wait must be positive whole minutes, up to ${MAX_DELAY_MINUTES}.` };
-      }
-      return { ok: true, value: {
-        kind: 'message', agentId: agentId.value, text: t.value as string,
-        ...((raw.delivery === 'queue' || raw.delivery === 'steer') && { delivery: raw.delivery }),
-        ...(typeof raw.latestOnly === 'boolean' && { latestOnly: raw.latestOnly }),
-        ...(typeof raw.maxWaitMinutes === 'number' && { maxWaitMinutes: raw.maxWaitMinutes }),
-      } };
-    }
-    case 'sleep': {
-      const agentId = needAgent(); if (!agentId.ok) return fail(agentId);
-      return { ok: true, value: { kind: 'sleep', agentId: agentId.value } };
-    }
-    case 'notify': {
-      const t = text(raw.text, `${label}’s notice text`, true); if (!t.ok) return fail(t);
-      return { ok: true, value: { kind: 'notify', text: t.value as string } };
-    }
-    case 'quick': {
-      if (!nonEmpty(raw.projectId)) return { ok: false, error: `${label} needs a project to run in.` };
-      const prompt = text(raw.prompt, `${label}’s prompt`, true); if (!prompt.ok) return fail(prompt);
-      if (raw.difficulty !== undefined && !isHelperDifficulty(raw.difficulty)) return { ok: false, error: `${label} needs a difficulty of easy, medium or hard.` };
-      if (raw.difficulty !== undefined && raw.orchestrator !== 'auto') return { ok: false, error: `${label} uses difficulty only with Auto.` };
-      if (raw.orchestrator === 'auto' && nonEmpty(raw.model)) return { ok: false, error: `${label} uses Auto's model mapping, not a model override.` };
+      const { delivery, latestOnly, maxWaitMinutes } = raw;
+      const step = { kind: 'message' as const, agentId: agentId(), text: message() };
+      if (!isDelivery(delivery)) refuse(`${label} delivery must be queue or steer.`);
+      if (!isFlag(latestOnly)) refuse(`${label} latestOnly must be true or false.`);
+      if (!isMaxWait(maxWaitMinutes)) refuse(`${label} max wait must be positive whole minutes, up to ${MAX_DELAY_MINUTES}.`);
       return {
-        ok: true,
-        value: {
-          kind: 'quick',
-          projectId: raw.projectId,
-          prompt: prompt.value as string,
-          ...(nonEmpty(raw.worktreeAgentId) && { worktreeAgentId: raw.worktreeAgentId }),
-          ...(nonEmpty(raw.orchestrator) && { orchestrator: raw.orchestrator }),
-          ...(nonEmpty(raw.model) && { model: raw.model }),
-          ...(isHelperDifficulty(raw.difficulty) && { difficulty: raw.difficulty }),
-        },
+        ...step,
+        ...(delivery !== undefined && { delivery }),
+        ...(latestOnly !== undefined && { latestOnly }),
+        ...(maxWaitMinutes !== undefined && { maxWaitMinutes }),
       };
     }
+    case 'sleep':
+      return { kind: 'sleep', agentId: agentId() };
+    case 'notify':
+      return { kind: 'notify', text: requiredText(raw.text, `${label}’s notice text`) };
+    case 'quick': {
+      if (!nonEmpty(raw.projectId)) refuse(`${label} needs a project to run in.`);
+      const prompt = requiredText(raw.prompt, `${label}’s prompt`);
+      if (raw.difficulty !== undefined && !isHelperDifficulty(raw.difficulty)) refuse(`${label} needs a difficulty of easy, medium or hard.`);
+      if (raw.difficulty !== undefined && raw.orchestrator !== 'auto') refuse(`${label} uses difficulty only with Auto.`);
+      if (raw.orchestrator === 'auto' && nonEmpty(raw.model)) refuse(`${label} uses Auto's model mapping, not a model override.`);
+      return {
+        kind: 'quick',
+        projectId: raw.projectId,
+        prompt,
+        ...(nonEmpty(raw.worktreeAgentId) && { worktreeAgentId: raw.worktreeAgentId }),
+        ...(nonEmpty(raw.orchestrator) && { orchestrator: raw.orchestrator }),
+        ...(nonEmpty(raw.model) && { model: raw.model }),
+        ...(isHelperDifficulty(raw.difficulty) && { difficulty: raw.difficulty }),
+      };
+    }
+    default:
+      refuse(`${label} needs a type.`);
   }
-  return { ok: false, error: `${label} needs a type.` };
 }
 
 export interface ValidActionInput {
@@ -280,52 +263,42 @@ export interface ValidActionInput {
   maxRuns?: number;
 }
 
-/** Check and normalize action input. Unknown fields are dropped. */
-export function validateActionInput(raw: unknown, options: { now?: number; allowPastEndsAt?: boolean } = {}): Result<ValidActionInput> {
-  if (!isRecord(raw)) return { ok: false, error: 'An action is required.' };
-  const trigger = validateTrigger(raw.trigger);
-  if (!trigger.ok) return fail(trigger);
+function readActionInput(raw: unknown, options: { now?: number; allowPastEndsAt?: boolean }): ValidActionInput {
+  if (!isRecord(raw)) refuse('An action is required.');
+  const trigger = readTrigger(raw.trigger);
   const limits: { endsAt?: number; maxRuns?: number } = {};
   if (raw.endsAt !== undefined && raw.endsAt !== null) {
-    if (trigger.value.kind === 'once') return { ok: false, error: 'One-time actions cannot have an end time.' };
-    if (typeof raw.endsAt !== 'number' || !Number.isFinite(raw.endsAt) || raw.endsAt <= 0 || raw.endsAt > MAX_ONCE_AT) {
-      return { ok: false, error: 'The end time must be an absolute timestamp in milliseconds.' };
-    }
-    if (!options.allowPastEndsAt && raw.endsAt <= (options.now ?? Date.now())) return { ok: false, error: 'Pick an end time in the future.' };
+    if (trigger.kind === 'once') refuse('One-time actions cannot have an end time.');
+    if (!isInstant(raw.endsAt)) refuse('The end time must be an absolute timestamp in milliseconds.');
+    if (!options.allowPastEndsAt && raw.endsAt <= (options.now ?? Date.now())) refuse('Pick an end time in the future.');
     limits.endsAt = raw.endsAt;
   }
   if (raw.maxRuns !== undefined && raw.maxRuns !== null) {
-    if (trigger.value.kind === 'once') return { ok: false, error: 'One-time actions cannot have a run limit.' };
-    if (typeof raw.maxRuns !== 'number' || !Number.isSafeInteger(raw.maxRuns) || raw.maxRuns <= 0) {
-      return { ok: false, error: 'The run limit must be a positive whole number.' };
-    }
+    if (trigger.kind === 'once') refuse('One-time actions cannot have a run limit.');
+    if (!whole(1)(raw.maxRuns)) refuse('The run limit must be a positive whole number.');
     limits.maxRuns = raw.maxRuns;
   }
-  if (!Array.isArray(raw.steps) || raw.steps.length === 0) return { ok: false, error: 'Add at least one step.' };
-  if (raw.steps.length > MAX_ACTION_STEPS) return { ok: false, error: `An action has at most ${MAX_ACTION_STEPS} steps.` };
-  const steps: ActionStep[] = [];
-  for (let i = 0; i < raw.steps.length; i++) {
-    const step = validateStep(raw.steps[i], i);
-    if (!step.ok) return fail(step);
-    steps.push(step.value);
-  }
+  if (!Array.isArray(raw.steps) || raw.steps.length === 0) refuse('Add at least one step.');
+  if (raw.steps.length > MAX_ACTION_STEPS) refuse(`An action has at most ${MAX_ACTION_STEPS} steps.`);
+  const steps = Array.from(raw.steps, readStep);
   let name: string | undefined;
   if (raw.name !== undefined && raw.name !== null) {
-    if (typeof raw.name !== 'string') return { ok: false, error: 'The name must be text.' };
+    if (typeof raw.name !== 'string') refuse('The name must be text.');
     const trimmed = raw.name.trim();
-    if (trimmed.length > MAX_NAME_LENGTH) return { ok: false, error: `The name is longer than ${MAX_NAME_LENGTH} characters.` };
+    if (trimmed.length > MAX_NAME_LENGTH) refuse(`The name is longer than ${MAX_NAME_LENGTH} characters.`);
     if (trimmed) name = trimmed;
   }
-  const overlap: OverlapRule = raw.overlap === 'queue' ? 'queue' : 'skip';
-  const enabled = raw.enabled !== false;
-  return { ok: true, value: { name, trigger: trigger.value, steps, overlap, enabled, ...limits } };
+  return { name, trigger, steps, overlap: raw.overlap === 'queue' ? 'queue' : 'skip', enabled: raw.enabled !== false, ...limits };
+}
+
+/** Check and normalize action input. Unknown fields are dropped. */
+export function validateActionInput(raw: unknown, options: { now?: number; allowPastEndsAt?: boolean } = {}): Result<ValidActionInput> {
+  return resultOf(() => readActionInput(raw, options));
 }
 
 /** Throwing form, for callers that report ActionError. */
 export function assertActionInput(raw: unknown, now = Date.now()): ValidActionInput {
-  const result = validateActionInput(raw, { now });
-  if (!result.ok) throw new ActionError('invalid_input', result.error);
-  return result.value;
+  return readActionInput(raw, { now });
 }
 
 /**

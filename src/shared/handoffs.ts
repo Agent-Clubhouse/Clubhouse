@@ -93,6 +93,11 @@ function requireValid(condition: unknown): asserts condition {
   if (!condition) throw new Error('Invalid handoff record.');
 }
 
+/** Whether `a` has the fields of `b` and no others, with the same contents, in any order. */
+const same = (a: unknown, b: unknown): boolean => isRecord(a) && isRecord(b)
+  ? onlyKeys(a, Object.keys(b)) && Object.keys(b).every((key) => same(a[key], b[key]))
+  : a === b;
+
 export function sameHandoffAgent(a: HandoffAgent, b: HandoffAgent): boolean {
   return a.agentId === b.agentId && a.machine === b.machine;
 }
@@ -213,11 +218,7 @@ export function parseHandoff(value: unknown): Handoff {
   const first = history[0];
   requireValid(first.state === 'offered' && first.at === value.createdAt && first.by.kind === 'agent'
     && sameHandoffAgent(first.by.address, value.from));
-  let manifest: HandoffManifestSummary | undefined;
-  if (value.manifest !== undefined) {
-    requireValid(isSummary(value.manifest));
-    manifest = value.manifest;
-  }
+  const manifest = value.manifest as HandoffManifestSummary | undefined;
   let replay: Handoff = {
     schemaVersion: 1, id: value.id, createdAt: value.createdAt, updatedAt: value.createdAt, version: 1,
     from: value.from, to: value.to, ...(value.senderName !== undefined && { senderName: value.senderName as string }), task: { title: value.task.title, brief: value.task.brief }, mode: value.mode,
@@ -229,28 +230,9 @@ export function parseHandoff(value: unknown): Handoff {
   }
   requireValid(value.version === replay.version && value.state === replay.state && value.updatedAt === replay.updatedAt);
   for (const field of ['acceptance', 'progress', 'checkpoint', 'result', 'failure'] as const) {
-    // Both are compared in schema order, independently of JSON property order.
-    const raw = value[field];
     const expected = replay[field];
-    if (expected === undefined) requireValid(raw === undefined);
-    else {
-      requireValid(isRecord(raw) && onlyKeys(raw, Object.keys(expected)));
-      if (field === 'acceptance') {
-        requireValid(isHandoffAgent(raw.by) && isHandoffAgent(raw.target) && replay.acceptance
-          && sameHandoffAgent(raw.by, replay.acceptance.by) && sameHandoffAgent(raw.target, replay.acceptance.target));
-      } else if (field === 'progress') {
-        requireValid(replay.progress && raw.bytesDone === replay.progress.bytesDone && raw.totalBytes === replay.progress.totalBytes);
-      } else if (field === 'checkpoint') {
-        requireValid(isCheckpoint(raw) && replay.checkpoint && raw.projectId === replay.checkpoint.projectId
-          && raw.worktree === replay.checkpoint.worktree && raw.branch === replay.checkpoint.branch && raw.stagingId === replay.checkpoint.stagingId);
-      } else if (field === 'result') {
-        requireValid(isResult(raw) && replay.result && sameHandoffAgent(raw.agent, replay.result.agent)
-          && raw.worktree === replay.result.worktree && raw.branch === replay.result.branch && raw.commit === replay.result.commit);
-      } else {
-        requireValid(isFailure(raw) && replay.failure && raw.step === replay.failure.step && raw.code === replay.failure.code);
-      }
-      requireValid(replay.history.length < HANDOFF_LIMITS.history || isTerminalHandoff(replay.state));
-    }
+    requireValid(same(value[field], expected)
+      && (expected === undefined || replay.history.length < HANDOFF_LIMITS.history || isTerminalHandoff(replay.state)));
   }
   // Leave envelope headroom and room for a terminal event's JSON-escaped result plus its derived copy.
   const byteLimit = HANDOFF_LIMITS.encodedBytes - (isTerminalHandoff(replay.state) ? 0 : HANDOFF_LIMITS.terminalReserveBytes);
@@ -263,17 +245,9 @@ export function transitionHandoff(record: Handoff, event: HandoffTransition, exp
   requireValid(isTransition(event));
   const priorIndex = current.history.findIndex((prior) => prior.operationId === event.operationId);
   if (priorIndex !== -1) {
-    const intent = (value: HandoffTransition) => {
-      const by = value.by.kind === 'agent' ? ['agent', value.by.address.machine, value.by.address.agentId] : ['machine', value.by.machine];
-      let detail: unknown;
-      if (value.state === 'accepted') detail = [value.target.machine, value.target.agentId];
-      if (value.state === 'transferring') detail = value.bytesDone;
-      if (value.state === 'applying') detail = [value.checkpoint.projectId, value.checkpoint.worktree, value.checkpoint.branch, value.checkpoint.stagingId];
-      if (value.state === 'applied') detail = [value.result.agent.machine, value.result.agent.agentId, value.result.worktree, value.result.branch, value.result.commit];
-      if (value.state === 'failed') detail = [value.failure.step, value.failure.code];
-      return JSON.stringify([value.state, by, value.reason, detail]);
-    };
-    if (expectedVersion < 1 || priorIndex !== expectedVersion || intent(current.history[priorIndex]) !== intent(event)) {
+    const prior = current.history[priorIndex];
+    const repeated = same({ ...prior, reason: prior.reason }, { ...event, reason: event.reason, at: prior.at });
+    if (expectedVersion < 1 || priorIndex !== expectedVersion || !repeated) {
       throw new Error('Conflicting handoff operation.');
     }
     return current;
