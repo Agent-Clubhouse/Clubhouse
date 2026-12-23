@@ -679,36 +679,28 @@ export function listSourceAgentTemplates(projectPath: string): Promise<AgentTemp
   return listSourceEntries(projectPath, 'agent template');
 }
 
-async function writeSourceEntryContent(projectPath: string, kind: 'skill' | 'agent template', name: string, content: string): Promise<void> {
+const writeSourceEntry = (kind: 'skill' | 'agent template') => async (projectPath: string, name: string, content: string): Promise<void> => {
   assertSafeEntryName(name, kind);
   const rootSegments = await resolveSourceEntryRootSegments(projectPath, kind);
   await writeSafeEntryContent(projectPath, rootSegments, name, SOURCE_FOLDERS[kind].contentFile, content, kind);
-}
+};
 
-async function deleteSourceEntry(projectPath: string, kind: 'skill' | 'agent template', name: string): Promise<void> {
+const deleteSourceEntry = (kind: 'skill' | 'agent template') => async (projectPath: string, name: string): Promise<void> => {
   assertSafeEntryName(name, kind);
   await deleteSafeEntryDir(projectPath, await resolveSourceEntryRootSegments(projectPath, kind), name, kind);
-}
+};
 
 /** Write the content of a source skill's SKILL.md file. */
-export function writeSourceSkillContent(projectPath: string, skillName: string, content: string): Promise<void> {
-  return writeSourceEntryContent(projectPath, 'skill', skillName, content);
-}
+export const writeSourceSkillContent = writeSourceEntry('skill');
 
 /** Delete a source skill directory. */
-export function deleteSourceSkill(projectPath: string, skillName: string): Promise<void> {
-  return deleteSourceEntry(projectPath, 'skill', skillName);
-}
+export const deleteSourceSkill = deleteSourceEntry('skill');
 
 /** Write the content of a source agent template's README.md file. */
-export function writeSourceAgentTemplateContent(projectPath: string, agentName: string, content: string): Promise<void> {
-  return writeSourceEntryContent(projectPath, 'agent template', agentName, content);
-}
+export const writeSourceAgentTemplateContent = writeSourceEntry('agent template');
 
 /** Delete a source agent template directory. */
-export function deleteSourceAgentTemplate(projectPath: string, agentName: string): Promise<void> {
-  return deleteSourceEntry(projectPath, 'agent template', agentName);
-}
+export const deleteSourceAgentTemplate = deleteSourceEntry('agent template');
 
 /**
  * Read permissions from .claude/settings.local.json in the given worktree.
