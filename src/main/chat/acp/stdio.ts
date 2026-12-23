@@ -14,8 +14,6 @@ import type { AcpConnector, AcpLog, JsonRpcMessage } from './connection';
 
 /** A line longer than this ends the session (it may have been an answer a turn waits for). */
 export const MAX_ACP_LINE_CHARS = 32 * 1024 * 1024;
-/** Stderr kept for diagnostics, from the end. */
-const STDERR_TAIL_CHARS = 8 * 1024;
 
 export interface AcpStdioOpts {
   command: StructuredSpawnCommand;
@@ -23,8 +21,6 @@ export interface AcpStdioOpts {
   /** The agent's whole environment; Clubhouse's own is used (cleaned) when absent. */
   env?: Record<string, string>;
   log?: AcpLog;
-  /** Called with the tail of stderr when the process ends, for an error message. */
-  onStderrTail?(tail: string): void;
   /** Called with the child once spawned (tests hold its handle to check and clean up that exact process). */
   onSpawn?(child: ChildProcessWithoutNullStreams): void;
 }
@@ -59,13 +55,11 @@ export function stdioConnector(opts: AcpStdioOpts): AcpConnector {
     let spawnFailed = false;
     let buffer = '';
     let dropping = false;
-    let stderrTail = '';
 
     const end = (code: number | null, signal: string | null, error?: Error, spawn = false) => {
       if (ended) return;
       ended = true;
       redactor.endRun();
-      if (stderrTail.trim()) opts.onStderrTail?.(stderrTail);
       onEnd({ code, signal, ...(error && { error }), ...(spawn && { spawn }) });
     };
 
@@ -111,7 +105,6 @@ export function stdioConnector(opts: AcpStdioOpts): AcpConnector {
     const logStderr = (text: string) => { if (text.trim()) log('warn', 'ACP agent stderr', { text: text.trim() }); };
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
-      stderrTail = (stderrTail + chunk).slice(-STDERR_TAIL_CHARS);
       logStderr(stderrLog.feed(chunk));
     });
 

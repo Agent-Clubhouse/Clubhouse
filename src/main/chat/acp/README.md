@@ -19,7 +19,7 @@ app-server, Copilot SDK); nothing moves to ACP and nothing falls back to it.
 
 ## Launch spec
 
-`AcpLaunchSpec` is the only provider hook: driver id, provider id, `optIn`,
+`AcpLaunchSpec` is the only provider hook: driver id, provider id,
 the command line (which gets the start's level, for a level set by a launch
 flag), `claims`, `levels` and `loginHint`. A claim covers a fact ACP v1 can't
 advertise (`questions`: the agent asks with `elicitation/create`;

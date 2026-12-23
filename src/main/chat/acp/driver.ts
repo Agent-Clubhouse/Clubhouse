@@ -87,7 +87,6 @@ import { ACP_LEGACY_SET_MODEL, legacyModelChoices, readLegacyModels } from './le
 export interface AcpLaunchSpec {
   id: ChatDriverId;
   provider: string;
-  optIn?: boolean;
   /**
    * Arguments for the agent binary (`ChatDriverStartOptions.binaryPath`).
    * `extraArgs` are the caller's, already validated. `level` is the start's
@@ -157,13 +156,11 @@ export function createAcpChatDriver(spec: AcpLaunchSpec, deps: AcpDriverDeps = {
 class AcpChatDriver implements ChatDriver {
   readonly id: ChatDriverId;
   readonly provider: string;
-  readonly optIn?: boolean;
   private readonly timeouts: AcpTimeouts;
 
   constructor(private readonly spec: AcpLaunchSpec, private readonly deps: AcpDriverDeps) {
     this.id = spec.id;
     this.provider = spec.provider;
-    if (spec.optIn) this.optIn = true;
     this.timeouts = { ...DEFAULT_TIMEOUTS, ...deps.timeouts };
   }
 

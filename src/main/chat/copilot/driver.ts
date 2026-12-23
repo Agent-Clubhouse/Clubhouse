@@ -1422,7 +1422,6 @@ export interface CopilotSdkDriverOptions {
 export class CopilotSdkChatDriver implements ChatDriver {
   readonly id = 'copilot_sdk' as const;
   readonly provider = PROVIDER;
-  readonly optIn = false;
   private readonly log: Log;
 
   constructor(private readonly options: CopilotSdkDriverOptions = {}) {

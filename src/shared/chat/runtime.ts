@@ -779,11 +779,6 @@ export interface ChatDriver {
   readonly id: ChatDriverId;
   readonly provider: string;
   /**
-   * Only used when chosen for its provider (ProviderRuntimeSetting.driver):
-   * never the provider's default, and never a fallback from another driver.
-   */
-  readonly optIn?: boolean;
-  /**
    * Its sessions apply `allowedTools` and `disallowedTools`. Unset: they are
    * ignored, so a caller that depends on them must not use this driver.
    */
