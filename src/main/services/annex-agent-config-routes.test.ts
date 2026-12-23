@@ -78,6 +78,6 @@ it('refreshes the windows here after a saved change, even when the caller has ju
 });
 it('has every body required, and its own limit and codes', () => {
   expect(families.filter((family): family is ParityWrites => 'maxBytes' in family).map(({ name, body, tooLarge, malformed, guarded }) => [name, body, tooLarge, malformed, guarded])).toEqual([
-    ['agent config write', 'required', 'durable_config_too_large', 'invalid_update', false], ['project config write', 'required', 'invalid_body', undefined, false], ['plugin agent config write', 'required', 'plugin_agent_config_too_large', 'invalid_plugin_agent_config', false]]);
+    ['agent config write', 'required', 'durable_config_too_large', 'invalid_update', false], ['plugin agent config write', 'required', 'plugin_agent_config_too_large', 'invalid_plugin_agent_config', false]]);
   expect(families.every(family => family.asCaller === false)).toBe(true);
 });

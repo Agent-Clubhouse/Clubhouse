@@ -380,6 +380,7 @@ describe('preload IPC bridge', () => {
         ['mcp-1'],
         { 'mcp-1': { mode: 'safe' } },
         { folderName: 'builder', branchName: 'builder/work', branchFrom: 'main' },
+        { creationRequestId: 'request-1' },
       )).resolves.toBe('bridge-result');
 
       expect(invoke).toHaveBeenCalledWith(
@@ -394,6 +395,7 @@ describe('preload IPC bridge', () => {
         ['mcp-1'],
         { 'mcp-1': { mode: 'safe' } },
         { folderName: 'builder', branchName: 'builder/work', branchFrom: 'main' },
+        { creationRequestId: 'request-1' },
       );
     });
 
