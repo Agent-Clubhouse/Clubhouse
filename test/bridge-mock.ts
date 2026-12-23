@@ -969,7 +969,6 @@ export function createBridgeMock() {
       readForNavigation: vi.fn(async () => { throw new Error('Canvas is unavailable in the test fixture.'); }),
     },
     voice: {
-      getKeyStatus: async () => ({ enabled: false, key: 'missing' as const, keySource: { source: 'env' as const, name: 'OPENAI_API_KEY' } }),
       checkKeyAgain: async () => ({ enabled: false, key: 'missing' as const, keySource: { source: 'env' as const, name: 'OPENAI_API_KEY' } }),
       startSession: async () => ({ ok: false as const, code: 'off' as const, message: 'Voice is turned off in Dispatcher settings.' }),
       stopSession: asyncNoop,

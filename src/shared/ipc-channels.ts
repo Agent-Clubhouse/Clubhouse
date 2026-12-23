@@ -979,9 +979,7 @@ export const IPC = {
   },
   /** Experimental voice chat with the Dispatcher. No channel takes or returns a key. */
   VOICE: {
-    /** Whether OPENAI_API_KEY is in the environment. Never the key. */
-    GET_KEY_STATUS: 'voice:get-key-status',
-    /** Re-reads the login shell for voice only; other features keep the launch environment. */
+    /** Re-reads the login shell for voice only; other features keep the launch environment. Answers whether OPENAI_API_KEY is in it, never the key. */
     CHECK_KEY_AGAIN: 'voice:check-key-again',
     /** Renderer → main: the media offer ({ transport: 'webrtc', offerSdp }), and nothing else. Answers a VoiceStartResult. */
     START_SESSION: 'voice:start-session',

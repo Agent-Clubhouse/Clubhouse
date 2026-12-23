@@ -773,7 +773,6 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "feedback:status-changed": {"kind":"host-only","reason":"Main-to-renderer feedback status notification; this IPC is not a feedback control."},
   "feedback:captured": {"kind":"host-only","reason":"Main-to-renderer delivery of a native-window screenshot draft for local review."},
   "feedback:record-breadcrumb": {"kind":"host-only","reason":"Records originating local renderer UI breadcrumbs for a later human-reviewed feedback report."},
-  "voice:get-key-status": { kind: 'host-only', reason: 'Experimental voice: found or missing for OPENAI_API_KEY in this computer\'s login-shell environment. The key belongs to the host that would place the call; Annex gets a voice contract in a later slice.' },
   "voice:check-key-again": { kind: 'host-only', reason: 'Experimental voice: re-reads this computer\'s login shell for OPENAI_API_KEY and answers found or missing. Host-local environment only.' },
   "voice:start-session": { kind: 'host-only', reason: 'Experimental voice: this window\'s WebRTC offer goes to OpenAI with the host\'s key, and the window gets the SDP answer and a session id. Annex gets its own voice contract in a later slice.' },
   "voice:stop-session": { kind: 'host-only', reason: 'Experimental voice: the window that started this computer\'s voice session ends it, by session id when it has one.' },
