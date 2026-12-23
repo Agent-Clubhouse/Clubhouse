@@ -2406,7 +2406,7 @@ async function updateDurableConfigInner(
     else delete agent.orchestration;
   }
   try {
-    await writeCreationMutation(projectPath, agents, agent, importedBefore, false, precondition?.accepted, precondition?.persistence, persistenceBefore, [...writtenFields], writePrecondition);
+    await writeCreationMutation(projectPath, agents, agent, importedBefore, { accepted: precondition?.accepted, persistence: precondition?.persistence, persistenceBefore, writtenFields: [...writtenFields], writePrecondition });
     // Guided Save acknowledges durable persistence, not just the debounced cache.
     if (rollbackProvider) await flushAgentConfig(projectPath).catch((error: unknown) => { throw noteFailureStage(error, 'flush'); });
   } catch (err) {
@@ -2678,9 +2678,15 @@ function cloneAgent(agent: DurableAgentConfig): DurableAgentConfig {
   return JSON.parse(JSON.stringify(agent)) as DurableAgentConfig;
 }
 
+interface CreationMutationOptions {
+  deferFlush?: boolean; accepted?: (snapshot: Readonly<DurableAgentConfig>) => void; persistence?: SettingsCommitPrecondition;
+  persistenceBefore?: DurableAgentConfig; writtenFields?: readonly string[]; writePrecondition?: AgentConfigWritePrecondition;
+}
+
 async function writeCreationMutation(
   projectPath: string, agents: DurableAgentConfig[], agent: DurableAgentConfig,
-  before: DurableAgentConfig | undefined, deferFlush = false, accepted?: (snapshot: Readonly<DurableAgentConfig>) => void, persistence?: SettingsCommitPrecondition, persistenceBefore?: DurableAgentConfig, writtenFields?: readonly string[], writePrecondition?: AgentConfigWritePrecondition,
+  before: DurableAgentConfig | undefined,
+  { deferFlush, accepted, persistence, persistenceBefore, writtenFields, writePrecondition }: CreationMutationOptions,
 ): Promise<void> {
   const attempted = before && cloneAgent(agent);
   // Ordinary eager saves need ownership receipts too. This identity adds no authority;
@@ -2782,18 +2788,7 @@ async function mutateAgentRecord(
   assertAgentMutationAuthority();
   const before = scope ? cloneAgent(agent) : undefined;
   fn(agent);
-  await writeCreationMutation(
-    projectPath,
-    agents,
-    agent,
-    before,
-    activeCreations.get(agentId)?.deferWritesUntilReady,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    writePrecondition,
-  );
+  await writeCreationMutation(projectPath, agents, agent, before, { deferFlush: activeCreations.get(agentId)?.deferWritesUntilReady, writePrecondition });
   if (flush) await flushAgentConfig(projectPath);
   return cloneAgent(agent);
 }
@@ -4461,10 +4456,10 @@ async function mutateGuardedRecord(
   projectPath: string,
   agentId: string,
   precondition: ManagedSetupCommitPrecondition | undefined,
-  fields: Parameters<typeof writeCreationMutation>[8],
+  writtenFields: readonly string[],
   fn: (agent: DurableAgentConfig) => void,
   /** Asked when the write happens, not when the change was requested. */
-  deferWrites: () => Parameters<typeof writeCreationMutation>[4] = () => false,
+  deferWrites?: () => boolean | undefined,
 ): Promise<DurableAgentConfig> {
   const scope = currentCreationGit();
   // Preparation may let the file watcher replace a clean cache. Read the
@@ -4480,7 +4475,7 @@ async function mutateGuardedRecord(
   const before = scope ? cloneAgent(agent) : undefined;
   const persistenceBefore = precondition?.persistence ? cloneAgent(agent) : undefined;
   fn(agent);
-  await writeCreationMutation(projectPath, agents, agent, before, deferWrites(), precondition?.accepted, precondition?.persistence, persistenceBefore, fields);
+  await writeCreationMutation(projectPath, agents, agent, before, { deferFlush: deferWrites?.(), accepted: precondition?.accepted, persistence: precondition?.persistence, persistenceBefore, writtenFields });
   return agent;
 }
 
