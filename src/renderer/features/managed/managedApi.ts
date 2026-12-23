@@ -102,6 +102,10 @@ export function useLive<T>(load: () => Promise<T>, deps: unknown[], enabled = tr
     load().then((v) => { if (id === seq.current) { setValue(v); setError(null); } })
       .catch((err) => { if (id === seq.current) setError(errorText(err)); });
   }, [enabled, ...deps]);
+  // A save that finishes after the page moved on reloads what is shown now, not what it was started for.
+  const latest = useRef(run);
+  latest.current = run;
+  const reload = useCallback(() => latest.current(), []);
   useEffect(() => {
     // New ids: the last answer was about something else, so it doesn't show meanwhile.
     setValue(null);
@@ -111,7 +115,7 @@ export function useLive<T>(load: () => Promise<T>, deps: unknown[], enabled = tr
     const off = subscribe(run);
     return () => { seq.current++; off(); };
   }, [run, enabled]);
-  return { value, error, reload: run };
+  return { value, error, reload };
 }
 
 export function useManagedParts(kind: ManagedPartKind, enabled = true) {
