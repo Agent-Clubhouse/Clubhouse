@@ -3,7 +3,7 @@ import { Button } from '../../components/Button';
 import { InstructionEditor } from './InstructionEditor';
 import type { ManagedPart, ManagedPartConsumer, ManagedPartSummary } from '../../../shared/managed-agents-types';
 import { ImpactDialog, needsImpactDialog } from './ImpactDialog';
-import { errorText, isStale, managed, sourceLabel, unwrap } from './managedApi';
+import { errorText, isStale, managed, sourceLabel, unwrap, useManagedAction } from './managedApi';
 import { restartAfterSave } from './restart';
 import { StaleEditDialog } from './StaleEditDialog';
 import { GripIcon, PartCatalogStatus, WildcardBar } from './parts-ui';
