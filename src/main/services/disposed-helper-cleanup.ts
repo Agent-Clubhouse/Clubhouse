@@ -11,7 +11,8 @@
  *
  * All only act on what they can see. A project that can't be read, or a
  * parent project that isn't registered, counts as still holding the
- * orchestrator, and those rows stay for Settings' Remove and Clear all.
+ * orchestrator, and those rows stay for Settings' Remove and Clear all. So does
+ * a row that a helper still in use names as its orchestrator.
  *
  * A disposed helper keeps no connection either (#4598): its links end with the
  * disposal, as a deleted agent's do, and a pass after each start ends the ones
@@ -30,7 +31,7 @@ import { onAppEvent } from './app-event-bus';
 import { forgetConnectionAgent, forgetConnectionAgents } from './connection-grants';
 import { listAllConnectionDirections } from './connection-grants-store';
 import { getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
-import { archivableHelpers, archiveHelpers } from './disposed-helper-archive';
+import { archivableHelpers, archiveHelpers, neededByLiveAgents } from './disposed-helper-archive';
 import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
 import * as projectStore from './project-store';
@@ -121,11 +122,13 @@ async function removeDisposedHelpersOfInner(projectPath: string, orchestratorId:
     const tag = `${parent.key}\0${parent.id}`;
     if (seen.has(tag)) continue;
     seen.add(tag);
-    for (const row of (await readProjects([projectPath])).rows) {
+    const { rows, listFailed } = await readProjects([projectPath]);
+    const needed = neededByLiveAgents(rows.flatMap((row) => row.agents), !listFailed && rows.every((row) => row.readable));
+    for (const row of rows) {
       if (!row.readable) continue;
       const ids: string[] = [];
       for (const config of row.agents) {
-        if (isDisposedAgent(config) && config.parentAgentId === parent.id && await parentKey(row, config) === parent.key) ids.push(config.id);
+        if (isDisposedAgent(config) && !needed.has(config) && config.parentAgentId === parent.id && await parentKey(row, config) === parent.key) ids.push(config.id);
       }
       for (const id of await archive(row.projectPath, ids, 'orchestrator_deleted')) {
         removed++;
@@ -151,12 +154,13 @@ export async function removeOrphanedDisposedHelpers(): Promise<{ removed: number
     // No project list is no projects seen, not a clean install.
     const complete = !listFailed && rows.every((r) => r.readable);
     const byKey = new Map(rows.map((r) => [r.key, r]));
+    const needed = neededByLiveAgents(rows.flatMap((r) => r.agents), complete);
     let removedThisPass = 0;
     for (const row of rows) {
       if (!row.readable) continue;
       const ids: string[] = [];
       for (const config of row.agents) {
-        if (!isDisposedAgent(config)) continue;
+        if (!isDisposedAgent(config) || needed.has(config)) continue;
         if (config.parentAgentId) {
           const parentProject = byKey.get(await parentKey(row, config));
           if (!parentProject || !parentProject.readable) continue;

@@ -13,7 +13,7 @@ vi.mock('./helper-index', () => ({ listHelpersEverywhere: vi.fn(async () => []) 
 vi.mock('./git-service', () => ({ isInsideGitRepo: async () => false }));
 
 import { clearAgentConfigCache, flushAllAgentConfigs, listDurable, takeDisposedRows } from './agent-config';
-import { agentsBeforeArchivePath, ARCHIVE_AFTER_MS, archivableHelpers, archiveHelpers, helperArchivePath, readHelperArchive } from './disposed-helper-archive';
+import { agentsBeforeArchivePath, ARCHIVE_AFTER_MS, archivableHelpers, archivedHelperIds, archiveHelpers, helperArchivePath, readHelperArchive } from './disposed-helper-archive';
 
 const row = (id: string, extra: Partial<DurableAgentConfig> = {}): DurableAgentConfig =>
   ({ id, name: id, color: 'indigo', createdAt: '2026-01-01T00:00:00.000Z', ...extra }) as DurableAgentConfig;
@@ -76,14 +76,31 @@ describe('archiving deleted helpers', () => {
     expect(saved().map((agent) => agent.id)).toEqual(['lead']);
   });
 
-  it('starts a new line after one a crash cut short, and says the archive isn’t whole', async () => {
+  it('starts a new line after one a crash cut short, which takes nothing from the archive', async () => {
     seed([row('lead'), gone('h1')]);
     fs.mkdirSync(path.dirname(helperArchivePath(project)), { recursive: true });
     fs.writeFileSync(helperArchivePath(project), '{"archivedAt":"x","agent":{"id":"h');
+    expect(await readHelperArchive(project)).toEqual({ entries: [], whole: true });
+    // A second try that failed too, in the middle of its marker.
+    fs.appendFileSync(helperArchivePath(project), '\n{"cu');
     expect(await archiveHelpers(project, ['h1'])).toEqual(['h1']);
     const { entries, whole } = await readHelperArchive(project);
     expect(entries.map((entry) => entry.agent.id)).toEqual(['h1']);
-    expect(whole).toBe(false);
+    expect(whole).toBe(true);
+  });
+
+  it('knows its helpers’ ids and sessions, also after more are added, and refuses to say while a line can’t be used', async () => {
+    const ids = async () => { const { ids, sessionIds } = await archivedHelperIds(project); return [[...ids], [...sessionIds]]; };
+    expect(await ids()).toEqual([[], []]);
+    seed([row('lead'), gone('h1', { lastSessionId: 's2', sessionHistory: [{ sessionId: 's1' }] } as never), gone('h2')]);
+    await archiveHelpers(project, ['h1']);
+    expect(await ids()).toEqual([['h1'], ['s2', 's1']]);
+    await archiveHelpers(project, ['h2']);
+    expect(await ids()).toEqual([['h1', 'h2'], ['s2', 's1']]);
+    const text = fs.readFileSync(helperArchivePath(project), 'utf-8');
+    fs.writeFileSync(helperArchivePath(project), `damaged\n${text}`);
+    expect((await readHelperArchive(project)).whole).toBe(false);
+    await expect(archivedHelperIds(project)).rejects.toThrow('can’t be read completely');
   });
 
   it('takes nothing out of agents.json when the archive can’t be written', async () => {

@@ -95,6 +95,17 @@ describe('removeDisposedHelpersOf (#3186)', () => {
     expect(ids(B)).toEqual(['x2', 'lead']);
   });
 
+  it.each([['the same project', A], ['another', B]])('keeps one a helper still in use, in %s, names as its orchestrator, and those above it', async (_name, home) => {
+    W.agents.set(A, [
+      row('mid', { parentAgentId: 'lead', disposedAt: DISPOSED }), row('low', { parentAgentId: 'mid', disposedAt: DISPOSED }),
+      row('free', { parentAgentId: 'lead', disposedAt: DISPOSED }),
+    ]);
+    W.agents.set(home, [...W.agents.get(home) ?? [], row('live', { parentAgentId: 'low', ...(home !== A && { parentProjectPath: A }) })]);
+    expect(await removeDisposedHelpersOf(A, 'lead')).toBe(1);
+    expect(await removeOrphanedDisposedHelpers()).toEqual({ removed: 0, complete: true });
+    expect(W.removed).toEqual([[A, 'free']]);
+  });
+
   it('does nothing while the orchestrator is still there, as when a helper is only disposed', async () => {
     W.agents.set(A, [row('lead', { disposedAt: DISPOSED }), row('h1', { parentAgentId: 'lead', disposedAt: DISPOSED })]);
     expect(await removeDisposedHelpersOf(A, 'lead')).toBe(0);

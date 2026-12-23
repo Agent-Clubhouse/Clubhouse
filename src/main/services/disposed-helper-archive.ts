@@ -38,25 +38,61 @@ async function readIfPresent(file: string): Promise<string | null> {
   }
 }
 
+/** Written after a line that a crash or a full disk cut short: that line's record never left agents.json. */
+const CUT = '{"cut":true}';
+
 function parseArchive(text: string): { entries: ArchivedHelper[]; whole: boolean } {
   const entries: ArchivedHelper[] = [];
   let whole = true;
-  for (const line of text.split('\n')) {
-    if (!line) continue;
+  // From the end: whether what follows says that this line was never finished.
+  let unfinished = true;
+  for (const line of text.split('\n').reverse()) {
+    if (!line || line === CUT) { unfinished = line === CUT; continue; }
     try {
       const entry = JSON.parse(line) as ArchivedHelper | null;
-      if (typeof entry?.agent?.id === 'string' && entry.agent.id) { entries.push(entry); continue; }
+      if (typeof entry?.agent?.id === 'string' && entry.agent.id) { entries.push(entry); unfinished = false; continue; }
     } catch {
-      // telemetry-exempt: a line a crash cut short; its record never left agents.json.
+      // telemetry-exempt: told to the caller below, unless it is a line that was never finished.
     }
-    whole = false;
+    if (!unfinished) whole = false;
   }
-  return { entries, whole };
+  return { entries: entries.reverse(), whole };
 }
 
-/** A project's archived helpers; `whole` is false when a line can't be used. Throws when the file is there but can't be read. */
+/** A project's archived helpers; `whole` is false when a finished line can't be used. Throws when the file is there but can't be read. */
 export async function readHelperArchive(projectPath: string): Promise<{ entries: ArchivedHelper[]; whole: boolean }> {
   return parseArchive(await readIfPresent(helperArchivePath(projectPath)) ?? '');
+}
+
+export interface ArchivedIds { ids: ReadonlySet<string>; sessionIds: ReadonlySet<string> }
+const NO_IDS: ArchivedIds = { ids: new Set(), sessionIds: new Set() };
+const idsRead = new Map<string, { stamp: string; found: ArchivedIds }>();
+
+/**
+ * The ids a project's archived helpers had, and their sessions'. Read after
+ * agents.json, a helper is in one of the two. Throws when the archive can't be
+ * read whole, so a caller that must know every helper refuses.
+ */
+export async function archivedHelperIds(projectPath: string): Promise<ArchivedIds> {
+  const file = helperArchivePath(projectPath);
+  let stamp: string;
+  try {
+    const stat = await fsp.stat(file);
+    stamp = `${stat.ino} ${stat.size} ${stat.mtimeMs}`;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+    return NO_IDS; // telemetry-exempt: nothing archived yet.
+  }
+  const last = idsRead.get(file);
+  if (last?.stamp === stamp) return last.found;
+  const { entries, whole } = await readHelperArchive(projectPath);
+  if (!whole) throw new Error('The archive of deleted helpers can’t be read completely');
+  const found = {
+    ids: new Set(entries.map(({ agent }) => agent.id)),
+    sessionIds: new Set(entries.flatMap(({ agent }) => [agent.lastSessionId, ...(agent.sessionHistory ?? []).map((session) => session.sessionId)]).filter((id): id is string => !!id)),
+  };
+  idsRead.set(file, { stamp, found });
+  return found;
 }
 
 const recordsIn = (text: string) => new Set(parseArchive(text).entries.map((entry) => JSON.stringify(entry.agent)));
@@ -77,7 +113,7 @@ async function saveRows(projectPath: string, rows: readonly DurableAgentConfig[]
   // Appended, so another Clubhouse adding at the same time loses nothing.
   const handle = await fsp.open(file, 'a', 0o600);
   try {
-    await handle.appendFile((text && !text.endsWith('\n') ? '\n' : '') + lines.join(''), 'utf-8');
+    await handle.appendFile((text && !text.endsWith('\n') ? `\n${CUT}\n` : '') + lines.join(''), 'utf-8');
     await handle.sync();
   } finally {
     await handle.close();
@@ -97,6 +133,26 @@ export async function archiveHelpers(projectPath: string, ids: Iterable<string>)
   return moved;
 }
 
+/** These agents, their orchestrators, and theirs in turn. */
+function withOrchestrators(all: readonly DurableAgentConfig[], agents: DurableAgentConfig[]): Set<DurableAgentConfig> {
+  const byId = new Map<string, DurableAgentConfig[]>();
+  for (const agent of all) byId.set(agent.id, [...byId.get(agent.id) ?? [], agent]);
+  const found = new Set<DurableAgentConfig>();
+  const queue = [...agents];
+  while (queue.length) {
+    const agent = queue.pop()!;
+    if (found.has(agent)) continue;
+    found.add(agent);
+    if (agent.parentAgentId) queue.push(...byId.get(agent.parentAgentId) ?? []);
+  }
+  return found;
+}
+
+/** The agents that aren't deleted, and every deleted one they still name as their orchestrator. `complete` as below. */
+export function neededByLiveAgents(all: readonly DurableAgentConfig[], complete: boolean): Set<DurableAgentConfig> {
+  return withOrchestrators(all, all.filter((agent) => !isDisposedAgent(agent) || (!complete && !!agent.orchestration)));
+}
+
 /**
  * The deleted helpers that may be archived, per project. One stays while a
  * record that stays names it as its orchestrator, in any project. `complete`:
@@ -108,16 +164,7 @@ export function archivableHelpers(
 ): Map<string, string[]> {
   const old = (agent: DurableAgentConfig) => isDisposedAgent(agent) && Date.parse(agent.disposedAt!) <= now - ARCHIVE_AFTER_MS;
   const all = projects.flatMap((project) => project.agents);
-  const byId = new Map<string, DurableAgentConfig[]>();
-  for (const agent of all) byId.set(agent.id, [...byId.get(agent.id) ?? [], agent]);
-  const staying = new Set<DurableAgentConfig>();
-  const queue = all.filter((agent) => !old(agent) || (!complete && !!agent.orchestration));
-  while (queue.length) {
-    const agent = queue.pop()!;
-    if (staying.has(agent)) continue;
-    staying.add(agent);
-    if (agent.parentAgentId) queue.push(...byId.get(agent.parentAgentId) ?? []);
-  }
+  const staying = withOrchestrators(all, all.filter((agent) => !old(agent) || (!complete && !!agent.orchestration)));
   return new Map(projects.map((project) => [project.projectPath, project.agents.filter((agent) => !staying.has(agent)).map((agent) => agent.id)] as const)
     .filter(([, ids]) => ids.length > 0));
 }

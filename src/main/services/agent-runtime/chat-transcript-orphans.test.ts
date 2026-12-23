@@ -153,7 +153,7 @@ describe('orphan transcript cleanup', () => {
     const archive = path.join(project, '.clubhouse', '.local', 'deleted-helpers.jsonl');
     const line = (id: string) => `${JSON.stringify({ archivedAt: '2026-01-10T00:00:00.000Z', agent: { id, name: id } })}\n`;
     fs.mkdirSync(path.dirname(archive), { recursive: true });
-    fs.writeFileSync(archive, `${line(HELPER_GONE)}{"archivedAt"`);
+    fs.writeFileSync(archive, `{"archivedAt"\n${line(HELPER_GONE)}`);
     await expectSkipped();
     fs.writeFileSync(archive, line(HELPER_GONE));
     await expectRun([QUICK_GONE]);
