@@ -49,8 +49,8 @@ import { canonicalHash } from '../../asset-catalog/canonical-hash';
 import { CLUBHOUSE_MCP_PART_ID, CLUBHOUSE_PART_ALWAYS_ON, isListed, managedPluginSelections, type ManagedPartSummary, type InertManagedPartSummary, type ManagedPartContent, type ManagedPartKind, type ManagedPluginSelection, type ManagedTemplateSettings } from '../../../../shared/managed-agents-types';
 import type { DurableAgentConfig, Project } from '../../../../shared/types';
 import { agentRegistry } from '../../agent-registry';
-import { capToHolder, checkSelfTarget, checkToolGrant } from '../grant-check';
-import { callApprovalVersion } from '../../grant-requests';
+import { capToHolder, checkSelfTarget, checkToolGrant, type GrantCheck } from '../grant-check';
+import { approvalCovers, callApprovalVersion, type ConsumedCallApproval } from '../../grant-requests';
 import { askFirst, describeCallsForAsk } from '../ask-first';
 import { REMOTE_MANAGEMENT_PROPERTIES } from '../../dispatcher-federation-policy';
 import { resolveArgTargets, resolvedAgentGrantTarget, type ArgTargets } from '../arg-targets';
@@ -297,6 +297,32 @@ function checkConsumerExecutionPolicy(callerId: string, agent: DurableAgentConfi
   if (refused) throw new ArgError(refused);
 }
 
+/** Ask the user first when the grants say so: what they approved, if it was needed, or what to tell the agent instead of running. */
+async function allowedOrAsked(
+  callerId: string, tool: string, args: Record<string, unknown>, grants: ToolGrant, targets: ArgTargets, context: string,
+): Promise<{ asked?: McpToolResult; approval?: ConsumedCallApproval }> {
+  const check = checkToolGrant(callerId, grants, args, undefined, targets);
+  if (check.ok !== false) return {};
+  if (check.reason !== 'ask_first') return { asked: errorResult(check.message) };
+  const outcome = await askFirst(callerId, tool, args, check.asks, context);
+  return outcome.kind === 'asked' ? { asked: errorResult(outcome.text) } : { approval: outcome.approval };
+}
+
+/** Right before a write: a fresh refusal beats any approval, and only what the user approved covers Ask first. */
+function assertStillAllowed(fresh: GrantCheck, approval: ConsumedCallApproval | undefined, context: string): void {
+  if (fresh.ok === false && (fresh.reason !== 'ask_first' || !approval || !approvalCovers(approval, context, fresh.asks))) throw new ArgError(fresh.message);
+}
+
+/** Runs `work`, which reads projects, and returns the registry generation it saw. Throws when that changed meanwhile. */
+async function inOneProjectGeneration(work: () => Promise<void>): Promise<number> {
+  const before = projectStore.projectRegistryMutationState();
+  if (before.pending) throw new ArgError('The project registry is changing. Try again.');
+  await work();
+  const after = projectStore.projectRegistryMutationState();
+  if (after.pending || after.generation !== before.generation) throw new ArgError('The project changed during authorization. Try again.');
+  return after.generation;
+}
+
 /** Exact per-consumer approval, retained through each service write. A preview token is never approval. */
 async function authorizePushWrites(
   callerId: string, args: Record<string, unknown>, pinned: PinnedWriteTarget[],
@@ -309,24 +335,13 @@ async function authorizePushWrites(
   let targets = await targetMap(pinned);
   const context = grantApprovalContext(callerId, 'push_agent_template', args, PUSH_GRANTS, targets);
   const version = callApprovalVersion(callerId);
-  let approval: import('../../grant-requests').ConsumedCallApproval | undefined;
-  {
-    const initial = checkToolGrant(callerId, PUSH_GRANTS, args, undefined, targets);
-    if (initial.ok === false) {
-      if (initial.reason !== 'ask_first') return { asked: errorResult(initial.message) };
-      const outcome = await askFirst(callerId, 'push_agent_template', args, initial.asks, context);
-      if (outcome.kind === 'asked') return { asked: errorResult(outcome.text) };
-      approval = outcome.approval;
-    }
-  }
+  const allowed = await allowedOrAsked(callerId, 'push_agent_template', args, PUSH_GRANTS, targets, context);
+  if (allowed.asked) return { asked: allowed.asked };
+  const { approval } = allowed;
   const checkTemplateWrite = () => {
     if (callApprovalVersion(callerId) !== version) throw new ArgError('Permissions changed after authorization. Request approval again.');
     const libraryContext = grantApprovalContext(callerId, 'push_agent_template', args, PUSH_GRANTS, targets);
-    const fresh = checkToolGrant(callerId, PUSH_LIBRARY_GRANT, args);
-    if (fresh.ok === false && (fresh.reason !== 'ask_first' || !approval || approval.scope.context !== libraryContext
-      || !fresh.asks.every((ask) => approval!.scope.asks.some((allowed) => allowed.action === ask.action && allowed.where === ask.where)))) {
-      throw new ArgError(fresh.message);
-    }
+    assertStillAllowed(checkToolGrant(callerId, PUSH_LIBRARY_GRANT, args), approval, libraryContext);
   };
   return { checkTemplateWrite, guard: (projectPath, agentId, settings = {}) => {
     const original = pinned.find((row) => row.project.path === projectPath && row.config.id === agentId);
@@ -336,18 +351,15 @@ async function authorizePushWrites(
     const needsConnection = Object.keys(settings).length > 0;
     return {
       prepare: async () => {
-        const before = projectStore.projectRegistryMutationState();
-        if (before.pending) throw new ArgError('The project registry is changing. Try again.');
-        const current = await resolveFresh();
-        if (current.length !== pinned.length || current.some((row, i) => row.config.id !== pinned[i].config.id || row.project.path !== pinned[i].project.path)) {
-          throw new ArgError('A template consumer changed after authorization. Request approval again.');
-        }
-        for (const row of current) checkConsumerExecutionPolicy(callerId, row.config, settingsFor.get(JSON.stringify([row.project.path, row.config.id])) ?? {}, row.project.path);
-        prepared = current.find((row) => row.project.path === projectPath && row.config.id === agentId)!;
-        targets = await targetMap(current);
-        const after = projectStore.projectRegistryMutationState();
-        if (after.pending || after.generation !== before.generation) throw new ArgError('The project changed during authorization. Try again.');
-        generation = after.generation;
+        generation = await inOneProjectGeneration(async () => {
+          const current = await resolveFresh();
+          if (current.length !== pinned.length || current.some((row, i) => row.config.id !== pinned[i].config.id || row.project.path !== pinned[i].project.path)) {
+            throw new ArgError('A template consumer changed after authorization. Request approval again.');
+          }
+          for (const row of current) checkConsumerExecutionPolicy(callerId, row.config, settingsFor.get(JSON.stringify([row.project.path, row.config.id])) ?? {}, row.project.path);
+          prepared = current.find((row) => row.project.path === projectPath && row.config.id === agentId)!;
+          targets = await targetMap(current);
+        });
       },
       check: (agent) => {
         const registry = projectStore.projectRegistryMutationState();
@@ -364,11 +376,7 @@ async function authorizePushWrites(
           throw new ArgError('Template settings, including model and provider, require an existing connection. No settings were applied.');
         }
         checkConsumerExecutionPolicy(callerId, agent, settings, projectPath);
-        const fresh = checkToolGrant(callerId, PUSH_GRANTS, args, undefined, targets);
-        if (fresh.ok === false && (fresh.reason !== 'ask_first' || !approval
-          || !fresh.asks.every((ask) => approval!.scope.asks.some((allowed) => allowed.action === ask.action && allowed.where === ask.where)))) {
-          throw new ArgError(fresh.message);
-        }
+        assertStillAllowed(checkToolGrant(callerId, PUSH_GRANTS, args, undefined, targets), approval, context);
       },
     };
   } };
@@ -708,28 +716,19 @@ export function registerManagedTools(): void {
       let targets = await targetMap(pinned);
       const context = grantApprovalContext(callerId, 'set_agent_setup', args, SETUP_GRANT, targets);
       const approvalVersion = callApprovalVersion(callerId);
-      const check = checkToolGrant(callerId, SETUP_GRANT, args, undefined, targets);
-      let approval: import('../../grant-requests').ConsumedCallApproval | undefined;
-      if (check.ok === false) {
-        if (check.reason !== 'ask_first') return errorResult(check.message);
-        const outcome = await askFirst(callerId, 'set_agent_setup', args, check.asks, context);
-        if (outcome.kind === 'asked') return errorResult(outcome.text);
-        approval = outcome.approval;
-      }
+      const allowed = await allowedOrAsked(callerId, 'set_agent_setup', args, SETUP_GRANT, targets, context);
+      if (allowed.asked) return allowed.asked;
       let prepared = pinned;
       let projectGeneration = projectStore.projectRegistryMutationState().generation;
       const precondition: agentConfig.ManagedSetupCommitPrecondition = {
         prepare: async () => {
-          const before = projectStore.projectRegistryMutationState();
-          if (before.pending) throw new ArgError('The project registry is changing. Try again.');
-          prepared = await resolveTarget();
-          if (prepared.config.id !== pinned.config.id || prepared.project.path !== pinned.project.path) {
-            throw new ArgError('The setup target changed after authorization. Make a new call and request approval again.');
-          }
-          targets = await targetMap(prepared);
-          const after = projectStore.projectRegistryMutationState();
-          if (after.pending || after.generation !== before.generation) throw new ArgError('The project changed during authorization. Try again.');
-          projectGeneration = after.generation;
+          projectGeneration = await inOneProjectGeneration(async () => {
+            prepared = await resolveTarget();
+            if (prepared.config.id !== pinned.config.id || prepared.project.path !== pinned.project.path) {
+              throw new ArgError('The setup target changed after authorization. Make a new call and request approval again.');
+            }
+            targets = await targetMap(prepared);
+          });
         },
         check: (agent) => {
           const registry = projectStore.projectRegistryMutationState();
@@ -742,17 +741,12 @@ export function registerManagedTools(): void {
             throw new ArgError('The setup target or permissions changed after authorization. Request approval again.');
           }
           // Use the SAME declaration object that keys targets. An absent target
-          // is never permission to write, and a fresh refusal beats any approval.
+          // is never permission to write.
           const checkedTargets = targets.get(SETUP_GRANT);
           if (checkedTargets?.length !== 1 || checkedTargets[0].agentId !== pinned.config.id || checkedTargets[0].projectPath !== pinned.project.path) {
             throw new ArgError('The setup target is unavailable or changed.');
           }
-          const fresh = checkToolGrant(callerId, SETUP_GRANT, args, undefined, targets);
-          if (fresh.ok === false && (fresh.reason !== 'ask_first' || !approval
-            || approval.scope.context !== context
-            || !fresh.asks.every((ask) => approval!.scope.asks.some((allowed) => allowed.action === ask.action && allowed.where === ask.where)))) {
-            throw new ArgError(fresh.message);
-          }
+          assertStillAllowed(checkToolGrant(callerId, SETUP_GRANT, args, undefined, targets), allowed.approval, context);
         },
       };
       const current = await svc().getSetup(pinned.project.path, pinned.config.id);

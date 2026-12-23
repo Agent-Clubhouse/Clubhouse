@@ -43,6 +43,12 @@ export interface ConsumedCallApproval {
   readonly scope: CallApprovalScope;
 }
 
+/** Whether the user approved every one of `asks` for a call in this context. */
+export function approvalCovers(approval: ConsumedCallApproval, context: string, asks: CallApprovalScope['asks']): boolean {
+  return approval.scope.context === context
+    && asks.every((ask) => approval.scope.asks.some((approved) => approved.action === ask.action && approved.where === ask.where));
+}
+
 interface Entry { request: GrantRequest; key: string; scope?: CallApprovalScope }
 
 const pending = new PendingRequestQueue<Entry, GrantRequestChange>({

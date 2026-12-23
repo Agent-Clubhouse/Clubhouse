@@ -30,7 +30,7 @@ import {
   type GrantCheck, type GrantCheckWire, type ToolGroups,
 } from './grant-check';
 import { askFirst, type AskFirstRefusal } from './ask-first';
-import { callKey, callApprovalVersion, type ConsumedCallApproval } from '../grant-requests';
+import { approvalCovers, callKey, callApprovalVersion, type ConsumedCallApproval } from '../grant-requests';
 import { resolveArgTargets, resolveGroupProjectArgs, type ArgTargets } from './arg-targets';
 import { recordGrantDecision } from '../grant-telemetry';
 import { recordDispatcherControl } from '../../telemetry/dispatcher-telemetry';
@@ -86,8 +86,7 @@ export function callGrantIsApproved(agentId: string, toolName: string, args: Rec
   const current = approvedCall.getStore();
   const approval = current?.approval;
   return check.reason === 'ask_first' && current?.key === callKey(agentId, toolName, args)
-    && !!context && approval?.scope.context === context
-    && check.asks.every((ask) => approval.scope.asks.some((approved) => approved.action === ask.action && approved.where === ask.where));
+    && !!context && !!approval && approvalCovers(approval, context, check.asks);
 }
 
 /** Check if a value matches a JSON Schema type (handles array vs object correctly). */

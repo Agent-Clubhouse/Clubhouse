@@ -11,7 +11,7 @@ import { remoteAskOrigin } from './ask-origin';
 import { GRANT_REQUEST_DETAILS_MAX, GRANT_REQUEST_REASON_MAX, type GrantRequest } from '../../../shared/grant-requests';
 import { getDurableConfig } from '../agent-config';
 import { agentRegistry } from '../agent-registry';
-import { callKey, consumeCallApprovalScope, recordGrantRequest, type CallApprovalScope, type ConsumedCallApproval } from '../grant-requests';
+import { approvalCovers, callKey, consumeCallApprovalScope, recordGrantRequest, type CallApprovalScope, type ConsumedCallApproval } from '../grant-requests';
 import { appLog } from '../log-service';
 import type { AskedAction } from './grant-check';
 import { installTelemetryExportApprovalDisplay, telemetryExportArgumentDisplay } from '../agent-runtime/telemetry-export-tool-display';
@@ -90,8 +90,7 @@ async function askFirstOnce(agentId: string, toolName: string, args: Record<stri
   const key = callKey(agentId, toolName, args);
   const scope: CallApprovalScope = { context: context ?? callKey(agentId, toolName, { args, asks }), asks: asks.map(({ action, where }) => ({ action, where })) };
   const approval = consumeCallApprovalScope(key);
-  if (approval?.scope.context === scope.context
-    && asks.every((ask) => approval.scope.asks.some((original) => original.action === ask.action && original.where === ask.where))) {
+  if (approval && approvalCovers(approval, scope.context, asks)) {
     appLog('core:mcp', 'info', 'Ask-first call approved by the user', { meta: { agentId, toolName } });
     return { kind: 'approved', approval };
   }
