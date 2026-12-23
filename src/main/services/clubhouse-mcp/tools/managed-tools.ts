@@ -490,7 +490,7 @@ const PLUGIN_SELECTIONS = {
     required: ['id', 'enabled', 'excludedConstituents'],
   },
 } as const;
-const PROJECT = { type: 'string', description: 'Project name, id or path, from list_projects. Use the full path when more than one project matches.' } as const;
+const PROJECT = { type: 'string', description: 'Project name or path, from list_projects. Use the full path when more than one project matches.' } as const;
 const AGENT = { type: 'string', description: 'Agent id or name, from list_agents.' } as const;
 
 function pluginSelectionsArg(args: Record<string, unknown>, fallback?: ManagedPluginSelection[]): ManagedPluginSelection[] | undefined {
@@ -965,7 +965,12 @@ export function registerManagedTools(): void {
       return jsonResult({ status: 'deleted' });
     });
 
-  describeCallsForAsk('create_managed_agent', (args) => `Create ${String(args.name)} in ${String(args.project)}.${args.connectToDispatcher === true ? ' Connect only that new agent to the Dispatcher controller in both directions. Each direction can read, message and wake, with clear and compact off. Existing user switches stay as they are.' : ''}`);
+  // The call names its project by path; the person is shown the project's name, and the path among the arguments.
+  const projectLabel = async (ref: string) => {
+    const project = matchProjects(await projectStore.peekProjects(), ref)[0];
+    return project ? project.displayName || project.name : ref;
+  };
+  describeCallsForAsk('create_managed_agent', async (args) => `Create ${String(args.name)} in ${await projectLabel(String(args.project))}.${args.connectToDispatcher === true ? ' Connect only that new agent to the Dispatcher controller in both directions. Each direction can read, message and wake, with clear and compact off. Existing user switches stay as they are.' : ''}`);
   tool('create_managed_agent', CREATE_GRANTS.map((g) => ({ ...g, askHandledByTool: true })),
     'Create a durable agent, asleep. connectToDispatcher: true asks for the separate connection.bootstrap permission on only this new agent, Ask first by default. Once connected, its generated wake_agent and send_message tools become available. Without it, ask the user to enable Connect to Dispatcher; an unconnected agent cannot be woken or messaged here. Both connection directions start with read, message and wake on, clear and compact off. Retrying the same connected creation in this app session returns its receipt, not another agent. By default it is Clubhouse managed, from a template or a full setup, in its own worktree (or folder). Explicit settings override the template field by field; omitted settings inherit it. The CLI is settings.orchestrator and its model is settings.model, not top-level arguments or settings.provider. With no CLI in either, the project CLI then the app default applies. managed: false makes a plain agent instead, in its own worktree, that reads its own files; it takes settings but no template or parts. settings.orchestration.connectToDispatcher is not accepted. An explicit sandbox or approval policy is checked with the resulting other axis; an unverified host default requires authority for its broadest possible policy.',
     { ...REMOTE_MANAGEMENT_PROPERTIES, project: PROJECT, importId: { type: 'string', description: 'Optional. The owned import receipt id, only to create or retry the initial agent of that repository import without duplicating it: its exact effective choices get a separate human review and a persistent creation/recovery link. Omit for a normal or additional durable agent on any registered project, including an imported one.' }, name: S, color: S, connectToDispatcher: { type: 'boolean', description: 'Connect only the agent created by this call, with separate approval. Default false.' }, managed: { type: 'boolean', description: 'false for a plain (unmanaged) agent. Default true.' }, templateId: S, blocks: IDS, skills: IDS, mcps: IDS, plugins: PLUGIN_SELECTIONS, settings: {
@@ -993,6 +998,8 @@ export function registerManagedTools(): void {
       // Validate without normalizing: creation merges these over the template itself.
       checkTemplateSettings(settings);
       const project = await resolveProject(requireString(args, 'project'));
+      // From here on the call names the resolved project, so its check, its approval and the new agent stay on that one.
+      const pinnedArgs = { ...args, project: project.path };
       const importId = optionalString(args, 'importId');
       if (importId) {
         const imported = await projectImportService.projectForAgent(callerId, importId);
@@ -1035,7 +1042,7 @@ export function registerManagedTools(): void {
       // Templates and orchestration defaults cannot implicitly bootstrap a connection.
       input.settings = { ...input.settings, orchestration: { ...input.settings?.orchestration, connectToDispatcher: false } };
       if (importId) {
-        const creationCall = callKey(callerId, 'create_managed_agent', { ...args, project: project.path }).split('\0');
+        const creationCall = callKey(callerId, 'create_managed_agent', pinnedArgs).split('\0');
         const creationKey = creationCall[creationCall.length - 1];
         const existing = await projectImportService.agentCreationFor(callerId, importId, creationKey, agentConfig.listDurable);
         if (existing) return jsonResult({
@@ -1070,7 +1077,7 @@ export function registerManagedTools(): void {
         const original = await prepare();
         const { prepared, review } = original;
         const assertFilesystem = await projectImportService.agentFilesystemGuard(callerId, importId);
-        const approvalArgs = { ...args, project: project.path, review, template: original.template };
+        const approvalArgs = { ...pinnedArgs, review, template: original.template };
         const approval = await approveImportCall(callerId, 'create_managed_agent', approvalArgs, CREATE_GRANTS, { agentReview: review });
         if (approval.kind === 'asked') return jsonResult({ status: 'needs_approval', importId, projectId: project.id, agentCreated: false, agentStarted: false, message: approval.text });
         const assertCurrent = async () => {
@@ -1086,7 +1093,7 @@ export function registerManagedTools(): void {
           operation: creation,
           run: (gitArgs, cwd, signal) => projectImportService.runAgentGit(callerId, importId, gitArgs, cwd, signal, assertCurrent),
         }, operation);
-        return createDispatcherManagedAgent(callerId, args, project, CREATE_GRANTS,
+        return createDispatcherManagedAgent(callerId, pinnedArgs, project, CREATE_GRANTS,
           () => projectImportService.createAgentOnce(callerId, importId, creationKey, agentConfig.listDurable,
             async (_importedProject, requestId) => inImportScope({ importId, requestId, key: creationKey, state: 'creating' },
               () => asDispatcher(callerId, () => createManagedAgent(project.path, { ...input, creationRequestId: requestId, preserveOnFailure: true }, checkAccess, prepared)))),
@@ -1102,7 +1109,7 @@ export function registerManagedTools(): void {
             },
           });
       }
-      return createDispatcherManagedAgent(callerId, args, project, CREATE_GRANTS,
+      return createDispatcherManagedAgent(callerId, pinnedArgs, project, CREATE_GRANTS,
         () => asDispatcher(callerId, () => createManagedAgent(project.path, input, checkAccess, undefined, { capGrants })));
     });
 

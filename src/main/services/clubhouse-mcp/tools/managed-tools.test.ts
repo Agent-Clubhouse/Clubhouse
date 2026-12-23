@@ -1894,6 +1894,35 @@ describe('the project and agent a call names are the ones its permission was che
     expect(vi.mocked(deleteAgent).mock.calls[0].slice(0, 2)).toEqual(['/second', 'two']);
   });
 
+  it('keeps an approved creation on the project the person was shown, and creates once', async () => {
+    grantMock.granted = false;
+    await updateAgentGrantChanges('dispatcher', () => ({ changes: [{ action: 'agent.create', target: { kind: 'any' }, mode: 'ask' }] }));
+    try {
+      registry([{ id: 'p1', name: 'Shared', path: '/first' }, { id: 'p2', name: 'Other', path: '/second' }], {});
+      const args = { project: 'Shared', name: 'fresh' };
+      expect((await call('create_managed_agent', args)).json.status).toBe('needs_approval');
+      const [first] = listGrantRequests();
+      expect(first.details).toContain('Create fresh in Shared.');
+      expect(first.details).toContain('/first');
+      takeGrantRequest(first.requestId, true);
+
+      // The name now belongs to the other project: that is a new question.
+      registry([{ id: 'p1', name: 'Renamed', path: '/first' }, { id: 'p2', name: 'Shared', path: '/second' }], {});
+      expect((await call('create_managed_agent', args)).json.status).toBe('needs_approval');
+      expect(state.agents.size).toBe(0);
+      expect(listGrantRequests().map((r) => r.details)).toEqual([expect.stringContaining('/second')]);
+
+      // The approved project is still the approved one under its new name.
+      const made = await call('create_managed_agent', { ...args, project: 'Renamed' });
+      expect(made.isError, made.content[0].text).toBeFalsy();
+      expect(state.agents.size).toBe(1);
+      expect((await call('create_managed_agent', { ...args, project: 'Renamed' })).json.status).toBe('needs_approval');
+      expect(state.agents.size).toBe(1);
+    } finally {
+      await updateAgentGrantChanges('dispatcher', () => undefined);
+    }
+  });
+
   it('refuses an agent named like the id of an agent in another project, and takes its own id', async () => {
     registry([{ id: 'p1', name: 'First', path: '/first' }, { id: 'p2', name: 'Second', path: '/second' }],
       { '/first': [plain('one', 'two')], '/second': [plain('two', 'Lead')] });
