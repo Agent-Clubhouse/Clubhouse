@@ -1,8 +1,10 @@
 // Usage: node scripts/validate-helper-benchmarks.mjs [--check | --format]
 import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 
-// Keep these offline schema checks aligned with src/shared/helper-benchmarks.ts
+// Keep these aligned with src/shared/helper-benchmarks.ts (reading a model id)
 // and the built-in IDs in src/shared/providers/descriptors.ts.
 const PROVIDER_IDS = new Set(['antigravity-cli', 'claude-code', 'codex-cli', 'copilot-cli']);
 
@@ -125,7 +127,7 @@ function validateEntries(entries, path, errors) {
   });
 }
 
-function validateBenchmarkCatalog(raw) {
+export function validateBenchmarkCatalog(raw) {
   const errors = [];
   if (!isRecord(raw)) return { ok: false, errors: ['Catalog must be an object'] };
   if (raw.schemaVersion !== 1) errors.push('schemaVersion must be 1');
@@ -216,10 +218,12 @@ function main(args) {
   console.log(`Validated ${result.catalog.benchmarks.length} benchmark datasets (${result.catalog.catalogRevision}).`);
 }
 
-try {
-  main(process.argv.slice(2));
-} catch (error) {
-  // Report file, JSON, and catalog errors as CLI diagnostics.
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    main(process.argv.slice(2));
+  } catch (error) {
+    // Report file, JSON, and catalog errors as CLI diagnostics.
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 }
