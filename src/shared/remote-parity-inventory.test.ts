@@ -374,73 +374,15 @@ it('classifies all 13 #4676 annex:* channels (3 remote, 10 host-only) with regis
   expect(remainingAnnex).toEqual([]);
 });
 
-it('backs the #4662 read-only managed-library and project inventory channels with registered host routes', () => {
-  const expected: ReadonlyArray<[string, string, string]> = [
-    [IPC.MANAGED.LIST_PARTS, 'GET', '/api/v1/app/managed-library/parts'],
-    [IPC.MANAGED.GET_PART, 'GET', '/api/v1/app/managed-library/parts/part'],
-    [IPC.MANAGED.CONSUMERS, 'GET', '/api/v1/app/managed-library/parts/part/consumers'],
-    [IPC.MANAGED.MODEL_EFFORTS, 'GET', '/api/v1/app/managed-library/model-efforts'],
-    [IPC.MANAGED.PROJECT_TEMPLATES, 'GET', '/api/v1/app/managed-library/project-templates'],
-    [IPC.MANAGED.PROJECT_GIT_EXCLUDES, 'GET', '/api/v1/projects/project/managed/git-excludes'],
-    [IPC.MANAGED.PROJECT_PARTS, 'GET', '/api/v1/projects/project/managed/parts'],
-    [IPC.MANAGED.PREVIEW_DRAFT, 'POST', '/api/v1/projects/project/managed/preview-draft'],
-    [IPC.MANAGED.PREVIEW, 'POST', '/api/v1/projects/project/agents/agent/managed/preview'],
-    [IPC.MANAGED.PREVIEW_UNMANAGE, 'GET', '/api/v1/projects/project/agents/agent/managed/preview-unmanage'],
-    [IPC.MANAGED.PREVIEW_CONVERT, 'GET', '/api/v1/projects/project/agents/agent/managed/preview-convert'],
-    [IPC.MANAGED.PERSONA_COPIES, 'GET', '/api/v1/projects/project/agents/agent/managed/persona-copies'],
-  ];
-  for (const [channel, method, routePath] of expected) {
-    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+it('names no remote equivalent for library edits nothing remote can make, and leaves no managed channel unclassified', () => {
+  for (const channel of [IPC.MANAGED.DELETE_PART, IPC.MANAGED.CREATE_AGENT, IPC.MANAGED.ADD_PROJECT_TEMPLATE]) {
+    expect(REMOTE_PARITY_INVENTORY[channel].kind, channel).toBe('host-only');
   }
-});
-
-it('backs the #4662 managed-library and template write channels with registered host routes', () => {
-  const expected: ReadonlyArray<[string, string, string]> = [
-    [IPC.MANAGED.CREATE_PART, 'POST', '/api/v1/app/managed-library/parts'],
-    [IPC.MANAGED.UPDATE_PART, 'PATCH', '/api/v1/app/managed-library/parts/part'],
-    [IPC.MANAGED.FORK_PART, 'POST', '/api/v1/app/managed-library/parts/part/fork'],
-    [IPC.MANAGED.DELETE_PART, 'POST', '/api/v1/app/managed-library/parts/part/delete'],
-    [IPC.MANAGED.RESTORE_PART_REVISION, 'POST', '/api/v1/app/managed-library/parts/part/restore-revision'],
-    [IPC.MANAGED.DELETE_TEMPLATE, 'DELETE', '/api/v1/app/managed-library/templates/template'],
-    [IPC.MANAGED.TEMPLATE_FROM_AGENT, 'POST', '/api/v1/projects/project/agents/agent/managed/template-from-agent'],
-  ];
-  for (const [channel, method, routePath] of expected) {
-    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+  // An agent's own remote settings can still do these three.
+  for (const channel of [IPC.MANAGED.CREATE_PART, IPC.MANAGED.UPDATE_PART, IPC.MANAGED.FORK_PART]) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { path: '/api/v1/managed-parts/operations' } } });
   }
-});
-
-it('backs the #4662 managed agent creation, switching and settings write channels with registered host routes', () => {
-  const expected: ReadonlyArray<[string, string, string]> = [
-    [IPC.MANAGED.CREATE_AGENT, 'POST', '/api/v1/projects/project/managed/agents'],
-    [IPC.MANAGED.CONVERT_AGENT, 'POST', '/api/v1/projects/project/agents/agent/managed/convert'],
-    [IPC.MANAGED.UNMANAGE, 'POST', '/api/v1/projects/project/agents/agent/managed/unmanage'],
-    [IPC.MANAGED.APPLY_SETTINGS, 'POST', '/api/v1/projects/project/agents/agent/managed/settings'],
-    [IPC.MANAGED.SET_CLUBHOUSE_FEATURES, 'PATCH', '/api/v1/projects/project/agents/agent/managed/clubhouse-features'],
-    [IPC.MANAGED.REMOVE_PERSONA_COPIES, 'POST', '/api/v1/projects/project/agents/agent/managed/persona-copies/remove'],
-  ];
-  for (const [channel, method, routePath] of expected) {
-    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
-  }
-});
-
-it('backs the #4662 repository parts and templates review/import channels with registered host routes and zero remaining unclassified managed channels', () => {
-  const expected: ReadonlyArray<[string, string, string]> = [
-    [IPC.MANAGED.REVIEW_PROJECT_PART, 'POST', '/api/v1/projects/project/managed/parts/review'],
-    [IPC.MANAGED.ADD_PROJECT_PART, 'POST', '/api/v1/projects/project/managed/parts/add'],
-    [IPC.MANAGED.UPDATE_PROJECT_PART, 'POST', '/api/v1/projects/project/managed/parts/part/update'],
-    [IPC.MANAGED.KEEP_PROJECT_PART, 'POST', '/api/v1/projects/project/managed/parts/part/keep'],
-    [IPC.MANAGED.REVIEW_PROJECT_TEMPLATE, 'POST', '/api/v1/projects/project/managed/templates/review'],
-    [IPC.MANAGED.ADD_PROJECT_TEMPLATE, 'POST', '/api/v1/projects/project/managed/templates/add'],
-    [IPC.MANAGED.UPDATE_PROJECT_TEMPLATE, 'POST', '/api/v1/projects/project/managed/templates/template/update'],
-    [IPC.MANAGED.KEEP_PROJECT_TEMPLATE, 'POST', '/api/v1/projects/project/managed/templates/template/keep'],
-  ];
-  for (const [channel, method, routePath] of expected) {
-    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
-  }
-  const remainingManaged = Object.entries(REMOTE_PARITY_INVENTORY)
-    .filter(([id, row]) => id.startsWith('managed:') && row.kind === 'legacy-unclassified')
-    .map(([id]) => id);
-  expect(remainingManaged).toEqual([]);
+  expect(Object.entries(REMOTE_PARITY_INVENTORY).filter(([id, row]) => id.startsWith('managed:') && row.kind === 'legacy-unclassified')).toEqual([]);
 });
 
 it('backs all 22 #4664 connection management and canvas navigation channels with registered routes and leaves zero unclassified channels', () => {

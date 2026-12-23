@@ -7,7 +7,6 @@ import {
   absent, answer, bool, checked, count, dictionaryOf, either, hostCalls, listOf, needPage, nullable, num, oneOf, onlyTrue, optional, record, text,
   type HostSend, type Read,
 } from './annex-host-call';
-import { managedReadCalls } from './annex-managed-reads-client';
 import { telemetryParityCalls } from './annex-telemetry-parity-client';
 
 const HOST = 'studio';
@@ -72,7 +71,7 @@ describe('a plain request to another computer', () => {
   });
 });
 
-const calls = (send: HostSend) => ({ ...agentParityCalls(send), ...managedReadCalls(send), ...groupParityCalls(send), ...appParityCalls(send) });
+const calls = (send: HostSend) => ({ ...agentParityCalls(send), ...groupParityCalls(send), ...appParityCalls(send) });
 type Calls = ReturnType<typeof calls>;
 const run = (send: HostSend, name: keyof Calls, args: unknown[]) => (calls(send)[name] as (machine: string, ...rest: unknown[]) => Promise<unknown>)(HOST, ...args);
 
@@ -86,19 +85,6 @@ describe('calls whose answer is passed on as sent', () => {
     ['requestCreateDurable', ['p 1', { name: 'Ada', color: 'indigo' }], 'POST /api/v1/projects/p%201/agents/durable', { name: 'Ada', color: 'indigo' }],
     ['requestWorktreeStatus', ['p1', 'a/1'], 'GET /api/v1/projects/p1/agents/a%2F1/worktree-status'],
     ['requestUndoAgentGrantChange', ['p1', 'a1', 'change-1'], 'POST /api/v1/projects/p1/agents/a1/grants/undo', { historyEntryId: 'change-1' }],
-    ['requestManagedLibraryParts', ['skill', { offset: 0, limit: 5 }], 'GET /api/v1/app/managed-library/parts?kind=skill&offset=0&limit=5'],
-    ['requestManagedLibraryPart', ['part-1'], 'GET /api/v1/app/managed-library/parts/part-1'],
-    ['requestManagedLibraryPartConsumers', ['part-1'], 'GET /api/v1/app/managed-library/parts/part-1/consumers'],
-    ['requestManagedModelEfforts', ['codex'], 'GET /api/v1/app/managed-library/model-efforts?cli=codex'],
-    ['requestManagedProjectTemplates', [], 'GET /api/v1/app/managed-library/project-templates'],
-    ['requestManagedProjectGitExcludes', ['p1'], 'GET /api/v1/projects/p1/managed/git-excludes'],
-    ['requestManagedProjectParts', ['p1'], 'GET /api/v1/projects/p1/managed/parts'],
-    ['requestManagedPreviewDraft', ['p1', { draft: 1 }], 'POST /api/v1/projects/p1/managed/preview-draft', { draft: 1 }],
-    ['requestManagedPreview', ['p1', 'a1', { setup: 1 }], 'POST /api/v1/projects/p1/agents/a1/managed/preview', { setup: { setup: 1 } }],
-    ['requestManagedPreview', ['p1', 'a1'], 'POST /api/v1/projects/p1/agents/a1/managed/preview', {}],
-    ['requestManagedPreviewUnmanage', ['p1', 'a1'], 'GET /api/v1/projects/p1/agents/a1/managed/preview-unmanage'],
-    ['requestManagedPreviewConvert', ['p1', 'a1'], 'GET /api/v1/projects/p1/agents/a1/managed/preview-convert'],
-    ['requestManagedPersonaCopies', ['p1', 'a1'], 'GET /api/v1/projects/p1/agents/a1/managed/persona-copies'],
     ['requestGroupParityList', [], 'GET /api/v1/group-projects/host-views'],
     ['requestGroupParityList', [{ offset: 1, limit: 2 }], 'GET /api/v1/group-projects/host-views?offset=1&limit=2'],
     ['requestGroupParityScopeOptions', [], 'GET /api/v1/group-projects/scope-options'],
@@ -127,18 +113,6 @@ describe('calls whose answer is passed on as sent', () => {
   it.each<[keyof Calls, unknown[], string]>([
     ['requestUndoAgentGrantChange', ['p1', 'a1', '../bad'], 'permission change id'],
     ['requestUndoAgentGrantChange', ['p1', '../bad', 'change-1'], 'agentId'],
-    ['requestManagedLibraryParts', ['nonsense'], 'managed part kind'],
-    ['requestManagedLibraryParts', ['skill', { limit: 100_000 }], 'limit'],
-    ['requestManagedLibraryPart', ['../bad'], 'managed partId'],
-    ['requestManagedLibraryPartConsumers', ['../bad'], 'managed partId'],
-    ['requestManagedModelEfforts', ['../bad'], 'cli'],
-    ['requestManagedProjectGitExcludes', ['../bad'], 'projectId'],
-    ['requestManagedProjectParts', ['../bad'], 'projectId'],
-    ['requestManagedPreviewDraft', ['../bad', {}], 'projectId'],
-    ['requestManagedPreview', ['p1', '../bad'], 'agentId'],
-    ['requestManagedPreviewUnmanage', ['p1', '../bad'], 'agentId'],
-    ['requestManagedPreviewConvert', ['../bad', 'a1'], 'projectId'],
-    ['requestManagedPersonaCopies', ['p1', '../bad'], 'agentId'],
     ['requestGroupParityList', [{ offset: -1 }], 'offset'],
     ['requestGroupParityCoverage', [{ groupProjectId: '../bad' }], 'groupProjectId'],
     ['requestGroupParityCoverage', [{ limit: 0 }], 'limit'],

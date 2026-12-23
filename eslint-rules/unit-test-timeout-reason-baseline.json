@@ -30,7 +30,6 @@
     "src/main/services/annex-group-delete-stores.test.ts": 1,
     "src/main/services/annex-held-delivery.test.ts": 2,
     "src/main/services/annex-managed-mcps-host.test.ts": 1,
-    "src/main/services/annex-managed-writes.test.ts": 1,
     "src/main/services/annex-project-files-contract.test.ts": 1,
     "src/main/services/annex-project-files.test.ts": 1,
     "src/main/services/annex-server-file-system-routes.test.ts": 24,
