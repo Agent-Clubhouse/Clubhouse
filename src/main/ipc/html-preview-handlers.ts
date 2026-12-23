@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron';
+import { BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { HTML_PREVIEW_LIMITS, type HtmlPreviewOpen } from '../../shared/html-preview';
 import {
@@ -9,7 +9,8 @@ import {
 } from '../services/html-preview-host';
 import { openHtmlFullView, sweepHtmlFullViews } from '../services/html-preview-full-view';
 import { listHtmlPreviewPermissions, revokeHtmlPreviewPermission } from '../services/html-preview-permissions';
-import { stringArg, withHostValidatedArgs, type ArgValidator } from './validation';
+import { stringArg, type ArgValidator } from './validation';
+import { handleWithEvent } from './handle';
 function owner(event: IpcMainInvokeEvent) {
   if (
     !BrowserWindow.fromWebContents(event.sender) ||
@@ -46,44 +47,20 @@ const remember: ArgValidator<'file' | 'project' | undefined> = (value) => {
 export function registerHtmlPreviewHandlers(): void {
   void sweepHtmlFullViews().catch(() => {}); // telemetry-exempt: only owned expired copies are considered; unsafe or locked files are retained.
   // Human app-window bridge only. There is no Annex, tool, plugin or Browser grant route.
-  ipcMain.handle(
-    IPC.HTML_PREVIEW.OPEN,
-    withHostValidatedArgs([input], (event, snapshot) => openHtmlPreview(owner(event as IpcMainInvokeEvent), snapshot), IPC.HTML_PREVIEW.OPEN),
-  );
-  ipcMain.handle(
-    IPC.HTML_PREVIEW.STATUS,
-    withHostValidatedArgs([id], (event, key) => htmlPreviewState(owner(event as IpcMainInvokeEvent), key), IPC.HTML_PREVIEW.STATUS),
-  );
-  ipcMain.handle(
-    IPC.HTML_PREVIEW.ALLOW_REMOTE,
-    withHostValidatedArgs([id, remember], (event, key, scope) =>
-      allowHtmlPreviewRemote(owner(event as IpcMainInvokeEvent), key, scope),
-      IPC.HTML_PREVIEW.ALLOW_REMOTE,
-    ),
-  );
-  ipcMain.handle(
-    IPC.HTML_PREVIEW.CLOSE,
-    withHostValidatedArgs([id], (event, key) => closeHtmlPreview(owner(event as IpcMainInvokeEvent), key), IPC.HTML_PREVIEW.CLOSE),
-  );
-  ipcMain.handle(
-    IPC.HTML_PREVIEW.FULL_VIEW,
-    withHostValidatedArgs([input], (event, snapshot) => {
-      owner(event as IpcMainInvokeEvent);
-      return openHtmlFullView(snapshot.source);
-    }, IPC.HTML_PREVIEW.FULL_VIEW),
-  );
-  ipcMain.handle(
-    IPC.HTML_PREVIEW.PERMISSIONS,
-    withHostValidatedArgs([], (event) => {
-      owner(event as IpcMainInvokeEvent);
-      return listHtmlPreviewPermissions();
-    }, IPC.HTML_PREVIEW.PERMISSIONS),
-  );
-  ipcMain.handle(
-    IPC.HTML_PREVIEW.REVOKE,
-    withHostValidatedArgs([id], (event, key) => {
-      owner(event as IpcMainInvokeEvent);
-      return revokeHtmlPreviewPermission(key);
-    }, IPC.HTML_PREVIEW.REVOKE),
-  );
+  handleWithEvent(IPC.HTML_PREVIEW.OPEN, [input], (event, snapshot) => openHtmlPreview(owner(event), snapshot));
+  handleWithEvent(IPC.HTML_PREVIEW.STATUS, [id], (event, key) => htmlPreviewState(owner(event), key));
+  handleWithEvent(IPC.HTML_PREVIEW.ALLOW_REMOTE, [id, remember], (event, key, scope) => allowHtmlPreviewRemote(owner(event), key, scope));
+  handleWithEvent(IPC.HTML_PREVIEW.CLOSE, [id], (event, key) => closeHtmlPreview(owner(event), key));
+  handleWithEvent(IPC.HTML_PREVIEW.FULL_VIEW, [input], (event, snapshot) => {
+    owner(event);
+    return openHtmlFullView(snapshot.source);
+  });
+  handleWithEvent(IPC.HTML_PREVIEW.PERMISSIONS, [], (event) => {
+    owner(event);
+    return listHtmlPreviewPermissions();
+  });
+  handleWithEvent(IPC.HTML_PREVIEW.REVOKE, [id], (event, key) => {
+    owner(event);
+    return revokeHtmlPreviewPermission(key);
+  });
 }
