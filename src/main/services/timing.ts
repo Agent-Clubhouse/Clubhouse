@@ -29,6 +29,26 @@ export function every(callback: () => void | Promise<unknown>, intervalMs: numbe
   };
 }
 
+/** One call waiting for its delay. A start while it waits keeps the wait it has. It never keeps the process alive. */
+export function pendingCall(callback: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    start(delayMs: number): void {
+      if (timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        callback();
+      }, delayMs);
+      timer.unref?.();
+    },
+    clear(): void {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
+    },
+    isPending(): boolean { return timer !== undefined; },
+  };
+}
+
 /** The time source and native timer calls a deadline runs on. */
 export interface TimerClock {
   now(): number;
