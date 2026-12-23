@@ -1577,11 +1577,6 @@ export class ChatAgentRuntime implements AgentRuntime {
     // One of each but the start; the newest goes last.
     if (event.type !== 'session_started') this.controlEvents = this.controlEvents.filter((e) => e.type !== event.type);
     this.controlEvents.push(next);
-    // Bounded: at most one of each type now, so this never drops anything; if it did, never the start.
-    if (this.controlEvents.length > MAX_CONTROL_EVENTS) {
-      const start = this.controlEvents[0]?.type === 'session_started' ? [this.controlEvents[0]] : [];
-      this.controlEvents = [...start, ...this.controlEvents.slice(start.length).slice(-(MAX_CONTROL_EVENTS - start.length))];
-    }
   }
 
   getSessionId(): string {
@@ -4140,7 +4135,6 @@ export class ChatAgentRuntime implements AgentRuntime {
 
 /** Events that set what the composer offers: see getSessionControlEvents. */
 const CONTROL_EVENT_TYPES: ReadonlySet<ChatEvent['type']> = new Set(['session_started', 'session_info', 'mode_changed', 'model_changed', 'commands_available']);
-export const MAX_CONTROL_EVENTS = 8;
 
 /** Native turn starts remembered for receipts still out; bounded when one never settles. */
 const OBSERVED_NATIVE_TURNS = 64;

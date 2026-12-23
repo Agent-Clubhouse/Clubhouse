@@ -42,7 +42,7 @@ vi.mock('./delivery-unknown-ledger', () => ({
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: (...args: unknown[]) => { broadcasts.calls.push(args); } }));
 
 import { readChatTranscript } from './chat-transcript';
-import { ChatAgentRuntime, ChatInputOutcomeUnknownError, ChatStartCancelledError, MAX_CONTROL_EVENTS } from './chat-runtime';
+import { ChatAgentRuntime, ChatInputOutcomeUnknownError, ChatStartCancelledError } from './chat-runtime';
 import { appendChatEvent } from './chat-transcript';
 import { FakeChatDriver } from './fake-chat-driver';
 import { ClaudeChatDriver } from '../../chat/claude/driver';
@@ -6703,7 +6703,6 @@ describe('ChatAgentRuntime', () => {
     const events = runtime.getSessionControlEvents();
     // One start, one merged session_info, and the latest mode, model and commands at most.
     expect(events.length).toBeLessThanOrEqual(5);
-    expect(events.length).toBeLessThanOrEqual(MAX_CONTROL_EVENTS);
     expect(events[0].type).toBe('session_started');
     expect(events.filter((e) => e.type === 'mode_changed').map((e) => (e.data as { level: string }).level)).toEqual(['ask']);
     expect(events.some((e) => e.type === 'commands_available')).toBe(true);
