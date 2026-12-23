@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  closedRecord, copyFields, exactRecord, isBoolean, isString, listOf, matching, nullable, oneOf, openRecord, optional, text, whole, type Checked,
+  closedRecord, copyFields, exactRecord, isBoolean, isString, listOf, mapOf, matching, nullable, oneOf, openRecord, optional, text, whole, type Checked,
 } from './shapes';
 
 describe('single values', () => {
@@ -59,6 +59,14 @@ describe('listOf', () => {
   it('gives a check the item alone, not its place in the list', () => {
     const atMost = (value: unknown, max = 10): value is number => typeof value === 'number' && value <= max;
     expect(listOf(atMost)([5, 5])).toBe(true);
+  });
+});
+
+describe('mapOf', () => {
+  it('checks every value under any name, and refuses lists', () => {
+    const sizes = mapOf(whole(0));
+    expect([{}, { a: 1, 'b c': 2 }].every(sizes)).toBe(true);
+    expect([{ a: 1, b: '2' }, { a: undefined }, [1], [], null, undefined, 'a'].some(sizes)).toBe(false);
   });
 });
 

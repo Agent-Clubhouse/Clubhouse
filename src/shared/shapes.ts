@@ -56,6 +56,10 @@ export const either = <A, B>(first: Check<A>, second: Check<B>): Check<A | B> =>
 export const listOf = <T>(check: Check<T>, max = Infinity): Check<T[]> =>
   (value: unknown): value is T[] => Array.isArray(value) && value.length <= max && value.every((item) => check(item));
 
+/** A record used as a map: any names, and every value fits. */
+export const mapOf = <T>(check: Check<T>): Check<Record<string, T>> =>
+  (value: unknown): value is Record<string, T> => isRecord(value) && Object.values(value).every((item) => check(item));
+
 /** A record whose named fields fit. Other fields are ignored. */
 export const openRecord = <F extends Fields>(fields: F): Check<RecordOf<F>> => {
   const checks = Object.entries(fields);
