@@ -24,7 +24,7 @@ import { moveFinishedQuickAgents } from './finished-quick-agents-store';
 import { serialQueue } from '../util/serial-queue';
 import { listenerSet } from '../util/listener-set';
 import { inNamedOrder } from '../../shared/named-order';
-import { pickTruthy } from '../../shared/records';
+import { isRecord, pickTruthy } from '../../shared/records';
 
 const CURRENT_VERSION = 1;
 
@@ -189,20 +189,16 @@ const IMPORT_PROVENANCE_FILE = 'project-import-provenance.json';
 const IMPORT_PROVENANCE_MAX = 4096;
 
 function validImportMembership(entry: unknown): entry is RepositoryImportMembership {
-  if (!entry || typeof entry !== 'object') return false;
-  const value = entry as Record<string, unknown>;
-  return typeof value.destination === 'string' && path.isAbsolute(value.destination) && value.destination.length <= 4096
-    && typeof value.importId === 'string' && /^[a-f0-9-]{36}$/.test(value.importId)
-    && typeof value.agentId === 'string' && value.agentId.length > 0 && value.agentId.length <= 200
-    && (value.retiredBy === undefined || (typeof value.retiredBy === 'string' && /^[a-f0-9-]{36}$/.test(value.retiredBy)));
+  return isRecord(entry) && typeof entry.destination === 'string' && path.isAbsolute(entry.destination) && entry.destination.length <= 4096
+    && typeof entry.importId === 'string' && /^[a-f0-9-]{36}$/.test(entry.importId)
+    && typeof entry.agentId === 'string' && entry.agentId.length > 0 && entry.agentId.length <= 200
+    && (entry.retiredBy === undefined || (typeof entry.retiredBy === 'string' && /^[a-f0-9-]{36}$/.test(entry.retiredBy)));
 }
 
 function isValidProject(entry: unknown): entry is Project {
-  if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) return false;
-  const p = entry as Record<string, unknown>;
-  return typeof p.id === 'string' && p.id !== ''
-    && typeof p.name === 'string'
-    && typeof p.path === 'string' && p.path !== '';
+  return isRecord(entry) && typeof entry.id === 'string' && entry.id !== ''
+    && typeof entry.name === 'string'
+    && typeof entry.path === 'string' && entry.path !== '';
 }
 
 interface MigrateResult {
@@ -318,18 +314,11 @@ function mergeDuplicates(projects: Project[]): { projects: Project[]; merged: Me
  * registry. Malformed individual entries are dropped; valid ones are kept.
  */
 function migrate(raw: unknown): MigrateResult {
-  let entries: unknown[];
+  // v0 was a bare array. A future version we don't fully understand keeps its projects array too.
+  const source: Record<string, unknown> = Array.isArray(raw) ? { projects: raw } : isRecord(raw) ? raw : {};
+  if (!Array.isArray(source.projects)) throw new InvalidStoreError('Unrecognised project store shape');
 
-  if (Array.isArray(raw)) {
-    // v0: bare array (pre-versioning)
-    entries = raw;
-  } else if (raw != null && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).projects)) {
-    // v1, or a future version we don't fully understand — preserve its projects array
-    entries = (raw as Record<string, unknown>).projects as unknown[];
-  } else {
-    throw new InvalidStoreError('Unrecognised project store shape');
-  }
-
+  const entries: unknown[] = source.projects;
   const valid = entries.filter(isValidProject);
   const dropped = entries.length - valid.length;
   if (dropped > 0 && valid.length === 0) {
@@ -337,7 +326,6 @@ function migrate(raw: unknown): MigrateResult {
     throw new InvalidStoreError(`All ${dropped} project entries are malformed`);
   }
   const { projects, merged } = mergeDuplicates(valid);
-  const source = !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   if (source.repositoryImports !== undefined && (!Array.isArray(source.repositoryImports) || source.repositoryImports.length > REPOSITORY_IMPORT_MAX
     || !source.repositoryImports.every(validImportMembership))) throw new InvalidStoreError('Invalid repository import membership');
   return {
@@ -591,20 +579,15 @@ async function loadStore(forChange: boolean): Promise<ProjectStoreV1> {
   return store;
 }
 
-async function writeStore(
-  store: ProjectStoreV1,
-  beforeCommit?: () => void,
-  options?: { retirement?: boolean },
-): Promise<void> {
-  return registryMutation(() => writeStoreInner(store, beforeCommit, options));
+function writeStore(...args: Parameters<typeof writeStoreInner>): Promise<void> {
+  return registryMutation(() => writeStoreInner(...args));
 }
 async function writeStoreInner(
   store: ProjectStoreV1,
   beforeCommit?: () => void,
-  options?: { retirement?: boolean },
+  { retirement = false }: { retirement?: boolean } = {},
 ): Promise<void> {
   const remote = captureRemoteManagementAuthority();
-  const retirement = options?.retirement === true;
   const original = beforeCommit;
   if (remote) beforeCommit = () => { original?.(); remote(); };
   beforeCommit?.();
