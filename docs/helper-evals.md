@@ -95,9 +95,63 @@ PR #12", "PR 2 of 3", and any number in a sentence that names another
 `owner/name`. So a missing link doesn't mean there was no pull request. A
 repository named without its owner isn't recognized.
 
+## Later changes that may be fixes
+
+The roll-up that `scribe_calibration_summary` returns with `includeHelperEvals`
+also looks for changes that may have fixed a helper's merged work within 7 days
+(`src/main/services/helper-later-fixes.ts`).
+
+**They are candidates, not confirmed defects.** Most changes to the same files are
+planned follow-up work, and many real fixes don't say so in their title. Read a
+candidate before drawing anything from it. `cleanLandingRate` doesn't use them.
+
+It is worked out each time from the project's local git history and never stored:
+the default branch as last fetched, or the local one without a remote. Nothing is
+fetched.
+
+- **What counts as the helper's work.** The pull requests its record links in the
+  project's own repository, and the hand-off's `landingCommit`. Failing both, the
+  merge commit that brought in its HEAD. Only commits on the default branch after
+  the helper was created count. After a rebase merge without a pull request
+  number, only the `landingCommit` itself is looked at.
+- **`reverts_it`**: the later change says it reverts this one, by commit, number or
+  title.
+- **`same_files_and_fix_title`**: it touches a file the helper's change touched,
+  followed through renames, and its title reads like a fix. `titleWord` is the
+  word that matched, `sharedFiles` how many files.
+- **Left out of `sharedFiles`**: lockfiles, version files (`package.json`,
+  changelogs), generated files, and any file in more than a tenth of the commits
+  read (from 50 commits). A fix to such a busy file is missed.
+- **`sameHelper`** marks another change by the same helper.
+
+One later change can be a candidate for several helpers.
+
+| `status` | Meaning |
+| --- | --- |
+| `checked` | The full 7 days were read. Only here does an empty list mean that no candidate was found |
+| `pending` | 7 days haven't passed. Candidates so far are listed |
+| `unknown` | It can't be told; `unknownReason` says why. Candidates found anyway are listed |
+| `not_applicable` | A review helper: its links name the pull request it read |
+
+| `unknownReason` | Why |
+| --- | --- |
+| `no_pull_request` | The record names no pull request or commit |
+| `no_repository` | The project or its folder is gone, or it has no default branch |
+| `other_repository` | A linked pull request is in another repository |
+| `merge_not_found` | A linked pull request isn't on the default branch: not merged, not fetched, or from before the helper |
+| `history_behind` | 7 days have passed, but local history doesn't reach that far. Fetch to find out |
+| `only_common_files` | The change touched only files that are left out |
+| `over_limit` | Past a limit: 5,000 commits or 32 MB per project, 20 projects, 1,000 helpers, or the time allowed |
+| `git_failed` | Git reported an error |
+
+Each group in the roll-up has the counts in `laterFixCandidates`. `laterFixes`
+lists up to 50 records with candidates, newest helper first and up to five
+candidates each, and counts what it leaves out. It gives commits and pull request
+numbers, never titles or file names.
+
 ## Blinding
 
-Scribe's judge gets the blinded roll-up. `usage`, `verdict` and the links stay out
-of it, because a gap, a model or a pull request could name what the labels hide.
+Scribe's judge gets the blinded roll-up. `usage`, `verdict`, the links and later
+fixes stay out of it, because a gap, a model or a pull request could name what the labels hide.
 Coverage is only `known` or `unknown`, and of the tokens only input and output are
 given, both or neither: which other figures are missing, and why, depends on the CLI.

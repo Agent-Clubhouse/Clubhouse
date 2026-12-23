@@ -46,6 +46,53 @@ export interface HelperUsageCapture {
   byModel?: HelperModelUsage[];
 }
 
+/** Why it can't be told whether a helper's merged work was fixed later (docs/helper-evals.md). */
+export const HELPER_LATER_FIX_UNKNOWNS = [
+  'no_pull_request', 'no_repository', 'other_repository', 'merge_not_found', 'history_behind', 'only_common_files', 'over_limit', 'git_failed',
+] as const;
+export type HelperLaterFixUnknown = (typeof HELPER_LATER_FIX_UNKNOWNS)[number];
+
+/** A helper's work as it reached the default branch. */
+export interface HelperLandedChange {
+  commit: string;
+  pullRequest: number | null;
+  mergedAtMs: number;
+}
+
+/** A later change that may be a fix. Not a confirmed defect: nobody has checked it. */
+export interface HelperLaterFixCandidate extends HelperLandedChange {
+  /** The helper's commit it came after. */
+  follows: string;
+  reasons: ('reverts_it' | 'same_files_and_fix_title')[];
+  /** The word that made the title read like a fix. */
+  titleWord?: string;
+  /** Files of the helper's change it also touched, renames followed and common files left out. */
+  sharedFiles: number;
+  /** The candidate is another change by this helper. */
+  sameHelper?: true;
+}
+
+/** Worked out from local git history when the roll-up is asked for; never stored. */
+export interface HelperLaterFixes {
+  /** `checked`: the full 7 days could be read. Only then does an empty `candidates` say that none was found. */
+  status: 'checked' | 'pending' | 'unknown' | 'not_applicable';
+  unknownReason?: HelperLaterFixUnknown;
+  changes: HelperLandedChange[];
+  candidates: HelperLaterFixCandidate[];
+  candidatesOmitted: number;
+}
+
+/** Records by what could be told about later fixes. Candidates aren't confirmed defects. */
+export interface HelperLaterFixCounts {
+  checked: number;
+  /** Of `checked`, those with at least one candidate. */
+  checkedWithCandidates: number;
+  pending: number;
+  unknown: number;
+  /** Review helpers, which have no change of their own. */
+  notApplicable: number;
+}
+
 export interface HelperRoutingSnapshot {
   decisionId: string;
   atMs: number;
@@ -251,12 +298,22 @@ export interface HelperEvalRollupBucket {
   usageGapCounts: Partial<Record<HelperUsageGap, number>>;
   /** Records per verdict the parent gave. The rest gave none. */
   verdictCounts: Record<HelperVerdict, number>;
+  /** Absent when later fixes weren't looked for. Not part of `cleanLandingRate`. */
+  laterFixCandidates?: HelperLaterFixCounts;
 }
 
 export interface HelperEvalRollupSummary {
   generatedAt: number;
   totalRecords: number;
   buckets: HelperEvalRollupBucket[];
+  /** Absent when later fixes weren't looked for. */
+  laterFixes?: {
+    windowDays: number;
+    unknownReasons: Partial<Record<HelperLaterFixUnknown, number>>;
+    /** Records with a candidate, whatever their status, newest helper first. */
+    records: (HelperLaterFixes & { evalId: string })[];
+    recordsOmitted: number;
+  };
   applyMode: 'proposal_only';
   requiresUserApproval: true;
   autoApplied: false;
