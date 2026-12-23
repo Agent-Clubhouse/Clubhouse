@@ -1408,6 +1408,30 @@ describe('plugin-loader', () => {
       expect(!!getActiveContext('inside', 'proj-1')).toBe(starts);
     });
 
+    it('keeps running when it is started again just as it becomes active', async () => {
+      register('app');
+      const dispose = vi.fn();
+      const mod = {
+        activate: vi.fn((ctx: { subscriptions: Array<{ dispose(): void }> }) => { ctx.subscriptions.push({ dispose }); }),
+        deactivate: vi.fn(),
+      };
+      mockDynamicImport.mockResolvedValue(mod as unknown as PluginModule);
+      let again: Promise<void> | undefined;
+      const unsubscribe = usePluginStore.subscribe(() => {
+        if (!again && getActiveContext('many')) again = activatePlugin('many');
+      });
+
+      await activatePlugin('many');
+      unsubscribe();
+      expect(again).toBeDefined();
+      await again;
+
+      expect(mod.activate).toHaveBeenCalledOnce();
+      expect(dispose).not.toHaveBeenCalled();
+      expect(mod.deactivate).not.toHaveBeenCalled();
+      expect(getActiveContext('many')).toBeDefined();
+    });
+
     it('stops a start that has only just begun', async () => {
       register('app');
       const mod = { activate: vi.fn() };
@@ -2372,6 +2396,32 @@ describe('plugin-loader', () => {
 
       await handleProjectSwitch('open', 'loaded', '/loaded');
       expect(getActiveContext('projects', 'loaded')?.projectPath).toBe('/loaded');
+    });
+
+    it.each([
+      ['its files are gone', undefined, 'errored', 'not found'],
+      ['its manifest is refused', { engine: { api: 0.1 } }, 'incompatible', ''],
+      ['its id changed', { id: 'someone-else' }, 'incompatible', 'someone-else'],
+    ] as const)('stops a start that came while the folder was read, and says why, when %s', async (_what, change, status, reason) => {
+      const mod = { activate: vi.fn(), deactivate: vi.fn() };
+      const manifest = makeManifest({ id: 'slipped', scope: 'app' });
+      usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/slipped', 'registered');
+      switchOn('slipped');
+      mockDynamicImport.mockResolvedValue(mod);
+      mockPlugin.discoverCommunity.mockImplementation(async () => {
+        await activatePlugin('slipped');
+        return change ? [{ manifest: { ...manifest, ...change }, pluginPath: '/plugins/slipped', fromMarketplace: false }] : [];
+      });
+
+      await hotReloadPlugin('slipped');
+
+      expect(mod.activate).toHaveBeenCalledOnce();
+      expect(mod.deactivate).toHaveBeenCalledOnce();
+      expect(getActiveContext('slipped')).toBeUndefined();
+      const entry = usePluginStore.getState().plugins.slipped;
+      expect(entry.status).toBe(status);
+      expect(entry.error).toBeTruthy();
+      expect(entry.error).toContain(reason);
     });
 
     it.each([false, true])('starts the new version where a start came while the folder was read (only what was running: %s)', async (restoreActiveOnly) => {

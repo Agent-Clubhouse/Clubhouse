@@ -896,7 +896,8 @@ async function activatePluginNow(
 
   // The newest start of a context wins; an older one that is still under way undoes itself.
   // It counts from here, before anything is awaited, so stopping the plugin finds it.
-  cancelStarts(pluginId, projectId);
+  // One that is already running stays, also in the moment before its start has ended.
+  if (!activeContexts.has(activationContextKey(pluginId, projectId))) cancelStarts(pluginId, projectId);
   const start: PluginStart = { entry, projectId, projectPath, hotkeys: [] };
   startsUnderWay.add(start);
   let result: StartResult;
@@ -1389,6 +1390,8 @@ export async function hotReloadPlugin(
 
   if (!discovered) {
     rendererLog('core:plugins', 'error', `Plugin ${pluginId} no longer found at ${entry.pluginPath}`);
+    // Here and below: a start may have come while the folder was read. Stopped first, so the row keeps the reason.
+    await stopPlugin(pluginId, fence);
     await checkPluginEffect(fence);
     store.setPluginStatus(pluginId, 'errored', 'Plugin files not found after update');
     return;
@@ -1401,6 +1404,7 @@ export async function hotReloadPlugin(
     });
     // Keep the refused update's API version on the entry, so Settings and the
     // removed-API notice name the version that was refused, not the old one.
+    await stopPlugin(pluginId, fence);
     await checkPluginEffect(fence);
     store.registerPlugin(
       { ...entry.manifest, engine: { ...entry.manifest.engine, api: declaredApiVersion(discovered.manifest) } },
@@ -1413,6 +1417,7 @@ export async function hotReloadPlugin(
   if (validation.manifest.id !== pluginId) {
     const error = `Updated manifest has id "${validation.manifest.id}", expected "${pluginId}"`;
     rendererLog('core:plugins', 'error', `Cannot reload plugin ${pluginId}: ${error}`, { meta: { pluginId } });
+    await stopPlugin(pluginId, fence);
     await checkPluginEffect(fence);
     store.registerPlugin(entry.manifest, entry.source, entry.pluginPath, 'incompatible', error);
     return;

@@ -216,6 +216,15 @@ describe('canvas-widget-registry', () => {
     });
   });
 
+  it('keeps the place of a placeholder when the real widget replaces it', () => {
+    for (const id of ['first', 'second', 'third']) preRegisterFromManifest('my-plugin', makeDeclaration(id));
+
+    registerCanvasWidgetType('my-plugin', makeDeclaration('first'), makeDescriptor('first'));
+
+    expect(getRegisteredWidgetTypes().map((widget) => widget.declaration.id)).toEqual(['first', 'second', 'third']);
+    expect(isWidgetPending('plugin:my-plugin:first')).toBe(false);
+  });
+
   it('does not go back to a placeholder', () => {
     preRegisterFromManifest('my-plugin', makeDeclaration('chart'));
     registerCanvasWidgetType('my-plugin', makeDeclaration('chart'), makeDescriptor('chart')).dispose();

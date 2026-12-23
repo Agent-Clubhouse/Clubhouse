@@ -32,6 +32,8 @@ type RegistryListener = () => void;
 // ── Registry singleton ────────────────────────────────────────────────
 
 const registry = new LayeredRegistry<RegisteredCanvasWidget>();
+/** Removes the placeholder of a type that has one. */
+const placeholders = new Map<string, () => boolean>();
 const listeners = new Set<RegistryListener>();
 
 function notifyListeners(): void {
@@ -71,9 +73,10 @@ export function registerCanvasWidgetType(
 ): Disposable {
   const key = qualifyWidgetType(pluginId, descriptor.id);
   const entry: RegisteredCanvasWidget = { qualifiedType: key, pluginId, declaration, descriptor, pluginApi };
-  // A placeholder only stands in until now.
-  if (isWidgetPending(key)) registry.delete(key);
   const remove = registry.add(key, entry);
+  // A placeholder only stands in until now. Removed second, so the type keeps its place in the menu.
+  placeholders.get(key)?.();
+  placeholders.delete(key);
   notifyListeners();
   return { dispose: () => { if (remove()) notifyListeners(); } };
 }
@@ -137,7 +140,7 @@ export function preRegisterFromManifest(
       _pending: true,
     } as CanvasWidgetDescriptor & { _pending?: boolean },
   };
-  registry.add(key, placeholder);
+  placeholders.set(key, registry.add(key, placeholder));
   notifyListeners();
 }
 
@@ -151,5 +154,6 @@ export function isWidgetPending(qualifiedType: string): boolean {
 /** Reset the registry (for testing). */
 export function _resetRegistryForTesting(): void {
   registry.clear();
+  placeholders.clear();
   listeners.clear();
 }
