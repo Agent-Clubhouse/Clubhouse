@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import type { Agent } from '../../../shared/types';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
@@ -14,6 +14,7 @@ import { useManagedStatus } from '../managed/managedApi';
 import { openRestartStatus, requestManagedRestart } from '../managed/restart';
 import { openAgentSettingsOn } from './agentSettingsPages';
 import { MoonIcon } from './chat/icons';
+import { useClickOutside } from '../../chrome/sidebar/useClickOutside';
 
 /**
  * The agent row's actions, shared by the legacy list row and the new chrome's
@@ -72,22 +73,7 @@ export function AgentContextMenu({ actions, position, onClose }: {
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleEscape);
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleEscape);
-    };
-  }, [onClose]);
+  useClickOutside(menuRef, true, onClose);
 
   // Adjust position to stay within viewport
   const style = useMemo(() => {

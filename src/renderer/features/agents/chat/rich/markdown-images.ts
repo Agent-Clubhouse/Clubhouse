@@ -25,7 +25,7 @@ import { marked, type Token } from 'marked';
 import type { ChatLocalImageDenial, ChatLocalImageResult } from '../../../../../shared/chat';
 import { localMarkdownLinks } from '../../../../utils/local-markdown-links';
 import { sanitizeMarkdownHtml } from '../../../../utils/safe-markdown';
-import { dataUrlOf, loadThumbnail } from './media';
+import { dataUrlOf, hostOf, loadThumbnail } from './media';
 
 const ATTR = 'data-chat-remote-image';
 /** A local image waiting for main: the source as written. */
@@ -94,15 +94,6 @@ export function renderChatMarkdown(content: string): string {
     },
   }) as string;
   return links.restore(rewriteMarkdownImages(sanitizeMarkdownHtml(raw), { nonce, local }));
-}
-
-function hostOf(src: string): string {
-  try {
-    return new URL(src).host;
-  } catch {
-    // telemetry-exempt: label only; an unparsable link shows as itself.
-    return src;
-  }
 }
 
 function makeImage(doc: Document, src: string, alt: string): HTMLImageElement {

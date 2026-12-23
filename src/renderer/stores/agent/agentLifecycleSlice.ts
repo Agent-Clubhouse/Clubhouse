@@ -13,6 +13,7 @@ import { isRemoteProjectId } from '../remoteProjectStore';
 import { createRunGit } from '../../features/agents/states/run-git';
 import { tel } from '../../telemetry';
 import { joinNames } from '../../../shared/join-names';
+import { plural } from '../../../shared/helper-request-copy';
 
 // Exit completion owns the quick row while its summary/transcript read is pending.
 const pendingQuickDeleteFallbacks = new Map<string, ReturnType<typeof setTimeout>>();
@@ -428,10 +429,6 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
 
 function launchFailed(err: unknown): Partial<Agent> {
   return { status: 'error', errorMessage: err instanceof Error ? err.message : 'Failed to launch agent' };
-}
-
-function plural(n: number, one: string, many: string): string {
-  return `${n} ${n === 1 ? one : many}`;
 }
 
 /** Past this, an exact count says nothing more (a branch with its whole history unpushed). */

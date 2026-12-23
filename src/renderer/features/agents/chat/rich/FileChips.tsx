@@ -26,7 +26,7 @@ import { languageFromPath, ReadOnlyMonacoEditor } from '../../../../plugins/buil
 import { rendererLog } from '../../../../plugins/renderer-logger';
 import { openActiveAgentPanelFile } from '../../../../chrome/agentPanelChatBridge';
 import { findFilePaths, namesFileClearly, wholeFilePath, type FilePathMatch } from './file-paths';
-import { dataUrlOf } from './media';
+import { dataUrlOf, revealLabel } from './media';
 import type { TextMatcher } from './text-enrich';
 
 const PATH_ATTR = 'data-chat-path';
@@ -221,10 +221,6 @@ export function useFileChips(): string | null {
 /** Opens the preview popover for a confirmed file, placed by `anchor`; null outside a FileChipProvider. */
 export function useOpenFilePreview(): ((path: string, kind: string, anchor: Element) => void) | null {
   return useContext(FilePreviewContext);
-}
-
-function revealLabel(): string {
-  return window.clubhouse?.platform === 'darwin' ? 'Show in Finder' : window.clubhouse?.platform === 'win32' ? 'Show in Explorer' : 'Show in folder';
 }
 
 const POPOVER_W = 560;

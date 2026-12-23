@@ -11,7 +11,7 @@ import type { ChatImage } from '../../../../../shared/chat';
 import { Modal } from '../../../../components/Modal';
 import { Button } from '../../../../components/Button';
 import { ImageIcon } from '../icons';
-import { dataUrlOf, loadFullImage, loadThumbnail, thumbnailOf, type MediaBytes, type Thumbnail } from './media';
+import { dataUrlOf, hostOf, loadFullImage, loadThumbnail, revealLabel, thumbnailOf, type MediaBytes, type Thumbnail } from './media';
 
 /**
  * The agent whose images the transcript shows, when rich chat content is on;
@@ -26,10 +26,6 @@ function boxFor(image: ChatImage): { width: number; height: number } | undefined
   if (!image.width || !image.height) return undefined;
   const scale = Math.min(1, THUMB_MAX / Math.max(image.width, image.height));
   return { width: Math.max(16, Math.round(image.width * scale)), height: Math.max(16, Math.round(image.height * scale)) };
-}
-
-function revealLabel(): string {
-  return window.clubhouse?.platform === 'darwin' ? 'Show in Finder' : window.clubhouse?.platform === 'win32' ? 'Show in Explorer' : 'Show in folder';
 }
 
 /** True once the element is near the viewport (at once without IntersectionObserver). */
@@ -97,15 +93,6 @@ function StoredThumb({ agentId, image, onOpen }: { agentId: string; image: ChatI
       {src && <img src={src} alt="" draggable={false} decoding="async" className="block max-w-full max-h-full object-contain" style={{ maxWidth: THUMB_MAX, maxHeight: THUMB_MAX }} />}
     </button>
   );
-}
-
-function hostOf(uri: string): string {
-  try {
-    return new URL(uri).host;
-  } catch {
-    // telemetry-exempt: label only; an unparsable link shows as itself.
-    return uri;
-  }
 }
 
 /** A remote image: nothing is fetched until the user clicks Load image. */

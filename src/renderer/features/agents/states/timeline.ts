@@ -10,6 +10,7 @@
 
 import type { TokenUsage } from '../../../../shared/chat';
 import { addTokenUsage, readClaudeUsage, readCodexUsage } from '../../../../shared/provider-usage';
+import { splitPath } from './format';
 
 export interface TranscriptEventLike {
   type?: string;
@@ -258,12 +259,6 @@ function str(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
 
-function splitDir(p: string): { name: string; dir: string } {
-  const clean = p.replace(/\\/g, '/');
-  const i = clean.lastIndexOf('/');
-  return i < 0 ? { name: clean, dir: '' } : { name: clean.slice(i + 1), dir: clean.slice(0, i) };
-}
-
 function firstLine(s: string, max = 120): string {
   const line = s.split('\n')[0];
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
@@ -303,12 +298,12 @@ export function describeTool(step: ToolStep, base?: string): ToolDescription {
   const { name, input } = step;
   if (READ_TOOLS.has(name)) {
     const p = rel(str(input.file_path) || str(input.notebook_path) || str(input.path), base);
-    const { name: n, dir } = splitDir(p);
+    const { name: n, dir } = splitPath(p);
     return { verb: 'Read', active: 'Reading', target: n || 'a file', detail: dir, mono: false, glyph: 'file' };
   }
   if (LIST_TOOLS.has(name)) {
     const p = rel(str(input.path) || str(input.dir_path), base);
-    const { name: n, dir } = splitDir(p);
+    const { name: n, dir } = splitPath(p);
     return { verb: 'Listed', active: 'Listing', target: n || 'a folder', detail: dir, mono: false, glyph: 'file' };
   }
   if (SEARCH_TOOLS.has(name)) {
@@ -317,7 +312,7 @@ export function describeTool(step: ToolStep, base?: string): ToolDescription {
   }
   if (EDIT_TOOLS.has(name) || WRITE_TOOLS.has(name)) {
     const p = rel(name === 'apply_patch' ? patchPath(input) : str(input.file_path) || str(input.notebook_path) || str(input.path), base);
-    const { name: n, dir } = splitDir(p);
+    const { name: n, dir } = splitPath(p);
     const write = WRITE_TOOLS.has(name);
     return { verb: write ? 'Wrote' : 'Edited', active: write ? 'Writing' : 'Editing', target: n || 'files', detail: dir, mono: false, glyph: 'pencil', changedPath: p || undefined };
   }
