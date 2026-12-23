@@ -111,8 +111,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
 
   // Orchestration (#2232): saved by its own controls, like the Orchestration card.
   // A managed agent has it on its Settings page, with its helper template (#2895).
-  const canOrchestrate = !agent.parentAgentId && !isRemoteProjectId(agent.projectId);
-  const helpersSettings = !hiddenPages.includes('helpers') || (isManagedAgent && canOrchestrate) ? (
+  const helpersSettings = !agent.parentAgentId ? (
     <AgentHelpersSettings
       agent={agent}
       projectPath={projectPath}
@@ -124,9 +123,8 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     : null;
 
   // Clubhouse permissions (#2971): every local durable agent, managed or not. Each row saves on its own.
-  const grantsSettings = hiddenPages.includes('grants') ? null : <AgentGrantsSettings agent={agent} projectPath={projectPath} refreshKey={refreshKey} />;
-  // Actions (#2954): on this machine only.
-  const actionsPage = hiddenPages.includes('actions') ? null : <AgentActionsPage agentId={agent.id} agentName={agent.name} projectId={agent.projectId} />;
+  const grantsSettings = <AgentGrantsSettings agent={agent} projectPath={projectPath} refreshKey={refreshKey} />;
+  const actionsPage = <AgentActionsPage agentId={agent.id} agentName={agent.name} projectId={agent.projectId} />;
 
   // ── Page content ───────────────────────────────────────────────
 

@@ -1,6 +1,5 @@
 import { useEffect, useMemo } from 'react';
 import type { Agent } from '../../../../shared/types';
-import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { hiddenAgentSettingsPages, useAgentSettingsPages } from '../agentSettingsPages';
 
 /** Which of an agent's settings pages there are, and which one shows. */
@@ -19,11 +18,11 @@ export function useSettingsPageRouting({ agent, isManaged, managedLoadedFor }: {
     resetPages();
   }, [agent.id, resetPages]);
 
-  // Helpers (#2232): not for a helper or an agent on another machine, like the Orchestration card.
+  // Helpers (#2232): not for a helper, like the Orchestration card.
   const setHiddenPages = useAgentSettingsPages((s) => s.setHiddenPages);
   const hiddenPages = useMemo(
-    () => hiddenAgentSettingsPages(agent, isRemoteProjectId(agent.projectId), isManaged),
-    [agent.parentAgentId, agent.projectId, isManaged],
+    () => hiddenAgentSettingsPages(agent, isManaged),
+    [agent.parentAgentId, isManaged],
   );
   useEffect(() => {
     setHiddenPages(hiddenPages);

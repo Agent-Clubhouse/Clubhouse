@@ -41,7 +41,7 @@ interface AgentSettingsPagesState {
   dirtyPages: AgentSettingsPage[];
   /** Items on the list pages, for the sidebar. Missing until loaded. */
   counts: Partial<Record<AgentSettingsPage, number>>;
-  /** Pages this agent doesn't have (Helpers for a helper or a remote agent). */
+  /** Pages this agent doesn't have (Helpers for a helper). */
   hiddenPages: AgentSettingsPage[];
   shellOpen: boolean;
   /**
@@ -184,20 +184,12 @@ export function useAgentSettingsTarget(explorerTab: string): Agent | null {
 
 /**
  * The pages an agent leaves out (#2232): Helpers for a helper, which can't
- * orchestrate in v1, and for an agent on another machine, whose policy lives
- * there. The same rule as the Orchestration card.
+ * orchestrate in v1. The same rule as the Orchestration card.
  */
-export function hiddenAgentSettingsPages(
-  agent: Pick<Agent, 'parentAgentId' | 'projectId'>,
-  remote: boolean,
-  managed: boolean,
-): AgentSettingsPage[] {
-  const hidden: AgentSettingsPage[] = agent.parentAgentId || remote ? ['helpers'] : [];
+export function hiddenAgentSettingsPages(agent: Pick<Agent, 'parentAgentId'>, managed: boolean): AgentSettingsPage[] {
   // Clubhouse-managed agents (#2893): the builder takes over the file pages for
   // a managed agent; an unmanaged agent keeps one basic page plus orchestration.
   // A managed agent's Settings page holds what Helpers had (#2895).
-  // Clubhouse permissions (#2971) and Actions are for local agents only: a remote agent's live on its machine.
-  if (remote) return [...hidden, 'settings', 'grants', 'preview', 'actions'];
   if (managed) return ['helpers', 'permissions'];
-  return [...hidden, 'instructions', 'skills', 'mcp', 'settings', 'permissions', 'preview'];
+  return [...(agent.parentAgentId ? ['helpers' as const] : []), 'instructions', 'skills', 'mcp', 'settings', 'permissions', 'preview'];
 }

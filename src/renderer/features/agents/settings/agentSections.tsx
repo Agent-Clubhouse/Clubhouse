@@ -5,7 +5,6 @@ import { isDispatcherAgent, useDispatcherStore } from '../../dispatcher/dispatch
 import { legacyUse } from '../../managed/legacy';
 import { ManagedEffortField, ManagedIdleSleepField } from '../../managed/ManagedAgentSettingsFields';
 import { ManagedGeneralSection } from '../../managed/ManagedGeneralSection';
-import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { SectionHeading } from '../agentSettingsUi';
 import { HandshakeRetry } from '../HandshakeRetry';
 import { GeneralPage } from './GeneralPage';
@@ -24,8 +23,7 @@ export function AgentRuntimeFields({ agent, projectPath, cli, runtime, managed, 
   managed: boolean;
   session: RuntimeSession | undefined;
 }) {
-  const remote = isRemoteProjectId(agent.projectId);
-  const showAutoRouting = !remote && !!projectPath && !isDispatcherAgent(agent) && !agent.parentAgentId;
+  const showAutoRouting = !!projectPath && !isDispatcherAgent(agent) && !agent.parentAgentId;
   return (
     <>
       <RuntimeFields
@@ -33,12 +31,11 @@ export function AgentRuntimeFields({ agent, projectPath, cli, runtime, managed, 
         cli={cli}
         isRunning={agent.status === 'running'}
         managed={managed}
-        remote={remote}
         session={session}
         effortField={managed && projectPath
           ? <ManagedEffortField projectPath={projectPath} agentId={agent.id} orchestrator={cli.id} model={runtime.savedModel} />
           : null}
-        handshakeRetry={runtime.viewOffered && projectPath && !remote
+        handshakeRetry={runtime.viewOffered && projectPath
           ? <HandshakeRetry projectPath={projectPath} agentId={agent.id} provider={cli.id} runtime={runtime.view} />
           : null}
       />
@@ -75,7 +72,7 @@ export function AgentGeneralPage({ agent, projectPath, identity, managed, person
       identity={identity}
       disabled={isRunning}
       runtime={!managed.isManaged && runtimeFields}
-      managedSection={projectPath && !isRemoteProjectId(agent.projectId) ? (
+      managedSection={projectPath ? (
         <ManagedGeneralSection
           projectPath={projectPath}
           agentId={agent.id}

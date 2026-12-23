@@ -21,7 +21,7 @@ import type { Agent, DurableConfigUpdates, QuickRunChanges } from '../../../../s
 import type { ChatSessionView, ChatViewState } from '../../../stores/chatStore';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useOrchestratorStore } from '../../../stores/orchestratorStore';
-import { isRemoteProjectId, useRemoteProjectStore } from '../../../stores/remoteProjectStore';
+import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { Button } from '../../../components/Button';
 import { useEffectiveOrchestrators } from '../../../hooks/useEffectiveOrchestrators';
 import { useModelOptions } from '../../../hooks/useModelOptions';
@@ -212,7 +212,7 @@ export function SettingsCard(props: SettingsCardProps) {
 
 function LocalSettingsCard(props: SettingsCardProps) {
   const { agent, chat, projectPath, provider } = props;
-  const local = agent.kind === 'durable' && !isRemoteProjectId(agent.projectId) && !!projectPath;
+  const local = agent.kind === 'durable' && !!projectPath;
   const { value: setup } = useManagedSetup(local ? projectPath : undefined, local ? agent.id : undefined);
   // The saved model and context, for what the next start uses (#2790).
   const autoSleep = useAutoSleep(agent, chat, projectPath);
@@ -232,9 +232,8 @@ function AgentSettingsCard({ agent, chat, projectPath, provider, autoSleep }: Se
   const open = useAgentDetailsStore((s) => s.settingsOpen);
   const setOpen = useAgentDetailsStore((s) => s.setSettingsOpen);
   const hintId = useId();
-  const remote = isRemoteProjectId(agent.projectId);
-  // Only local durable agents have a config here; one on another machine keeps it there.
-  const local = agent.kind === 'durable' && !remote && !!projectPath;
+  // Only durable agents have a config.
+  const local = agent.kind === 'durable' && !!projectPath;
   const { config, loaded, update, runsIn, showAutoSleep, idle, chatFlag, nextRuntime } = autoSleep;
   const orchestrator = useEffectiveOrchestrator(agent);
   const permissionsSupported = useOrchestratorStore((s) => s.allOrchestrators.find((o) => o.id === orchestrator)?.capabilities.permissions ?? true);
@@ -244,8 +243,6 @@ function AgentSettingsCard({ agent, chat, projectPath, provider, autoSleep }: Se
   // Why the automatic switch didn't happen, if it was tried (D59).
   const { value: managedStatus } = useManagedStatus(unmanaged ? projectPath : undefined, agent.id);
   const migrationFailed = unmanaged ? managedStatus?.migrationFailed : undefined;
-  const satelliteProjects = useRemoteProjectStore((s) => s.satelliteProjects);
-  const host = remote ? Object.values(satelliteProjects).flat().find((p) => p.id === agent.projectId)?.satelliteName : undefined;
 
   // A sleeping (or failed) agent can change its spawn settings; anything awake or waking can't.
   const asleep = agent.status === 'sleeping' || agent.status === 'error';
@@ -465,9 +462,6 @@ function AgentSettingsCard({ agent, chat, projectPath, provider, autoSleep }: Se
       {anyLocked && <CardNote><span id={hintId} data-testid="details-settings-locked-hint">{LOCKED_HINT}</span></CardNote>}
       {unreadable && <CardNote><span data-testid="details-settings-unreadable">Couldn’t read this agent’s settings. Try All settings.</span></CardNote>}
       {anyControl && <CardNote><span data-testid="details-settings-next-wake">{NEXT_WAKE_NOTE}</span></CardNote>}
-      {remote && agent.kind === 'durable' && (
-        <CardNote><span data-testid="details-settings-remote">Change on {host ?? 'the other machine'}</span></CardNote>
-      )}
       {(legacy || migrationFailed) && (
         <div className="pr-3.5 pl-[33px] pt-1 pb-1.5 flex items-center gap-2" data-testid="details-settings-legacy">
           <span className="flex-1 min-w-0 text-xs leading-normal text-ctp-subtext1">
