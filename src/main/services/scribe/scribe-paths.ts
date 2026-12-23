@@ -1,10 +1,9 @@
 /**
- * Dedicated `<baseDir>/scribe/` path layout, safe identifier validation,
+ * The `<baseDir>/scribe/` folder, safe identifier validation,
  * symlink/junction rejection, and Windows-safe path containment (#4754).
  *
  * Sibling to `dispatcher/` and `dispatcher-chat/` under `getBaseDirPath()`.
- * Never uses POSIX path literals and never authorizes deletes outside
- * managed Scribe JSONL segments.
+ * Helper evals use the same checks for their own folder.
  */
 
 import * as fsp from 'fs/promises';
@@ -20,57 +19,12 @@ const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** Windows reserved device names (with or without extension). */
 const WINDOWS_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
 
-export const RAW_SEGMENT_NAME_RE = /^events-\d+-\d+\.jsonl$/;
-export const EPISODE_SEGMENT_NAME_RE = /^episodes-\d+-\d+\.jsonl$/;
-
 /** Root directory for all Scribe data: `<baseDir>/scribe/`. */
 export function getScribeRootPath(baseDir?: string): string {
   return path.join(baseDir ?? getBaseDirPath(), 'scribe');
 }
 
-export function getScribeRegistryPath(root: string): string {
-  return path.join(root, 'scribes.json');
-}
-
-export function getScribeExampleBriefsPath(root: string): string {
-  return path.join(root, 'example-briefs.json');
-}
-
-export function getScribeActiveJudgeHelpersPath(root: string): string {
-  return path.join(root, 'active-judge-helpers.json');
-}
-
-export function getScribeRawDir(root: string, scribeId?: string): string {
-  return scribeId !== undefined
-    ? path.join(root, 'raw', validateScribeId(scribeId, 'scribeId'))
-    : path.join(root, 'raw');
-}
-
-export function getScribeEpisodesDir(root: string, scribeId?: string): string {
-  return scribeId !== undefined
-    ? path.join(root, 'episodes', validateScribeId(scribeId, 'scribeId'))
-    : path.join(root, 'episodes');
-}
-
-export function getScribeFindingsDir(root: string): string {
-  return path.join(root, 'findings');
-}
-
-export function getScribeFindingsIndexPath(root: string): string {
-  return path.join(root, 'findings', 'index.json');
-}
-
-export function getScribeFindingPath(root: string, findingId: string): string {
-  return path.join(root, 'findings', `${validateScribeId(findingId, 'findingId')}.json`);
-}
-
-export function getScribeWorkDir(root: string, scribeId?: string): string {
-  return scribeId !== undefined
-    ? path.join(root, 'work', validateScribeId(scribeId, 'scribeId'))
-    : path.join(root, 'work');
-}
-
-/** Validate a scribe or finding identifier for safe cross-platform filesystem use. */
+/** Validate an identifier for safe cross-platform filesystem use. */
 export function validateScribeId(id: string, label = 'id'): string {
   if (typeof id !== 'string' || id.length === 0 || id !== id.trim()) {
     throw new Error(`Invalid ${label}: must be a non-empty trimmed identifier`);
@@ -211,54 +165,4 @@ export async function verifyExistingContainedDir(
     throw new Error('Resolved Scribe directory is not contained within Scribe root');
   }
   return identity;
-}
-
-/**
- * Strict delete guard: only allows deleting a regular, non-symlink JSONL
- * segment file inside `<root>/raw/<scribeId>/` or `<root>/episodes/<scribeId>/`.
- * Findings, `scribes.json`, `work/`, stray files, symlinks, and any path
- * outside `<baseDir>/scribe/` are always rejected.
- */
-export async function assertSafeScribeDeletePath(
-  root: string,
-  targetFile: string,
-  tier: 'raw' | 'episodes',
-): Promise<void> {
-  const resolvedRoot = path.resolve(root);
-  const tierRoot = path.join(resolvedRoot, tier);
-  const resolvedTarget = path.resolve(targetFile);
-
-  if (!isPathContainedIn(tierRoot, resolvedTarget)) {
-    throw new Error('Refusing to delete file outside Scribe tier directory');
-  }
-
-  const rel = path.relative(tierRoot, resolvedTarget);
-  const parts = rel.split(path.sep).filter(Boolean);
-  if (parts.length !== 2) {
-    throw new Error('Refusing to delete file that is not a managed Scribe segment');
-  }
-  const [scribeId, fileName] = parts;
-  validateScribeId(scribeId, 'scribeId');
-
-  const segmentRe = tier === 'raw' ? RAW_SEGMENT_NAME_RE : EPISODE_SEGMENT_NAME_RE;
-  if (!segmentRe.test(fileName)) {
-    throw new Error('Refusing to delete non-segment file inside Scribe storage');
-  }
-
-  const parentDir = path.dirname(resolvedTarget);
-  const verifiedParent = await verifyExistingContainedDir(resolvedRoot, parentDir);
-  if (!verifiedParent) {
-    throw new Error('Scribe segment directory does not exist or failed containment verification');
-  }
-
-  const stat = await fsp.lstat(resolvedTarget);
-  if (stat.isSymbolicLink() || !stat.isFile()) {
-    throw new Error('Refusing to delete symlink or non-regular file inside Scribe storage');
-  }
-
-  const realTierRoot = await fsp.realpath(tierRoot);
-  const realParent = await fsp.realpath(parentDir);
-  if (!isPathContainedIn(realTierRoot, realParent)) {
-    throw new Error('Resolved segment parent escapes Scribe tier root');
-  }
 }

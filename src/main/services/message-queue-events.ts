@@ -1,28 +1,9 @@
 /**
- * Message queue transition bus, independent of Scribe and its collector.
- *
- * Dependency-free module imported by chat-runtime.ts (local queue),
- * annex-delivery-store.ts (cross-computer outbox/deliveries), and
- * ScribeEventCollector. Never carries message bodies or tool arguments.
- *
- * Without consumers, emissions are a single-branch O(1) no-op.
+ * What happened to messages waiting in this computer's queues: chat-runtime.ts
+ * says it, and Actions listen. Dependency-free, and never carries message text.
  */
 
-import type { AnnexDeliveryState } from '../../shared/annex-delivery';
 import { listenerSet } from '../util/listener-set';
-
-export const SCRIBE_QUEUE_STATES = [
-  'queued',
-  'delivered',
-  'replaced',
-  'expired',
-  'dropped',
-  'failed',
-  'refused',
-  'indeterminate',
-] as const;
-
-export type ScribeQueueObservationState = (typeof SCRIBE_QUEUE_STATES)[number];
 
 export type LocalQueueDropReason =
   | 'removed'
@@ -46,73 +27,11 @@ export interface LocalQueueTransition {
   reason?: LocalQueueDropReason;
 }
 
-export interface AnnexDeliveryTransition {
-  callId: string;
-  callerId: string;
-  targetId: string;
-  tool: string;
-  state: AnnexDeliveryState;
-  queuedAt: number | null;
-  at: number;
-  waitedMs: number | null;
-  attempts: number;
-  reason?: string;
-}
+const listeners = listenerSet<[transition: LocalQueueTransition]>();
 
-const localListeners = listenerSet<[transition: LocalQueueTransition]>();
-const annexListeners = listenerSet<[transition: AnnexDeliveryTransition]>();
-
-export function normalizeLocalQueueState(
-  status: LocalQueueTransition['status'],
-  reason?: LocalQueueDropReason,
-): ScribeQueueObservationState {
-  if (status === 'queued') return 'queued';
-  if (status === 'delivered') return 'delivered';
-  switch (reason) {
-    case 'expired':
-      return 'expired';
-    case 'latest_only':
-    case 'replace':
-      return 'replaced';
-    case 'send_failed':
-      return 'failed';
-    case 'removed':
-    case 'clearContext':
-    case 'session_close':
-    default:
-      return 'dropped';
-  }
-}
-
-export function normalizeAnnexDeliveryState(state: AnnexDeliveryState): ScribeQueueObservationState | null {
-  switch (state) {
-    case 'queued':
-    case 'retry_later':
-      return 'queued';
-    case 'sending':
-      return null;
-    case 'delivered':
-      return 'delivered';
-    case 'refused':
-      return 'refused';
-    case 'expired':
-      return 'expired';
-    case 'indeterminate':
-      return 'indeterminate';
-  }
-}
-
-export const onLocalQueueTransition = localListeners.on;
-export const onAnnexDeliveryTransition = annexListeners.on;
-
-export const emitLocalQueueTransition = localListeners.emitToCurrent;
-export const emitAnnexDeliveryTransition = annexListeners.emitToCurrent;
-
-export function hasQueueTelemetryListeners(): boolean {
-  return localListeners.size() > 0 || annexListeners.size() > 0;
-}
+export const onLocalQueueTransition = listeners.on;
+export const emitLocalQueueTransition = listeners.emitToCurrent;
 
 export function resetQueueTelemetryForTesting(): void {
-  localListeners.clear();
-  annexListeners.clear();
+  listeners.clear();
 }

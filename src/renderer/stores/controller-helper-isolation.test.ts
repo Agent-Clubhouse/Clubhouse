@@ -7,7 +7,7 @@ import { refreshDispatcherDebugHelpers, useDispatcherDebugStore } from '../featu
 import { useAgentStore } from './agentStore';
 import { useProjectStore } from './projectStore';
 
-describe('controller helper and scribe negative UI isolation (#4749, #4757)', () => {
+describe('controller helper negative UI isolation (#4749, #4757)', () => {
   beforeEach(() => {
     useAgentStore.setState({
       agents: {},
@@ -23,7 +23,6 @@ describe('controller helper and scribe negative UI isolation (#4749, #4757)', ()
       workOpen: false,
       debugTarget: null,
       helpers: [],
-      scribes: [],
     });
   });
 
@@ -34,7 +33,6 @@ describe('controller helper and scribe negative UI isolation (#4749, #4757)', ()
       workOpen: false,
       debugTarget: null,
       helpers: [],
-      scribes: [],
     });
   });
 
@@ -70,7 +68,7 @@ describe('controller helper and scribe negative UI isolation (#4749, #4757)', ()
     await useAgentStore.getState().loadDurableAgents('proj_1', '/tmp/proj-1');
     expect(Object.keys(useAgentStore.getState().agents)).toEqual(['durable_regular']);
 
-    // Debug on + debug helpers & scribes loaded into useDispatcherDebugStore
+    // Debug on + debug helpers loaded into useDispatcherDebugStore
     vi.spyOn(window.clubhouse.dispatcher.inspector, 'helpers').mockResolvedValue({
       helpers: [{
         agentId: 'durable_ctrl_helper',
@@ -81,30 +79,15 @@ describe('controller helper and scribe negative UI isolation (#4749, #4757)', ()
         effort: null,
         createdAt: '2026-12-01T00:00:01.000Z',
         startedAt: 1000,
-      }],
-      scribes: [{
-        scribeId: 'watch',
-        title: 'Watch',
-        status: 'active',
-        running: true,
-        activeHelperAgentId: 'durable_scribe_pass',
-        latestHelperAgentId: 'durable_scribe_pass',
+      }, {
+        agentId: 'durable_scribe_pass',
+        name: 'scribe-watch-p1',
+        status: 'running',
         provider: 'codex-cli',
         model: 'gpt-5-mini',
         effort: null,
-        expiresAt: null,
-        createdAt: 1000,
-        updatedAt: 2000,
-        lastPass: 1,
-        lastPassAt: 1500,
-        cursor: 5,
-        brief: 'Watch agents.',
-        goals: [],
-        workingNotes: null,
-        rawEventCount: 5,
-        episodeCount: 1,
-        openFindingsCount: 0,
-        spend: { inputTokens: null, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: null, reasoningTokens: null, turns: 1 },
+        createdAt: '2026-12-01T00:00:02.000Z',
+        startedAt: 1000,
       }],
     });
     useDispatcherDebugStore.setState({ on: true });
@@ -112,8 +95,7 @@ describe('controller helper and scribe negative UI isolation (#4749, #4757)', ()
     await useAgentStore.getState().loadDurableAgents('proj_1', '/tmp/proj-1');
 
     // Debug store holds them, but agentStore, regular project sidebars, canvas sources, and command palette never see them.
-    expect(useDispatcherDebugStore.getState().helpers).toHaveLength(1);
-    expect(useDispatcherDebugStore.getState().scribes).toHaveLength(1);
+    expect(useDispatcherDebugStore.getState().helpers).toHaveLength(2);
 
     const storeAgents = useAgentStore.getState().agents;
     expect(Object.keys(storeAgents)).toEqual(['durable_regular']);
@@ -127,6 +109,5 @@ describe('controller helper and scribe negative UI isolation (#4749, #4757)', ()
     const labels = result.current.map((item) => item.label);
     expect(labels).not.toContain('ctrl-helper');
     expect(labels).not.toContain('scribe-watch-p1');
-    expect(labels).not.toContain('Watch');
   });
 });

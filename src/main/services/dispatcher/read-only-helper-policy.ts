@@ -3,6 +3,7 @@
  * text nobody vetted (a call transcript, another agent's output): which CLIs
  * are verified to enforce it, and whether a caller's own access allows it.
  */
+import type { AccessLevel } from '../../../shared/agent-access';
 import { assertExecutionPolicy, helperExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
 import { agentRegistry } from '../agent-registry';
 import { callerRunningAccess } from '../clubhouse-mcp/access-ceiling';
@@ -22,6 +23,21 @@ export function enforcesReadOnly(provider: string | undefined): provider is stri
   } catch {
     // telemetry-exempt: the CLI can't take the policy; the caller decides what that means
     return false;
+  }
+}
+
+/**
+ * The policy a helper that only reads starts with: a read-only sandbox where
+ * its CLI has one, never asking unless its orchestrator's own limits rule that
+ * out. On any other CLI, what the orchestrator passes on, as for every helper.
+ */
+export function readOnlyPolicyWhereEnforced(provider: string | undefined, parent: ExecutionPolicy | undefined, ceiling: AccessLevel): ExecutionPolicy {
+  if (!enforcesReadOnly(provider)) return helperExecutionPolicy({}, parent, ceiling);
+  try {
+    return helperExecutionPolicy(READ_ONLY_POLICY, parent, ceiling);
+  } catch {
+    // telemetry-exempt: the orchestrator may not pass on "never ask"; the sandbox still holds
+    return helperExecutionPolicy({ sandbox: READ_ONLY_POLICY.sandbox }, parent, ceiling);
   }
 }
 

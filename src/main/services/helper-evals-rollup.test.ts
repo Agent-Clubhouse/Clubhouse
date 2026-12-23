@@ -11,8 +11,7 @@ import {
   getHelperEvalRollup,
 } from './helper-evals-rollup';
 import { HelperEvalsStore } from './helper-evals-store';
-import { getScribeCalibrationSummary, ScribeBlindingSession } from './scribe/scribe-synthesis';
-import type { ScribeStore } from './scribe/scribe-store';
+import { BlindingSession } from './helper-evals-blinding';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
@@ -254,7 +253,7 @@ describe('usage gaps, verdicts and mixed models', () => {
 
   it('keeps gaps, verdicts and models out of the blinded buckets', () => {
     const rollup = buildHelperEvalRollup([mixed()], { now: NOW });
-    const [bucket] = blindHelperEvalRollup(rollup, new ScribeBlindingSession());
+    const [bucket] = blindHelperEvalRollup(rollup, new BlindingSession());
     expect(bucket.multiModelRecordCount).toBe(1);
     for (const hidden of ['subagents_excluded', 'usageGapCounts', 'verdict', 'model-one', 'model-two']) expect(JSON.stringify(bucket)).not.toContain(hidden);
   });
@@ -293,7 +292,7 @@ describe('later fix candidates', () => {
   });
 
   it('keeps them out of the blinded buckets', () => {
-    const blinded = blindHelperEvalRollup(buildHelperEvalRollup(records, { now: NOW, laterFixes }), new ScribeBlindingSession());
+    const blinded = blindHelperEvalRollup(buildHelperEvalRollup(records, { now: NOW, laterFixes }), new BlindingSession());
     expect(JSON.stringify(blinded)).not.toMatch(/laterFix|pullRequest|cccccc/);
   });
 });
@@ -309,7 +308,7 @@ describe('blinded token figures', () => {
     const record = makeRecord({ helperId: 'h', provider });
     Object.assign(record.execution, { tokens, tokenCoverage, turns });
     const store = { listAll: async () => [record] } as unknown as HelperEvalsStore;
-    return buildBlindedHelperEvalPacket(new ScribeBlindingSession(), { store, now: () => NOW });
+    return buildBlindedHelperEvalPacket(new BlindingSession(), { store, now: () => NOW });
   };
 
   it('have one shape for every CLI that reports, whatever else it reports', async () => {
@@ -342,7 +341,7 @@ describe('blinded token figures', () => {
   });
 });
 
-describe('ScribeBlindingSession adapter, calibration bridge & zero-auto-burn invariant', () => {
+describe('BlindingSession adapter & zero-auto-burn invariant', () => {
   let baseDir: string;
   let store: HelperEvalsStore;
 
@@ -372,7 +371,7 @@ describe('ScribeBlindingSession adapter, calibration bridge & zero-auto-burn inv
     await store.handoff('helper-codex-1', { how: 'pushed', at: new Date(NOW).toISOString(), note: 'Pushed PR' });
     await store.dispose('helper-codex-1', false, { dirty: 0, unpushed: 0, unmerged: 0 });
 
-    const blinding = new ScribeBlindingSession();
+    const blinding = new BlindingSession();
     const packet = await buildBlindedHelperEvalPacket(blinding, {
       store,
       includeCloseoutExcerpts: true,
@@ -400,47 +399,8 @@ describe('ScribeBlindingSession adapter, calibration bridge & zero-auto-burn inv
 
     // Also verify blindHelperEvalRollup directly
     const rawRollup = await getHelperEvalRollup({}, { store, now: () => NOW });
-    const blindedBuckets = blindHelperEvalRollup(rawRollup, new ScribeBlindingSession());
+    const blindedBuckets = blindHelperEvalRollup(rawRollup, new BlindingSession());
     expect(blindedBuckets[0].effort).toBeNull();
     expect(JSON.stringify(blindedBuckets)).not.toContain('codex-cli');
-  });
-
-  it('attaches zero-token helperEvals to getScribeCalibrationSummary only when includeHelperEvals is true', async () => {
-    await store.start({
-      helperId: 'helper-1',
-      parentAgentId: 'orch-1',
-      projectId: 'proj-1',
-      crossProject: false,
-      task: 'Run deterministic calibration check',
-      decision: makeDecision('claude-code', 'claude-sonnet-4-6', 'medium'),
-    });
-
-    const emptyScribeStore = {
-      listScribes: vi.fn(async () => []),
-      readRaw: vi.fn(async () => ({ items: [], total: 0 })),
-      readEpisodes: vi.fn(async () => ({ items: [], total: 0 })),
-      listFindings: vi.fn(async () => ({ items: [], total: 0 })),
-    } as unknown as ScribeStore;
-
-    // Default (includeHelperEvals omitted): preserves existing shape without helperEvals
-    const withoutBridge = await getScribeCalibrationSummary({}, { store: emptyScribeStore, helperEvalsStore: store, now: () => NOW });
-    expect(withoutBridge.helperEvals).toBeUndefined();
-    expect(withoutBridge.applyMode).toBe('proposal_only');
-    expect(withoutBridge.autoApplied).toBe(false);
-    expect(withoutBridge.memoryMutated).toBe(false);
-
-    // Opt-in bridge: includes zero-token helperEvals rollup
-    const withBridge = await getScribeCalibrationSummary(
-      { includeHelperEvals: true },
-      { store: emptyScribeStore, helperEvalsStore: store, now: () => NOW },
-    );
-    expect(withBridge.helperEvals).toBeDefined();
-    expect(withBridge.helperEvals?.totalRecords).toBe(1);
-    expect(withBridge.helperEvals?.applyMode).toBe('proposal_only');
-    expect(withBridge.helperEvals?.autoApplied).toBe(false);
-    expect(withBridge.helperEvals?.memoryMutated).toBe(false);
-    expect(withBridge.helperEvals?.buckets[0].provider).toBe('claude-code');
-    expect(withBridge.helperEvals?.buckets[0].laterFixCandidates).toMatchObject({ checked: 0, unknown: 1 });
-    expect(withBridge.helperEvals?.laterFixes?.unknownReasons).toEqual({ no_pull_request: 1 });
   });
 });

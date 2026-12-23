@@ -24,6 +24,7 @@ browser:type readOnly=false destructive=true openWorld=true
 global:action_history readOnly=true destructive=false openWorld=false
 global:add_group_project_member readOnly=false destructive=false openWorld=false
 global:add_project readOnly=false destructive=false openWorld=false
+global:add_scribe_note readOnly=false destructive=false openWorld=false
 global:add_to_group_project readOnly=false destructive=false openWorld=false
 global:answer_group_project_auto_join_offer readOnly=false destructive=false openWorld=false
 global:answer_helper_question readOnly=false destructive=false openWorld=false
@@ -152,16 +153,6 @@ global:respond_to_handoff readOnly=false destructive=false openWorld=true
 global:restart_agent readOnly=false destructive=true openWorld=false
 global:run_action readOnly=false destructive=true openWorld=false
 global:save_agent_template readOnly=false destructive=false openWorld=false
-global:scribe_calibration_summary readOnly=true destructive=false openWorld=false
-global:scribe_emit_finding readOnly=false destructive=false openWorld=false
-global:scribe_list_findings readOnly=true destructive=false openWorld=false
-global:scribe_read_episodes readOnly=true destructive=false openWorld=false
-global:scribe_read_raw readOnly=true destructive=false openWorld=false
-global:scribe_record_episode readOnly=false destructive=false openWorld=false
-global:scribe_run_shadow readOnly=false destructive=false openWorld=false
-global:scribe_run_synthesis readOnly=false destructive=false openWorld=false
-global:scribe_search readOnly=true destructive=false openWorld=false
-global:scribe_update_finding readOnly=false destructive=false openWorld=false
 global:search_memory readOnly=true destructive=false openWorld=false
 global:send_file_to_computer readOnly=false destructive=false openWorld=true
 global:send_file_to_remote_dispatcher readOnly=false destructive=false openWorld=false
@@ -183,7 +174,7 @@ global:sleep_helper readOnly=false destructive=true openWorld=false
 global:sleep_remote_agent readOnly=false destructive=false openWorld=false
 global:start_adding_device readOnly=false destructive=false openWorld=false
 global:start_helper readOnly=false destructive=false openWorld=true
-global:start_scribe readOnly=false destructive=false openWorld=false
+global:start_scribe readOnly=false destructive=false openWorld=true
 global:start_work readOnly=false destructive=true openWorld=false
 global:stop_scribe readOnly=false destructive=false openWorld=false
 global:subscribe readOnly=false destructive=false openWorld=false

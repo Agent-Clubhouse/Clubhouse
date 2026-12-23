@@ -31,10 +31,10 @@ import { getControllerHelperDir, getDispatcherHelpersPath, getDispatcherPath } f
 import { getDispatcherAgentId } from './dispatcher-service';
 import type { CallSummaryOutcome } from './dispatcher-voice-call-log';
 import {
-  checkControllerHelperCap,
+  controllerHelperCapReached,
   createOneShotControllerHelper,
-  decideControllerHelperCreateGrant,
   disposeOneShotControllerHelper,
+  mayCreateControllerHelper,
   runOneShotControllerHelper,
 } from './one-shot-controller-helper';
 import { checkReadOnlyHelperPolicy, enforcesReadOnly, READ_ONLY_POLICY } from './read-only-helper-policy';
@@ -95,8 +95,7 @@ type Created =
 /** Under the start lock: the cap, Auto's choice and the creation, so concurrent starts count each other. */
 async function createUnderLock(dispatcherId: string, candidate: StartPlan, name: string): Promise<Created> {
   return createOneShotControllerHelper(getDispatcherHelpersPath(), async (create): Promise<Created> => {
-    const limit = await checkControllerHelperCap(dispatcherId);
-    if (limit.ok === false) return { ok: false, outcome: refused('controller_helper_cap') };
+    if (await controllerHelperCapReached(dispatcherId)) return { ok: false, outcome: refused('controller_helper_cap') };
     let plan = candidate;
     if (plan.pendingAuto) {
       const decided = decideAutoPlan(plan, await currentHelperLoad(getDispatcherPath()));
@@ -148,7 +147,7 @@ async function createUnderLock(dispatcherId: string, candidate: StartPlan, name:
 export async function runCallSummaryHelper(request: { callId: string; prompt: string }): Promise<CallSummaryOutcome> {
   const dispatcherId = getDispatcherAgentId();
   if (!dispatcherId) return refused('dispatcher_off');
-  if (decideControllerHelperCreateGrant(dispatcherId, () => true) !== 'allow') return refused('not_allowed');
+  if (!mayCreateControllerHelper(dispatcherId)) return refused('not_allowed');
   // The controller's running Access ceiling and launch cap must allow a read-only, never-asking helper.
   if (checkReadOnlyHelperPolicy(dispatcherId).ok === false) return refused('execution_policy');
 
@@ -181,7 +180,6 @@ export async function runCallSummaryHelper(request: { callId: string; prompt: st
       subscribe: (listener) => onChatEvent(listener),
       timeoutMs: CALL_SUMMARY_TIMEOUT_MS,
       timeoutResult: () => ({ ok: false, reason: 'timeout', ran: true }),
-      lateSpawn: 'stop',
       onEvent: (event, finish) => {
         collector.onEvent(event);
         if (event.type === 'turn_ended') {
@@ -213,12 +211,6 @@ export async function runCallSummaryHelper(request: { callId: string; prompt: st
     appLog(NS, 'warn', 'Voice call summary helper failed', { meta: { kind: errorKind(err) } });
     return { ok: false, reason: 'error', ran: true };
   } finally {
-    await disposeOneShotControllerHelper(helperId, storePath, {
-      spawnWaitMs: CALL_SUMMARY_SPAWN_SETTLE_MS,
-      stopAfterSpawn: true,
-      recheckAfterStop: true,
-      disposeOptions: { force: true },
-      ignoreDisposeErrors: true,
-    });
+    await disposeOneShotControllerHelper(helperId, storePath, CALL_SUMMARY_SPAWN_SETTLE_MS);
   }
 }

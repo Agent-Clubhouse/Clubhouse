@@ -115,7 +115,7 @@ vi.mock('../persisted-bindings', () => ({ persistedBindingsRestored: (id: string
 vi.mock('../git-service', () => ({ getCheckedOutBranch: async (repoPath: string) => h.branches.get(repoPath) ?? null }));
 vi.mock('../clubhouse-mcp/orchestration-gate', () => ({ isCrossProjectEnabled: () => false, isOrchestrationEnabled: () => false, orchestrationControl: () => undefined }));
 vi.mock('../dispatcher/dispatcher-settings', () => ({ isDispatcherEnabled: () => true }));
-vi.mock('../clubhouse-mcp/tools/agent-lifecycle', () => ({ agentInputReadiness: vi.fn(() => 'running'), sleepAgent: vi.fn(), wakeWiredAgent: vi.fn() }));
+vi.mock('../clubhouse-mcp/tools/agent-lifecycle', () => ({ agentInputReadiness: vi.fn(() => 'running'), durableAgentIn: vi.fn(), sleepAgent: vi.fn(), wakeWiredAgent: vi.fn() }));
 vi.mock('../clubhouse-mcp/tools/dispatcher-delivery', () => {
   h.deliver = vi.fn(async () => ({ delivered: true, woke: false }));
   return { deliverToDispatcher: h.deliver, dispatcherInboxId: (id: string) => id };
@@ -156,7 +156,6 @@ vi.mock('./actions-store', () => ({
   }),
 }));
 
-import { markScribePassHelper, unmarkScribePassHelper } from '../scribe/scribe-helper-tracker';
 import {
   actionHistory,
   actionNames,
@@ -506,7 +505,7 @@ describe('stall alert delivery (#5508)', () => {
   });
 });
 
-it('excludes both Dispatcher identities, owned helper ancestry, and all scribe pass helpers from any-agent turn batches', async () => {
+it('excludes both Dispatcher identities, owned helper ancestry, and Scribes from any-agent turn batches', async () => {
   try {
     h.known.set('lead', { projectPath: 'project-folder', name: 'Lead' });
     h.known.set('disp-chat', { projectPath: 'dispatcher-folder', name: 'Chat' });
@@ -514,20 +513,17 @@ it('excludes both Dispatcher identities, owned helper ancestry, and all scribe p
     h.known.set('nested', { projectPath: 'project-folder', name: 'Nested', parentAgentId: 'helper' });
     h.known.set('internal', { projectPath: 'dispatcher-folder', name: 'Internal' });
     h.known.set('scribe-known', { projectPath: 'project-folder', name: 'Scribe Known', scribe: true });
-    h.known.set('scribe-tracked', { projectPath: 'project-folder', name: 'Scribe Tracked' });
-    markScribePassHelper('scribe-tracked');
     const a = createAction({
       trigger: { kind: 'event', event: 'agent.turn_ended', source: { kind: 'any' }, coalesceSeconds: 10 },
       steps: [{ kind: 'notify', text: 'Turns finished' }],
     }, { kind: 'user' });
-    for (const agentId of ['disp', 'disp-chat', 'helper', 'nested', 'internal', 'scribe-known', 'scribe-tracked', 'lead']) {
+    for (const agentId of ['disp', 'disp-chat', 'helper', 'nested', 'internal', 'scribe-known', 'lead']) {
       publishAppEvent({ type: 'turn.ended', agentId, via: 'chat', outcome: 'done' });
     }
     await vi.advanceTimersByTimeAsync(10_000);
     expect(actionHistory(a.id)).toHaveLength(1);
     expect(actionHistory(a.id)[0].trigger).toMatchObject({ agentIds: ['lead'], detail: 'Finished turns: Lead' });
   } finally {
-    unmarkScribePassHelper('scribe-tracked');
     stopActions();
   }
 });

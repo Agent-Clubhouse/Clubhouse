@@ -112,12 +112,12 @@ const ABILITIES: Readonly<Record<GrantAction, Ability | null>> = {
   'agent.read': { group: 'tracking', verb: 'see the status and output of', noun: 'agent' },
   'agent.observe': {
     group: 'tracking',
-    verb: 'observe activity and Scribe records for',
+    verb: 'observe the activity of',
     noun: 'agent',
     line: (target) => target.kind === 'any'
-      ? 'observe activity and Scribe records for any agent, including time-bounded Scribes'
+      ? 'watch any agent over time with a Scribe that takes notes'
       : target.kind === 'app'
-        ? 'observe app activity and Scribe records, including time-bounded Scribes'
+        ? 'watch agents over time with a Scribe that takes notes'
         : undefined,
   },
   'agent.watch': { group: 'tracking', verb: 'watch turn activity across readable agents', noun: 'app' },

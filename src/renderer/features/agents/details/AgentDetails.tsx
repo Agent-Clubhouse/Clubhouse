@@ -34,7 +34,6 @@ import { SubagentList, subagentSummary } from '../chat/AgentMapPanel';
 import { buildAgentMap, formatCost, formatDuration, formatTokens, type AgentMap } from '../chat/view-model';
 import { ChangesCard, type ChangesScope } from './ChangesCard';
 import { AgentActionsCard, DispatcherActionsCard } from '../../actions/AgentActionsPage';
-import { DispatcherScribeCard } from '../../scribe/DispatcherScribeCard';
 import { CardNote, CardRow, DetailsCard, UsageBar } from './DetailsCard';
 import { SettingsCard } from './SettingsCard';
 import { McpCard } from './McpCard';
@@ -264,7 +263,6 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
   if (orchestration.showOrchestrate) available.add('orchestrate');
   if (showConnections) available.add('connections');
   if (showEvidence) available.add('skills-mcp');
-  if (dispatcher) available.add('scribe');
   // Its peers on other computers (#3349), compact. Settings › Dispatcher has the full list.
   const presence = useDispatcherPresence();
   const otherMachines = dispatcher ? presence?.remotes ?? [] : [];
@@ -385,10 +383,6 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
       {dispatcher
         ? <DispatcherActionsCard open={open('actions')} onToggle={() => toggleCard('actions')} />
         : <AgentActionsCard key={agent.id} agentId={agent.id} agentName={agent.name} projectId={agent.projectId} open={open('actions')} onToggle={() => toggleCard('actions')} />}
-
-      {dispatcher && (
-        <DispatcherScribeCard open={open('scribe')} onToggle={() => toggleCard('scribe')} />
-      )}
 
       {showEvidence && <DetailsCard id="skills-mcp" title="Skills and MCP" summary={asleep ? 'last session evidence' : 'connections and session reports'} open={open('skills-mcp')} onToggle={() => toggleCard('skills-mcp')}>
         <CardNote>Configured skills and MCP servers are in Settings. These are connection status and CLI-reported session evidence.</CardNote>

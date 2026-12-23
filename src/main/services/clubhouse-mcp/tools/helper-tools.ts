@@ -130,10 +130,12 @@ import { forwardProjectRead, canContinueProjectRead, currentRemoteCaller } from 
 import { cachedComputers } from './remote-snapshots';
 import { isDispatcherAgent, isDispatcherChatAgent } from '../dispatcher-gate';
 import { getDispatcherHelpersPath, isDispatcherCoordinatorPath, isDispatcherHelpersPath } from '../../dispatcher/dispatcher-paths';
+import { readOnlyPolicyWhereEnforced } from '../../dispatcher/read-only-helper-policy';
 import { applyTemplateGrants } from '../../agent-grants-service';
 import { errorText } from '../../../../shared/error-text';
 import { guardedAnswer } from '../guarded-answer';
 import { jsonResult, textResult } from '../tool-result';
+import type { ScribeRun, ScribeStart } from '../../../../shared/scribe';
 import { enumField, objectSchema, stringField, stringListField } from '../input-schema';
 import { samePath } from '../../../util/same-path';
 import { serialQueue } from '../../../util/serial-queue';
@@ -728,7 +730,7 @@ type StartOutcome =
   | { kind: 'refused'; message: string; reason: string; code?: string; userReason?: string }
   | { kind: 'too_many'; waiting: number }
   | { kind: 'needs_approval'; control: OrchestrationControl; request: HelperStartRequest; reused: boolean } & StartWarnings
-  | { kind: 'starting'; helperId: string; name: string; branch?: string; launch: HelperLaunch; project: TargetProject; effort?: string; routing?: HelperRouting } & StartWarnings;
+  | { kind: 'starting'; helperId: string; name: string; branch?: string; launch: HelperLaunch; project: TargetProject; effort?: string; routing?: HelperRouting; scribeNotes?: string[] } & StartWarnings;
 
 /** A sentence as the tail of "…because <reason>": its first letter lowered unless it starts an acronym or name. */
 function asReason(text: string): string {
@@ -752,6 +754,12 @@ function noticeApprovalNeeded(orchestrator: DurableAgentConfig, args: HelperStar
   });
 }
 
+
+/** A Scribe's time runs from when it is really started, not from when it was asked for. */
+function startScribeRun({ durationMinutes, ...watch }: ScribeStart): ScribeRun {
+  const startedAt = Date.now();
+  return { ...watch, startedAt, endsAt: startedAt + durationMinutes * 60_000 };
+}
 
 /**
  * The start path, for start_helper and for a start the user approved
@@ -795,18 +803,20 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
 
   // Checked before anything is created, with the checks saving it runs: a helper never starts without its setup.
   // With no template named, the orchestrator's own helper template, else the app's default (#2895).
-  let managedHelper: Awaited<ReturnType<typeof managedHelperSetup>>;
+  // A Scribe gets no template: its parts and permissions are for helpers that work on something.
+  let prepared: Awaited<ReturnType<typeof managedHelperSetup>> | undefined;
   try {
-    managedHelper = await managedHelperSetup(managedAgents(), args, orchestrator.helperTemplateId);
+    if (!args.scribe) prepared = await managedHelperSetup(managedAgents(), args, orchestrator.helperTemplateId);
   } catch (err) {
     // telemetry-exempt: the refusal reaches the calling agent as the tool result
     return refused(`Could not start helper "${args.name}": ${errorText(err)}`);
   }
+  const managedHelper = prepared;
   // No model or difficulty asked for: the helper template's, when it is for the CLI the helper runs on (D52).
   // Managed helpers have no persona, so that CLI is the one asked for, else the orchestrator's; Auto decides later.
   const orchestratorCli = orchestrator.orchestrator ?? agentRegistry.get(orchestratorId)?.orchestrator;
   const runsOn = args.cli === AUTO_CLI ? undefined : (args.cli ?? orchestratorCli);
-  const templateModel = await helperTemplateModel(managedHelper.settings, args, runsOn, async (helperCli, templateModelId) => {
+  const templateModel = managedHelper && await helperTemplateModel(managedHelper.settings, args, runsOn, async (helperCli, templateModelId) => {
     const check = await checkHelperModel(helperCli, templateModelId);
     return check.ok && !check.warning;
   });
@@ -976,14 +986,17 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
         freeAgentMode: launch.freeAgentMode,
         // A helper's level comes from the orchestration policy, never the app's Default access (#2761).
         access: launch.access,
+        ...(args.scribe && { scribe: true as const, scribeRun: startScribeRun(args.scribe) }),
       };
       // A managed helper's setup is required: if it can't be saved, the creation fails rather than start a helper without it.
       // What start_helper changed from the template is kept for the helper's Details (D91).
-      const { settings: templateSettings, helperChanges, ...setup } = managedHelper;
-      const executionPolicy = helperExecutionPolicy({
+      const templateSettings = managedHelper?.settings;
+      const parentPolicy = agentRegistry.get(orchestratorId)?.launchCap;
+      // A Scribe only reads, so it runs in a read-only sandbox wherever its CLI has one.
+      const executionPolicy = args.scribe ? readOnlyPolicyWhereEnforced(helperProvider, parentPolicy, launch.access) : helperExecutionPolicy({
         ...(templateSettings?.sandbox && { sandbox: templateSettings.sandbox }),
         ...(templateSettings?.approvalPolicy && { approvalPolicy: templateSettings.approvalPolicy }),
-      }, agentRegistry.get(orchestratorId)?.launchCap, launch.access);
+      }, parentPolicy, launch.access);
       assertExecutionPolicy(helperProvider, 'chat', executionPolicy);
       // The helper template's Clubhouse permissions, capped by what the orchestrator holds (#2971).
       // Capped again as they are saved: the orchestrator's can be lowered while the helper is made.
@@ -994,7 +1007,10 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       // once more, synchronously, as the helper's first record is accepted.
       const gated = await createUnderCurrentPolicy(homePath, orchestratorId, approvedIn, binding, (writePrecondition) => startDurableCreation(target.path, params, {
         inject: async (created) => {
-          await managedAgents().saveSetup(target.path, created.id, setup, { helperChanges });
+          if (managedHelper) {
+            const { settings: _settings, helperChanges, ...setup } = managedHelper;
+            await managedAgents().saveSetup(target.path, created.id, setup, { helperChanges });
+          }
           if (Object.keys(executionPolicy).length) await agentConfig.updateDurableConfig(target.path, created.id, executionPolicy);
           if (helperGrants.length > 0) await applyTemplateGrants(created.id, helperGrants, undefined, capGrants);
         },
@@ -1020,7 +1036,8 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     }
 
     const { agentId: helperId, config, done } = started;
-    captureHelperEval((store) => store.start({
+    // A Scribe has no task to evaluate.
+    if (managedHelper) captureHelperEval((store) => store.start({
       helperId, parentAgentId: orchestratorId, projectId: target.projectId ?? null, crossProject: target.cross,
       task, taskProfile: args.taskProfile as HelperTaskProfile | undefined,
       difficulty: (difficulty as HelperDifficulty | undefined) ?? decision.requested.difficulty,
@@ -1049,6 +1066,19 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       captureHelperEval((store) => store.spawn(helperId, 'creation_refused'));
       return refused(`Could not save ${name}'s task: ${errorText(err)}`);
     }
+    // A Scribe starts only with its wake and its end in place, so none is ever left running without them.
+    let scribeNotes: string[] = [];
+    if (args.scribe) {
+      const scribes = await import('../../scribe/scribe-service');
+      try {
+        if (await done === 'ready') scribeNotes = await scribes.armScribe(helperId);
+      } catch (err) {
+        // telemetry-exempt: the refusal reaches the calling agent as the tool result
+        clearHelperSpawning(helperId); abandonDecision();
+        await scribes.abandonScribe(helperId);
+        return refused(`Could not start ${name}: ${errorText(err)}`);
+      }
+    }
     // The helper's row now counts it, and an Auto reservation names it, so it is counted once.
     commitAutoDecision(decision.decisionId, helperId);
     recordHelperDecision({ ...decision, helperId });
@@ -1069,6 +1099,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     return {
       kind: 'starting', helperId, name: config.name, ...(config.branch && { branch: config.branch }), launch, project: target,
       ...(plan?.effort && { effort: plan.effort }), ...(plan && { routing: plan.routing }), modelWarning, effortWarning, quotaWarning,
+      ...(scribeNotes.length > 0 && { scribeNotes }),
     };
   });
 }
@@ -1089,7 +1120,11 @@ onStartRequestsChanged((change) => {
 export const HELPER_PERSONA_IGNORED = 'persona was ignored: helpers start from a template. Pass provider or model to choose them.';
 
 async function startHelper(agentId: string, args: Record<string, unknown>): Promise<McpToolResult> {
-  const parsed = parseStartArgs(args);
+  return startHelperWith(agentId, parseStartArgs(args));
+}
+
+/** start_helper with its arguments already read. start_scribe starts through it too, so both pass the same gate. */
+export async function startHelperWith(agentId: string, parsed: HelperStartArgs): Promise<McpToolResult> {
   const outcome = await runHelperStart(agentId, parsed);
   const notes = ({ modelWarning, effortWarning, quotaWarning }: StartWarnings) => ({
     modelWarning, effortWarning, quotaWarning: quotaWarning?.message,
@@ -1130,6 +1165,7 @@ async function startHelper(agentId: string, args: Record<string, unknown>): Prom
         ...(outcome.effort && { effort: outcome.effort }),
         ...(outcome.routing && { routing: outcome.routing }),
         ...notes(outcome),
+        ...(outcome.scribeNotes && { notes: outcome.scribeNotes }),
         ...(outcome.launch.clamped && { accessNote: `Access lowered to ${accessLabel(outcome.launch.access)}: a helper never gets more than you run with or than its CLI allows at that level.` }),
         message:
           `Helper "${outcome.name}" is being created${outcome.project.cross ? ` in ${outcome.project.name}` : ''}. Its worktree can take up to a minute; ` +
@@ -1442,7 +1478,8 @@ export async function rerouteAutoHelperOnWake(options: {
   parent: DurableAgentConfig;
 }): Promise<HelperWakeRerouteOutcome> {
   const { helperPath, helper, parentProjectPath, parent } = options;
-  if (helper.routing?.mode !== 'auto') return { rerouted: false };
+  // A Scribe stays on its CLI: another one may have no read-only sandbox.
+  if (helper.routing?.mode !== 'auto' || helper.scribe) return { rerouted: false };
 
   const targetProjectPath = helper.targetProjectPath ?? helperPath;
   const result = await evaluateAutoHelperWake({

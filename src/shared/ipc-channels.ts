@@ -931,10 +931,8 @@ export const IPC = {
     INSPECT_MEMORY_PAGE: 'dispatcher:inspect-memory-page',
     /** Inspector: the memory access record, most recent first. */
     INSPECT_MEMORY_ACCESS: 'dispatcher:inspect-memory-access',
-    /** Inspector (#4757): controller generic helpers and scribes, read-only and debug-gated. */
+    /** Inspector (#4757): the Dispatcher's own helpers, read-only and debug-gated. */
     INSPECT_HELPERS: 'dispatcher:inspect-helpers',
-    /** Inspector (#4757): one scribe's read-only debug detail (brief, cursor, working notes, episodes, spend). */
-    INSPECT_SCRIBE_DETAIL: 'dispatcher:inspect-scribe-detail',
     /** The Dispatcher's controller helpers for the sidebar's Helpers row: name, task, state and time in it, waiting taps. Not debug-gated. */
     HELPER_SUMMARIES: 'dispatcher:helper-summaries',
     /** A voice call's stored log (`page`, under memory calls/ or archive/calls/ only), for the call card's View transcript. Read-only. */
@@ -1058,23 +1056,13 @@ export const IPC = {
     /** Main → renderer broadcast: { enabled, level } changed. */
     STATE_CHANGED: 'telemetry:state-changed',
   },
-  /** Scribe UI management on the Dispatcher (#4756). */
+  /** Settings > Dispatcher > Scribe (#4756). */
   SCRIBE: {
     GET_OVERVIEW: 'scribe:get-overview',
-    UPDATE_SETTINGS: 'scribe:update-settings',
-    PRUNE_STORAGE: 'scribe:prune-storage',
-    CLEAR_STORAGE: 'scribe:clear-storage',
-    START: 'scribe:start',
-    UPDATE: 'scribe:update',
-    EXTEND: 'scribe:extend',
+    SET_ENABLED: 'scribe:set-enabled',
     STOP: 'scribe:stop',
-    UPDATE_FINDING: 'scribe:update-finding',
-    CREATE_BRIEF: 'scribe:create-brief',
-    UPDATE_BRIEF: 'scribe:update-brief',
-    DUPLICATE_BRIEF: 'scribe:duplicate-brief',
-    DELETE_BRIEF: 'scribe:delete-brief',
-    RESET_BRIEFS: 'scribe:reset-briefs',
-    /** Main → renderer broadcast whenever Scribe state, settings, findings, or briefs change. */
+    OPEN_NOTES: 'scribe:open-notes',
+    /** Main → renderer broadcast: a Scribe started, changed or ended, or the switch moved. */
     CHANGED: 'scribe:changed',
   },
 } as const;

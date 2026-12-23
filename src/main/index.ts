@@ -368,11 +368,6 @@ app.on('ready', async () => {
     } catch { /* annex client may not be loaded */ }
     // The network may have changed while asleep: advertise again on it (#1921).
     try { annexServer.republishAdvertisement(); } catch { /* telemetry-exempt: Annex may not be running */ }
-    // Reconcile persisted Scribe inactivity waits against live awake targets (#4753).
-    try {
-      const { notifyScribeInactivityResume } = require('./services/scribe/inactivity-alerts');
-      notifyScribeInactivityResume();
-    } catch { /* telemetry-exempt: Scribe inactivity engine may not be loaded */ }
   });
 
   appLog('core:startup', 'info', `Clubhouse v${app.getVersion()} starting`, {
@@ -526,18 +521,14 @@ app.on('ready', async () => {
     await import('./services/quota-stall-monitor').then(({ startQuotaStallMonitor }) => {
       if (!startupLifetime.signal.aborted) stopFirst.push(startQuotaStallMonitor());
     }).catch(logCode('core:dispatcher', 'The quota stall monitor did not start'));
-    // Deterministic host-owned Scribe inactivity alerts (#4753, part of #4748).
-    await import('./services/scribe/inactivity-alerts').then(({ startScribeInactivityEngine }) => {
-      if (!startupLifetime.signal.aborted) stopFirst.push(startScribeInactivityEngine());
-    }).catch(logCode('core:scribe', 'The Scribe inactivity engine did not start'));
     // Opt-in durable-agent safe-point Auto failover (#4766, Stage 3 of #4763).
     await import('./services/durable-agent-auto-failover').then(({ startDurableAgentAutoFailover }) => {
       if (!startupLifetime.signal.aborted) stopFirst.push(startDurableAgentAutoFailover());
     }).catch(logCode('core:agent', 'The durable-agent Auto failover monitor did not start'));
-    // Time-bounded Scribe runtime loop (#4755, part of #4748).
-    await import('./services/scribe/scribe-runtime').then(({ startScribeRuntime }) => {
-      if (!startupLifetime.signal.aborted) stopFirst.push(startScribeRuntime());
-    }).catch(logCode('core:scribe', 'The Scribe runtime did not start'));
+    // Scribes (#4748) are woken by Actions, so they start after them.
+    await import('./services/scribe/scribe-service').then(({ startScribes }) => {
+      if (!startupLifetime.signal.aborted) stopFirst.push(startScribes());
+    }).catch(logCode('core:scribe', 'The Scribes did not start'));
     startDevicePresence();
     publishAppStarted();
   }).catch(logCode('core:app-events', 'The app event bus did not start'));

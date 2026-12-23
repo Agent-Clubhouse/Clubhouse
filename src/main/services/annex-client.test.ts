@@ -1,4 +1,3 @@
-import { ScribeRemoteObserver, DEFAULT_REMOTE_POLL_INTERVAL_MS, type RemoteObservedEvent, type RemoteObserveReadResult } from './scribe/remote-observer';
 import { subscribe as subscribeRemoteAgentEvents, type RemoteAgentFeedEvent } from './remote-agent-event-feed';
 import { canonicalHash } from './asset-catalog/canonical-hash';
 import { createHash } from 'node:crypto';
@@ -2197,43 +2196,6 @@ describe('annex-client', () => {
       subscriptions[1].handlers.onFrame(snapshot(1));
       subscriptions[0].handlers.onFrame(snapshot(100));
       expect(annexClient.getSatellite(fingerprint)?.snapshot?.lastSeq).toBe(1);
-    });
-
-    it.each(['end', 'authorization'] as const)('re-baselines Scribe after reverse %s retirement and an offline lifecycle change', async reason => {
-      vi.useFakeTimers();
-      const events: RemoteObservedEvent[] = [];
-      const read = vi.fn(async (): Promise<RemoteObserveReadResult> => ({ ok: false, reason: 'unexpected_poll' }));
-      const observer = new ScribeRemoteObserver({ now: () => 1, localMachineId: () => 'local',
-        onRemoteAgentEvent: subscribeRemoteAgentEvents, onSatelliteSnapshot: annexClient.onSatelliteSnapshot,
-        getSatellite: annexClient.getSatellite, getSatellites: annexClient.getSatellites,
-        readRemoteStatus: read, inspectRemoteHelper: read,
-      }, event => { events.push(event); });
-      const snapshot = (lastSeq: number, running: boolean): Record<string, unknown> => ({ type: 'snapshot', payload: {
-        protocolVersion: 2, lastSeq, projects: [], quickAgents: {}, agents: { project: [{ id: 'durable', status: running ? 'running' : 'sleeping' }] },
-        agentObservation: { version: 1, lastSeq, states: { durable: {
-          running, runtime: running ? 'chat' : null, turnState: 'idle', pendingQuestions: [], pendingPermissions: [],
-        } } },
-      } });
-      try {
-        subscriptionCapable = true; devicesChanged();
-        subscriptions[0].handlers.onFrame(snapshot(50, false));
-        observer.syncTargets([{ id: 's', kind: 'scribe', targets: [{ kind: 'machine', machineId: fingerprint }] }]);
-        expect(events).toEqual([]);
-        if (reason === 'end') subscriptions[0].handlers.onEnd('closed');
-        else { accepted = false; devicesChanged(); }
-        expect(annexClient.getSatellite(fingerprint)?.snapshotReceipt).toBeUndefined();
-        await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS);
-        accepted = true; epoch++; devicesChanged();
-        expect(subscriptions).toHaveLength(2);
-        subscriptions[1].handlers.onFrame(snapshot(1, true)); // The agent woke while this stream was offline.
-        await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS * 2);
-        expect(events).toEqual([]); // Fresh baseline, without a synthetic awake/asleep/create/delete.
-        subscriptions[1].handlers.onFrame({ type: 'agent:observation', seq: 2, payload: { agentId: 'durable', state: {
-          running: true, runtime: 'chat', turnState: 'running', pendingQuestions: [], pendingPermissions: [],
-        } } });
-        expect(events.map(event => event.type)).toEqual(['turn.started']);
-        expect(read).not.toHaveBeenCalled();
-      } finally { observer.reset(); vi.useRealTimers(); }
     });
 
     it.each(['stop', 'disconnect', 'forget', 'pin', 'link'] as const)('retires the owned stream before late frames after %s', (reason) => {
@@ -5314,7 +5276,7 @@ describe('annex-client', () => {
           observe(7, 'idle');
           expect(current().snapshot?.agentObservation?.lastSeq).toBe(8);
           expect(current().snapshot?.agentObservation?.states.durable).toEqual(state);
-          expect(delivered()).toHaveLength(1); // No unsequenced or stale state reaches Scribe.
+          expect(delivered()).toHaveLength(1); // No unsequenced or stale state is delivered.
           send(0, 'snapshot', { ...payload(3), agents: { project: [{ id: 'durable', status: 'sleeping' }] } });
           expect(current().snapshot?.lastSeq).toBe(8);
           expect(current().snapshot?.agents.project).toEqual([{ id: 'durable', status: 'running' }]);

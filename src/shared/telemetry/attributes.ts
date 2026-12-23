@@ -550,7 +550,7 @@ export const ATTR = {
    */
   mcpTool: enumAttr('clubhouse.mcp.tool', [
     // Closed tool inventory, alphabetized for review.
-    'action_history', 'add_group_project_member', 'add_project', 'add_to_group_project', 'answer_group_project_auto_join_offer',
+    'action_history', 'add_group_project_member', 'add_project', 'add_scribe_note', 'add_to_group_project', 'answer_group_project_auto_join_offer',
     'answer_helper_question', 'apply_mcp_install', 'artifact_data_get', 'artifact_data_list', 'artifact_data_set',
     'artifact_list', 'artifact_show', 'call_wire_tool', 'cancel_delivery', 'cancel_handoff',
     'cancel_repository_import', 'change_provider', 'change_remote_agent_provider', 'check_app_update', 'check_connectivity',
@@ -581,9 +581,7 @@ export const ATTR = {
     'read_provider_usage', 'read_settings', 'read_topic', 'reconnect_device', 'reload_mcp_install',
     'remove_device', 'remove_from_group_project', 'rename_device', 'report_remote_request', 'request_app_update',
     'request_grant', 'respond_to_handoff', 'restart_agent', 'run_action', 'save_agent_template',
-    'screenshot', 'scribe_calibration_summary', 'scribe_emit_finding', 'scribe_list_findings', 'scribe_read_episodes',
-    'scribe_read_raw', 'scribe_record_episode', 'scribe_run_shadow', 'scribe_run_synthesis', 'scribe_search',
-    'scribe_update_finding', 'search_memory', 'send_file', 'send_file_to_computer', 'send_file_to_remote_dispatcher',
+    'screenshot', 'search_memory', 'send_file', 'send_file_to_computer', 'send_file_to_remote_dispatcher',
     'send_message', 'set_agent_context_window', 'set_agent_setup', 'set_connection_tools', 'set_group_project_automatic_membership',
     'set_group_project_default_tools', 'set_group_project_member_settings', 'set_group_project_own_grant', 'set_group_project_retention', 'set_group_project_role',
     'set_group_project_scope', 'set_group_project_topic_protection', 'set_helper_presets', 'set_orchestrator_helpers', 'set_project_info',
