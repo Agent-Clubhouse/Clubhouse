@@ -1,12 +1,10 @@
 import * as http from 'http';
-import type { Socket } from 'net';
 
 type RequestHandler = (req: http.IncomingMessage, res: http.ServerResponse) => void | Promise<void>;
 
 interface RequestOptions {
   handleRequest: RequestHandler;
   onError: (error: unknown, req: http.IncomingMessage) => void;
-  errorResponse?: (res: http.ServerResponse) => void;
 }
 
 /** Catch both synchronous and asynchronous failures, without rewriting an open stream's headers. */
@@ -27,7 +25,6 @@ export async function handleLoopbackRequest(
     if (res.writableEnded || res.destroyed) return;
     try {
       if (res.headersSent) res.end();
-      else if (options.errorResponse) options.errorResponse(res);
       else {
         res.writeHead(500, { 'Content-Type': 'text/plain' });
         res.end('Internal error');
@@ -44,8 +41,6 @@ interface LoopbackOptions extends RequestOptions {
   addressError: string;
   /** The bridge historically replaces a pending start; other callers share it. */
   replacePendingStart?: boolean;
-  /** Force-destroy open sockets on stop (opt-in; defaults to graceful server.close()). */
-  closeConnectionsOnStop?: boolean;
   /** Injectable http.createServer factory for unit tests. */
   createServer?: (listener: http.RequestListener) => http.Server;
   onListening?: (port: number) => void;
@@ -60,7 +55,6 @@ export function createLoopbackHttpServer(options: LoopbackOptions) {
     promise: Promise<number>;
     reject: (error: Error) => void;
     settled: boolean;
-    sockets: Set<Socket>;
   } | null = null;
   let port = 0;
 
@@ -74,13 +68,7 @@ export function createLoopbackHttpServer(options: LoopbackOptions) {
       void previous.promise.catch((): undefined => undefined);
       previous.reject(new Error(why));
     }
-    if (!close) return;
-    previous.server.close();
-    if (options.closeConnectionsOnStop) {
-      previous.server.closeAllConnections?.();
-      for (const socket of previous.sockets) socket.destroy();
-    }
-    previous.sockets.clear();
+    if (close) previous.server.close();
   }
 
   return {
@@ -97,14 +85,8 @@ export function createLoopbackHttpServer(options: LoopbackOptions) {
       let rejectReady!: (error: Error) => void;
       const promise = new Promise<number>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
       const server = (options.createServer ?? http.createServer)((req, res) => { void handleLoopbackRequest(req, res, options); });
-      const own = { server, promise, reject: rejectReady, settled: false, sockets: new Set<Socket>() };
+      const own = { server, promise, reject: rejectReady, settled: false };
       current = own;
-      if (options.closeConnectionsOnStop) {
-        server.on('connection', (socket: Socket) => {
-          own.sockets.add(socket);
-          socket.on('close', () => own.sockets.delete(socket));
-        });
-      }
       const onError = (error: Error) => {
         options.onServerError(error);
         own.settled = true;

@@ -1,4 +1,4 @@
-import { EventEmitter, once } from 'events';
+import { EventEmitter } from 'events';
 import * as http from 'http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createLoopbackHttpServer, handleLoopbackRequest, readLoopbackBody } from './loopback-http-server';
@@ -82,20 +82,6 @@ describe('loopback lifecycle', () => {
     expect(server.isStarted()).toBe(false);
     await expect(server.waitReady()).rejects.toThrow('not started');
     expect(await server.start()).toBeGreaterThan(0);
-  });
-
-  it('stop closes active connections, including responses deliberately kept open', async () => {
-    const server = makeServer({ closeConnectionsOnStop: true, handleRequest: (_req, res) => { res.writeHead(200); res.write('stream'); } });
-    const port = await server.start();
-    const req = http.get({ host: '127.0.0.1', port });
-    const [res] = await once(req, 'response') as [http.IncomingMessage];
-    res.resume();
-    // A forced server stop aborts an open response; consume its expected stream error.
-    res.on('error', () => undefined);
-    const closed = new Promise<void>((resolve) => res.once('close', resolve));
-    server.stop();
-    await closed;
-    expect(server.getPort()).toBe(0);
   });
 
   it('rejects replaced pending starts and ignores their late callbacks', async () => {
@@ -199,27 +185,14 @@ describe('request error boundary (#4500 case 1)', () => {
     expect(onError).toHaveBeenCalledExactlyOnceWith(error, expect.any(http.IncomingMessage));
   });
 
-  it('supports a custom JSON-RPC fallback response', async () => {
-    const res = responseFixture();
-    const body = JSON.stringify({ jsonrpc: '2.0', id: 7, error: { code: -32603, message: 'Internal error' } });
-    await handleLoopbackRequest(asRequest(requestFixture()), asResponse(res), {
-      handleRequest: () => Promise.reject(new Error('failure')), onError: vi.fn(),
-      errorResponse: (response) => { response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(body); },
-    });
-    expect(res.writeHead).toHaveBeenCalledExactlyOnceWith(200, { 'Content-Type': 'application/json' });
-    expect(res.end).toHaveBeenCalledExactlyOnceWith(body);
-  });
-
   it.each(['headersSent', 'writableEnded', 'destroyed'] as const)('avoids double writes with %s', async (state) => {
     const res = responseFixture();
     res[state] = true;
     const onError = vi.fn();
-    const errorResponse = vi.fn();
     await handleLoopbackRequest(asRequest(requestFixture()), asResponse(res), {
-      handleRequest: () => { throw new Error('failure'); }, onError, errorResponse,
+      handleRequest: () => { throw new Error('failure'); }, onError,
     });
     expect(onError).toHaveBeenCalledOnce();
-    expect(errorResponse).not.toHaveBeenCalled();
     expect(res.writeHead).not.toHaveBeenCalled();
     expect(res.end).toHaveBeenCalledTimes(state === 'headersSent' ? 1 : 0);
   });
