@@ -72,6 +72,7 @@ describe('a disposed helper’s connections (#4598)', () => {
     stop = startDisposedHelperCleanup();
     await connectBoth();
     expect(remoteEnds('helper')).toEqual([true, true, true, true]);
+    W.rows = { '/p': [row('lead'), row('helper', DISPOSED), row('other')] };
     await W.cleanup!('helper');
     expect(remoteEnds('helper')).toEqual([false, false, false, false]);
     // Saved, with when it ended: that is what tells the other computer.
@@ -102,7 +103,12 @@ describe('a disposed helper’s connections (#4598)', () => {
     await setConnectionLink(here('helper'), far('linked'), true);
     W.rows = { '/p': [row('helper', DISPOSED)], '/copy-of-p': [row('helper')] };
     expect(await endDisposedHelperConnections()).toBe(0);
+    stop = startDisposedHelperCleanup();
+    await W.cleanup!('helper');
     expect(on(here('helper'), far('linked'))).toBe(true);
+    W.rows = { '/copy-of-p': [] };
+    await W.cleanup!('helper');
+    expect(on(here('helper'), far('linked'))).toBe(false);
   });
 
   it('between agents here go in one write, however many helpers there are', async () => {

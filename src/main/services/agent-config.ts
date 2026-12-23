@@ -3022,6 +3022,7 @@ async function removeAgentRecord(projectPath: string, agentId: string): Promise<
       meta: { projectPath, agentId, error: errorText(err) },
     });
   }
+  await afterDeletion(agentId);
 }
 
 /**

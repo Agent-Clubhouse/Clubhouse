@@ -176,6 +176,18 @@ export async function removeOrphanedDisposedHelpersOnce(): Promise<void> {
   if (complete) await fsp.writeFile(done, JSON.stringify({ cleanedAt: new Date().toISOString() }), 'utf-8');
 }
 
+/** Connections are saved by agent id alone, and a copy of a project's folder can hold the same agent, not deleted there. */
+async function savedAgentIds(): Promise<{ live: Set<string>; disposed: Set<string> }> {
+  const live = new Set<string>();
+  const disposed = new Set<string>();
+  for (const row of (await readProjects()).rows) for (const config of row.agents) (isDisposedAgent(config) ? disposed : live).add(config.id);
+  return { live, disposed };
+}
+
+async function endConnectionsOf(agentId: string): Promise<void> {
+  if (!(await savedAgentIds()).live.has(agentId)) await forgetConnectionAgent(agentId);
+}
+
 /**
  * End the connections disposed helpers still have, so no other computer keeps a
  * way to them, and drop what is saved for them here. Returns how many helpers had any.
@@ -188,10 +200,8 @@ export async function endDisposedHelperConnections(): Promise<number> {
     for (const end of [d.from, d.to]) if (!end.machineId) connected.add(end.agentId);
   }
   if (!connected.size) return 0;
-  const agents = (await readProjects()).rows.flatMap((row) => row.agents);
-  // A copy of a project's folder can hold the same helper, not deleted there.
-  const live = new Set(agents.filter((config) => !isDisposedAgent(config)).map((config) => config.id));
-  const ended = agents.filter((config) => isDisposedAgent(config) && connected.has(config.id) && !live.has(config.id)).map((config) => config.id);
+  const { live, disposed } = await savedAgentIds();
+  const ended = [...disposed].filter((id) => connected.has(id) && !live.has(id));
   if (!ended.length) return 0;
   await forgetConnectionAgents(ended);
   appLog('core:agent-config', 'info', 'Ended the connections of deleted helpers', { meta: { helpers: ended.length } });
@@ -212,7 +222,7 @@ export function startDisposedHelperCleanup(): () => void {
     if (event.type !== 'agent.deleted') return;
     chain = chain.then(() => removeDisposedHelpersOf(event.projectPath, event.agentId));
   });
-  const removeCleanup = agentConfig.setDeletionCleanup(forgetConnectionAgent);
+  const removeCleanup = agentConfig.setDeletionCleanup(endConnectionsOf);
   const timer = setTimeout(() => {
     void endDisposedHelperConnections().catch((err) => {
       // telemetry-exempt: logged; the next start tries again.
