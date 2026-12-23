@@ -1,7 +1,6 @@
 /** Fixed host template sources + original registered consumers. No controller paths or agent API. */
 import * as path from 'node:path';
 import { app } from 'electron';
-import { createHash } from 'node:crypto';
 import type { Project, DurableAgentConfig } from '../../shared/types';
 import type { AccessLevel } from '../../shared/agent-access';
 import { withAccess } from '../../shared/agent-access';
@@ -22,12 +21,12 @@ import { readAgentAccessForDisplay, getPermissionMode } from './free-agent-setti
 import { assetCatalogDir } from './asset-catalog/store';
 import { readSetupLibraryForDisplay } from './asset-catalog/display-metadata';
 import { readTemplatePrimary } from './managed-template-files';
+import { agentsCurrent, agentsFile, jsonHash as hash, type AgentsReceipt } from './managed-library-source';
 import { grantKey, type TemplateGrant } from '../../shared/agent-grant-changes';
 import type { SettingsCommitPrecondition } from './settings-store';
 import { HostOperationError } from './annex-host-operations';
 import { isRecord } from '../../shared/records';
 const fail = (reason: string): never => { throw new HostOperationError(`${PREFIX}_${reason}`); };
-const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const key = (projectId: string, agentId: string) => JSON.stringify([projectId, agentId]);
 export const templateContentRevision = (template: HostTemplate) => hash(template);
 const defaults = { root: getBaseDirPath, settingsRoot: () => app.getPath('userData'), stateDir: managedStateDir, catalogDir: assetCatalogDir, registry: () => projects.peekProjectsChecked({ strict: true }), generation: projects.projectRegistryMutationState,
@@ -35,7 +34,7 @@ const defaults = { root: getBaseDirPath, settingsRoot: () => app.getPath('userDa
   access: readAgentAccessForDisplay };
 export type ManagedTemplateSourceDeps = typeof defaults;
 type Primary = ReturnType<typeof readTemplatePrimary>;
-interface ProjectSource { project: Project; file: Primary; expected: DurableAgentConfig[]; sameEntry?: () => boolean; accepted: boolean; savedPolicies: Map<string, boolean>; current(): void }
+interface ProjectSource extends AgentsReceipt { project: Project; savedPolicies: Map<string, boolean>; current(): void }
 export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSourceDeps> = {}) {
   const deps = { ...defaults, ...overrides };
   return async (target: TemplateTarget, current: () => void) => {
@@ -74,7 +73,7 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
         const registered = await deps.registry(); current();
         if (generation.pending || !registered.readable || new Set(registered.projects.map(p => p.id)).size !== registered.projects.length) throw new Error('unavailable');
         for (const project of registered.projects) {
-          const file = readTemplatePrimary(path.join(project.path, '.clubhouse', 'agents.json'), true);
+          const file = readTemplatePrimary(agentsFile(project.path), true);
           const raw = file.value ?? [];
           if (!Array.isArray(raw) || raw.some(a => !isRecord(a) || typeof a.id !== 'string' || typeof a.name !== 'string') || new Set(raw.map(a => a.id)).size !== raw.length) throw new Error('unavailable');
           // The primary policy is independent evidence: a warm cache must never conceal corruption on disk.
@@ -84,21 +83,7 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
           }));
           const cache = deps.cached(project.path); if (cache.state === 'too_large') throw new Error('unavailable');
           const source: ProjectSource = { project, file, expected: structuredClone(cache.state === 'loaded' ? cache.agents : raw) as DurableAgentConfig[], sameEntry: cache.state === 'loaded' ? cache.sameEntry : undefined, accepted: false, savedPolicies,
-            current() {
-              source.file.namespaceCurrent();
-              try { source.file.current(); } catch (error) {
-                if (!source.accepted) throw error;
-                const observed = readTemplatePrimary(path.join(project.path, '.clubhouse', 'agents.json'));
-                if (hash(observed.value) !== hash(source.expected)) throw error;
-                source.file = observed;
-              }
-              const latest = deps.cached(project.path);
-              if (latest.state === 'too_large' || source.sameEntry && !source.sameEntry()) return fail('stale');
-              if (latest.state === 'loaded') {
-                if (hash(latest.agents) !== hash(source.expected)) return fail('stale');
-                source.sameEntry ??= latest.sameEntry;
-              } else if (source.sameEntry) return fail('stale');
-            } };
+            current: () => agentsCurrent(fail, source, project.path, deps.cached) };
           projectSources.push(source);
           for (const agent of source.expected) if (!isDisposedAgent(agent) && agent.managed?.templateId === template.id) {
             consumers.push({ projectId: project.id, agentId: agent.id, name: agent.name, project: project.displayName || project.name });
