@@ -8,8 +8,6 @@ import { dispatcher } from './dispatcher';
 import { orch } from './orchestrators';
 import { smartRouting } from './smart-routing';
 
-export type { SceneDef } from './types';
-
 export const SCENES: Record<TourScene, SceneDef> = {
   'welcome-new': welcomeNew,
   'welcome-upgrade': welcomeUpgrade,

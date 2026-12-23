@@ -90,11 +90,6 @@ export function invalidateRemoteVoiceAvailability(machine?: string): void {
   }
 }
 
-export function _resetRemoteVoiceAvailabilityCacheForTests(): void {
-  cache.clear();
-  inFlight.clear();
-}
-
 export function logRemoteVoiceHidden(machine: string, reasons: readonly RemoteVoiceHideReason[]): void {
   if (reasons.length === 0) return;
   rendererLog('voice:remote', 'debug', 'Remote voice call button hidden', {
@@ -158,7 +153,6 @@ export interface RemoteVoiceAvailabilityHookResult {
  */
 export function useRemoteVoiceAvailability(
   machineOrSatelliteId: string | null | undefined,
-  readAvailability: (machine: string) => Promise<RemoteVoiceAvailabilityResult> = defaultReadAvailability,
 ): RemoteVoiceAvailabilityHookResult {
   const voiceOn = useVoiceFlag();
   const satellites = useAnnexClientStore((s) => s.satellites);
@@ -216,7 +210,7 @@ export function useRemoteVoiceAvailability(
     if (force) invalidateRemoteVoiceAvailability(machine);
 
     let live = true;
-    void probeRemoteVoiceAvailability(machine, readAvailability, { force }).then((res) => {
+    void probeRemoteVoiceAvailability(machine, undefined, { force }).then((res) => {
       if (!live) return;
       setProbeOk(res.ok);
       if (res.ok) {
@@ -227,7 +221,7 @@ export function useRemoteVoiceAvailability(
     });
 
     return () => { live = false; };
-  }, [voiceOn, machine, needle, pairingKey, readAvailability]);
+  }, [voiceOn, machine, needle, pairingKey]);
 
   return {
     available: voiceOn === true && paired && probeOk,

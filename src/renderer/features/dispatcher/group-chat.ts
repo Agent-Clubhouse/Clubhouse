@@ -10,8 +10,6 @@ import type { ChatItem, ChatViewState } from '../../stores/chatStore';
 import type { Agent } from '../../../shared/types';
 import { isDispatcherAgent, useDispatcherStore } from './dispatcherStore';
 
-export type { GroupChatContext };
-
 /** One item as the group chat shows it, or null when it isn't shown. */
 export function groupChatItem(item: ChatItem, ctx: GroupChatContext): ChatItem | null {
   if ('subagentId' in item && isSubagentWork(item)) return null;

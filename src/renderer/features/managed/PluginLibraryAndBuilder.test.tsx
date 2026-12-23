@@ -259,7 +259,9 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
       value: samplePluginSummary({ id: 'plugin-alpha-2', name: 'alpha-bundle (2)' }),
     });
 
-    render(<PartLibraryView kind="block" initialTab="plugins" />);
+    vi.spyOn(m(), 'listParts').mockResolvedValue({ ok: true, value: [] });
+    render(<PartLibraryView kind="block" />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Plugins' }));
     await screen.findByTestId('managed-library-plugins');
     fireEvent.click(screen.getByTestId('managed-plugin-import-btn'));
 

@@ -2,7 +2,7 @@ import { ImportAgentReview, ImportReview } from '../projects/ImportReview';
 import { BrowserEvaluateReview } from '../agents/BrowserEvaluateReview';
 import { DeleteAgentsReview } from '../agents/DeleteAgentsReview';
 import { GrantChangeReviewCard } from '../agents/GrantRequestList';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { MobileGrantAnswer } from '../../../shared/mobile-control';
 import { Button } from '../../components/Button';
 import { isRepeatClick, swallowHeldKey } from '../../utils/repeat-click';
@@ -90,10 +90,8 @@ function ConnectionDetails({ view }: { view: ConnectionApprovalView }) {
  * requests come and go (#3606). Requests that can only be answered on their own
  * computer don't hold up the ones behind them: they're a line each computer.
  */
-export function RemoteApprovals({ machine }: { machine?: string } = {}) {
-  const everyItem = useFollowerApprovals();
-  // Only one computer's, when asked (a voice call's screen shows its host's).
-  const items = useMemo(() => (machine ? everyItem.filter((item) => item.machine === machine.toLowerCase()) : everyItem), [everyItem, machine]);
+export function RemoteApprovals() {
+  const items = useFollowerApprovals();
   // Answered here, until their computer's next snapshot drops them: no second answer, and they don't hold the head.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState(false);

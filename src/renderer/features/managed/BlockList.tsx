@@ -3,8 +3,8 @@ import { Button } from '../../components/Button';
 import { InstructionEditor } from './InstructionEditor';
 import type { ManagedPart, ManagedPartConsumer, ManagedPartSummary } from '../../../shared/managed-agents-types';
 import { ImpactDialog, needsImpactDialog } from './ImpactDialog';
-import { errorText, isStale, managed, sourceLabel, unwrap } from './managedApi';
-import { noteRunningLeftAlone, restartAfterSave } from './restart';
+import { errorText, isStale, managed, sourceLabel, unwrap, useManagedAction } from './managedApi';
+import { restartAfterSave } from './restart';
 import { StaleEditDialog } from './StaleEditDialog';
 import { GripIcon, PartCatalogStatus, WildcardBar } from './parts-ui';
 
@@ -141,8 +141,7 @@ function BlockCard({ index, id, part, agent, handleRef, onDragStart, onDragEnd, 
   onBackToShared?: () => void;
 }) {
   const [editing, setEditing] = useState<{ text: string; revision: number } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useManagedAction();
   const [impact, setImpact] = useState<ManagedPartConsumer[] | null>(null);
   // Saving found a newer version (#2897): theirs, and the restarts the person had ticked.
   const [stale, setStale] = useState<{ theirs: ManagedPart; restart: ManagedPartConsumer[] } | null>(null);
@@ -167,33 +166,22 @@ function BlockCard({ index, id, part, agent, handleRef, onDragStart, onDragEnd, 
   /** Save the edit. `revision` is theirs when the person chose Keep mine, so a third change is still caught. */
   const save = async (restart: ManagedPartConsumer[] = [], revision = editing?.revision) => {
     if (!editing || revision === undefined) return;
-    setBusy(true);
-    setError(null);
-    let saved: ManagedPartSummary;
-    try {
-      saved = await unwrap(managed().updatePart({ id, expectedRevision: revision, content: { kind: 'block', content: editing.text } }));
-    } catch (err) {
-      // telemetry-exempt: a newer version is shown beside this one; anything else beside the control
-      if (isStale(err)) {
-        try {
-          const theirs = await unwrap(managed().getPart(id));
-          setImpact(null);
-          setStale({ theirs, restart });
-          setBusy(false);
-          return;
-        } catch (readErr) { /* telemetry-exempt: shown beside the control */ setError(errorText(readErr)); setBusy(false); return; }
-      }
-      setError(errorText(err));
-      setBusy(false);
-      return;
-    }
-    // Saved: the editor closes, and restarts run on their own (a working agent waits for its turn to end).
-    setEditing(null);
-    setImpact(null);
-    setStale(null);
-    setBusy(false);
-    restartAfterSave(restart.map(({ projectPath, agentId, agentName }) => ({ projectPath, agentId, agentName })));
-    noteRunningLeftAlone(saved.usedBy, restart);
+    await run(async () => {
+      const saved = await unwrap(managed().updatePart({ id, expectedRevision: revision, content: { kind: 'block', content: editing.text } }));
+      // Saved: the editor closes, and restarts run on their own (a working agent waits for its turn to end).
+      setEditing(null);
+      setImpact(null);
+      setStale(null);
+      restartAfterSave(saved.usedBy, restart);
+    }, async (err) => {
+      // A newer version is shown beside this one; anything else beside the control.
+      if (!isStale(err)) { setError(errorText(err)); return; }
+      try {
+        const theirs = await unwrap(managed().getPart(id));
+        setImpact(null);
+        setStale({ theirs, restart });
+      } catch (readErr) { /* telemetry-exempt: shown beside the control */ setError(errorText(readErr)); }
+    });
   };
   const requestSave = () => {
     if (needsImpactDialog(part, others.length)) setImpact(part.usedBy);
@@ -202,9 +190,7 @@ function BlockCard({ index, id, part, agent, handleRef, onDragStart, onDragEnd, 
   const forkInstead = async () => {
     setImpact(null);
     setStale(null);
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const text = editing?.text;
       const copyId = await onFork();
       // The fork failed (the builder says why): keep the editor open with the text.
@@ -215,8 +201,7 @@ function BlockCard({ index, id, part, agent, handleRef, onDragStart, onDragEnd, 
         await unwrap(managed().updatePart({ id: copyId, expectedRevision: copy.revision, content: { kind: 'block', content: text } }));
       }
       setEditing(null);
-    } catch (err) { /* telemetry-exempt: shown to the person beside the control */ setError(errorText(err)); }
-    finally { setBusy(false); }
+    });
   };
 
   return (

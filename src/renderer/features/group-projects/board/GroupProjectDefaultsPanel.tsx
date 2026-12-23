@@ -45,13 +45,9 @@ export function GroupProjectDefaultsPanel({ groupProjectId, ctx, includeText }: 
     }
   }, [project?.description, project?.instructions, project?.metadata?.defaultDisabledTools]);
 
-  const computeDefaultDisabledTools = useCallback(() => {
-    return [...defaultDisabledTools];
-  }, [defaultDisabledTools]);
-
   const hasUnsavedChanges = project
     ? (includeText && (editDesc !== (project.description || '') || editInstr !== (project.instructions || ''))) ||
-      JSON.stringify(computeDefaultDisabledTools().sort()) !==
+      JSON.stringify([...defaultDisabledTools].sort()) !==
         JSON.stringify(getDefaultDisabledTools().sort())
     : false;
 
@@ -79,7 +75,6 @@ export function GroupProjectDefaultsPanel({ groupProjectId, ctx, includeText }: 
     setSaving(true);
     setSaveError(null);
     try {
-      const defaultDisabledTools = computeDefaultDisabledTools();
       // Only what was switched on here: the list may be older than what is off now.
       const turnOn = getDefaultDisabledTools().filter((tool) => !defaultDisabledTools.includes(tool));
       await update(groupProjectId, {
@@ -108,7 +103,7 @@ export function GroupProjectDefaultsPanel({ groupProjectId, ctx, includeText }: 
     } finally {
       setSaving(false);
     }
-  }, [hasUnsavedChanges, saving, update, groupProjectId, includeText, editDesc, editInstr, computeDefaultDisabledTools, setDisabledTools, ctx.isRemote, project?.metadata]);
+  }, [hasUnsavedChanges, saving, update, groupProjectId, includeText, editDesc, editInstr, defaultDisabledTools, setDisabledTools, ctx.isRemote, project?.metadata]);
 
   const displayName = project?.name || 'Group Project';
   const enabledPrivilegedDefaults = GROUP_PROJECT_PRIVILEGED_TOOL_SUFFIXES.filter(

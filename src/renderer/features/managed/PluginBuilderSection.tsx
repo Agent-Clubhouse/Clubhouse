@@ -119,6 +119,12 @@ export function PluginProjectionDiagnostics({ projection, nativePreflight }: {
   );
 }
 
+function groupByPlugin<T extends { pluginId: string }>(items: readonly T[] = []): Map<string, T[]> {
+  const map = new Map<string, T[]>();
+  for (const item of items) map.set(item.pluginId, [...(map.get(item.pluginId) ?? []), item]);
+  return map;
+}
+
 /**
  * Plugin selection list for ManagedBuilder (existing agent, new agent, or template) (#6004 Phase 1).
  * Toggles imported plugins on/off, displays active skills/always-on rule counts, explicitly badges
@@ -167,25 +173,8 @@ export function PluginSelectionSection({ selections, onChange, projection, antig
     }));
   };
 
-  const receiptsByPlugin = useMemo(() => {
-    const map = new Map<string, ManagedPluginProjectionSummary['constituents']>();
-    for (const c of projection?.constituents ?? []) {
-      const list = map.get(c.pluginId) ?? [];
-      list.push(c);
-      map.set(c.pluginId, list);
-    }
-    return map;
-  }, [projection]);
-
-  const inertByPlugin = useMemo(() => {
-    const map = new Map<string, ManagedPluginProjectionSummary['inertConstituents']>();
-    for (const item of projection?.inertConstituents ?? []) {
-      const list = map.get(item.pluginId) ?? [];
-      list.push(item);
-      map.set(item.pluginId, list);
-    }
-    return map;
-  }, [projection]);
+  const receiptsByPlugin = useMemo(() => groupByPlugin(projection?.constituents), [projection]);
+  const inertByPlugin = useMemo(() => groupByPlugin(projection?.inertConstituents), [projection]);
 
   return (
     <div data-testid="managed-plugins-builder" className="flex flex-col gap-3">

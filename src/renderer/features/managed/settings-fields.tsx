@@ -68,13 +68,12 @@ export function EffortSelect({ id, value, levels, disabled, className, onChange,
 }
 
 /** "Helper selection": Auto is Smart routing (#2671). Unset follows the app setting. */
-export function HelperSelectionSelect({ id, value, disabled, className, onChange, testId }: {
+export function HelperSelectionSelect({ id, value, disabled, className, onChange }: {
   id?: string;
   value: boolean | undefined;
   disabled?: boolean;
   className: string;
   onChange: (autoHelpers: boolean | undefined) => void;
-  testId?: string;
 }) {
   const current = value === undefined ? 'app' : value ? 'smart' : 'fixed';
   return (
@@ -85,7 +84,6 @@ export function HelperSelectionSelect({ id, value, disabled, className, onChange
       disabled={disabled}
       onChange={(e) => onChange(e.target.value === 'app' ? undefined : e.target.value === 'smart')}
       className={className}
-      data-testid={testId}
     >
       <option value="app">App setting</option>
       <option value="smart">Auto</option>
@@ -118,13 +116,12 @@ export function useDefaultHelperTemplate(): string | null {
 }
 
 /** "Helper template": which template its helpers start from when start_helper names none. Empty is the app's default. A retired built-in shows only while chosen. */
-export function HelperTemplateSelect({ id, value, disabled, className, onChange, testId }: {
+export function HelperTemplateSelect({ id, value, disabled, className, onChange }: {
   id?: string;
   value: string;
   disabled?: boolean;
   className: string;
   onChange: (templateId: string) => void;
-  testId?: string;
 }) {
   const templates = useManagedTemplates();
   const defaultId = useDefaultHelperTemplate();
@@ -133,7 +130,7 @@ export function HelperTemplateSelect({ id, value, disabled, className, onChange,
   // A template that was deleted reads as the app's default, as start_helper treats it.
   const current = value && (templates.value === null || all.some((t) => t.id === value)) ? value : '';
   return (
-    <select id={id} aria-label="Helper template" value={current} disabled={disabled} onChange={(e) => onChange(e.target.value)} className={className} data-testid={testId}>
+    <select id={id} aria-label="Helper template" value={current} disabled={disabled} onChange={(e) => onChange(e.target.value)} className={className}>
       <option value="">{defaultName ? `App default (${defaultName})` : 'App default'}</option>
       {value && templates.value === null && <option value={value}>{value}</option>}
       {all.filter((t) => isListed(t) || t.id === current).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
@@ -144,13 +141,12 @@ export function HelperTemplateSelect({ id, value, disabled, className, onChange,
 export const HELPER_TEMPLATE_HELP = 'What its helpers start from when it names no template. App default follows the Helpers page in Settings.';
 
 /** "Auto-sleep": this agent's idle timeout, or the app's. Only chat sessions sleep. */
-export function IdleSleepSelect({ id, value, disabled, className, onChange, testId }: {
+export function IdleSleepSelect({ id, value, disabled, className, onChange }: {
   id?: string;
   value: AgentIdleSleep;
   disabled?: boolean;
   className: string;
   onChange: (idle: AgentIdleSleep) => void;
-  testId?: string;
 }) {
   const appMinutes = useAppIdleMinutes();
   const app = formatIdleMinutes(resolveIdleSleep('inherit', appMinutes).minutes);
@@ -169,7 +165,6 @@ export function IdleSleepSelect({ id, value, disabled, className, onChange, test
         onChange(v === 'inherit' || v === 'never' ? v : normalizeIdleSleep(Number(v)));
       }}
       className={className}
-      data-testid={testId}
     >
       <option value="inherit">App default ({app})</option>
       {minutes.map((m) => <option key={m} value={String(m)}>After {formatIdleMinutes(m)} idle</option>)}

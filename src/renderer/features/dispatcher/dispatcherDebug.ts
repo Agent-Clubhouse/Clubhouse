@@ -1,8 +1,9 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback } from 'react';
 import { create } from 'zustand';
 import { DISPATCHER_DEBUG_FLAG } from '../../../shared/types';
 import type { InspectorControllerHelper, InspectorScribeSummary } from '../../../shared/dispatcher-inspector';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
+import { useHelperRefresh } from './dispatcherHelpers';
 
 /**
  * The Dispatcher debug view (#3188, #4757), a switch in Settings > Experimental. It
@@ -121,20 +122,7 @@ export async function refreshDispatcherDebugHelpers(): Promise<void> {
 
 /** Keep debug-only controller helpers and scribes fresh while Dispatcher debug is on. */
 export function useDispatcherDebugHelpersSync(enabled: boolean): void {
-  useEffect(() => {
-    if (!enabled) return;
-    void refreshDispatcherDebugHelpers();
-    const unsubConfigs = window.clubhouse.agent?.onConfigsChanged?.(() => {
-      void refreshDispatcherDebugHelpers();
-    });
-    const timer = setInterval(() => {
-      void refreshDispatcherDebugHelpers();
-    }, DEBUG_HELPERS_POLL_MS);
-    return () => {
-      unsubConfigs?.();
-      clearInterval(timer);
-    };
-  }, [enabled]);
+  useHelperRefresh(enabled, refreshDispatcherDebugHelpers, DEBUG_HELPERS_POLL_MS);
 }
 
 export function useDispatcherDebug(): boolean {

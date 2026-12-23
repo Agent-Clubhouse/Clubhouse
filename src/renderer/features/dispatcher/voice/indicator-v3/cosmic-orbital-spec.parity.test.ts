@@ -32,16 +32,11 @@ import {
   type StateWeights,
 } from '../indicator/indicator-state';
 import { CONTRAST_HIGH, CONTRAST_STD } from '../indicator/indicator-palette';
-import { FAMILY_SHARE } from '../indicator-v2/indicator-v2-orbit';
+import { DEFAULT_SEED } from '../indicator/indicator-field';
+import { FAMILY_SHARE, MAX_FACE_ALPHA, MAX_FACE_RADIUS_PX, TIER_PARTICLES_V2 } from '../indicator-v2/indicator-v2-orbit';
 import { backdropFromRgb, paletteV2FromColor, type IndicatorV2Palette } from '../indicator-v2/indicator-v2-palette';
 import { MAX_WIDE_REACH } from '../indicator-v2/indicator-v2-state';
 import {
-  DEFAULT_SEED,
-  FACE_COUNT_CAP,
-  MAX_FACE_ALPHA,
-  MAX_FACE_COVERAGE,
-  MAX_FACE_RADIUS_PX,
-  TIER_PARTICLES_V3,
   allocatePoses,
   dustForV3,
   evaluatePosesV3,
@@ -84,12 +79,10 @@ describe('cosmic orbital spec parity (desktop code == shared spec)', () => {
   it('pins stage, population, face safety and palette contrast to the spec', () => {
     expect(DEFAULT_SEED).toBe(SPEC.stage.seed);
     expect(MAX_WIDE_REACH).toBe(SPEC.stage.maxReachX);
-    expect(TIER_PARTICLES_V3).toEqual({ S: SPEC.stage.tiers.S.particles, M: SPEC.stage.tiers.M.particles, L: SPEC.stage.tiers.L.particles });
+    expect(TIER_PARTICLES_V2).toEqual({ S: SPEC.stage.tiers.S.particles, M: SPEC.stage.tiers.M.particles, L: SPEC.stage.tiers.L.particles });
     for (const k of Object.keys(FAMILY_SHARE) as Array<keyof typeof FAMILY_SHARE>) expect(FAMILY_SHARE[k]).toBe(SPEC.families[k]);
     expect(MAX_FACE_RADIUS_PX).toBe(SPEC.faceSafety.maxFaceRadiusPx);
     expect(MAX_FACE_ALPHA).toBe(SPEC.faceSafety.maxFaceAlpha);
-    expect(MAX_FACE_COVERAGE).toBe(SPEC.faceSafety.maxCoverage);
-    expect(FACE_COUNT_CAP).toEqual(SPEC.faceSafety.countCap);
     expect(CONTRAST_STD).toBe(SPEC.palette.contrast.standard);
     expect(CONTRAST_HIGH).toBe(SPEC.palette.contrast.high);
 

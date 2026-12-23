@@ -5,7 +5,8 @@
 import { Fragment, memo, useMemo, type ReactNode } from 'react';
 import type { FileNode } from '../../../shared/types';
 import { getFileIconColor } from '../../plugins/builtin/files/file-icons';
-import { filterHiddenNodes, getExtension } from './file-tree-model';
+import { getExtension } from './file-kind';
+import { filterHiddenNodes } from './file-tree-model';
 import { useFileTree } from './useFileTree';
 
 function Icon({ size, className, children }: { size: number; className: string; children: ReactNode }) {

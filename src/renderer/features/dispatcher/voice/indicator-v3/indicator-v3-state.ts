@@ -14,16 +14,10 @@ import {
   type StateWeights,
 } from '../indicator/indicator-state';
 import {
-  MAX_BACKING_PIXELS_V2,
-  MAX_BACKING_PX_V2,
-  MAX_INNER_SPRITE_PX,
   MAX_PLANE_PUSH_NDC,
-  MAX_WIDE_REACH,
-  MIN_CLOUD_SCALE,
   backingSizeV2,
   layoutForV2,
   type IndicatorV2Layout,
-  type IndicatorV2Tier,
 } from '../indicator-v2/indicator-v2-state';
 import { COSMIC_ORBITAL_SPEC } from '../../../../../shared/voice/cosmic-orbital-spec';
 
@@ -98,14 +92,8 @@ function finiteWeights(w: StateWeights): boolean {
 }
 
 export {
-  MAX_BACKING_PIXELS_V2,
-  MAX_BACKING_PX_V2,
-  MAX_INNER_SPRITE_PX,
   MAX_PLANE_PUSH_NDC,
-  MAX_WIDE_REACH,
-  MIN_CLOUD_SCALE,
   backingSizeV2 as backingSizeV3,
   layoutForV2 as layoutForV3,
   type IndicatorV2Layout as IndicatorV3Layout,
-  type IndicatorV2Tier as IndicatorV3Tier,
 };

@@ -3,27 +3,12 @@ import { useUpdateStore } from '../../stores/updateStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { UpdateGateModal, UpdateGateAgent, type UpdateGateActionState } from './UpdateGateModal';
 import { UPDATE_AGENT_ACTION_TIMEOUT_MS, type LiveAgentInfo, type UpdateAgentAction, type UpdateAgentActionResult } from '../../../shared/types';
+import { NoticeBar, NoticeBarButton } from '../../components/NoticeBar';
 import { NoticeCard } from '../../components/NoticeCard';
 import { Button } from '../../components/Button';
 import type { AppUpdateRequest } from '../../../shared/app-update';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { dispatcherRoleDisplayName } from '../../../shared/dispatcher-name';
-
-// Literal class strings so Tailwind can see every variant it needs to generate.
-const TONES = {
-  warning: {
-    bar: 'bg-ctp-peach/10 border-ctp-peach/20 text-ctp-peach',
-    muted: 'text-ctp-peach/60',
-    primary: 'bg-ctp-peach/20 hover:bg-ctp-peach/30',
-    secondary: 'text-ctp-peach/50 hover:text-ctp-peach',
-  },
-  info: {
-    bar: 'bg-ctp-info/10 border-ctp-info/20 text-ctp-info',
-    muted: 'text-ctp-info/60',
-    primary: 'bg-ctp-info/20 hover:bg-ctp-info/30',
-    secondary: 'text-ctp-info/50 hover:text-ctp-info',
-  },
-} as const;
 
 /**
  * `bar` is the classic full-width strip; `card` is the new chrome's notice
@@ -83,7 +68,6 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
   const shouldShow = (isReady || isApplyError) && !dismissed;
 
   const hasFailedBefore = isReady && status.applyAttempted;
-  const useWarningStyle = isApplyError || hasFailedBefore;
 
   const runningAgents = Object.values(agents).filter((a) => a.status === 'running');
   const hasRunningAgents = runningAgents.length > 0;
@@ -308,62 +292,35 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
     );
   }
 
-  const tone = TONES[useWarningStyle ? 'warning' : 'info'];
+  const tone = isApplyError || hasFailedBefore ? 'peach' : 'info';
+  const restart = (label: string, quiet: boolean) => (
+    <NoticeBarButton tone={tone} quiet={quiet} onClick={() => void handleRestart()} data-testid="update-restart-btn">{label}</NoticeBarButton>
+  );
+  const download = (quiet: boolean) => (
+    <NoticeBarButton tone={tone} quiet={quiet} onClick={openUpdateDownload} data-testid="update-manual-download-btn">Download manually</NoticeBarButton>
+  );
+  const bar = { tone, icon: 'info', onDismiss: dismiss, testId: 'update-banner', dismissTestId: 'update-dismiss-btn' } as const;
 
   return (
     <>
       {requestNotice}
-      <div
-        className={`flex-shrink-0 flex items-center gap-3 px-4 py-2 border-b ${tone.bar} text-sm`}
-        data-testid="update-banner"
-      >
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0">
-          <circle cx="12" cy="12" r="10" />
-          <line x1="12" y1="16" x2="12" y2="12" />
-          <line x1="12" y1="8" x2="12.01" y2="8" />
-        </svg>
-
-        {isApplyError ? (
-          <span className="flex-1" data-testid="update-error-message">
-            Update{status.availableVersion ? ` v${status.availableVersion}` : ''} failed to install
-            {status.error ? <span className="opacity-60 ml-1">&mdash; {status.error}</span> : ''}
-          </span>
-        ) : hasFailedBefore ? (
-          <span className="flex-1" data-testid="update-retry-message">
-            Update v{status.availableVersion} did not apply successfully
-          </span>
-        ) : (
-          <span className="flex-1">
-            Update v{status.availableVersion} is ready
-            {status.releaseMessage ? (
-              <span className={`${tone.muted} ml-1`} data-testid="update-release-message">&mdash; {status.releaseMessage}</span>
-            ) : '.'}
-          </span>
-        )}
-
-        {isApplyError ? (
-          <>
-            <button onClick={openUpdateDownload} className={`px-3 py-1 text-xs rounded ${tone.primary} transition-colors cursor-pointer`} data-testid="update-manual-download-btn">Download manually</button>
-            <button onClick={dismiss} className={`${tone.secondary} transition-colors cursor-pointer px-1`} data-testid="update-dismiss-btn">x</button>
-          </>
-        ) : hasFailedBefore ? (
-          <>
-            {status.artifactUrl && (
-              <button onClick={openUpdateDownload} className={`px-3 py-1 text-xs rounded ${tone.primary} transition-colors cursor-pointer`} data-testid="update-manual-download-btn">Download manually</button>
-            )}
-            <button onClick={() => void handleRestart()} className={`${tone.secondary} transition-colors cursor-pointer px-2 text-xs`} data-testid="update-restart-btn">Try again</button>
-            <button onClick={dismiss} className={`${tone.secondary} transition-colors cursor-pointer px-1`} data-testid="update-dismiss-btn">x</button>
-          </>
-        ) : (
-          <>
-            <button onClick={() => void handleRestart()} className={`px-3 py-1 text-xs rounded ${tone.primary} transition-colors cursor-pointer`} data-testid="update-restart-btn">Restart to update</button>
-            {status.artifactUrl && (
-              <button onClick={openUpdateDownload} className={`${tone.secondary} transition-colors cursor-pointer px-2 text-xs`} data-testid="update-manual-download-btn">Download manually</button>
-            )}
-            <button onClick={dismiss} className={`${tone.secondary} transition-colors cursor-pointer px-1`} data-testid="update-dismiss-btn">x</button>
-          </>
-        )}
-      </div>
+      {isApplyError ? (
+        <NoticeBar {...bar} messageTestId="update-error-message" actions={download(false)}>
+          Update{status.availableVersion ? ` v${status.availableVersion}` : ''} failed to install
+          {status.error ? <span className="opacity-60 ml-1">&mdash; {status.error}</span> : ''}
+        </NoticeBar>
+      ) : hasFailedBefore ? (
+        <NoticeBar {...bar} messageTestId="update-retry-message" actions={<>{status.artifactUrl && download(false)}{restart('Try again', true)}</>}>
+          Update v{status.availableVersion} did not apply successfully
+        </NoticeBar>
+      ) : (
+        <NoticeBar {...bar} actions={<>{restart('Restart to update', false)}{status.artifactUrl && download(true)}</>}>
+          Update v{status.availableVersion} is ready
+          {status.releaseMessage ? (
+            <span className="text-ctp-info/60 ml-1" data-testid="update-release-message">&mdash; {status.releaseMessage}</span>
+          ) : '.'}
+        </NoticeBar>
+      )}
 
       {gate}
     </>

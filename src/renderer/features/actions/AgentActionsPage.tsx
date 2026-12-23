@@ -14,8 +14,6 @@ import { ActionCard } from './ActionCard';
 import { ActionForm } from './ActionForm';
 import { openActionsSettings, useActionNames, useActionsList } from './useActions';
 
-export { agentActionGroups, type AgentActionGroups } from '../../../shared/agent-action-groups';
-
 function ActionLine({ action, onOpen }: { action: ActionView; onOpen?: (id: string) => void }) {
   const { names } = useActionNames();
   return (

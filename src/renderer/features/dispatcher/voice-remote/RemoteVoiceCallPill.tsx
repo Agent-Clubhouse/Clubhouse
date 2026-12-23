@@ -9,7 +9,6 @@
  * there shows as words, with no ring on the avatar (#5678).
  */
 import { CallPill } from '../voice/CallPill';
-import type { LevelMeterDeps } from '../voice/useAudioLevel';
 import { CALL_STATUS_TEXT } from '../voice/VoiceCallTimer';
 import { pillShowing } from '../voice/VoiceCallPill';
 import { localCallOn, useVoiceCallStore } from '../voice/voiceCallStore';
@@ -19,20 +18,19 @@ import { remotePillShowing, remoteVoiceCall, useRemoteVoiceCallStore } from './r
 interface Props {
   /** Return to the remote Dispatcher chat this call came from. */
   onReturn: (machine: string) => void;
-  levelDeps?: LevelMeterDeps;
   reducedMotion?: boolean;
 }
 
-export function RemoteVoiceCallPill({ onReturn, levelDeps, reducedMotion }: Props) {
+export function RemoteVoiceCallPill({ onReturn, reducedMotion }: Props) {
   const showing = useRemoteVoiceCallStore(remotePillShowing);
   const remoteEnded = useRemoteVoiceCallStore((s) => s.call.phase === 'idle' && s.screen === 'ended');
   const localLiveOrPill = useVoiceCallStore((s) => localCallOn(s) || pillShowing(s));
   // Show at most one pill: a live call (or an existing local pill) wins over an ended remote pill.
   if (!showing || (remoteEnded && localLiveOrPill)) return null;
-  return <Pill onReturn={onReturn} levelDeps={levelDeps} reducedMotion={reducedMotion} />;
+  return <Pill onReturn={onReturn} reducedMotion={reducedMotion} />;
 }
 
-function Pill({ onReturn, levelDeps, reducedMotion }: Props) {
+function Pill({ onReturn, reducedMotion }: Props) {
   const call = useRemoteVoiceCallStore((s) => s.call);
   const screen = useRemoteVoiceCallStore((s) => s.screen);
   const machine = useRemoteVoiceCallStore((s) => s.machine);
@@ -68,7 +66,6 @@ function Pill({ onReturn, levelDeps, reducedMotion }: Props) {
         if (machine) onReturn(machine);
       }}
       onClose={remoteVoiceCall.close}
-      levelDeps={levelDeps}
       reducedMotion={reducedMotion}
     />
   );

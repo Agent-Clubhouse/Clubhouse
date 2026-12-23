@@ -19,6 +19,7 @@ import { create } from 'zustand';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { useToastStore } from '../../stores/toastStore';
+import type { ManagedPartConsumer } from '../../../shared/managed-agents-types';
 import { RestartStatusDialog } from './RestartStatus';
 import { managed, unwrap } from './managedApi';
 
@@ -109,13 +110,16 @@ const toast = (message: string, type: 'error' | 'info') => useToastStore.getStat
 const restartsLater = (agentName: string) => `${agentName} restarts when this turn ends.`;
 
 /**
- * Restart the running agents that use a part just saved (#2897). The person
- * ticked them in the impact dialog, so there is no second confirm: an idle
- * agent restarts now and a working one when its turn ends. Failures are
- * toasts, apart from the save, which already succeeded.
+ * After a part is saved (#2897), restart the running agents the person ticked
+ * in the impact dialog, so there is no second confirm: an idle agent restarts
+ * now and a working one when its turn ends. Failures are toasts, apart from
+ * the save, which already succeeded. The part's other running agents keep
+ * their setup until they restart, so a toast says how many, and their
+ * setup-changed bar says the rest.
  */
-export function restartAfterSave(targets: RestartTarget[]): void {
-  for (const target of targets) {
+export function restartAfterSave(consumers: ManagedPartConsumer[], restart: ManagedPartConsumer[]): void {
+  for (const { projectPath, agentId, agentName } of restart) {
+    const target = { projectPath, agentId, agentName };
     void (async () => {
       if (isRestartPending(target.agentId)) { toast(`${target.agentName}: ${ALREADY_PENDING}`, 'info'); return; }
       const working = await isWorking(target.agentId);
@@ -124,6 +128,8 @@ export function restartAfterSave(targets: RestartTarget[]): void {
       if (failed) toast(`Couldn't restart ${target.agentName}. ${failed}`, 'error');
     })();
   }
+  const leftAlone = leftAloneNotice(consumers, restart);
+  if (leftAlone) toast(leftAlone, 'info');
 }
 
 /** "Saved. 2 running agents will use it after a restart.", or null when no running agent was left alone. */
@@ -132,16 +138,6 @@ export function leftAloneNotice(consumers: ReadonlyArray<{ agentId: string; runn
   const n = consumers.filter((c) => c.running && !ticked.has(c.agentId)).length;
   if (n === 0) return null;
   return `Saved. ${n} running ${n === 1 ? 'agent' : 'agents'} will use it after a restart.`;
-}
-
-/**
- * After a part is saved (#2897): the running agents that use it and weren't
- * restarted keep their setup until they restart, so a toast says how many.
- * Their setup-changed bar says the rest.
- */
-export function noteRunningLeftAlone(consumers: ReadonlyArray<{ agentId: string; running: boolean }>, restarted: ReadonlyArray<{ agentId: string }>): void {
-  const text = leftAloneNotice(consumers, restarted);
-  if (text) toast(text, 'info');
 }
 
 /** Asked while the agent is mid-turn: restart when this turn ends (the default), now, or not at all. */

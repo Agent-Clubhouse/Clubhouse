@@ -4,11 +4,10 @@ import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { tabPanelProps } from '../../components/TabList';
 import { Toggle } from '../../components/Toggle';
-import { formatAgo } from '../agents/states/format';
 import { SettingsPage, settingsError, settingsHelp, settingsInput } from '../settings/SettingsLayout';
 import { PartDialog } from './PartDialog';
-import { PartLibraryTabs, PluginLibrarySection } from './PluginLibrarySection';
-import { errorText, managed, partKindLabel, unwrap, useManagedParts } from './managedApi';
+import { LIBRARY_GRID, LibraryColumns, PartLibraryTabs, PluginLibrarySection, updatedAgo } from './PluginLibrarySection';
+import { errorText, managed, partKindLabel, unwrap, useManagedAction, useManagedParts } from './managedApi';
 import { failedOutcome } from './partWriteOutcome';
 import { AgentDot, DroppedEnvNote } from './parts-ui';
 
@@ -26,11 +25,8 @@ export function usedByOneAgent(p: ManagedPartSummary): boolean {
 /** Said of the person's copy of a retired built-in, in the library and the template list (D99). */
 export const RETIRED_COPY_NOTE = 'Your copy of a built-in Clubhouse no longer ships. Edit it like any of your parts.';
 
-const GRID = 'grid grid-cols-[minmax(0,1fr)_minmax(0,140px)_minmax(0,140px)] gap-x-4 items-center';
-
 function updatedText(p: ManagedPartSummary): string {
-  const t = Date.parse(p.updatedAt);
-  const when = Number.isFinite(t) ? formatAgo(t) : '';
+  const when = updatedAgo(p.updatedAt);
   if (!p.updatedBy) return when;
   return when ? `${when} by ${p.updatedBy}` : `by ${p.updatedBy}`;
 }
@@ -239,21 +235,12 @@ function PartDetail({ part, onEdit, onFork, onDelete, readLibrary, onLibrary }: 
  */
 export function DeletePartDialog({ part, gone, onClose }: { part: ManagedPartSummary; gone?: boolean; onClose: (deleted: boolean) => void }) {
   const [mode, setMode] = useState<'copy' | 'remove'>('copy');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useManagedAction();
   const inUse = part.usedBy.length > 0;
-  const confirm = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await unwrap(managed().deletePart(part.id, part.revision, inUse ? mode : 'remove'));
-      onClose(true);
-    } catch (err) {
-      // telemetry-exempt: shown in the dialog.
-      setError(errorText(err));
-      setBusy(false);
-    }
-  };
+  const confirm = () => run(async () => {
+    await unwrap(managed().deletePart(part.id, part.revision, inUse ? mode : 'remove'));
+    onClose(true);
+  });
   const n = part.usedBy.length;
   const over = !!gone && !!error;
   return (
@@ -317,8 +304,8 @@ function isCopyName(name: string, of: string): boolean {
  * skill, MCP server, or imported managed plugin (#6004) in the library, who
  * uses it, and what it holds.
  */
-export function PartLibraryView({ kind, initialTab = 'parts' }: { kind: ManagedPartKind; initialTab?: 'parts' | 'plugins' }) {
-  const [libraryTab, setLibraryTab] = useState<'parts' | 'plugins'>(initialTab);
+export function PartLibraryView({ kind }: { kind: ManagedPartKind }) {
+  const [libraryTab, setLibraryTab] = useState<'parts' | 'plugins'>('parts');
   const tabsId = useId();
   const { value: loaded, error } = useManagedParts(kind, libraryTab === 'parts');
   // What a read after a failed rename found, shown until the list is next loaded.
@@ -398,9 +385,7 @@ export function PartLibraryView({ kind, initialTab = 'parts' }: { kind: ManagedP
               </label>
             </div>
             {(error || actionError) && <p role="alert" className={`${settingsError} mb-2`}>{error ?? actionError}</p>}
-            <div className={`${GRID} px-3 pb-1 text-xs text-ctp-overlay1`} aria-hidden>
-              <span>Name</span><span>Used by</span><span>Updated</span>
-            </div>
+            <LibraryColumns />
             <ul className="border-t border-surface-0" data-testid="managed-library-rows">
               {parts === null && !error && <li className={`${settingsHelp} px-3 py-3`}>Loading…</li>}
               {shown.map((p) => {
@@ -411,7 +396,7 @@ export function PartLibraryView({ kind, initialTab = 'parts' }: { kind: ManagedP
                       type="button"
                       aria-expanded={open}
                       onClick={() => setSelected(open ? null : p.id)}
-                      className={`${GRID} w-full px-3 py-2 text-left cursor-pointer hover:bg-surface-0/60`}
+                      className={`${LIBRARY_GRID} w-full px-3 py-2 text-left cursor-pointer hover:bg-surface-0/60`}
                     >
                       <span className="min-w-0">
                         <span className="block text-[13px] text-ctp-text truncate">{p.name}</span>

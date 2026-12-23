@@ -1,5 +1,4 @@
 import { ManagedMcpEditor, parseArgs, parseEnvVars } from './ManagedMcpEditor';
-export { parseArgs, parseEnvVars } from './ManagedMcpEditor';
 import { InstructionEditor } from './InstructionEditor';
 import { useEffect, useRef, useState } from 'react';
 import { Modal } from '../../components/Modal';
@@ -9,7 +8,7 @@ import type { ManagedPart, ManagedPartConsumer, ManagedPartContent, ManagedPartK
 import { ImpactDialog, needsImpactDialog } from './ImpactDialog';
 import { errorText, isStale, ManagedUiError, managed, partKindLabel, unwrap } from './managedApi';
 import { WildcardBar } from './parts-ui';
-import { noteRunningLeftAlone, restartAfterSave } from './restart';
+import { restartAfterSave } from './restart';
 import { StaleEditDialog } from './StaleEditDialog';
 import { copyFailureText, createFailureText, partialCopyText, saveFailureText, type PartVersion } from './partWriteOutcome';
 import { planSkillImport, SKILL_ENTRYPOINT, skillPathError } from '../../../shared/skill-paths';
@@ -261,8 +260,7 @@ export function PartDialog({ open, kind, editId, agentName, onClose, onCreated }
     setStale(null);
     onClose();
     // Saved: restarts run on their own and report their own failures.
-    restartAfterSave(restart.map(({ projectPath, agentId, agentName }) => ({ projectPath, agentId, agentName })));
-    noteRunningLeftAlone(reached, restart);
+    restartAfterSave(reached, restart);
   };
   const save = () => {
     if (editId && needsImpactDialog({ usedBy, templates })) setImpact(true);

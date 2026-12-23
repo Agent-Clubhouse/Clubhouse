@@ -225,14 +225,9 @@ function OpenCommandPalette() {
       e.preventDefault();
       e.stopPropagation();
       dialogRef.current?.querySelector('input')?.focus();
-    } else if (e.key === 'ArrowDown') {
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      moveSelection(1, filteredItems.length - 1);
-      const nextIndex = useCommandPaletteStore.getState().selectedIndex;
-      selectedItemIdRef.current = filteredItems[nextIndex]?.item.id ?? null;
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      moveSelection(-1, filteredItems.length - 1);
+      moveSelection(e.key === 'ArrowDown' ? 1 : -1, filteredItems.length - 1);
       const nextIndex = useCommandPaletteStore.getState().selectedIndex;
       selectedItemIdRef.current = filteredItems[nextIndex]?.item.id ?? null;
     } else if (e.key === 'Enter') {

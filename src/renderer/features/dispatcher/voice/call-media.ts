@@ -1,5 +1,6 @@
 /** What every voice call does with the microphone and the voice it plays. */
 import type { VoiceMicStatus, VoicePrepareResult } from '../../../../shared/voice';
+import type { PlaybackDrainWatch } from './useAudioLevel';
 
 export interface CallMediaDeps {
   /** Asks main to let this window ask for the microphone once. */
@@ -67,4 +68,59 @@ export function micRefusedMessage(name: string, status: VoiceMicStatus | null): 
   if (name === 'NotReadableError') return "The microphone couldn't start. Another app may be using it.";
   if (status?.platform === 'linux') return 'The microphone was refused. Check that your system has a working input and that nothing blocks it.';
   return "The microphone was refused. Check your system's microphone settings, then start again.";
+}
+
+/** The state, microphone and connection every voice call holds, on this computer's Dispatcher or a paired computer's. */
+export abstract class CallBase<State extends { micLive: boolean }, Deps extends CallMediaDeps> {
+  private readonly listeners = new Set<() => void>();
+  protected stream: MediaStream | null = null;
+  protected peer: RTCPeerConnection | null = null;
+  protected sessionId: string | null = null;
+  /** Bumped by every end, so a start that is still awaiting sees it was ended. */
+  protected generation = 0;
+  protected drainWatch: PlaybackDrainWatch | null = null;
+  protected endingSessionId: string | null = null;
+
+  constructor(protected state: State, protected readonly deps: Deps) {}
+
+  getState = (): State => this.state;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  /** Stops every microphone track, closes the connection and stops playing. */
+  protected releaseMedia(): void {
+    if (this.stream) {
+      for (const track of this.stream.getTracks()) track.removeEventListener('ended', this.refreshMic);
+      stopTracks(this.stream);
+    }
+    this.stream = null;
+    this.closePeer();
+    this.deps.playRemote(null);
+  }
+
+  protected closePeer(): void {
+    if (!this.peer) return;
+    this.peer.ontrack = null;
+    this.peer.onconnectionstatechange = null;
+    try { this.peer.close(); } catch { /* telemetry-exempt: already closed. */ }
+    this.peer = null;
+  }
+
+  protected stopDrain(): void {
+    this.drainWatch?.stop();
+    this.drainWatch = null;
+  }
+
+  protected refreshMic = (): void => {
+    const live = !!this.stream?.getTracks().some((t) => t.readyState === 'live');
+    if (live !== this.state.micLive) this.set({ micLive: live } as Partial<State>);
+  };
+
+  protected set(patch: Partial<State>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener();
+  }
 }

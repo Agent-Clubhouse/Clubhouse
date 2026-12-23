@@ -4,7 +4,7 @@ import { act, render, screen, fireEvent, cleanup } from '@testing-library/react'
 import { WelcomeTour, WelcomeTourContent } from './LazyWelcomeTour';
 import { USER_NAVIGATION_WINDOW_MS } from './useCloseOnNavigation';
 import { openWelcomeTour, startWelcomeTourIfDue, useWelcomeTourStore } from './welcomeTourStore';
-import { findHelpTopic, HELP_LINKS, LINKS_WITHOUT_STAND_IN, openHelpLink } from './tour-actions';
+import { findHelpTopic, HELP_LINKS, openHelpLink } from './tour-actions';
 import { SCENES } from './scenes';
 import { playScene } from './scene-engine';
 import { useProjectStore } from '../../stores/projectStore';
@@ -225,7 +225,7 @@ describe('the tour', () => {
 describe('help links', () => {
   it('every link finds a topic Help has today, except the ones shown only once their page exists', () => {
     for (const [link, ids] of Object.entries(HELP_LINKS)) {
-      if (LINKS_WITHOUT_STAND_IN.includes(link as never)) continue;
+      if (link === 'fromClassic') continue;
       // Each list ends on a topic that exists now, so nothing links nowhere.
       expect(findHelpTopic(ids), link).not.toBeNull();
     }

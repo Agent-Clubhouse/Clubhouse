@@ -44,18 +44,23 @@ export async function refreshDispatcherHelpers(): Promise<void> {
   }
 }
 
-/** Keep the Helpers row fresh while the Dispatcher row is shown. */
-export function useDispatcherHelpersSync(enabled: boolean): void {
+/** Runs `refresh` now, whenever agents' settings change and every `ms`, while enabled. */
+export function useHelperRefresh(enabled: boolean, refresh: () => Promise<void>, ms: number): void {
   useEffect(() => {
     if (!enabled) return;
-    void refreshDispatcherHelpers();
-    const unsubConfigs = window.clubhouse.agent?.onConfigsChanged?.(() => { void refreshDispatcherHelpers(); });
-    const timer = setInterval(() => { void refreshDispatcherHelpers(); }, HELPERS_POLL_MS);
+    void refresh();
+    const unsubConfigs = window.clubhouse.agent?.onConfigsChanged?.(() => { void refresh(); });
+    const timer = setInterval(() => { void refresh(); }, ms);
     return () => {
       unsubConfigs?.();
       clearInterval(timer);
     };
-  }, [enabled]);
+  }, [enabled, refresh, ms]);
+}
+
+/** Keep the Helpers row fresh while the Dispatcher row is shown. */
+export function useDispatcherHelpersSync(enabled: boolean): void {
+  useHelperRefresh(enabled, refreshDispatcherHelpers, HELPERS_POLL_MS);
 }
 
 export function useDispatcherHelpers(): DispatcherHelperSummary[] {

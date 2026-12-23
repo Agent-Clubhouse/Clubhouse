@@ -24,9 +24,7 @@ import { openAgent } from '../agents/helpers/orchestration-hooks';
 import { settingsError, settingsHelp } from '../settings/SettingsLayout';
 import { ownerLabel, useActionNames } from './useActions';
 import { useActionsApi, useActionsHost } from './ActionsSurface';
-
 import { OutcomeDot, outcomeWords, formatWhen } from './ActionOutcome';
-export { OutcomeDot, outcomeWords, formatWhen } from './ActionOutcome';
 
 /** The status line: on or off, with the reason Clubhouse turned it off. */
 export function statusLine(a: ActionView): string {

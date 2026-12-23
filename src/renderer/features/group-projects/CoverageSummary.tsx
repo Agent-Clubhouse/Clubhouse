@@ -8,11 +8,11 @@ import { coverageLine } from './groupProjectsDirectory';
  * Linked projects section, where the person links the copy themselves. Nothing
  * here links, includes or covers anything.
  */
-export function OfferToLink({ coverage, className }: { coverage: GroupProjectCoverage | undefined; className?: string }) {
+function OfferToLink({ coverage }: { coverage: GroupProjectCoverage | undefined }) {
   const openProjectSettings = useUIStore((s) => s.openProjectSettings);
   if (!coverage?.repositoryMatches.length) return null;
   return (
-    <ul aria-label="Projects that match this group's repository" className={className}>
+    <ul aria-label="Projects that match this group's repository">
       {coverage.repositoryMatches.map((match) => (
         <li key={match.projectId} className={`${settingsHelp} flex flex-wrap items-center gap-2`}>
           <span>{match.name} has the same repository but is not linked, so it is not covered.</span>

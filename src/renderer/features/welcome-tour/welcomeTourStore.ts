@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { WELCOME_TOUR_VERSION, type WelcomeTourState, type WelcomeTourVariant } from '../../../shared/welcome-tour';
+import { WELCOME_TOUR_VERSION, type WelcomeTourState } from '../../../shared/welcome-tour';
 import { rendererLog } from '../../plugins/renderer-logger';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -195,5 +195,3 @@ export async function openWelcomeTour(): Promise<void> {
   clearPane();
   useWelcomeTourStore.getState().openTour({ variant: variantForReopen(saved, projectCount), hasProjects: projectCount > 0, smartRouting: smartRoutingClis.length > 0, smartRoutingClis });
 }
-
-export type { WelcomeTourVariant };

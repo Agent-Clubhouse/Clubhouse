@@ -35,9 +35,6 @@ export const HELP_LINKS = {
   gettingStarted: ['getting-started'],
 } as const satisfies Record<string, readonly string[]>;
 
-/** Links shown only once their page exists, since nothing else says the same. */
-export const LINKS_WITHOUT_STAND_IN: readonly HelpLink[] = ['fromClassic'];
-
 export type HelpLink = keyof typeof HELP_LINKS;
 
 /** The first of `ids` that Help has, with its section. Null when none is there. */

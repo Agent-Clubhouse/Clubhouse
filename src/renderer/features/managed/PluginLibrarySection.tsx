@@ -19,11 +19,12 @@ import { Modal } from '../../components/Modal';
 import { TabList } from '../../components/TabList';
 import { formatAgo } from '../agents/states/format';
 import { settingsError, settingsHelp, settingsInput } from '../settings/SettingsLayout';
-import { errorText, managed, unwrap, useManagedPlugins } from './managedApi';
+import { errorText, managed, unwrap, useManagedAction, useManagedPlugins } from './managedApi';
 import { PluginImpactDialog } from './ImpactDialog';
 import { AgentDot, DroppedEnvNote } from './parts-ui';
 
-const GRID = 'grid grid-cols-[minmax(0,1fr)_minmax(0,140px)_minmax(0,140px)] gap-x-4 items-center';
+/** The columns of a library list, for its header and rows. */
+export const LIBRARY_GRID = 'grid grid-cols-[minmax(0,1fr)_minmax(0,140px)_minmax(0,140px)] gap-x-4 items-center';
 
 function formatLabel(format: ManagedPluginFormat): string {
   // An import format, not a provider id: `antigravity` has no descriptor.
@@ -35,7 +36,15 @@ function shortDigest(sha: string): string {
   return sha.length > 12 ? sha.slice(0, 12) : sha;
 }
 
-function updatedText(updatedAt: string): string {
+export function LibraryColumns() {
+  return (
+    <div className={`${LIBRARY_GRID} px-3 pb-1 text-xs text-ctp-overlay1`} aria-hidden>
+      <span>Name</span><span>Used by</span><span>Updated</span>
+    </div>
+  );
+}
+
+export function updatedAgo(updatedAt: string): string {
   const t = Date.parse(updatedAt);
   return Number.isFinite(t) ? formatAgo(t) : '';
 }
@@ -90,8 +99,7 @@ export function PluginInspectionDetail({ plugin, onKeepMine }: { plugin: InertMa
   const [detail, setDetail] = useState<ManagedPluginInspection | null>(null);
   const [ownerIndex, setOwnerIndex] = useState(0);
   const [governance, setGovernance] = useState<ManagedPluginMcpGovernanceStatus[]>([]);
-  const [governanceError, setGovernanceError] = useState<string | null>(null);
-  const [governanceBusy, setGovernanceBusy] = useState(false);
+  const { busy: governanceBusy, error: governanceError, setError: setGovernanceError, run: runGovernance } = useManagedAction();
   const owner = detail?.usedBy[ownerIndex];
   const ownerProjectPath = owner?.projectPath, ownerAgentId = owner?.agentId;
 
@@ -111,8 +119,7 @@ export function PluginInspectionDetail({ plugin, onKeepMine }: { plugin: InertMa
 
   const updateGovernance = async (key: string, revoke: boolean) => {
     if (!ownerProjectPath || !ownerAgentId) return;
-    setGovernanceBusy(true); setGovernanceError(null);
-    try {
+    await runGovernance(async () => {
       const prior = governance.find(row => row.constituentKey === key);
       let next: ManagedPluginMcpGovernanceStatus;
       if (revoke && prior?.recordId) {
@@ -123,8 +130,7 @@ export function PluginInspectionDetail({ plugin, onKeepMine }: { plugin: InertMa
         next = await unwrap(managed().reviewPluginMcp(ownerProjectPath, ownerAgentId, plugin.id, key, proposal.recordId, proposal.digest));
       }
       setGovernance(rows => [...rows.filter(row => row.constituentKey !== key), next]);
-    } catch (err) { /* telemetry-exempt: shown in the governance review */ setGovernanceError(errorText(err)); }
-    finally { setGovernanceBusy(false); }
+    });
   };
 
   const [error, setError] = useState<string | null>(null);
@@ -495,35 +501,26 @@ export function PluginLibrarySection() {
   const [selected, setSelected] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [impact, setImpact] = useState<ManagedPluginImpactPreview | null>(null);
-  const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+  const { busy, error: lifecycleError, run } = useManagedAction();
   const [notice, setNotice] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const review = async (request: ManagedPluginLifecycleRequest) => {
-    setBusy(true); setLifecycleError(null); setNotice(null);
-    try { setImpact(await unwrap(managed().previewPluginImpact(request))); }
-    catch (err) { /* telemetry-exempt: shown in library */ setLifecycleError(errorText(err)); }
-    finally { setBusy(false); }
+    setNotice(null);
+    await run(async () => setImpact(await unwrap(managed().previewPluginImpact(request))));
   };
   const commit = async () => {
     if (!impact?.confirmationToken) return;
-    setBusy(true); setLifecycleError(null);
-    try {
-      const receipt = await unwrap(managed().commitPluginImpact(impact.pluginId, impact.confirmationToken, impact.targetPlanDigest));
+    const { pluginId, confirmationToken, targetPlanDigest } = impact;
+    await run(async () => {
+      const receipt = await unwrap(managed().commitPluginImpact(pluginId, confirmationToken, targetPlanDigest));
       setNotice(`Plugin ${receipt.operation} committed at revision ${receipt.revision}. ${receipt.status === 'partial' ? `Cleanup failed for ${receipt.consumers.filter(consumer => consumer.status === 'failed').map(consumer => consumer.id).join(', ')}; inspect these setups before retrying.` : 'Running agents keep their launch setup until their next start.'}`);
       setImpact(null); reload();
-    } catch (err) { /* telemetry-exempt: shown in review */ setLifecycleError(errorText(err)); }
-    finally { setBusy(false); }
+    });
   };
-  const keepMine = async (plugin: InertManagedPartSummary, target: ManagedPluginForkTarget, name: string) => {
-    setBusy(true); setLifecycleError(null);
-    try {
-      const receipt = await unwrap(managed().forkPlugin(plugin.id, target, name));
-      setNotice(receipt.status === 'partial' ? `Independent copy ${receipt.forkId} was created, but assignment failed. Inspect it before retrying.` : 'Independent copy assigned. Other consumers keep the shared plugin.');
-      reload();
-    } catch (err) { /* telemetry-exempt: shown in library */ setLifecycleError(errorText(err)); }
-    finally { setBusy(false); }
-  };
-
+  const keepMine = (plugin: InertManagedPartSummary, target: ManagedPluginForkTarget, name: string) => run(async () => {
+    const receipt = await unwrap(managed().forkPlugin(plugin.id, target, name));
+    setNotice(receipt.status === 'partial' ? `Independent copy ${receipt.forkId} was created, but assignment failed. Inspect it before retrying.` : 'Independent copy assigned. Other consumers keep the shared plugin.');
+    reload();
+  });
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -550,9 +547,7 @@ export function PluginLibrarySection() {
       {error && <p role="alert" className={`${settingsError} mb-2`}>{error}</p>}
       {lifecycleError && <p role="alert" className={settingsError}>{lifecycleError}</p>}
       {notice && <p role="status" className={settingsHelp}>{notice}</p>}
-      <div className={`${GRID} px-3 pb-1 text-xs text-ctp-overlay1`} aria-hidden>
-        <span>Name</span><span>Used by</span><span>Updated</span>
-      </div>
+      <LibraryColumns />
       <ul className="border-t border-surface-0" data-testid="managed-plugin-rows">
         {plugins === null && !error && <li className={`${settingsHelp} px-3 py-3`}>Loading…</li>}
         {shown.map((p) => {
@@ -564,7 +559,7 @@ export function PluginLibrarySection() {
                 type="button"
                 aria-expanded={open}
                 onClick={() => setSelected(open ? null : p.id)}
-                className={`${GRID} w-full px-3 py-2 text-left cursor-pointer hover:bg-surface-0/60`}
+                className={`${LIBRARY_GRID} w-full px-3 py-2 text-left cursor-pointer hover:bg-surface-0/60`}
               >
                 <span className="min-w-0">
                   <span className="block text-[13px] text-ctp-text truncate">{p.name}</span>
@@ -575,7 +570,7 @@ export function PluginLibrarySection() {
                 <span className="text-xs text-ctp-overlay1 truncate">
                   {p.usedBy.length === 0 ? 'No agents' : `${p.usedBy.length} agent${p.usedBy.length === 1 ? '' : 's'}`}
                 </span>
-                <span className="text-xs text-ctp-overlay1 truncate">{updatedText(p.updatedAt)}</span>
+                <span className="text-xs text-ctp-overlay1 truncate">{updatedAgo(p.updatedAt)}</span>
               </button>
               {open && <>
                 <div className="flex gap-2 px-3 py-2">

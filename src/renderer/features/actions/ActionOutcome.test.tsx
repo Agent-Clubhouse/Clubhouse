@@ -2,7 +2,8 @@ import { expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import type { ActionRun, ActionView } from '../../../shared/actions';
 import { ActionLineContent } from './ActionListPresentation';
-import { ActionCard, OutcomeDot, formatWhen, outcomeWords } from './ActionCard';
+import { ActionCard } from './ActionCard';
+import { OutcomeDot, formatWhen, outcomeWords } from './ActionOutcome';
 
 it('never formats invalid Date-domain times as Invalid Date', () => {
   expect(formatWhen(Number.MAX_SAFE_INTEGER)).toBe('Time unavailable');

@@ -52,7 +52,7 @@ export function useVoiceCallStatus(): VoiceCallStatusWord {
   return useVoiceCallStore(callStatus);
 }
 
-export function VoiceCallTimer({ className = '' }: { className?: string }) {
+export function VoiceCallTimer() {
   const connectedAt = useVoiceCallStore((s) => s.connectedAt);
   const endedAt = useVoiceCallStore((s) => s.endedAt);
   const [now, setNow] = useState(() => Date.now());
@@ -69,7 +69,7 @@ export function VoiceCallTimer({ className = '' }: { className?: string }) {
     <span
       role="timer"
       aria-label={`Call time ${spokenDuration(ms)}`}
-      className={`tabular-nums text-xs text-ctp-subtext0 ${className}`}
+      className="tabular-nums text-xs text-ctp-subtext0"
       data-testid="voice-call-timer"
     >
       {formatCallDuration(ms)}

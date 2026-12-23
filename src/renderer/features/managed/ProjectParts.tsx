@@ -10,8 +10,8 @@ import {
   type ProjectPartReview,
   type ProjectPartsInventory,
 } from '../../../shared/managed-agents-types';
-import { errorText, isRefusal, managed, ManagedUiError, partKindLabel, unwrap, useProjectParts } from './managedApi';
-import { DroppedEnvNote } from './parts-ui';
+import { errorText, isRefusal, managed, ManagedUiError, partKindLabel, unwrap, useManagedAction, useProjectParts } from './managedApi';
+import { DroppedEnvNote, VersionDiff } from './parts-ui';
 import { lineDiff, partAsText } from './stale-edit';
 
 function stateText(item: ProjectPartItem): string {
@@ -138,8 +138,7 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
   onReread: (item: ProjectPartItem) => void;
 }) {
   const [review, setReview] = useState<ProjectPartReview | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, error, setError, run } = useManagedAction();
   const [name, setName] = useState('');
   const [reuse, setReuse] = useState<string>('');
   // A write may have been applied and the current state couldn't be read, so nothing more is offered.
@@ -157,11 +156,6 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
   const diff = useMemo(() => (review && change
     ? lineDiff(partAsText({ name: change.name, description: '', content: change.content }), partAsText({ name: change.name, description: '', content: review.content }))
     : []), [review, change]);
-  const run = async (fn: () => Promise<void>, failed?: (err: unknown) => Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    try { await fn(); } catch (err) { /* telemetry-exempt: shown to the person */ if (failed) await failed(err); else setError(errorText(err)); } finally { setBusy(false); }
-  };
   const hash = review?.item.hash ?? '';
   // Read this project's part again, and nothing else, so a person's next choice pins what is there now. Resubmits nothing.
   const readAgain = (action: 'add' | 'update') => async (err: unknown) => {
@@ -241,13 +235,7 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
               : `No agent uses ${change.name} yet.`}
           </p>
           <p className="mt-1 text-xs text-ctp-overlay1">Lines only in the library's version start with a minus sign. Lines only in the repository's copy start with a plus sign.</p>
-          <pre data-testid="managed-project-part-diff" aria-label="The library's version against the repository's copy" className="mt-2 max-h-80 overflow-auto px-2.5 py-2 rounded-md border border-surface-0 bg-ctp-mantle font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap break-words">
-            {diff.map((l, i) => (
-              <div key={i} data-kind={l.kind} className={l.kind === 'theirs' ? 'text-ctp-error' : l.kind === 'yours' ? 'text-ctp-success' : 'text-ctp-subtext0'}>
-                {l.kind === 'theirs' ? '- ' : l.kind === 'yours' ? '+ ' : '  '}{l.text || ' '}
-              </div>
-            ))}
-          </pre>
+          <VersionDiff diff={diff} label="The library's version against the repository's copy" testId="managed-project-part-diff" />
           {!unread && <p className="mt-2 text-xs text-ctp-overlay1">Keep mine leaves the part as it is until the repository changes again. Nothing changes until you pick.</p>}
         </>
       )}

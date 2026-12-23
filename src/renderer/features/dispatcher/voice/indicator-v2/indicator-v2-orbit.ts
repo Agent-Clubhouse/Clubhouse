@@ -1,7 +1,4 @@
-import { DEFAULT_SEED, radialFade } from '../indicator/indicator-field';
-import { type IndicatorV2Layout, type IndicatorV2Tier } from './indicator-v2-state';
-
-export { DEFAULT_SEED, radialFade };
+import type { IndicatorV2Tier } from './indicator-v2-state';
 
 export type OrbitFamily = 'halo' | 'beltA' | 'beltB' | 'outer' | 'crossingA' | 'crossingB';
 export const ORBIT_FAMILIES: readonly OrbitFamily[] = ['halo', 'beltA', 'beltB', 'outer', 'crossingA', 'crossingB'];
@@ -27,16 +24,6 @@ export const FAMILY_SHARE: Readonly<Record<OrbitFamily, number>> = Object.freeze
 export const MAX_FACE_RADIUS_PX = 1.48;
 /** Maximum face-over mote opacity (keeps face and identity crisp). */
 export const MAX_FACE_ALPHA = 0.48;
-/** Minimum screen distance fraction of pictureR for crossing motes on front pass (middle-third exclusion). */
-export const MIDDLE_THIRD_FRAC = 1 / 3;
-/** Face-over simultaneous mote count caps by tier. */
-export const FACE_COUNT_CAP: Readonly<Record<IndicatorV2Tier, number>> = Object.freeze({
-  S: 10,
-  M: 24,
-  L: 40,
-});
-/** Maximum alpha-weighted disc area coverage by front-face motes (2.5%). */
-export const MAX_FACE_COVERAGE = 0.025;
 
 export interface MotePose {
   /** Screen position in CSS px. */
@@ -80,11 +67,11 @@ export function familyCounts(tier: IndicatorV2Tier): Record<OrbitFamily, number>
   return counts;
 }
 
-function clamp(v: number, lo: number, hi: number): number {
+export function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
+export function smoothstep(edge0: number, edge1: number, x: number): number {
   if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
@@ -101,53 +88,5 @@ export function connectingGather(index: number, time: number): { offset: number;
   return {
     offset: (1 - inward) * (1 - reset) + reset,
     alpha: smoothstep(0, 0.08, phase) * (1 - smoothstep(0.84, 0.9, phase)),
-  };
-}
-
-export interface FaceMetrics {
-  /** Number of visible motes in front of and inside the avatar disc. */
-  frontCount: number;
-  /** Number of motes behind and occluded by the avatar disc. */
-  occludedCount: number;
-  /** Alpha-weighted disc area coverage: sum(alpha * pi * r^2) / (pi * pictureR^2). */
-  alphaWeightedCoverage: number;
-  /** Maximum draw radius (CSS px) among motes over the face. */
-  maxFaceRadiusPx: number;
-  /** Maximum alpha among motes over the face. */
-  maxFaceAlpha: number;
-  /** Closest distance (in fraction of pictureR) of any visible front mote to the avatar centre. */
-  minFrontDistFrac: number;
-}
-
-/** Measure exact pixel-space face readability metrics from an evaluated pose frame. */
-export function faceMetrics(poses: readonly MotePose[], layout: IndicatorV2Layout): FaceMetrics {
-  let frontCount = 0;
-  let occludedCount = 0;
-  let weightedArea = 0;
-  let maxFaceRadiusPx = 0;
-  let maxFaceAlpha = 0;
-  let minFrontDistFrac = Infinity;
-  const discArea = Math.PI * layout.pictureR * layout.pictureR;
-
-  for (let i = 0; i < poses.length; i++) {
-    const p = poses[i];
-    if (p.occluded) occludedCount++;
-    if (p.overFace && p.alpha > 0.001) {
-      frontCount++;
-      weightedArea += p.alpha * Math.PI * p.r * p.r;
-      if (p.r > maxFaceRadiusPx) maxFaceRadiusPx = p.r;
-      if (p.alpha > maxFaceAlpha) maxFaceAlpha = p.alpha;
-      const distFrac = Math.hypot(p.x - layout.cx, p.y - layout.cy) / layout.pictureR;
-      if (distFrac < minFrontDistFrac) minFrontDistFrac = distFrac;
-    }
-  }
-
-  return {
-    frontCount,
-    occludedCount,
-    alphaWeightedCoverage: discArea > 0 ? weightedArea / discArea : 0,
-    maxFaceRadiusPx,
-    maxFaceAlpha,
-    minFrontDistFrac,
   };
 }

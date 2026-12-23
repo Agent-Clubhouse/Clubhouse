@@ -99,35 +99,30 @@ function WorkspaceFor({ groupId, section, source, onBack, onSectionChange }: Gro
     onSectionChange?.(next);
   };
 
-  const backLabel = `Back to ${source?.label ?? 'Group Projects'}`;
-  const backButton = <Button kind="quiet" onClick={onBack}>{backLabel}</Button>;
+  const backButton = <Button kind="quiet" onClick={onBack}>{`Back to ${source?.label ?? 'Group Projects'}`}</Button>;
 
+  let missing: ReactElement | null = null;
   if (loadError && !project) {
-    return (
-      <div ref={rootRef} className="flex h-full flex-col bg-ctp-base px-6 py-4" data-testid="group-project-workspace">
-        <div>{backButton}</div>
+    missing = (
+      <>
         <p role="alert" className={`${settingsError} mt-3`}>Could not load group projects. {loadError}</p>
         <div className="mt-2"><Button onClick={() => void loadProjects()}>Retry</Button></div>
-      </div>
+      </>
+    );
+  } else if (!loaded) {
+    missing = <p role="status" className={`${settingsHelp} mt-3`}>Loading group project...</p>;
+  } else if (!project) {
+    missing = (
+      <p role="alert" className={`${settingsError} mt-3`}>
+        This group project is not on this computer. It may have been deleted on its host.
+      </p>
     );
   }
-
-  if (!loaded) {
+  if (missing || !project) {
     return (
       <div ref={rootRef} className="flex h-full flex-col bg-ctp-base px-6 py-4" data-testid="group-project-workspace">
         <div>{backButton}</div>
-        <p role="status" className={`${settingsHelp} mt-3`}>Loading group project...</p>
-      </div>
-    );
-  }
-
-  if (!project) {
-    return (
-      <div ref={rootRef} className="flex h-full flex-col bg-ctp-base px-6 py-4" data-testid="group-project-workspace">
-        <div>{backButton}</div>
-        <p role="alert" className={`${settingsError} mt-3`}>
-          This group project is not on this computer. It may have been deleted on its host.
-        </p>
+        {missing}
       </div>
     );
   }
