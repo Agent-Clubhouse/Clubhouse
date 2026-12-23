@@ -8,6 +8,7 @@ import type {
   InertManagedPartSummary,
   ManagedAgentSetup,
   ManagedAgentStatus,
+  ManagedConvertPreview,
   ManagedErrorCode,
   ManagedPartKind,
   ManagedPartSummary,
@@ -90,7 +91,7 @@ const onManagedChanged = (reload: () => void) => managed().onChanged(reload);
  * (an unmanaged row, ids not known yet), it loads nothing and
  * doesn't listen, so a list of agent rows adds no listeners.
  */
-function useLive<T>(load: () => Promise<T>, deps: unknown[], enabled = true, subscribe = onManagedChanged): { value: T | null; error: string | null; reload: () => void } {
+export function useLive<T>(load: () => Promise<T>, deps: unknown[], enabled = true, subscribe = onManagedChanged): { value: T | null; error: string | null; reload: () => void } {
   const [value, setValue] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
@@ -146,6 +147,11 @@ export function useProjectParts(projectPath: string | undefined) {
     [projectPath],
     !!projectPath,
   );
+}
+
+/** What switching the agent to managed would bring over, read once. Nothing is written until the switch. */
+export function useConvertPreview(projectPath: string, agentId: string) {
+  return useLive<ManagedConvertPreview>(() => unwrap(managed().previewConvert(projectPath, agentId)), [projectPath, agentId], true, () => () => {});
 }
 
 export function useManagedTemplates() {
