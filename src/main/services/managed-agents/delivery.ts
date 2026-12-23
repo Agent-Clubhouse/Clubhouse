@@ -148,6 +148,10 @@ async function resolveSetup(
   if (opts?.provider && !completeProjectionConventions && plugins.length > 0) {
     throw new ManagedStartRefused('plugin_projection_blocked', 'Managed plugin delivery requires complete provider projection conventions.');
   }
+  // A plugin setup from a newer app may mean something this one can't read, so it is never delivered in part.
+  if (plugins.length > 0 && opts?.projectPath && agent?.managed && agent.managed.version !== 1 && agent.managed.version !== 2) {
+    throw new ManagedError('invalid', 'This managed setup version is unsupported.');
+  }
   const plan = planManagedPluginProjection({
     standaloneBlocks: out.blocks,
     standaloneSkills: out.skills,
@@ -165,8 +169,6 @@ async function resolveSetup(
       }),
     },
     projectId,
-    ...(plugins.length && opts?.projectPath && agent && service.hookExecutionBinding
-      ? { admissionBinding: await service.hookExecutionBinding(opts.projectPath, agent.id) } : {}),
     ...(renderInstructions && { renderInstructions }),
   });
   out.blocks = plan.blocks;

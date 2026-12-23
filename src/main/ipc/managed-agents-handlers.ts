@@ -1,5 +1,3 @@
-import { isManagedHookRequest } from '../../shared/remote-managed-hooks';
-import type { ManagedHookRequest } from '../../shared/managed-hook-types';
 import { parseRemoteManagedAddress, remoteManaged, remoteManagedStatusBatch } from '../services/remote-managed';
 /**
  * IPC for Clubhouse-managed agents (#2819). Every call returns a
@@ -382,11 +380,6 @@ export function registerManagedAgentsHandlers(): void {
     return project;
   };
 
-  // Governance accepts identity-only arguments; sender identity and execution pins come from the host.
-  call(IPC.MANAGED.LIST_PLUGIN_HOOKS, [stringArg({ maxLength: 4096 }), idArg()], (projectPath, agentId) => s().listPluginHooks(projectPath, agentId));
-  callAs(IPC.MANAGED.PLUGIN_HOOK_ACTION, [stringArg({ maxLength: 4096 }), idArg(), objectArg<ManagedHookRequest>({ validate: isManagedHookRequest })],
-    (actor, projectPath, agentId, request) => s().pluginHookAction(projectPath, agentId, request, actor));
-
   call(IPC.MANAGED.LIST_PLUGINS, [], () => s().listInertParts('plugin'));
 
   call(IPC.MANAGED.INSPECT_PLUGIN, [idArg()], async (id): Promise<ManagedPluginInspection> => {
@@ -420,7 +413,7 @@ export function registerManagedAgentsHandlers(): void {
         name,
         sourceEvent: child.payload.sourceEvent,
         event: child.payload.event,
-        exclusionReason: 'Bundled hooks are not activated in Phase 1 (hook runner and approval review arrive in a later phase). Exclude explicitly to enable this plugin\'s skills and always-on rules.',
+        exclusionReason: 'Bundled hooks are not activated in Phase 1. Exclude explicitly to enable this plugin\'s skills and always-on rules.',
       };
     });
     return {

@@ -1,4 +1,3 @@
-import { MANAGED_HOOK_CAPABILITIES } from '../../../shared/managed-hook-types';
 /**
  * Canonical Managed Plugin projection, 4-provider skills & always-on rules
  * delivery, Antigravity 24,000/24,001 UTF-8 byte budget guards, snapshot
@@ -565,7 +564,6 @@ describe('imported snapshot immutability & Phase 1B remote capability metadata (
       metadataRead: 'available',
       mutation: 'unavailable',
       executionReview: 'unavailable',
-      hookGovernance: MANAGED_HOOK_CAPABILITIES,
       implicitMutationFallback: false,
     });
     expect(imported.activation).toBe('skills_and_always_on_rules_only');
@@ -589,6 +587,13 @@ describe('imported snapshot immutability & Phase 1B remote capability metadata (
     const plan2 = await prepareManagedAssetImport(service, source, { candidateId: candidate.id, mode: 'copy', name: 'Immutable Demo 2' }, 'p1');
     fs.writeFileSync(path.join(bundle, 'rules', 'always.md'), 'CHANGED AGAIN');
     await expect(user(() => plan2.commit('user'))).rejects.toMatchObject({ code: 'stale' });
+  });
+
+  it('refuses to deliver plugins from a setup version it does not know', async () => {
+    const plugin = await createPlugin({ name: 'Newer', rules: [{ key: 'rule:always', content: 'Rule text', activation: 'always' }] });
+    agent.managed = { version: 3, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID], plugins: [{ id: plugin.id, enabled: true, excludedConstituents: [] }] } as unknown as ManagedAgentSetup;
+    await expect(user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: makeProvider('claude-code'), backupRoot: path.join(root, 'backup') }))).rejects.toMatchObject({ code: 'invalid' });
+    expect(fs.existsSync(path.join(wt, 'CLAUDE.md'))).toBe(false);
   });
 
   it.each(MANAGED_PLUGIN_PROVIDERS)('shows the hooks and MCP server of an imported plugin as not used, and gives %s nothing of them', async (providerId) => {

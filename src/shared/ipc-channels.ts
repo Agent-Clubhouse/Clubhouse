@@ -83,8 +83,6 @@ export const IPC = {
     /** Content-free restart inspection, shared with the existing managed host transport (#4260). */
     RESTART_STATUS: 'managed:restart-status',
     /** Managed plugins (#6004 Phase 1): list, inspect, discover, preview import, import independent copy, and live projection/budget preview. */
-    LIST_PLUGIN_HOOKS: 'managed:list-plugin-hooks',
-    PLUGIN_HOOK_ACTION: 'managed:plugin-hook-action',
     LIST_PLUGINS: 'managed:list-plugins',
     INSPECT_PLUGIN: 'managed:inspect-plugin',
     DISCOVER_PLUGINS: 'managed:discover-plugins',
@@ -655,7 +653,6 @@ export const IPC = {
     DELETE_PATCH_READ: 'annex-client:delete-patch-read',
     DELETE_PATCH_SAVE: 'annex-client:delete-patch-save',
     AGENT_PROVIDER_SKILLS: 'annex-client:agent-provider-skills',
-    MANAGED_HOOKS: 'annex-client:managed-hooks',
     MANAGED_SETUP: 'annex-client:managed-setup',
     MANAGED_PARTS: 'annex-client:managed-parts',
     MANAGED_SKILLS: 'annex-client:managed-skills',

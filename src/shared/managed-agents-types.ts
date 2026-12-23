@@ -11,7 +11,7 @@
 import type { OrchestratorId } from './types';
 import type { OrchestrationPolicyConfig } from './orchestration-policy';
 import type { BuiltinProviderId } from './providers/descriptors';
-import type { MANAGED_HOOK_CAPABILITIES, ManagedHookStatus } from './managed-hook-types';
+import type { ManagedHookStatus } from './managed-hook-types';
 
 /** A single admission identity, computed by main from the complete canonical plan. */
 export interface ExecutionPlanDigest { version: 1; algorithm: 'sha256'; sha256: string }
@@ -159,7 +159,6 @@ export interface ManagedPluginRemoteCapability {
   metadataRead: 'available';
   mutation: 'unavailable';
   executionReview: 'unavailable';
-  hookGovernance?: typeof MANAGED_HOOK_CAPABILITIES;
   implicitMutationFallback: false;
 }
 

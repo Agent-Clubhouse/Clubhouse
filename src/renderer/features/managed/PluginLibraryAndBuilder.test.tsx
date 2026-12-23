@@ -125,7 +125,7 @@ function samplePluginInspection(): ManagedPluginInspection {
         phase1Status: 'inert',
         sourceEvent: 'PreToolUse',
         event: 'tool.before',
-        exclusionReason: 'Bundled hooks are not activated in Phase 1 (hook runner and approval review arrive in a later phase).',
+        exclusionReason: 'Bundled hooks are not activated in Phase 1.',
       },
     ],
     remoteCapability: {

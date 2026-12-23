@@ -1,5 +1,4 @@
 import * as path from 'node:path';
-import { canonicalHash } from '../asset-catalog/canonical-hash';
 import type { ExecutionFence } from './execution-plan';
 import { readTemplatePrimary } from '../managed-template-files';
 import { getBaseDirPath } from '../base-dir';
@@ -20,12 +19,11 @@ export async function pluginConsumerFence(projects: () => Promise<{ readable: bo
   if (catalog && (typeof catalog !== 'object' || Array.isArray(catalog) || ![2, 3].includes(catalog.version)
     || !catalog.assets || typeof catalog.assets !== 'object' || Array.isArray(catalog.assets)
     || !Object.entries(catalog.assets).every(([id, entry]) => isCatalogEntry(id, entry)))) throw new ManagedError('failed', 'Plugin catalog evidence is invalid.');
-  const policyRecords: typeof records = [registry];
   const { app } = await import('electron');
   for (const filename of ['free-agent-settings.json', 'chat-runtime-settings.json', 'experimental-settings.json', 'orchestrator-settings.json', 'agent-grants.json']) {
     const primary = readTemplatePrimary(path.join(app.getPath('userData'), filename), true);
     const backup = readTemplatePrimary(path.join(app.getPath('userData'), `${filename}.bak`), true);
-    records.push(primary, backup); policyRecords.push(primary, backup);
+    records.push(primary, backup);
   }
   const fs = await import('node:fs');
   const revisions: Array<() => void> = [];
@@ -60,7 +58,7 @@ export async function pluginConsumerFence(projects: () => Promise<{ readable: bo
   for (const project of registered.projects) {
     records.push(readTemplatePrimary(path.join(project.path, '.clubhouse', 'agents.json'), true));
     const settings = readTemplatePrimary(path.join(project.path, '.clubhouse', 'settings.json'), true);
-    records.push(settings); policyRecords.push(settings);
+    records.push(settings);
   }
   // Immutable payloads are verified as well as the mutable index: an illicit disk edit must invalidate consent.
   for (const entry of Object.values(catalog?.assets ?? {})) {
@@ -77,5 +75,5 @@ export async function pluginConsumerFence(projects: () => Promise<{ readable: bo
     }
   };
   check();
-  return Object.assign(check, { executionGeneration: canonicalHash(policyRecords.map(record => record.value)) });
+  return check;
 }

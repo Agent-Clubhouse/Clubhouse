@@ -508,16 +508,6 @@ describe('preload IPC bridge', () => {
       expect(invoke).toHaveBeenLastCalledWith('annex-client:project-reset', 'sat-1', 'p1', 'Alpha');
     });
 
-    it('invokes exact-plan human hook governance and the paired-host proxy', async () => {
-      await api.managed.listPluginHooks('/repo', 'agent');
-      expect(invoke).toHaveBeenLastCalledWith('managed:list-plugin-hooks', '/repo', 'agent');
-      const request = { action: 'propose' as const, pluginId: 'plugin', constituentKey: 'hook' };
-      await api.managed.pluginHookAction('/repo', 'agent', request);
-      expect(invoke).toHaveBeenLastCalledWith('managed:plugin-hook-action', '/repo', 'agent', request);
-      await api.annexClient.managedHooks('host', { projectId: 'project', agentId: 'agent' }, { version: 1, action: 'status' });
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-hooks', 'host', { projectId: 'project', agentId: 'agent' }, { version: 1, action: 'status' });
-    });
-
     it('invokes the managed plugin and live setup preview IPC channels (#6004)', async () => {
       const request = { pluginId: 'plug-1', operation: 'rollback' as const, revision: 1 };
       await api.managed.previewPluginImpact(request);

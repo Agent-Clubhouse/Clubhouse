@@ -86,7 +86,7 @@ describe('planManagedPluginProjection: what becomes of each part of a plugin', (
   });
 
   it.each([
-    ['hook', hook('part'), 'hook_execution_disabled', 'needs_review', {}],
+    ['hook', hook('part'), 'hook_execution_disabled', 'not_required', {}],
     ['mcp', mcp('part'), 'bundled_mcp_disabled', 'not_required', {}],
     ['rule', rule('part', 'Sé amable.', 'glob'), 'scoped_rule_unsupported', 'not_required', { instructionBytes: 11 }],
   ])('keeps a bundled %s inert, and blocks the plugin until it is excluded', (kind, child, code, approval, projection) => {

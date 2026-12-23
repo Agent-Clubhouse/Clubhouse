@@ -1,4 +1,3 @@
-import { HookCallbackChannelGeneration } from './managed-agents/plugin-hook-channel';
 import { terminalPromptState } from './terminal-prompt-state';
 import type * as http from 'http';
 import { answer, createLoopbackHttpServer, readLoopbackBody } from './loopback-http-server';
@@ -33,9 +32,6 @@ const STUCK_PERMISSION_SCAN_INTERVAL_MS = 30_000;
 const STUCK_PERMISSION_AGE_MS = 30_000;
 
 const readAgentNonce = (agentId: string): string | undefined => typeof agentRegistry?.get === 'function' ? agentRegistry.get(agentId)?.nonce : undefined;
-const managedHookChannels = new HookCallbackChannelGeneration(readAgentNonce);
-/** Non-secret channel generation only. Callback credentials stay in host memory and never enter a plan. */
-export function managedHookChannelGeneration(agentId: string): string { return managedHookChannels.current(agentId); }
 const stuckScan = every(scanForStuckPermissions, STUCK_PERMISSION_SCAN_INTERVAL_MS);
 let enabled = true;
 let unsubscribeAuth: (() => void) | null = null;
@@ -123,7 +119,6 @@ function noteHookForSummary(agentId: string, orchestrator: string | undefined, k
 export function setEnabled(value: boolean): void {
   if (enabled === value) return;
   enabled = value;
-  managedHookChannels.advance();
   appLog('core:hook-server', 'info', `Hook server ${value ? 'enabled' : 'disabled'}`, {
     meta: { enabled: value },
   });
@@ -505,14 +500,12 @@ const loopbackServer = createLoopbackHttpServer({
 });
 
 export function start(): Promise<number> {
-  managedHookChannels.advance();
   // A run ends when the agent is untracked or respawned with a new nonce.
   if (!unsubscribeAuth) unsubscribeAuth = agentRegistry.onAuthChange((id) => flushSummary(id, 'run-ended'));
   return loopbackServer.start();
 }
 
 export function stop(): void {
-  managedHookChannels.advance();
   stuckScan.stop();
   reportedStuck.clear();
   if (unsubscribeAuth) {

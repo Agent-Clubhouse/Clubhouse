@@ -1,4 +1,3 @@
-import type { ManagedHookStatus, ManagedHookRequest, ManagedHookActionResult } from '../shared/managed-hook-types';
 import { ipcRenderer, webUtils } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import { subscription } from './subscription';
@@ -113,11 +112,6 @@ const managed = {
   keepProjectTemplate: (projectPath: string, templateId: string, hash: string) => call<void>(IPC.MANAGED.KEEP_PROJECT_TEMPLATE, projectPath, templateId, hash),
   /** Parts, templates or setups changed somewhere. Returns an unsubscribe function. */
   onChanged: subscription(IPC.MANAGED.CHANGED),
-  /** Host-only, redacted bundled MCP proposals. These methods cannot activate or approve an installation. */
-  listPluginHooks: (projectPath: string, agentId: string) =>
-    call<ManagedHookStatus[]>(IPC.MANAGED.LIST_PLUGIN_HOOKS, projectPath, agentId),
-  pluginHookAction: (projectPath: string, agentId: string, request: ManagedHookRequest) =>
-    call<ManagedHookActionResult>(IPC.MANAGED.PLUGIN_HOOK_ACTION, projectPath, agentId, request),
   /** Managed plugins (#6004 Phase 1): list imported plugins in the library. */
   listPlugins: () => call<InertManagedPartSummary[]>(IPC.MANAGED.LIST_PLUGINS),
   /** Safe metadata & constituent inspection for one imported managed plugin. */
