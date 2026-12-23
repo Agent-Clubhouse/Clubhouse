@@ -92,15 +92,15 @@ export function useSelectionManager({
   useEffect(() => {
     if (!multiDrag) return;
 
-    const handleMouseMove = (e: MouseEvent) => {
-      const dx = (e.clientX - multiDrag.startMouseX) / viewport.zoom;
-      const dy = (e.clientY - multiDrag.startMouseY) / viewport.zoom;
-      setMultiDragDelta({ dx, dy });
-    };
+    const deltaTo = (e: MouseEvent) => ({
+      dx: (e.clientX - multiDrag.startMouseX) / viewport.zoom,
+      dy: (e.clientY - multiDrag.startMouseY) / viewport.zoom,
+    });
+
+    const handleMouseMove = (e: MouseEvent) => setMultiDragDelta(deltaTo(e));
 
     const handleMouseUp = (e: MouseEvent) => {
-      const dx = (e.clientX - multiDrag.startMouseX) / viewport.zoom;
-      const dy = (e.clientY - multiDrag.startMouseY) / viewport.zoom;
+      const { dx, dy } = deltaTo(e);
       const positions = new Map<string, Position>();
       for (const v of views) {
         if (selectedViewIds.includes(v.id)) {

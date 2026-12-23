@@ -29,9 +29,7 @@ import { trackWindowDrag } from '../../../utils/window-drag';
 export function buildProjectContext(view: CanvasView, projects: ProjectInfo[]): string | null {
   const projectId = ('projectId' in view) ? (view as AgentCanvasViewType).projectId : undefined;
   if (!projectId) return null;
-  const project = projects.find((p) => p.id === projectId);
-  if (!project) return null;
-  return project.name;
+  return projects.find((p) => p.id === projectId)?.name ?? null;
 }
 
 interface ResizeState {
@@ -172,10 +170,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
   }, [api, view, agentTick]);
 
   // Project context for title bar
-  const projectContext = useMemo(() => {
-    const projects = api.projects.list();
-    return buildProjectContext(view, projects);
-  }, [api, view]);
+  const projectContext = useMemo(() => buildProjectContext(view, api.projects.list()), [api, view]);
 
   const agentDetailed = useMemo(
     () => (agentInfo ? api.agents.getDetailedStatus(agentInfo.id) : null),
@@ -452,11 +447,9 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
   const isDragActive = dragPos !== null || !!dragOffset;
   const selectionShadow = isDragActive
     ? `var(--shadow-elevation), 0 0 0 2px rgb(var(--ctp-accent))`
-    : isSelected
+    : isSelected || isMultiSelected
       ? `var(--shadow-depth), 0 0 0 2px rgb(var(--ctp-accent))`
-      : isMultiSelected
-        ? `var(--shadow-depth), 0 0 0 2px rgb(var(--ctp-accent))`
-        : `var(--shadow-depth), 0 0 0 1px rgb(var(--ctp-surface2))`;
+      : `var(--shadow-depth), 0 0 0 1px rgb(var(--ctp-surface2))`;
 
   // The card's root element, compact or full: selecting it, its menu, and what tests read from it
   const rootProps = {
@@ -568,10 +561,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
   }
 
   // Hide canvas widget if it's pinned to the nav bar
-  const isPinned = !!(view.metadata as CanvasWidgetMetadata).__pinnedToControls;
-  if (isPinned) {
-    return null;
-  }
+  if ((view.metadata as CanvasWidgetMetadata).__pinnedToControls) return null;
 
   return (
     <div
@@ -726,14 +716,12 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
             const pluginView = view as PluginCanvasViewType;
             const registered = getRegisteredWidgetType(pluginView.pluginWidgetType);
             if (!registered?.declaration.pinnableToControls) return null;
-            const isPinned = !!(view.metadata as CanvasWidgetMetadata).__pinnedToControls;
             return (
               <CanvasIconButton
-                tooltip={isPinned ? 'Unpin from toolbar' : 'Pin to toolbar'}
-                active={isPinned}
+                tooltip="Pin to toolbar"
                 size="w-6 h-6"
                 testId="canvas-view-pin"
-                onClick={(e) => { e.stopPropagation(); handleUpdateMetadata({ __pinnedToControls: !isPinned }); }}
+                onClick={(e) => { e.stopPropagation(); handleUpdateMetadata({ __pinnedToControls: true }); }}
               >
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none">
                   <circle cx="12" cy="5" r="3" />
