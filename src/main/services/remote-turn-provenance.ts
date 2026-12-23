@@ -10,8 +10,8 @@
 
 import type { MessageDelivery } from '../../shared/chat';
 import { FEDERATED_REQUEST_LIMITS } from '../../shared/dispatcher-federation-requests';
-import { onChatEvent } from './agent-runtime/chat-event-bus';
-import { HOOK_TURN_STALE_MS, hookTurnActivity, onAppEvent } from './app-event-bus';
+import { HOOK_TURN_STALE_MS, hookTurnActivity } from './app-event-bus';
+import { trackAgentTurns } from './turn-tracking';
 
 interface DirectRemoteTurnContext {
   sessionId(): string | undefined;
@@ -160,42 +160,13 @@ function ensureTracking(agentId: string): DirectRemoteTurnContext {
   const existing = agents.get(agentId);
   if (existing) return existing.context;
   const context = createDirectRemoteTurnContext();
-  let chatTurn: { sessionId: string; turnId?: string; system: boolean } | undefined;
-  const stopChat = onChatEvent((event) => {
-    if (event.agentId !== agentId) return;
-    if (event.type === 'session_started') {
-      if (context.sessionId() !== event.sessionId) chatTurn = undefined;
-      context.ownSession(event.sessionId);
-    }
-    if (event.type === 'turn_started') {
-      context.ownSession(event.sessionId);
-      chatTurn = { sessionId: event.sessionId, turnId: event.turnId, system: event.data.trigger === 'system' };
-      if (chatTurn.system) context.startSystem();
-      else context.start();
-    }
-    if (event.type === 'turn_ended' && context.sessionId() === event.sessionId && chatTurn?.sessionId === event.sessionId && chatTurn.turnId === event.turnId) {
-      if (chatTurn.system) context.endSystem();
-      else context.end();
-      chatTurn = undefined;
-    }
-    if ((event.type === 'notice' && event.data.code === 'context_cleared')
-      || ((context.sessionId() === undefined || context.sessionId() === event.sessionId)
-        && (event.type === 'session_ended' || (event.type === 'session_state' && event.data.state === 'error')))) {
-      chatTurn = undefined;
-      context.clear();
-    }
-  });
-  const stopApp = onAppEvent((event) => {
-    if (!('agentId' in event) || event.agentId !== agentId) return;
-    if (chatTurn?.system && chatTurn.sessionId === context.sessionId() && (event.type === 'turn.started' || event.type === 'turn.ended')) return;
-    if (event.type === 'turn.started' && event.via !== 'chat') context.start(!!event.prompt, 'hook');
-    if (event.type === 'turn.ended' && event.via !== 'chat') context.end();
-    if (event.type === 'agent.asleep') { chatTurn = undefined; context.clear(); }
-    if (event.type === 'agent.deleted') stop();
+  const stopEvents = trackAgentTurns(agentId, context, {
+    chatTurn: () => context.start(),
+    hookTurn: (prompt) => context.start(prompt, 'hook'),
+    deleted: () => stop(),
   });
   const stop = () => {
-    stopChat();
-    stopApp();
+    stopEvents();
     context.clear();
     if (agents.get(agentId)?.context === context) agents.delete(agentId);
   };

@@ -4792,6 +4792,33 @@ export async function setHelperHandoff(
   return record;
 }
 
+/** Check `precondition` and apply `fn` to an agent's record without yielding in between, then save it. A missing agent throws. */
+async function mutateGuardedRecord(
+  projectPath: string,
+  agentId: string,
+  precondition: ManagedSetupCommitPrecondition | undefined,
+  fields: Parameters<typeof writeCreationMutation>[8],
+  fn: (agent: DurableAgentConfig) => void,
+  deferWrites: Parameters<typeof writeCreationMutation>[4] = false,
+): Promise<DurableAgentConfig> {
+  const scope = currentCreationGit();
+  // Preparation may let the file watcher replace a clean cache. Read the
+  // mutation snapshot afterward, so its disk baseline still precedes it.
+  if (scope) await scope.assertCurrent();
+  if (precondition) await precondition.prepare();
+  const { agents, agentsById } = await readAgentsEntry(projectPath);
+  const agent = agentsById.get(agentId);
+  if (!agent) throw new AgentNotFoundError();
+  precondition?.check(agent);
+  scope?.assertConsent();
+  scope?.assertFilesystem();
+  const before = scope ? cloneAgent(agent) : undefined;
+  const persistenceBefore = precondition?.persistence ? cloneAgent(agent) : undefined;
+  fn(agent);
+  await writeCreationMutation(projectPath, agents, agent, before, deferWrites, precondition?.accepted, precondition?.persistence, persistenceBefore, fields);
+  return agent;
+}
+
 /**
  * Store an agent's own orchestration policy fields (#2228), or clear them all
  * with undefined. Callers go through services/orchestration-policy.ts, which
@@ -4810,22 +4837,10 @@ async function setOrchestrationConfigInner(
     await updateDurableConfigInner(projectPath, agentId, settingsUpdates, undefined, precondition, { config }, undefined, identity);
     return;
   }
-  const scope = currentCreationGit();
-  // Authority preparation can let a watcher invalidate a clean cache. Read
-  // the mutation snapshot afterward so its disk baseline still precedes it.
-  if (scope) await scope.assertCurrent();
-  if (precondition) await precondition.prepare();
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
-  if (!agent) throw new AgentNotFoundError();
-  precondition?.check(agent);
-  scope?.assertConsent();
-  scope?.assertFilesystem();
-  const before = scope ? cloneAgent(agent) : undefined;
-  const persistenceBefore = precondition?.persistence ? cloneAgent(agent) : undefined;
-  if (config && Object.keys(config).length > 0) agent.orchestration = { ...config };
-  else delete agent.orchestration;
-  await writeCreationMutation(projectPath, agents, agent, before, false, precondition?.accepted, precondition?.persistence, persistenceBefore, ['orchestration']);
+  await mutateGuardedRecord(projectPath, agentId, precondition, ['orchestration'], (agent) => {
+    if (config && Object.keys(config).length > 0) agent.orchestration = { ...config };
+    else delete agent.orchestration;
+  });
 }
 
 /**
@@ -4843,46 +4858,36 @@ export interface ManagedSetupCommitPrecondition {
 }
 
 async function setManagedSetupInner(projectPath: string, agentId: string, setup: ManagedAgentSetup | null, precondition?: ManagedSetupCommitPrecondition): Promise<void> {
-  const scope = currentCreationGit();
-  // Preparation may let the file watcher replace the cache. Read the current
-  // mutation snapshot afterward, then check and mutate without yielding.
-  if (scope) await scope.assertCurrent();
-  if (precondition) await precondition.prepare();
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
-  if (!agent) throw new AgentNotFoundError();
-  precondition?.check(agent);
-  scope?.assertConsent();
-  scope?.assertFilesystem();
-  const before = scope ? cloneAgent(agent) : undefined;
-  const persistenceBefore = precondition?.persistence ? cloneAgent(agent) : undefined;
-  const managedBefore = managedAuditFields(agent);
-  if (setup) {
-    if (setup.version !== 1 && setup.version !== 2) throw new Error('Managed setup version is unsupported.');
-    if (agent.managed && agent.managed.version !== 1 && agent.managed.version !== 2) throw new Error('Saved managed setup version is unsupported.');
-    if (agent.managed?.plugins?.length && setup.plugins === undefined) throw new Error('Explicitly preserve or clear managed plugin selections.');
-    const plugins = managedPluginSelections(setup.plugins);
-    // Switched once, by hand or on its own: never switched automatically again, even after Stop managing (D59).
-    if (!agent.managed && !agent.switchedToManagedAt) agent.switchedToManagedAt = new Date().toISOString();
-    // The Clubhouse MCP part is in every managed setup and can't be left out: the Clubhouse MCP always runs.
-    const mcps = setup.mcps.includes(CLUBHOUSE_MCP_PART_ID) ? [...setup.mcps] : [CLUBHOUSE_MCP_PART_ID, ...setup.mcps];
-    agent.managed = {
-      version: plugins.length ? 2 : 1, blocks: [...setup.blocks], skills: [...setup.skills], mcps,
-      ...(plugins.length ? { plugins } : {}),
-      ...(setup.templateId ? { templateId: setup.templateId } : {}),
-      // Bookkeeping for Details (D90, D91): what start_helper changed, and who saved it when.
-      ...(setup.helperChanges ? { helperChanges: { added: [...setup.helperChanges.added], removed: [...setup.helperChanges.removed] } } : {}),
-      ...(setup.updatedAt ? { updatedAt: setup.updatedAt } : {}),
-      ...(setup.updatedBy ? { updatedBy: setup.updatedBy } : {}),
-    };
-    // A saved persona or Clubhouse features off stays in the record (saved legacy values are never deleted):
-    // nothing reads them while the agent is managed, and Switch to plain finds them as they were.
-    // Switched, by hand or on its own: an earlier automatic switch's failure no longer applies (D59).
-    delete agent.managedMigrationFailure;
-  } else {
-    delete agent.managed;
-  }
-  await writeCreationMutation(projectPath, agents, agent, before, activeCreations.get(agentId)?.deferWritesUntilReady, precondition?.accepted, precondition?.persistence, persistenceBefore, ['managed', 'switchedToManagedAt', 'managedMigrationFailure']);
+  let managedBefore!: ReturnType<typeof managedAuditFields>;
+  const fields = ['managed', 'switchedToManagedAt', 'managedMigrationFailure'] as const;
+  const agent = await mutateGuardedRecord(projectPath, agentId, precondition, fields, (agent) => {
+    managedBefore = managedAuditFields(agent);
+    if (setup) {
+      if (setup.version !== 1 && setup.version !== 2) throw new Error('Managed setup version is unsupported.');
+      if (agent.managed && agent.managed.version !== 1 && agent.managed.version !== 2) throw new Error('Saved managed setup version is unsupported.');
+      if (agent.managed?.plugins?.length && setup.plugins === undefined) throw new Error('Explicitly preserve or clear managed plugin selections.');
+      const plugins = managedPluginSelections(setup.plugins);
+      // Switched once, by hand or on its own: never switched automatically again, even after Stop managing (D59).
+      if (!agent.managed && !agent.switchedToManagedAt) agent.switchedToManagedAt = new Date().toISOString();
+      // The Clubhouse MCP part is in every managed setup and can't be left out: the Clubhouse MCP always runs.
+      const mcps = setup.mcps.includes(CLUBHOUSE_MCP_PART_ID) ? [...setup.mcps] : [CLUBHOUSE_MCP_PART_ID, ...setup.mcps];
+      agent.managed = {
+        version: plugins.length ? 2 : 1, blocks: [...setup.blocks], skills: [...setup.skills], mcps,
+        ...(plugins.length ? { plugins } : {}),
+        ...(setup.templateId ? { templateId: setup.templateId } : {}),
+        // Bookkeeping for Details (D90, D91): what start_helper changed, and who saved it when.
+        ...(setup.helperChanges ? { helperChanges: { added: [...setup.helperChanges.added], removed: [...setup.helperChanges.removed] } } : {}),
+        ...(setup.updatedAt ? { updatedAt: setup.updatedAt } : {}),
+        ...(setup.updatedBy ? { updatedBy: setup.updatedBy } : {}),
+      };
+      // A saved persona or Clubhouse features off stays in the record (saved legacy values are never deleted):
+      // nothing reads them while the agent is managed, and Switch to plain finds them as they were.
+      // Switched, by hand or on its own: an earlier automatic switch's failure no longer applies (D59).
+      delete agent.managedMigrationFailure;
+    } else {
+      delete agent.managed;
+    }
+  }, activeCreations.get(agentId)?.deferWritesUntilReady);
   await auditChanges('agent', 'agent', agentId, managedBefore, managedAuditFields(agent), MANAGED_AUDIT_CATALOG);
 }
 

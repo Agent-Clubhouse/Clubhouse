@@ -18,6 +18,7 @@ import { isInsideGitRepo } from '../services/git-service';
 import { tel } from '../telemetry/facade';
 import { arrayArg, numberArg, objectArg, stringArg, withHostSender } from './validation';
 import { handle } from './handle';
+import { pickImageDataUrl, pickImageFile } from './pick-image';
 import { assertAllowedPath } from '../services/path-sandbox';
 import type { IpcResponse } from '../../shared/ipc-types';
 import { applyProjectStateChange, hydrateProjectState, onProjectStateChange } from '../services/project-state-store';
@@ -106,39 +107,14 @@ export function registerProjectHandlers(): void {
   handle(IPC.PROJECT.UPDATE, [stringArg(), objectArg()], projectStore.update);
 
   handle(IPC.PROJECT.PICK_ICON, [stringArg()], async (projectId) => {
-    const win = BrowserWindow.getFocusedWindow();
-    if (!win) return null;
-    const result = await dialog.showOpenDialog(win, {
-      properties: ['openFile'],
-      title: 'Choose Project Icon',
-      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico'] }],
-    });
-    if (result.canceled || result.filePaths.length === 0) return null;
-    return projectStore.setIcon(projectId, result.filePaths[0]);
+    const file = await pickImageFile('Choose Project Icon', ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico']);
+    return file && projectStore.setIcon(projectId, file);
   });
 
   handle(IPC.PROJECT.REORDER, [arrayArg(stringArg())], projectStore.reorder);
   handle(IPC.PROJECT.READ_ICON, [stringArg()], projectStore.readIconData);
 
-  ipcMain.handle(IPC.PROJECT.PICK_IMAGE, withHostSender(async () => {
-    const win = BrowserWindow.getFocusedWindow();
-    if (!win) return null;
-    const result = await dialog.showOpenDialog(win, {
-      properties: ['openFile'],
-      title: 'Choose Image',
-      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'] }],
-    });
-    if (result.canceled || result.filePaths.length === 0) return null;
-    const filePath = result.filePaths[0];
-    const ext = path.extname(filePath).toLowerCase();
-    const mimeMap: Record<string, string> = {
-      '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-      '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml',
-    };
-    const mime = mimeMap[ext] || 'image/png';
-    const data = await fsp.readFile(filePath);
-    return `data:${mime};base64,${data.toString('base64')}`;
-  }, IPC.PROJECT.PICK_IMAGE));
+  ipcMain.handle(IPC.PROJECT.PICK_IMAGE, withHostSender(() => pickImageDataUrl('Choose Image'), IPC.PROJECT.PICK_IMAGE));
 
   handle(IPC.PROJECT.SAVE_CROPPED_ICON, [stringArg(), stringArg({ maxLength: ICON_DATA_URL_MAX_LENGTH })], projectStore.saveCroppedIcon);
 
