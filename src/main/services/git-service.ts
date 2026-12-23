@@ -784,7 +784,12 @@ async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[], s
     const asked = named && x === ' ' && head?.link === null && diff.changed && (emptied || !diff.afterPresent);
     if (!fromIndex && (emptied || own.kind === 'omit')) {
       // Clubhouse can write its file over the user's, so one without entries of theirs doesn't say they were removed. What they staged does.
-      if (CONFLICT_CODES.has(`${x}${y}`)) throw new SessionConfigRefusalError('session_config_conflicted', rel);
+      if (CONFLICT_CODES.has(`${x}${y}`)) {
+        // Naming a file without entries resolves its conflict that way. One with only generated entries has no answer of the user's in it.
+        if (!named || !emptied) throw new SessionConfigRefusalError('session_config_conflicted', rel);
+        steps.push({ kind: 'add', path: rel });
+        continue;
+      }
       // `git add --intent-to-add` stages a name without content.
       const nameOnly = y === 'A' && head === null;
       let keep = !asked && !nameOnly;

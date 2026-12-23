@@ -210,18 +210,57 @@ describe('a file of the user’s own that Clubhouse wrote over', () => {
     }
   });
 
-  it('keeps an unresolved merge conflict, names the file and stages nothing', async () => {
+  /** Leaves `.mcp.json` in conflict between two sides that both changed the user's entries. */
+  const conflict = (ours: string, theirs: string) => {
     write('.mcp.json', ONLY_MINE); commit('Mine');
-    git('checkout', '-q', '-b', 'other'); write('.mcp.json', json({ mine: { ...MINE, args: ['theirs'] } })); commit('Theirs');
-    git('checkout', '-q', 'work'); write('.mcp.json', json({ mine: { ...MINE, args: ['ours'] } })); commit('Ours');
+    git('checkout', '-q', '-b', 'other'); write('.mcp.json', theirs); commit('Theirs');
+    git('checkout', '-q', 'work'); write('.mcp.json', ours); commit('Ours');
     expect(() => git('merge', '-q', 'other')).toThrow();
+    expect(git('ls-files', '--unmerged', '.mcp.json')).not.toBe('');
+  };
+  const edited = (name: string) => json({ mine: { ...MINE, args: [name] } });
+  const refusedConflict = { ok: false, message: expect.stringMatching(/"\.mcp\.json".*merge conflict.*Nothing was staged\./) };
+
+  it('keeps an unresolved merge conflict, names the file and stages nothing', async () => {
+    conflict(edited('ours'), edited('theirs'));
     write('README.md', 'changed\n'); write('work.txt', 'work\n');
     const index = git('ls-files', '--stage');
-    for (const [left, run] of [ONLY_GENERATED, EMPTIED].flatMap((text) => [[text, () => stageAll(repo)], [text, () => stage(repo, '.mcp.json')]] as const)) {
+    for (const [left, run] of [
+      [ONLY_GENERATED, () => stageAll(repo)], [ONLY_GENERATED, () => stage(repo, '.mcp.json')], [EMPTIED, () => stageAll(repo)],
+    ] as const) {
       write('.mcp.json', left);
-      expect(await run()).toMatchObject({ ok: false, message: expect.stringMatching(/"\.mcp\.json".*merge conflict.*Nothing was staged\./) });
+      expect(await run()).toMatchObject(refusedConflict);
       expect(git('ls-files', '--stage')).toBe(index);
     }
+  });
+
+  it.each([
+    ['emptied by the user', edited('ours'), edited('theirs'), null],
+    ['empty in our side', EMPTIED, edited('theirs'), '--ours'],
+    ['empty in their side', edited('ours'), EMPTIED, '--theirs'],
+    ['empty in both sides', EMPTIED, '{}\n', '--ours'],
+  ])('resolves a merge conflict with a file %s only when Stage names it', async (_, ours, theirs, side) => {
+    conflict(ours, theirs);
+    if (side) git('checkout', side, '--', '.mcp.json');
+    else write('.mcp.json', EMPTIED);
+    const index = git('ls-files', '--stage');
+    expect(await stageAll(repo)).toMatchObject(refusedConflict);
+    expect(git('ls-files', '--stage')).toBe(index);
+    expect(await stage(repo, '.mcp.json')).toMatchObject({ ok: true });
+    expect(git('ls-files', '--unmerged')).toBe('');
+    expect(git('show', ':.mcp.json')).toBe(EMPTIED);
+    expect(read('.mcp.json')).toBe(EMPTIED);
+  });
+
+  it('resolves a merge conflict between sides with only generated entries when the file is deleted', async () => {
+    conflict(ONLY_GENERATED, json({ clubhouse: { ...GENERATED, env: { ...GENERATED.env, CLUBHOUSE_MCP_FALLBACK_PORT: '41235' } } }));
+    git('checkout', '--ours', '--', '.mcp.json');
+    const index = git('ls-files', '--stage');
+    expect(await stage(repo, '.mcp.json')).toMatchObject(refusedConflict);
+    expect(git('ls-files', '--stage')).toBe(index);
+    fs.rmSync(path.join(repo, '.mcp.json'));
+    expect(await stage(repo, '.mcp.json')).toMatchObject({ ok: true });
+    expect(git('ls-files')).toBe('README.md');
   });
 
   it('takes out a generated file added by name only', async () => {

@@ -39,7 +39,7 @@ describe('clubhouse-session-config', () => {
   });
 
   it('says how to resolve a merge conflict in the file', () => {
-    expect(sessionConfigRefusalMessage('session_config_conflicted', 'my app/.mcp.json')).toBe('Cannot process session config "my app/.mcp.json". Resolve its merge conflict: keep one side with `git checkout --ours -- "my app/.mcp.json"` (or `--theirs`) in the worktree’s top folder, or delete the file, then stage it.');
+    expect(sessionConfigRefusalMessage('session_config_conflicted', 'my app/.mcp.json')).toBe('Cannot process session config "my app/.mcp.json". Resolve its merge conflict: keep a side that isn’t only Clubhouse’s entries with `git checkout --ours -- "my app/.mcp.json"` (or `--theirs`) in the worktree’s top folder, or delete the file, then use Stage on that file.');
   });
 
   it('covers every provider MCP and hooks config file', () => {
