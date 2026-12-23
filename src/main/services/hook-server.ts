@@ -14,7 +14,7 @@ import { CLI_ROUTE_PREFIX, handleCliRequest } from './cli-endpoint';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { nonceMatches } from '../util/nonce-match';
 import * as annexEventBus from './annex-event-bus';
-import { clearHookWait, holdHookWait, publishFromHookEvent } from './app-event-bus';
+import { clearHookWait, holdHookWait, hookMovedOnSince, onHookTurnChange, publishFromHookEvent } from './app-event-bus';
 import { noteAgentToolCall } from './git-command-log';
 import { installationDelivery } from './mcp-installations/launch-plan';
 import * as permissionQueue from './annex-permission-queue';
@@ -215,6 +215,7 @@ function handlePermissionRequest(
   res: http.ServerResponse,
   admitted: () => boolean,
   orchestratorId?: string,
+  fromSubagent = false,
 ): void {
   const toolName = normalized.toolName || 'unknown';
   const startedAt = Date.now();
@@ -242,7 +243,13 @@ function handlePermissionRequest(
     timeoutMs: permissionQueue.PERMISSION_QUEUE_TIMEOUT_MS,
   });
 
+  // Once the turn that asked is over, no answer is wanted. A subagent's request can outlast that turn.
+  const stopFollowing = fromSubagent ? undefined : onHookTurnChange((changedId) => {
+    if (changedId === agentId && hookMovedOnSince(agentId, startedAt)) permissionQueue.cancelPermission(requestId, 'turn_moved_on', agentId);
+  });
+
   decision.then((result) => {
+    stopFollowing?.();
     const permissionDecision = result === 'timeout' ? 'ask' : result;
     recordPermission({
       startMs: startedAt,
@@ -255,9 +262,10 @@ function handlePermissionRequest(
       hookSpecificOutput: { permissionDecision },
     });
     const elapsedMs = Date.now() - startedAt;
-    // A true deadline hands the question to the CLI's own prompt; withdrawal or agent stop before it does not.
+    // A true deadline hands the question to the CLI's own prompt; withdrawal, agent stop or the turn moving on does not.
     const handedToCli = result === 'timeout' && elapsedMs >= permissionQueue.PERMISSION_QUEUE_TIMEOUT_MS
-      && registration?.runtime === 'pty' && agentRegistry.get(agentId) === registration;
+      && registration?.runtime === 'pty' && agentRegistry.get(agentId) === registration
+      && !hookMovedOnSince(agentId, startedAt);
     // On 'ask' the CLI puts the question to the person itself, so the wait goes on. A handoff
     // restores it, in case another request was answered from Clubhouse meanwhile.
     if (permissionDecision !== 'ask') clearHookWait(agentId);
@@ -435,7 +443,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     }
 
     if (normalized.kind === 'permission_request') {
-      handlePermissionRequest(agentId, normalized, res, admitted, provider.id);
+      handlePermissionRequest(agentId, normalized, res, admitted, provider.id, typeof raw?.agent_id === 'string');
       return; // Don't respond yet — the promise will handle it
     }
   } catch (err) {

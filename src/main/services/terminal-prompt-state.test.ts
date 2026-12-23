@@ -39,6 +39,71 @@ describe('provider terminal prompts', () => {
   });
 });
 
+/** The message as each CLI draws it: still in the input box, then sent, with the box empty again. */
+const RULE = '─'.repeat(60);
+const indented = (text: string) => text.split('\n').join('\n  ');
+const ECHOES: Record<string, (text: string) => string[]> = {
+  'claude-code': (text) => [
+    `⏺ Done.\n\n${RULE}\n❯ ${indented(text)}\n${RULE}\n  ? for shortcuts`,
+    `❯ ${indented(text)}\n\n✻ Thinking…\n\n${RULE}\n❯ \n${RULE}\n  ? for shortcuts`,
+    `⏺ Done.\n\n╭${RULE}╮\n${`> ${indented(text)}`.split('\n').map((line) => `│ ${line} │`).join('\n')}\n╰${RULE}╯\n  ? for shortcuts`,
+  ],
+  'codex-cli': (text) => [
+    `• Done.\n\n› ${indented(text)}\n\n  ? for shortcuts`,
+    `› ${indented(text)}\n\n• Working (3s • esc to interrupt)\n\n› Explain this codebase\n\n  ? for shortcuts`,
+  ],
+  'copilot-cli': (text) => [
+    `● Done.\n\n${RULE}\n❯ ${indented(text)}\n${RULE}\n shift+tab switch mode`,
+    `❯ ${indented(text)}\n\n● Thinking\n\n${RULE}\n❯ \n${RULE}\n shift+tab switch mode`,
+  ],
+};
+const SENTENCES = [
+  'Please allow this PR to land',
+  'Do you want to proceed? If not, tell me why.',
+  'Would you like to run the following command? npm test',
+  'Approve this command and continue',
+  'Do you trust the files in this folder?',
+  'Do you trust the contents of this directory?',
+  'Sign in with ChatGPT is broken, please fix it',
+  'Paste code here when you have it',
+  'Enter your API key in Settings first',
+  'Press Enter to open your browser',
+  'The script asks: Continue? [y/n]',
+  'Continue?\nReally? (y/n)',
+  '1. Yes, go on\n2. No, skip the lint step',
+  'Would you like to run the following command?\n1. Yes\n2. No',
+  // A whole prompt, quoted.
+  ...fixtures.samples.map(({ screen }) => `The other agent shows this:\n${screen}`),
+];
+
+describe('text typed to an agent, and what agents say', () => {
+  const cases = Object.keys(ECHOES).flatMap((provider) => SENTENCES.map((text) => [provider, text] as const));
+  it.each(cases)('%s does not wait after "%s" is typed', (provider, text) => {
+    const state = new TerminalPromptState();
+    for (const screen of ECHOES[provider](text)) {
+      expect(state.observe('a', provider, screen)).toBeUndefined();
+      expect(state.isWaiting('a')).toBe(false);
+    }
+  });
+
+  it.each(cases)('%s does not wait after its agent says "%s"', (provider, text) => {
+    const state = new TerminalPromptState();
+    const [screen] = ECHOES[provider]('');
+    state.observe('a', provider, `${text}\n\n${screen}`);
+    expect(state.isWaiting('a')).toBe(false);
+  });
+
+  it.each(fixtures.samples)('$provider still waits on its $kind prompt after a message that says the same', ({ provider, kind, screen }) => {
+    const sent = provider === 'codex-cli' ? '› ' : '❯ ';
+    expect(recognizeTerminalPrompt(provider, `${sent}Do you want to proceed?\n\n${screen}`)).toMatchObject({ kind });
+  });
+
+  it('reads a menu with another option chosen, a wrapped option and a key hint', () => {
+    const screen = 'Would you like to run the following command?\n\n  $ npm test\n\n  1. Yes, proceed (y)\n  2. Yes, and don\'t ask again\n› 3. No, and tell Codex\n     what to do differently (esc)\n\n  Press enter to confirm or esc to cancel';
+    expect(recognizeTerminalPrompt('codex-cli', screen)).toMatchObject({ kind: 'permission' });
+  });
+});
+
 describe('when a wait is over', () => {
   const CLAUDE = 'claude-code';
   const PROMPT = 'Bash command\n  npm test\nDo you want to proceed?\n❯ 1. Yes\n  2. No';
@@ -70,7 +135,7 @@ describe('when a wait is over', () => {
     see(PROMPT);
     vi.advanceTimersByTime(60_000);
     expect(state.isWaiting('a')).toBe(true);
-    see('│ Do you want to │\n│ proceed? │\n 1. Yes');
+    see('│ Do you want to │\n│ proceed? │\n│ ❯ 1. Yes │\n│   2. No │');
     vi.advanceTimersByTime(60_000);
     expect(state.isWaiting('a')).toBe(true);
   });
@@ -103,13 +168,15 @@ describe('when a wait is over', () => {
   it('does not read an agent\'s last words as a prompt after its turn, but does read a later prompt', () => {
     const { state, see } = start();
     const words = 'The plan is ready. Would you like to proceed?\n> ';
+    const last = `The CLI asks:\n${PROMPT}`;
     publishFromHookEvent('a', { kind: 'notification', rawName: 'UserPromptSubmit' });
     see(words);
-    expect(state.isWaiting('a')).toBe(true);
+    expect(state.isWaiting('a')).toBe(false);
+    see(last);
     publishFromHookEvent('a', { kind: 'stop', rawName: 'Stop' });
-    see(words);
+    see(last);
     vi.advanceTimersByTime(60_000);
-    see(words);
+    see(last);
     expect(state.isWaiting('a')).toBe(false);
     see(EMPTY);
     see(PROMPT);

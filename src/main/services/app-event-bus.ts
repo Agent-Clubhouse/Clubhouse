@@ -283,12 +283,17 @@ export function isHookWaiting(agentId: string): boolean {
   return hookWaits.has(agentId);
 }
 
+/** Whether the turn that asked then is over: it ended, or a new prompt came, so nothing waits for that answer (#5482). */
+export function hookMovedOnSince(agentId: string, askedAt: number): boolean {
+  return (movedOnAt.get(agentId) ?? -1) >= askedAt;
+}
+
 /**
  * A held request went to the CLI's own prompt: the agent waits on you again.
  * Not if its turn ended, or a new prompt arrived, since it was asked (#5482).
  */
 export function holdHookWait(agentId: string, askedAt: number): void {
-  if ((movedOnAt.get(agentId) ?? -1) < askedAt) hookWaits.add(agentId);
+  if (!hookMovedOnSince(agentId, askedAt)) hookWaits.add(agentId);
 }
 
 /** The request was answered from Clubhouse, which no hook reports. */

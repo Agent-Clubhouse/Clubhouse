@@ -8,35 +8,62 @@ import { isHookWaiting, onAppEvent, type AppEvent } from './app-event-bus';
 
 // Recognition is bounded to the current screen, never scrollback. Patterns are
 // deliberately provider-specific; labels never interpolate any terminal text.
-const PATTERNS: Readonly<Record<string, ReadonlyArray<readonly [TerminalPromptKind, RegExp]>>> = {
-  'claude-code': [
-    ['trust', /(?:trust (?:this|the) (?:folder|directory)|(?:do you trust|trust the files in) this folder|is this a project you created or one you trust)/i],
-    ['login', /(?:select login method|sign in with (?:your )?(?:claude|anthropic)|paste (?:the )?(?:authentication|authorization) code|paste code here|use the url below to sign in)/i],
-    ['permission', /(?:do you want to (?:proceed|allow)|allow (?:this|claude)|would you like to proceed)/i],
-    ['confirmation', /(?:\[y\/n\]|\(y\/n\)|\(yes\/no\))/i],
-  ],
-  'codex-cli': [
-    ['trust', /(?:trust (?:this|the) (?:folder|directory)|do you trust the contents of this directory)/i],
-    ['login', /(?:sign in with (?:chatgpt|a device code)|paste (?:your |an )?api key|enter (?:your )?(?:api key|authorization code))/i],
-    ['permission', /(?:would you like to (?:run|apply|make the following edits)|approve (?:this|the) (?:command|change)|press enter to (?:confirm|approve))/i],
-    ['confirmation', /(?:\[y\/n\]|\(y\/n\)|\(yes\/no\))/i],
-  ],
-  'copilot-cli': [
-    ['trust', /(?:trust (?:this|the) (?:folder|directory)|do you trust the files in this folder)/i],
-    ['login', /(?:sign in (?:to|with) github|login with github|enter (?:the |your )?(?:one-time|device) code|press enter to (?:open|continue).*browser)/i],
-    ['permission', /(?:do you want to (?:run|execute|allow|proceed)|allow (?:this|copilot)|approve (?:this|the) (?:command|tool))/i],
-    ['confirmation', /(?:\[y\/n\]|\(y\/n\)|\(yes\/no\))/i],
-  ],
+type Patterns = ReadonlyArray<readonly [TerminalPromptKind, RegExp]>;
+
+/**
+ * What the CLIs' own prompts say. The words alone prove nothing: an agent, or a
+ * message typed to it, can say them too. They count only as part of a prompt.
+ */
+interface PromptWords {
+  /** Beside a menu that offers Yes and No. */
+  answer: Patterns;
+  /** Beside a menu with other options. */
+  choice?: Patterns;
+  /** Starting the last line of the screen, where the CLI waits for a key or a typed answer. */
+  line?: Patterns;
+}
+
+const YES_NO_LINE = ['confirmation', /^\s?\S.{0,200}(?:\[y\/n\]|\(y\/n\)|\(yes\/no\))\s*[:?>]?$/i] as const;
+
+const PROMPTS: Readonly<Record<string, PromptWords>> = {
+  'claude-code': {
+    answer: [
+      ['trust', /(?:trust (?:this|the) (?:folder|directory)|(?:do you trust|trust the files in) this folder|is this a project you created or one you trust)/i],
+      ['permission', /(?:do you want to (?:proceed|allow)|allow (?:this|claude)|would you like to proceed)/i],
+    ],
+    choice: [['login', /select login method/i]],
+    line: [['login', /^\s?paste (?:code here|(?:the )?(?:authentication|authorization) code)/i], YES_NO_LINE],
+  },
+  // Codex starts its input line with the same mark as a chosen option, so its words are the narrowest.
+  'codex-cli': {
+    answer: [
+      ['trust', /do you trust (?:the contents of )?this (?:folder|directory)\?/i],
+      ['permission', /(?:would you like to (?:run|apply|make|grant) (?:the following|these|this)|approve (?:this|the) (?:command|change)\?|press enter to (?:confirm|approve))/i],
+    ],
+    choice: [['login', /(?:^|\n)sign in with (?:chatgpt|a device code)(?:\n|$)/i]],
+    line: [['login', /^\s?(?:paste|enter) (?:your |an )?(?:api key|authorization code)/i], YES_NO_LINE],
+  },
+  'copilot-cli': {
+    answer: [
+      ['trust', /(?:trust (?:this|the) (?:folder|directory)|do you trust the files in this folder)/i],
+      ['permission', /(?:do you want to (?:run|execute|allow|proceed)|allow (?:this|copilot)|approve (?:this|the) (?:command|tool))/i],
+    ],
+    line: [
+      ['login', /^\s?(?:sign in (?:to|with) github|login with github|enter (?:the |your )?(?:one-time|device) code|press enter to (?:open|continue).*browser)/i],
+      YES_NO_LINE,
+    ],
+  },
+};
+
+const AGY_PATTERNS: Patterns = [
   // agy 1.5.25. Trust and sign-in are its own screens. The permission panels need a
   // model turn to reach, so their wording is from antigravity.google/docs (modes, sandbox).
-  [ANTIGRAVITY_PROVIDER_ID]: [
-    ['trust', /do you trust the contents of this project\?[\s\S]{0,600}?yes, i trust this folder/i],
-    ['login', /select login method:[\s\S]{0,200}?google oauth/i],
-    ['permission', /(?:do you want to proceed|allow sandbox bypass for command execution)\?[\s\S]{0,1500}?^[^\w\n]*1\.\s*yes\b/im],
-    ['permission', /accept this file edit\?[\s\S]{0,600}?yes, accept this change/i],
-    ['permission', /allow creation of this file\?[\s\S]{0,600}?yes, allow creation/i],
-  ],
-};
+  ['trust', /do you trust the contents of this project\?[\s\S]{0,600}?yes, i trust this folder/i],
+  ['login', /select login method:[\s\S]{0,200}?google oauth/i],
+  ['permission', /(?:do you want to proceed|allow sandbox bypass for command execution)\?[\s\S]{0,1500}?^[^\w\n]*1\.\s*yes\b/im],
+  ['permission', /accept this file edit\?[\s\S]{0,600}?yes, accept this change/i],
+  ['permission', /allow creation of this file\?[\s\S]{0,600}?yes, allow creation/i],
+];
 
 const LABELS: Record<TerminalPromptKind, string> = {
   permission: 'Permission required in terminal',
@@ -45,10 +72,70 @@ const LABELS: Record<TerminalPromptKind, string> = {
   login: 'Sign in required in terminal',
 };
 
+const RULE = /^\s?[╭─]─{9,}/;
+/** The CLIs' input line, or the chosen option of a menu. Lines typed after the first sit further in. */
+const MARKED = /^\s?[❯›>](?:\s|$)/;
+const CHOSEN = /^\s?[❯›>]\s*\d{1,2}\.\s/;
+const OPTION = /^\s*(?:[❯›>]\s*)?(\d{1,2})\.\s+(.*)$/;
+/** How far above its options a prompt's words can be: a command or a diff may sit between. */
+const MENU_REACH = 24;
+/** Lines a prompt may have below its options: a wrapped option and a key hint. */
+const MENU_FOOTER = 4;
+
+const lastIndex = (lines: string[], test: (line: string, at: number) => boolean): number => {
+  let at = lines.length - 1;
+  while (at >= 0 && !test(lines[at], at)) at -= 1;
+  return at;
+};
+
+/** The screen below the last input line. That line holds typed text, and what is above it is past. */
+function belowInput(screen: string): string[] {
+  const lines = screen.slice(-16_384).split('\n').map((line) => line.replace(/^\s?[│┃|]/, '').replace(/\s*[│┃|]?\s*$/, ''));
+  let start = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!MARKED.test(lines[i])) continue;
+    const boxed = i > 0 && RULE.test(lines[i - 1]);
+    if (!boxed && CHOSEN.test(lines[i])) continue;
+    const end = boxed ? lines.findIndex((line, at) => at > i && /^\s?[╰─]─{9,}/.test(line)) : i;
+    if (end < 0) return [];
+    start = end + 1;
+    i = end;
+  }
+  return lines.slice(start);
+}
+
+/** The menu that ends the screen: numbered options, one of them chosen. */
+function menuOf(lines: string[]): { words: string; options: string[] } | undefined {
+  const chosen = lastIndex(lines, (line) => CHOSEN.test(line));
+  if (chosen < 0) return undefined;
+  const first = lastIndex(lines, (line, at) => at <= chosen && OPTION.exec(line)?.[1] === '1');
+  const last = lastIndex(lines, (line) => OPTION.test(line));
+  const footer = lines.slice(last + 1).filter((line) => line.trim());
+  if (first < 0 || last === first || footer.length > MENU_FOOTER) return undefined;
+  const options = lines.slice(first, last + 1).flatMap((line) => OPTION.exec(line)?.[2].trim() ?? []);
+  return { words: [...lines.slice(Math.max(0, first - MENU_REACH), first), ...footer].join(' ').replace(/\s+/g, ' '), options };
+}
+
+const offersYesNo = (options: string[]) => options.some((option) => /^yes(?:$|[,(]|\s+\()/i.test(option))
+  && options.some((option) => /^no(?:$|[,(]|\s+\()/i.test(option));
+
+const find = (patterns: Patterns | undefined, text: string) => patterns?.find(([, pattern]) => pattern.test(text))?.[0];
+
+function promptKind(provider: string, screen: string): TerminalPromptKind | undefined {
+  if (provider === ANTIGRAVITY_PROVIDER_ID) return find(AGY_PATTERNS, screen.slice(-16_384));
+  const known = PROMPTS[provider];
+  if (!known) return undefined;
+  const lines = belowInput(screen);
+  const menu = menuOf(lines);
+  if (!menu) return find(known.line, lines[lastIndex(lines, (line) => !!line.trim())] ?? '');
+  return (offersYesNo(menu.options) ? find(known.answer, menu.words) : undefined)
+    ?? find(known.choice, [menu.words, ...menu.options].join('\n'));
+}
+
+/** The prompt a CLI shows. When the screen leaves doubt it is none: hooks are the stronger sign. */
 export function recognizeTerminalPrompt(provider: string, screen: string): TerminalPrompt | undefined {
-  const bounded = screen.slice(-16_384);
-  const match = PATTERNS[provider]?.find(([, pattern]) => pattern.test(bounded));
-  return match ? { state: 'waiting_input', kind: match[0], label: LABELS[match[0]] } : undefined;
+  const kind = promptKind(provider, screen);
+  return kind && { state: 'waiting_input', kind, label: LABELS[kind] };
 }
 
 export type TerminalActivity = 'idle' | 'working';
@@ -120,7 +207,7 @@ export class TerminalPromptState {
     if (prompt) {
       this.stay(agentId);
       this.seen.add(agentId);
-    } else if (this.seen.has(agentId)) this.leave(agentId, provider, screen);
+    } else if (this.seen.has(agentId)) this.leave(agentId, provider);
     const activity = prompt ? undefined : recognizeTerminalActivity(provider, screen);
     if (activity === 'idle') {
       this.settle(agentId, screen, onSettled);
@@ -171,12 +258,10 @@ export class TerminalPromptState {
 
   /**
    * The prompt is no longer on the screen. One frame can be half drawn, so it
-   * has to stay gone for IDLE_SETTLE_MS. A prompt a narrow screen wraps is still
-   * there. agy has its prompt box to go by instead (fromScreen).
+   * has to stay gone for IDLE_SETTLE_MS. agy has its prompt box to go by instead (fromScreen).
    */
-  private leave(agentId: string, provider: string, screen: string): void {
+  private leave(agentId: string, provider: string): void {
     if (providerDescriptor(provider)?.terminalActivityFromScreen) return;
-    if (recognizeTerminalPrompt(provider, screen.replace(/[\s│┃|]+/g, ' '))) return this.stay(agentId);
     if (this.leaving.has(agentId)) return;
     this.leaving.set(agentId, setTimeout(() => this.forgetPrompt(agentId), IDLE_SETTLE_MS));
   }

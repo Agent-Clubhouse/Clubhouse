@@ -64,8 +64,10 @@ vi.mock('./log-service', () => ({
 }));
 
 const mockCreatePermission = vi.fn();
+const mockCancelPermission = vi.fn();
 vi.mock('./annex-permission-queue', () => ({
   createPermission: (...args: unknown[]) => mockCreatePermission(...args),
+  cancelPermission: (...args: unknown[]) => mockCancelPermission(...args),
   PERMISSION_QUEUE_TIMEOUT_MS: 110_000,
 }));
 
@@ -1075,6 +1077,50 @@ describe('hook-server', () => {
         realRegistry.untrack('agent-1');
         clock.mockRestore();
       }
+    });
+
+    describe('when the turn that asked is over before the request is answered', () => {
+      const asked = 1_000_000;
+      let now = asked;
+      let settle: (result: string) => void;
+      const post = (body: Record<string, unknown>) => postToServerWithBody(port, '/hook/agent-1', body, { 'X-Clubhouse-Nonce': VALID_NONCE });
+      beforeEach(() => {
+        now = asked;
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
+        realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
+        mockCancelPermission.mockReset();
+        mockCreatePermission.mockReset();
+        mockCreatePermission.mockImplementation(() => ({ requestId: 'req-late', decision: new Promise<string>((resolve) => { settle = resolve; }) }));
+        mockResolveOrchestrator.mockResolvedValue({
+          parseHookEvent: vi.fn((raw: { hook_event_name: string }) => (raw.hook_event_name === 'Stop'
+            ? { kind: 'stop' } : { kind: 'permission_request', toolName: 'Bash' })),
+          toolVerb: vi.fn(() => 'Running command'),
+        });
+      });
+      afterEach(() => { vi.mocked(Date.now).mockRestore(); realRegistry.untrack('agent-1'); terminalPromptState.clear('agent-1'); });
+
+      it('withdraws the request, and does not record a wait at its deadline', async () => {
+        const request = post({ hook_event_name: 'PermissionRequest' });
+        await vi.waitFor(() => expect(mockCreatePermission).toHaveBeenCalled());
+        now += 5_000;
+        await post({ hook_event_name: 'Stop' });
+        expect(mockCancelPermission).toHaveBeenCalledWith('req-late', 'turn_moved_on', 'agent-1');
+        now = asked + 110_000;
+        settle('timeout');
+        await request;
+        expect(terminalPromptState.isWaiting('agent-1')).toBe(false);
+        expect(isHookWaiting('agent-1')).toBe(false);
+      });
+
+      it('keeps a subagent\'s request, which can outlast the turn', async () => {
+        const request = post({ hook_event_name: 'PermissionRequest', agent_id: 'sub-1' });
+        await vi.waitFor(() => expect(mockCreatePermission).toHaveBeenCalled());
+        now += 5_000;
+        await post({ hook_event_name: 'Stop' });
+        expect(mockCancelPermission).not.toHaveBeenCalled();
+        settle('allow');
+        expect(JSON.parse((await request).body).hookSpecificOutput.permissionDecision).toBe('allow');
+      });
     });
 
     it('does not treat withdrawal before the deadline as a CLI prompt', async () => {
