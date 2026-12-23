@@ -29,7 +29,6 @@ vi.mock('./app-event-bus', () => ({
 vi.mock('./connection-grants', () => ({ forgetConnectionAgent: vi.fn(), forgetConnectionAgents: vi.fn() }));
 vi.mock('./connection-grants-store', () => ({ listAllConnectionDirections: () => [] }));
 vi.mock('./agent-config', () => ({
-  setDeletionCleanup: () => () => {},
   projectKey: async (p: string) => p.replace(/[\\/]+$/, ''),
   peekDurableConfigsChecked: async (p: string) => (W.unreadable.has(p)
     ? { agents: [], readable: false }

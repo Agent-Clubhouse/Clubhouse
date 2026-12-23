@@ -193,7 +193,8 @@ async function savedAgentIds(): Promise<{ live: Set<string>; disposed: Set<strin
   return { live, disposed };
 }
 
-async function endConnectionsOf(agentId: string): Promise<void> {
+/** What `setDeletionCleanup` runs for each agent that is deleted or disposed; src/main/index.ts sets it before the first window. */
+export async function endConnectionsOf(agentId: string): Promise<void> {
   if (!(await savedAgentIds()).live.has(agentId)) await forgetConnectionAgent(agentId);
 }
 
@@ -245,7 +246,7 @@ const PASS_INTERVAL_MS = 24 * 60 * 60_000;
 
 let stop: (() => void) | null = null;
 
-/** End an agent's connections when it is deleted or disposed, and archive a deleted orchestrator's disposed helpers and those disposed a week ago, from here on. `agent.deleted` also fires for a helper being disposed; its row is still there, so nothing happens. */
+/** Archive a deleted orchestrator's disposed helpers and those disposed a week ago, from here on. `agent.deleted` also fires for a helper being disposed; its row is still there, so nothing happens. */
 export function startDisposedHelperCleanup(): () => void {
   if (stop) return stop;
   // One at a time, so two of these can't take the same row at once.
@@ -254,7 +255,6 @@ export function startDisposedHelperCleanup(): () => void {
     if (event.type !== 'agent.deleted') return;
     chain = chain.then(() => removeDisposedHelpersOf(event.projectPath, event.agentId));
   });
-  const removeCleanup = agentConfig.setDeletionCleanup(endConnectionsOf);
   let timer: NodeJS.Timeout;
   const passIn = (delay: number) => {
     timer = setTimeout(() => {
@@ -270,6 +270,6 @@ export function startDisposedHelperCleanup(): () => void {
     timer.unref();
   };
   passIn(FIRST_PASS_DELAY_MS);
-  stop = () => { unsubscribe(); removeCleanup(); clearTimeout(timer); stop = null; };
+  stop = () => { unsubscribe(); clearTimeout(timer); stop = null; };
   return stop;
 }
