@@ -32,6 +32,7 @@ import {
 } from '../../shared/helper-routing';
 import { providerDescriptor } from '../../shared/providers/descriptors';
 import { sameReset } from '../../shared/quota-pace';
+import { isRecord } from '../../shared/records';
 import type { NotificationSettings } from '../../shared/types';
 import {
   DEFAULT_QUOTA_ALERT_COALESCE_MS,
@@ -46,7 +47,6 @@ import {
   formatQuotaStallAlertBatch,
   quotaAlertKey,
   sanitizeAlertLabel,
-  strictIsoTimestamp,
   type QuotaAlertState,
   type QuotaStallAlert,
   type ReadableQuotaWindow,
@@ -75,6 +75,8 @@ import {
   peekProviderQuota,
   type ProviderQuotaSignal,
 } from './provider-quota';
+import { serialQueue } from '../util/serial-queue';
+import { pendingCall } from './timing';
 
 const NS = 'core:dispatcher';
 
@@ -203,13 +205,7 @@ const defaultDeps: QuotaStallMonitorDeps = {
 };
 
 let deps: QuotaStallMonitorDeps = defaultDeps;
-interface ResolvedQuotaStallMonitorOptions {
-  nearLimitPercent: number;
-  userNearLimitPercent?: number;
-  hysteresisDropPercent: number;
-  unknownResetCooldownMs: number;
-  coalesceMs: number;
-}
+type ResolvedQuotaStallMonitorOptions = Required<Omit<QuotaStallMonitorOptions, 'userNearLimitPercent'>> & Pick<QuotaStallMonitorOptions, 'userNearLimitPercent'>;
 const DEFAULT_OPTIONS: ResolvedQuotaStallMonitorOptions = {
   nearLimitPercent: DEFAULT_QUOTA_ALERT_NEAR_LIMIT_PERCENT,
   hysteresisDropPercent: DEFAULT_QUOTA_ALERT_HYSTERESIS_DROP_PERCENT,
@@ -228,19 +224,13 @@ const userAlertedWindows = new Map<string, UserQuotaAlertRecord>();
 const pending = new Map<string, PendingAlertEntry>();
 const agentGenerations = new Map<string, number>();
 let monitorGeneration = 0;
-let flushTimer: ReturnType<typeof setTimeout> | null = null;
-let deliveryChain: Promise<void> = Promise.resolve();
+const flushSoon = pendingCall(() => { void flushQuotaStallAlerts(); });
+const deliverInOrder = serialQueue();
 let stopHandle: (() => void) | null = null;
-
-function cancelFlush(): void {
-  if (!flushTimer) return;
-  clearTimeout(flushTimer);
-  flushTimer = null;
-}
 
 /** Drop what is queued and shown as alerted, and fence batches already on their way. */
 function discardPending(): void {
-  cancelFlush();
+  flushSoon.clear();
   pending.clear();
   userAlertedWindows.clear();
   monitorGeneration++;
@@ -261,7 +251,7 @@ function clearAgentState(machineId: string, agentId: string): void {
   for (const key of [...pending.keys()]) {
     if (key.startsWith(prefix)) pending.delete(key);
   }
-  if (pending.size === 0) cancelFlush();
+  if (pending.size === 0) flushSoon.clear();
   tracker.clearAgent(machineId, agentId);
 }
 
@@ -302,11 +292,19 @@ function enqueueAlert(alert: QuotaStallAlert, now: number): void {
   scheduleFlush();
 }
 
-function enqueueLocalAlert(agent: LocalDurableAgentInfo, { machine, ...alert }: Omit<QuotaStallAlert, 'version' | 'scope' | 'agent'>, now: number): void {
-  enqueueAlert({
-    version: QUOTA_ALERT_VERSION,
+function scheduleFlush(): void {
+  flushSoon.start(Math.max(0, options.coalesceMs));
+}
+
+/** A running agent, as an alert about it names it. */
+interface WatchedAgent extends Pick<QuotaStallAlert, 'scope' | 'machine' | 'agent' | 'provider'> {
+  model?: string;
+}
+
+function watchedLocal(agent: LocalDurableAgentInfo, provider = agent.provider): WatchedAgent {
+  return {
     scope: 'local',
-    machine,
+    machine: deps.selfMachine(),
     agent: {
       id: agent.id,
       address: agent.id,
@@ -314,18 +312,52 @@ function enqueueLocalAlert(agent: LocalDurableAgentInfo, { machine, ...alert }: 
       ...(agent.projectName && { projectName: agent.projectName }),
       ...(agent.orchestrates && { orchestrates: true }),
     },
-    ...alert,
-  }, now);
+    provider,
+    ...(agent.model && { model: agent.model }),
+  };
 }
 
-function scheduleFlush(): void {
-  if (flushTimer) return;
-  const delay = Math.max(0, options.coalesceMs);
-  flushTimer = setTimeout(() => {
-    flushTimer = null;
-    void flushQuotaStallAlerts();
-  }, delay);
-  flushTimer.unref?.();
+function alertAbout(
+  { scope, machine, agent, provider }: WatchedAgent,
+  seen: Pick<QuotaStallAlert, 'state' | 'trigger' | 'limitingWindow' | 'usedPercent' | 'resetsAt' | 'observedAt'>,
+): QuotaStallAlert {
+  return { version: QUOTA_ALERT_VERSION, scope, machine, agent, provider, ...seen };
+}
+
+const evaluateWatched = ({ provider, model }: WatchedAgent, quota: QuotaView, now: number) =>
+  evaluateQuotaForAgent(provider, quota, now, { ...(model && { model }), nearLimitPercent: options.nearLimitPercent });
+
+const peekWatched = ({ provider, model }: WatchedAgent, now: number) =>
+  deps.peekProviderQuota(provider, { ...(model && { model }), now });
+
+/**
+ * Note what a reading says of one running agent: which windows have room again, and
+ * an alert when one is near or at its limit. `resetOf`: the reset to go by, of one reported.
+ */
+function observeQuota(
+  watched: WatchedAgent,
+  quota: QuotaView,
+  trigger: 'provider_quota' | 'session_usage',
+  now: number,
+  resetOf: (resetsAt: string | null, windowName: QuotaWindowName | null) => string | null,
+): void {
+  const { machine, agent, provider, model } = watched;
+  const result = evaluateWatched(watched, quota, now);
+  if (result.kind === 'unknown') return;
+
+  // Update hysteresis recovery independently for every readable window, leaving unknown windows untouched.
+  const readableWindows = extractReadableWindows(provider, quota, now, { ...(model && { model }) })
+    .map((w) => ({ ...w, resetsAt: resetOf(w.resetsAt, w.windowName) }));
+  if (readableWindows.length > 0) {
+    tracker.recordWindowReadings(machine.id, agent.id, provider, readableWindows, now);
+    dropRecoveredPending(machine.id, agent.id, provider, readableWindows);
+  }
+
+  if (result.kind === 'healthy') return;
+  const { state, limitingWindow, usedPercent, observedAt } = result;
+  enqueueAlert(alertAbout(watched, {
+    state, trigger, limitingWindow, usedPercent, resetsAt: resetOf(result.resetsAt, limitingWindow), observedAt,
+  }), now);
 }
 
 function evaluateLocalAgentFromCache(
@@ -333,52 +365,18 @@ function evaluateLocalAgentFromCache(
   trigger: 'provider_quota' | 'session_usage',
   now: number,
 ): void {
-  const machine = deps.selfMachine();
-  const quota = deps.peekProviderQuota(agent.provider, { ...(agent.model && { model: agent.model }), now });
-  const result = evaluateQuotaForAgent(agent.provider, quota, now, {
-    ...(agent.model && { model: agent.model }),
-    nearLimitPercent: options.nearLimitPercent,
-  });
-
-  if (result.kind === 'unknown') return;
-
-  // Update hysteresis recovery independently for every readable window, leaving unknown windows untouched.
-  const readableWindows = extractReadableWindows(agent.provider, quota, now, {
-    ...(agent.model && { model: agent.model }),
-  }).map((w) => ({
-    ...w,
-    resetsAt: sanitizeResetsAt(agent.provider, w.resetsAt, w.windowName),
-  }));
-  if (readableWindows.length > 0) {
-    tracker.recordWindowReadings(machine.id, agent.id, agent.provider, readableWindows, now);
-    dropRecoveredPending(machine.id, agent.id, agent.provider, readableWindows);
-  }
-
-  if (result.kind === 'healthy') return;
-
-  const resetsAt = sanitizeResetsAt(agent.provider, result.resetsAt, result.limitingWindow);
-  enqueueLocalAlert(agent, {
-    machine,
-    provider: agent.provider,
-    state: result.state,
-    trigger,
-    limitingWindow: result.limitingWindow,
-    usedPercent: result.usedPercent,
-    resetsAt,
-    observedAt: result.observedAt,
-  }, now);
+  const watched = watchedLocal(agent);
+  observeQuota(watched, peekWatched(watched, now), trigger, now, (resetsAt, windowName) => sanitizeResetsAt(agent.provider, resetsAt, windowName));
 }
 
+const runningLocalAgent = (agentId: string) => deps.runningLocalDurableAgents().find((a) => a.id === agentId);
+
 function handleRuntimeRateLimit(agentId: string, providerId: string, reportedResetsAtMs: number | undefined, now: number): void {
-  const agent = deps.runningLocalDurableAgents().find((a) => a.id === agentId);
+  const agent = runningLocalAgent(agentId);
   if (!agent) return;
   const provider = agent.provider || providerId;
-  const machine = deps.selfMachine();
-  const cached = deps.peekProviderQuota(provider, { ...(agent.model && { model: agent.model }), now });
-  const evaluated = evaluateQuotaForAgent(provider, cached, now, {
-    ...(agent.model && { model: agent.model }),
-    nearLimitPercent: options.nearLimitPercent,
-  });
+  const watched = watchedLocal(agent, provider);
+  const evaluated = evaluateWatched(watched, peekWatched(watched, now), now);
 
   const limitingWindow = evaluated.kind === 'unknown' ? null : evaluated.limitingWindow;
   const usedPercent = evaluated.kind === 'unknown' ? null : evaluated.usedPercent;
@@ -386,18 +384,15 @@ function handleRuntimeRateLimit(agentId: string, providerId: string, reportedRes
     ? sanitizeResetsAt(provider, new Date(reportedResetsAtMs).toISOString(), limitingWindow)
     : null;
   const cachedReset = evaluated.kind === 'unknown' ? null : sanitizeResetsAt(provider, evaluated.resetsAt, limitingWindow);
-  const resetsAt = explicitReset ?? cachedReset;
 
-  enqueueLocalAlert(agent, {
-    machine,
-    provider,
+  enqueueAlert(alertAbout(watched, {
     state: 'exhausted',
     trigger: 'runtime_rate_limit',
     limitingWindow,
     usedPercent,
-    resetsAt,
+    resetsAt: explicitReset ?? cachedReset,
     observedAt: new Date(now).toISOString(),
-  }, now);
+  }), now);
 }
 
 function resolveProviderNearLimitPercent(providerId: string): number {
@@ -584,40 +579,41 @@ function handleAppEvent(event: AppEvent): void {
     return;
   }
   if (event.type === 'agent.awake') {
-    const agent = deps.runningLocalDurableAgents().find((a) => a.id === event.agentId);
+    const agent = runningLocalAgent(event.agentId);
     if (!agent) return;
     evaluateLocalAgentFromCache(agent, 'provider_quota', event.at ?? deps.now());
     return;
   }
   if (event.type === 'agent.error' && (event.via === 'hook' || event.via === 'headless')) {
     if (classifyStartFailure(new Error(event.message)) !== 'quota') return;
-    const agent = deps.runningLocalDurableAgents().find((a) => a.id === event.agentId);
+    const agent = runningLocalAgent(event.agentId);
     if (!agent) return;
     handleRuntimeRateLimit(agent.id, agent.provider, undefined, event.at ?? deps.now());
   }
 }
 
 function extractQuotaView(entry: unknown): QuotaView | undefined {
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined;
-  const candidate = 'quota' in entry ? (entry as { quota?: unknown }).quota : entry;
-  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return undefined;
-  const q = candidate as Record<string, unknown>;
-  if (typeof q.state !== 'string' || typeof q.source !== 'string') return undefined;
-  return candidate as QuotaView;
+  if (!isRecord(entry)) return undefined;
+  const candidate = 'quota' in entry ? entry.quota : entry;
+  if (!isRecord(candidate) || typeof candidate.state !== 'string' || typeof candidate.source !== 'string') return undefined;
+  return candidate as unknown as QuotaView;
 }
 
-function isRemoteAgentRunning(satellite: SatelliteConnection | null, agentId: string): boolean {
-  if (!satellite || satellite.state !== 'connected' || !satellite.snapshot) return false;
-  for (const [projectId, rawAgents] of Object.entries(satellite.snapshot.agents ?? {})) {
+/** The agents a paired computer reports running that belong to a project, with the project each is listed under. */
+function* runningRemoteDurables(satellite: SatelliteConnection): Generator<[projectId: string, agent: Record<string, unknown>]> {
+  for (const [projectId, rawAgents] of Object.entries(satellite.snapshot?.agents ?? {})) {
     if (projectId === DISPATCHER_PROJECT_ID || !Array.isArray(rawAgents)) continue;
     for (const rawAgent of rawAgents) {
       if (!rawAgent || typeof rawAgent !== 'object') continue;
       const agent = rawAgent as Record<string, unknown>;
-      if (agent.id === agentId && agent.kind === 'durable' && agent.status === 'running' && !agent.disposedAt) {
-        return true;
-      }
+      if (agent.kind === 'durable' && agent.status === 'running' && !agent.disposedAt) yield [projectId, agent];
     }
   }
+}
+
+function isRemoteAgentRunning(satellite: SatelliteConnection, agentId: string): boolean {
+  if (satellite.state !== 'connected') return false;
+  for (const [, agent] of runningRemoteDurables(satellite)) if (agent.id === agentId) return true;
   return false;
 }
 
@@ -652,60 +648,34 @@ export function observeRemoteProviderQuotas(
     }
   }
 
-  for (const [projectId, rawAgents] of Object.entries(snapshot.agents ?? {})) {
-    if (projectId === DISPATCHER_PROJECT_ID || !Array.isArray(rawAgents)) continue;
-    for (const rawAgent of rawAgents) {
-      if (!rawAgent || typeof rawAgent !== 'object') continue;
-      const agent = rawAgent as Record<string, unknown>;
-      if (typeof agent.id !== 'string' || !agent.id) continue;
-      if (agent.kind !== 'durable' || agent.status !== 'running' || agent.disposedAt) continue;
-      if (agent.projectId === DISPATCHER_PROJECT_ID) continue;
-      if (agent.id === remoteDispatcherAgentId || agent.id === federatedDispatcherId) continue;
+  for (const [projectId, agent] of runningRemoteDurables(satellite)) {
+    if (typeof agent.id !== 'string' || !agent.id) continue;
+    if (agent.projectId === DISPATCHER_PROJECT_ID) continue;
+    if (agent.id === remoteDispatcherAgentId || agent.id === federatedDispatcherId) continue;
 
-      const provider = typeof agent.orchestrator === 'string' && agent.orchestrator ? agent.orchestrator : undefined;
-      if (!provider) continue;
-      const quota = extractQuotaView(providers[provider]);
-      if (!quota) continue;
+    const provider = typeof agent.orchestrator === 'string' && agent.orchestrator ? agent.orchestrator : undefined;
+    if (!provider) continue;
+    const quota = extractQuotaView(providers[provider]);
+    if (!quota) continue;
 
-      const model = typeof agent.model === 'string' && agent.model && agent.model !== 'default' ? agent.model : undefined;
-      const result = evaluateQuotaForAgent(provider, quota, now, {
-        ...(model && { model }),
-        nearLimitPercent: options.nearLimitPercent,
-      });
-
-      if (result.kind === 'unknown') continue;
-
-      const readableWindows = extractReadableWindows(provider, quota, now, { ...(model && { model }) });
-      if (readableWindows.length > 0) {
-        tracker.recordWindowReadings(machineId, agent.id, provider, readableWindows, now);
-        dropRecoveredPending(machineId, agent.id, provider, readableWindows);
-      }
-
-      if (result.kind === 'healthy') continue;
-
-      const projectKey = typeof agent.projectId === 'string' ? agent.projectId : projectId;
-      const projectName = projectNames.get(projectKey);
-      const orchestrates = (agent.orchestration as { orchestrate?: unknown } | undefined)?.orchestrate === true;
-      enqueueAlert({
-        version: QUOTA_ALERT_VERSION,
-        scope: 'remote',
-        machine: { id: machineId, name: machineName },
-        agent: {
-          id: agent.id,
-          address: formatAgentAddress({ agentId: agent.id, machine: machineId }),
-          name: sanitizeAlertLabel(agent.name ?? agent.id, 80, agent.id),
-          ...(projectName && { projectName }),
-          ...(orchestrates && { orchestrates: true }),
-        },
-        provider,
-        state: result.state,
-        trigger: 'provider_quota',
-        limitingWindow: result.limitingWindow,
-        usedPercent: result.usedPercent,
-        resetsAt: strictIsoTimestamp(result.resetsAt),
-        observedAt: result.observedAt,
-      }, now);
-    }
+    const model = typeof agent.model === 'string' && agent.model && agent.model !== 'default' ? agent.model : undefined;
+    const projectKey = typeof agent.projectId === 'string' ? agent.projectId : projectId;
+    const projectName = projectNames.get(projectKey);
+    const orchestrates = (agent.orchestration as { orchestrate?: unknown } | undefined)?.orchestrate === true;
+    observeQuota({
+      scope: 'remote',
+      machine: { id: machineId, name: machineName },
+      agent: {
+        id: agent.id,
+        address: formatAgentAddress({ agentId: agent.id, machine: machineId }),
+        name: sanitizeAlertLabel(agent.name ?? agent.id, 80, agent.id),
+        ...(projectName && { projectName }),
+        ...(orchestrates && { orchestrates: true }),
+      },
+      provider,
+      model,
+      // Whether a reset is its own cooldown's is for that computer to know.
+    }, quota, 'provider_quota', now, (resetsAt) => resetsAt);
   }
 }
 
@@ -796,8 +766,8 @@ async function deliverPendingBatch(entries: PendingAlertEntry[], batchMonitorGen
  * and schedules a follow-up flush automatically.
  */
 export function flushQuotaStallAlerts(): Promise<void> {
-  cancelFlush();
-  if (pending.size === 0) return deliveryChain;
+  flushSoon.clear();
+  if (pending.size === 0) return deliverInOrder.settled();
   const slice = [...pending.entries()].slice(0, QUOTA_ALERT_MAX_BATCH);
   const batch: PendingAlertEntry[] = [];
   for (const [key, entry] of slice) {
@@ -807,12 +777,7 @@ export function flushQuotaStallAlerts(): Promise<void> {
   if (pending.size > 0) scheduleFlush();
 
   const batchMonitorGen = monitorGeneration;
-  const run = deliveryChain.then(
-    () => deliverPendingBatch(batch, batchMonitorGen),
-    () => deliverPendingBatch(batch, batchMonitorGen),
-  );
-  deliveryChain = run.catch((): void => undefined);
-  return run;
+  return deliverInOrder(() => deliverPendingBatch(batch, batchMonitorGen));
 }
 
 /**
@@ -857,8 +822,7 @@ export async function _resetQuotaStallMonitorForTesting(): Promise<void> {
   stopHandle?.();
   discardPending();
   agentGenerations.clear();
-  await deliveryChain;
-  deliveryChain = Promise.resolve();
+  await deliverInOrder.settled();
   deps = defaultDeps;
   options = DEFAULT_OPTIONS;
   tracker = new QuotaAlertTracker(options);
