@@ -26,7 +26,7 @@ import type {
   ManagedSkillContent,
   ManagedTemplateSettings,
 } from '../../../shared/managed-agents-types';
-import type { ValidationIssue } from '../../../shared/asset-catalog-types';
+import type { McpAssetPayload, ValidationIssue } from '../../../shared/asset-catalog-types';
 import type { OrchestratorProvider } from '../../orchestrators/types';
 import { readLocalMcpJson } from '../agent-settings-service';
 import { adoptNativeMcpServer, MAX_SKILL_BUNDLE_BYTES, MAX_SKILL_FILES, validatePayload } from '../asset-catalog/validation';
@@ -449,19 +449,7 @@ async function planConvert(projectPath: string, agent: DurableAgentConfig, workt
     if (dropped.length > 0) notes.push(`${serverKey}: values for ${dropped.join(', ')} aren't kept. Set them in your environment.`);
     const adopted = adoptNativeMcpServer(serverKey, def);
     if (adopted.ok === false) { notes.push(`The ${serverKey} MCP server isn't brought over because ${refusal(adopted.issues)}.`); return; }
-    const p = adopted.payload;
-    mcps.push({
-      serverKey,
-      content: {
-        kind: 'mcp',
-        serverKey: p.serverKey,
-        transport: p.transport,
-        ...(p.command !== undefined && { command: p.command }),
-        ...(p.args && { args: [...p.args] }),
-        ...(p.url !== undefined && { url: p.url }),
-        ...(p.envVars && { envVars: [...p.envVars] }),
-      },
-    });
+    mcps.push({ serverKey, content: adoptedMcpContent(adopted.payload) });
   };
   let raw: string | null = null;
   try {
@@ -530,6 +518,12 @@ export function envAsNames(raw: unknown): { def: unknown; dropped: string[] } {
   const existing = Array.isArray(def.env_vars) ? def.env_vars.filter((x): x is string => typeof x === 'string') : [];
   const { env: _values, ...rest } = def;
   return { def: { ...rest, env_vars: [...new Set([...existing, ...names])] }, dropped };
+}
+
+/** A server adopted from a native definition, as MCP part content: never with env values (D46). */
+export function adoptedMcpContent(adopted: McpAssetPayload): ManagedMcpContent {
+  const { env: _values, ...payload } = adopted;
+  return { kind: 'mcp', ...payload };
 }
 
 async function agentForConvert(projectPath: string, agentId: string): Promise<DurableAgentConfig & { worktreePath: string }> {
