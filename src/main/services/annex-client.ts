@@ -21,7 +21,7 @@ import { GROUP_DELETE_PREFIX as DELETE_PREFIX, GROUP_DELETE_LIMITS as DELETE_LIM
 import { MANAGED_SKILLS_PREFIX, isManagedSkillHeader, isLocalManagedSkillChange, isManagedSkillAdmission, isManagedSkillReceipt, type ManagedSkillDraft } from '../../shared/remote-managed-payloads';
 import { parseManagedSkillDraft } from './managed-skill-payload';
 import { canonicalHash } from './asset-catalog/canonical-hash';
-import { agentSubject, createReviewedOperations, documentCurrent, type DocumentScope } from './annex-reviewed-operations';
+import { agentSubject, createReviewedOperations, documentCurrent, type DocumentScope, type ReviewTransport } from './annex-reviewed-operations';
 import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS, isManagedPartTarget, sameManagedPartTarget, isManagedPartView, isManagedPartChange, isManagedPartAdmission, isManagedPartReceipt, type ManagedPartTarget } from '../../shared/remote-managed-parts';
 import { MANAGED_SETUP_PREFIX, MANAGED_SETUP_LIMITS, isManagedSetupTarget, sameManagedSetupTarget, isManagedSetupView, isManagedSetupChange, isManagedSetupAdmission, isManagedSetupReceipt, type ManagedSetupTarget } from '../../shared/remote-managed-setup';
 import { isAgentLaunchCatalogTarget, isAgentLaunchCatalogView, LAUNCH_CATALOG_PREFIX, LAUNCH_CATALOG_LIMITS, type AgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
@@ -156,7 +156,7 @@ import { RemoteRelationshipClient } from './remote-relationships-client';
 import { HandoffPolicyClient } from './remote-handoff-policy-client';
 import type { HandoffPolicyChange, HandoffPolicyIntent } from '../../shared/remote-handoff-policy';
 import type { RelationshipAction, RelationshipAdmission, RelationshipSelection } from '../../shared/remote-relationships';
-import { AGENT_HELPER_TEMPLATE_LIMITS, isAgentHelperTemplateView, isAgentHelperTemplateAdmission, isAgentHelperTemplateReceipt, sameAgentHelperTemplateTarget, type AgentHelperTemplateTarget, type AgentHelperTemplateChange, type AgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
+import { AGENT_HELPER_TEMPLATE_LIMITS, isAgentHelperTemplateView, isAgentHelperTemplateAdmission, isAgentHelperTemplateReceipt, sameAgentHelperTemplateTarget, type AgentHelperTemplateTarget, type AgentHelperTemplateChange, type AgentHelperTemplateAdmission, type AgentHelperTemplateReceipt } from '../../shared/remote-agent-helper-template';
 import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
 import { HANDOFF_ARTIFACT_LIMITS, HANDOFF_ARTIFACT_ROUTES } from '../../shared/handoff-artifacts';
 import { HandoffArtifactError } from './handoff-artifact-errors';
@@ -2831,14 +2831,12 @@ function currentTransport(host: string, retired: string): SatelliteRequestLease 
   if (!lease || !satelliteRequestCurrent(lease)) throw new Error(retired);
   return lease;
 }
-const reviewedOperations = createReviewedOperations({
-  capture(host) {
-    const lease = captureTransport(host);
-    return lease && { host: lease.fingerprint, current: () => satelliteRequestCurrent(lease),
-      identity: () => [lease.fingerprint, lease.via, lease.trust, lease.satellite && satelliteIdentity(lease.satellite), lease.connectionEpoch, lease.via === 'reverse' ? lease.linkEpoch : 0] };
-  },
-  request: hostOperationRequest,
-});
+function captureForReview(host: string): ReviewTransport | undefined {
+  const lease = captureTransport(host);
+  return lease && { host: lease.fingerprint, current: () => satelliteRequestCurrent(lease),
+    identity: () => [lease.fingerprint, lease.via, lease.trust, lease.satellite && satelliteIdentity(lease.satellite), lease.connectionEpoch, lease.via === 'reverse' ? lease.linkEpoch : 0] };
+}
+const reviewedOperations = createReviewedOperations({ capture: captureForReview, request: hostOperationRequest });
 const agentRoute = (target: { projectId: string; agentId: string }) => `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}`;
 const partRoute = (target: ManagedPartTarget) => target.partId ? `parts/${encodeURIComponent(target.partId)}` : 'new';
 
@@ -4340,44 +4338,19 @@ export const requestRelationshipStatus = (host: string, admission: RelationshipA
 async function agentHelperTemplateRequest(host: string, route: string, body?: unknown): Promise<unknown> {
   return selectedHostRequest(requestSatelliteRaw, host, `/api/v1/${route}`, body, body !== undefined, { timeoutMs: 30_000, maxResponseBytes: AGENT_HELPER_TEMPLATE_LIMITS.responseBytes, okStatuses: [200, 202], notFoundCode: 'agent_helper_template_not_supported_or_outcome_unknown', refusedCode: 'agent_helper_template_request_refused', errorCode: selectedHostErrorCode(/^agent_helper_template_[a-z_]{1,80}$/), fatalUtf8: true, invalidResponseCode: 'agent_helper_template_invalid_response' });
 }
-const helperTemplateRoute = (target: AgentHelperTemplateTarget) => `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/helper-template`;
-const agentHelperAdmissions = new Map<string, { host: string; target: AgentHelperTemplateTarget; token: string; current: () => boolean; expires: number; used: boolean }>();
-let agentHelperAdmissionsPending = 0;
+const helperTemplateRoute = (target: AgentHelperTemplateTarget) => `${agentRoute(target)}/helper-template`;
 export async function requestAgentHelperTemplate(host: string, target: AgentHelperTemplateTarget) {
   const result = await agentHelperTemplateRequest(host, helperTemplateRoute(target));
   if (!isAgentHelperTemplateView(result, target)) throw new Error('agent_helper_template_invalid_response'); return result;
 }
-export async function admitAgentHelperTemplate(host: string, change: AgentHelperTemplateChange) {
-  for (const [id, record] of agentHelperAdmissions) if (record.expires <= performance.now()) agentHelperAdmissions.delete(id);
-  if (agentHelperAdmissions.size + agentHelperAdmissionsPending >= AGENT_HELPER_TEMPLATE_LIMITS.records) throw new Error('agent_helper_template_busy');
-  const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
-  const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
-  if (!via) throw new Error('agent_helper_template_transport_retired');
-  const lease: SatelliteRequestLease = { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
-    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
-  const expires = performance.now() + AGENT_HELPER_TEMPLATE_LIMITS.admissionMs;
-  agentHelperAdmissionsPending++;
-  try {
-    const { target, ...body } = change;
-    const result = await agentHelperTemplateRequest(host, `${helperTemplateRoute(target)}/reviews`, body);
-    if (!isAgentHelperTemplateAdmission(result)) throw new Error('agent_helper_template_invalid_response');
-    if (!satelliteRequestCurrent(lease)) throw new Error('agent_helper_template_transport_retired');
-    agentHelperAdmissions.set(result.operation, { host: fingerprint, target: structuredClone(target), token: result.admission, current: () => satelliteRequestCurrent(lease), expires, used: false });
-    return result;
-  } finally { agentHelperAdmissionsPending--; }
-}
-export async function submitAgentHelperTemplate(host: string, target: AgentHelperTemplateTarget, admission: AgentHelperTemplateAdmission) {
-  const lease = agentHelperAdmissions.get(admission.operation);
-  if (!lease || lease.used || lease.host !== host.toLowerCase() || lease.token !== admission.admission || !sameAgentHelperTemplateTarget(lease.target, target)
-    || lease.expires <= performance.now() || !lease.current()) throw new Error('agent_helper_template_transport_retired');
-  lease.used = true;
-  const result = await agentHelperTemplateRequest(host, 'agent-helper-template/operations', { operation: admission.operation, admission: admission.admission });
-  if (!isAgentHelperTemplateReceipt(result, target, admission.operation)) throw new Error('agent_helper_template_invalid_response'); return result;
-}
-export async function requestAgentHelperTemplateOutcome(host: string, target: AgentHelperTemplateTarget, operation: string) {
-  const result = await agentHelperTemplateRequest(host, `agent-helper-template/operations/${encodeURIComponent(operation)}`);
-  if (!isAgentHelperTemplateReceipt(result, target, operation)) throw new Error('agent_helper_template_invalid_response'); return result;
-}
+// Its requests have limits of their own, and so do its admissions.
+export const { review: admitAgentHelperTemplate, submit: submitAgentHelperTemplate, outcome: requestAgentHelperTemplateOutcome } = createReviewedOperations({
+  capture: captureForReview, maxLeases: AGENT_HELPER_TEMPLATE_LIMITS.records,
+  request: (host, _prefix, route, _maxResponseBytes, body) => agentHelperTemplateRequest(host, route, body),
+}).forPairing<AgentHelperTemplateTarget, AgentHelperTemplateChange, AgentHelperTemplateAdmission, AgentHelperTemplateReceipt>({
+  prefix: 'agent_helper_template', route: helperTemplateRoute, operations: 'agent-helper-template/operations', bytes: AGENT_HELPER_TEMPLATE_LIMITS.responseBytes,
+  sameTarget: sameAgentHelperTemplateTarget, isAdmission: isAgentHelperTemplateAdmission, isReceipt: isAgentHelperTemplateReceipt,
+});
 
 /** Explicit human request only. A lost reply is uncertain; never retry a POST. */
 export async function requestPairingRecovery(fingerprint: string, request: import('../../shared/annex-pairing-recovery').PairingRecoveryRequest,
