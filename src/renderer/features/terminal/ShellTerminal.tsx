@@ -31,7 +31,7 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
   // executing the command.  We write a literal newline (\n) to the PTY —
   // most shells (zsh, bash, fish) treat this as a line continuation when
   // the input is incomplete, and PSReadLine on Windows handles it natively.
-  const onAttach = (term: Terminal) => {
+  const onAttach = (term: Terminal): undefined => {
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type === 'keydown' && ev.key === 'Enter' && (ev.shiftKey || ev.ctrlKey)) {
         ptyRef.current.write(sessionId, '\n');
