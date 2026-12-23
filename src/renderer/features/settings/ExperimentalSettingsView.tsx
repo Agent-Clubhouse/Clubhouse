@@ -1,11 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { SettingsPage, SettingsSection, SettingsField, SettingsToggleField, settingsError, settingsHelp, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsField, SettingsToggleField, settingsError, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
 import { Button } from '../../components/Button';
 import { DISPATCHER_DEBUG_FLAG, useDispatcherDebugStore } from '../dispatcher/dispatcherDebug';
-import { openDispatcherSettings } from '../dispatcher/dispatcherNav';
-import { VOICE_DISPATCHER_FLAG } from '../../../shared/voice';
-import { VOICE_GROUP_CALLS_FLAG } from '../../../shared/voice-group';
-import { isGraduatedFlagOn } from '../../../shared/graduated-flags';
 
 /** Feature definitions for the experimental settings page. */
 export const EXPERIMENTAL_FEATURES: Array<{
@@ -17,11 +13,6 @@ export const EXPERIMENTAL_FEATURES: Array<{
     id: DISPATCHER_DEBUG_FLAG,
     label: 'Dispatcher debug view',
     description: 'Adds a sidebar row for the Dispatcher\'s controller, whose chat opens read-only, and shows the tool calls, Clubhouse updates and agents\' raw news the Dispatcher\'s chat hides, marked as debug. Changes nothing the Dispatcher does.',
-  },
-  {
-    id: VOICE_GROUP_CALLS_FLAG,
-    label: 'Group voice calls',
-    description: 'Experimental. Talk with two Dispatchers in one call when Voice is on in Dispatcher settings: during a call, tap Add. Each Dispatcher uses its own computer\'s voice provider and voice, and you confirm where your audio goes before another one joins. One Dispatcher speaks at a time. Voice never approves anything.',
   },
 ];
 
@@ -90,13 +81,6 @@ export function ExperimentalSettingsView() {
           />
         ))}
       </SettingsSection>
-
-      {settings[VOICE_GROUP_CALLS_FLAG] && !isGraduatedFlagOn(settings, VOICE_DISPATCHER_FLAG) && (
-        <p className={`${settingsHelp} mt-3`} data-testid="voice-settings-pointer">
-          Group voice calls need Voice, which is off in Dispatcher settings.{' '}
-          <Button kind="ghost" onClick={openDispatcherSettings}>Open Dispatcher settings</Button>
-        </p>
-      )}
 
       <SettingsSection title="Apply changes">
         <SettingsField label="Restart Clubhouse" help="Restart Clubhouse to apply experimental feature changes.">

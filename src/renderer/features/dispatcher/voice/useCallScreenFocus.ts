@@ -1,7 +1,7 @@
 /**
- * A call screen's keyboard behaviour, for the 1:1 screen and the group
- * screen: it takes focus when it opens, keeps Tab on itself, and takes focus
- * back when the focused control goes away under the person.
+ * A call screen's keyboard behaviour: it takes focus when it opens, keeps Tab
+ * on itself, and takes focus back when the focused control goes away under the
+ * person.
  */
 import { useEffect, useRef, type KeyboardEvent } from 'react';
 

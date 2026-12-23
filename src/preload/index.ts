@@ -27,7 +27,6 @@ import { canvas } from './canvas';
 import { hookServer } from './hookServer';
 import { voice } from './voice';
 import { voiceRemote } from './voice-remote';
-import { voiceGroup } from './voice-group';
 import { telemetrySettings } from './telemetrySettings';
 import { feedback } from './feedback';
 import { telemetry } from './telemetry';
@@ -93,7 +92,6 @@ export const api = {
   ...hookServer,
   ...voice,
   ...voiceRemote,
-  ...voiceGroup,
   ...telemetrySettings,
   ...feedback,
   ...telemetry,

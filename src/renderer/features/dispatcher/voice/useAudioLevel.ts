@@ -36,7 +36,7 @@ export function browserLevelDeps(): LevelMeterDeps {
 }
 
 /** Above this level the Dispatcher counts as speaking. */
-export const SPEAKING_LEVEL = 0.06;
+const SPEAKING_LEVEL = 0.06;
 /** Speaking stays on this long after the level drops, so the ring doesn't flicker between words. */
 const SPEAKING_HOLD_MS = 350;
 
@@ -148,7 +148,7 @@ export interface PlaybackDrainDeps {
   now(): number;
 }
 
-export function browserPlaybackDrainDeps(): PlaybackDrainDeps {
+function browserPlaybackDrainDeps(): PlaybackDrainDeps {
   return {
     createContext: browserLevelContext,
     setInterval: (cb, ms) => setInterval(cb, ms),
