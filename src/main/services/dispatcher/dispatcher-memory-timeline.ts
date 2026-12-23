@@ -12,6 +12,7 @@
  */
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { orIfMissing } from '../../util/missing-file';
 import { memoryPaths, readIfExists, memoryWrite, relativeMemoryPage } from './dispatcher-memory';
 
 const DAY_FILE = /^(\d{4})-(\d{2})-(\d{2})\.md$/;
@@ -50,6 +51,13 @@ function isoWeekMonday(year: number, week: number): number {
   const jan4 = Date.UTC(year, 0, 4);
   const jan4Weekday = new Date(jan4).getUTCDay() || 7;
   return jan4 - (jan4Weekday - 1) * DAY_MS + (week - 1) * 7 * DAY_MS;
+}
+
+/** The month a week (`YYYY-Www`) rolls into: its Thursday's, like its year. */
+export function monthOfWeek(week: string): string {
+  const [year, number] = week.split('-W').map(Number);
+  const thursday = new Date(isoWeekMonday(year, number) + 3 * DAY_MS);
+  return `${thursday.getUTCFullYear()}-${pad(thursday.getUTCMonth() + 1)}`;
 }
 
 /** Every link target in markdown text, in order, without repeats. */
@@ -140,26 +148,23 @@ export async function rollUpTimeline(now: Date, options: RollupOptions = {}, roo
   const dir = memoryPaths(root).timeline;
   const today = dayKeyToUtc(dayKey(now));
   const result: RollupResult = { days: [], weeks: [] };
-  let names: string[];
-  try {
-    names = (await fsp.readdir(dir)).sort();
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return result;
-    throw err;
-  }
+  const names = await orIfMissing(fsp.readdir(dir), null);
+  if (!names) return result;
+  const roll = async (from: string, into: CondenseInput['into'], to: string): Promise<void> => {
+    const file = path.join(dir, `${from}.md`);
+    const text = withoutTitle((await readIfExists(file)) ?? '');
+    if (text) {
+      const body = await condenseKeepingLinks({ into, from, text }, options.condense);
+      await appendSection(path.join(dir, `${to}.md`), `${into === 'week' ? 'Week' : 'Month'} ${to}`, from, body, root);
+    }
+    await fsp.rm(file, { force: true });
+  };
 
-  for (const name of names) {
+  for (const name of names.sort()) {
     if (!DAY_FILE.test(name)) continue;
     const key = name.slice(0, -3);
     if ((today - dayKeyToUtc(key)) / DAY_MS < keepDays) continue;
-    const file = path.join(dir, name);
-    const text = withoutTitle((await readIfExists(file)) ?? '');
-    const { week } = isoWeekOf(key);
-    if (text) {
-      const body = await condenseKeepingLinks({ into: 'week', from: key, text }, options.condense);
-      await appendSection(path.join(dir, `${week}.md`), `Week ${week}`, key, body, root);
-    }
-    await fsp.rm(file, { force: true });
+    await roll(key, 'week', isoWeekOf(key).week);
     result.days.push(key);
   }
 
@@ -170,16 +175,7 @@ export async function rollUpTimeline(now: Date, options: RollupOptions = {}, roo
     const sunday = monday + 6 * DAY_MS;
     if ((today - sunday) / DAY_MS < keepWeeks * 7) continue;
     const week = name.slice(0, -3);
-    const file = path.join(dir, name);
-    const text = withoutTitle((await readIfExists(file)) ?? '');
-    // A week spanning two months goes to the month of its Thursday, like its year.
-    const thursday = new Date(monday + 3 * DAY_MS);
-    const month = `${thursday.getUTCFullYear()}-${pad(thursday.getUTCMonth() + 1)}`;
-    if (text) {
-      const body = await condenseKeepingLinks({ into: 'month', from: week, text }, options.condense);
-      await appendSection(path.join(dir, `${month}.md`), `Month ${month}`, week, body, root);
-    }
-    await fsp.rm(file, { force: true });
+    await roll(week, 'month', monthOfWeek(week));
     result.weeks.push(week);
   }
   return result;

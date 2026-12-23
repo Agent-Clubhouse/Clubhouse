@@ -38,7 +38,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 // Lead is a grant on the group project (#3360).
 const urgentCounts = vi.hoisted(() => new Map<string, number>());
 const receipts = vi.hoisted(() => new Map<string, number>());
-const wake = vi.hoisted(() => vi.fn(async () => false));
+const wake = vi.hoisted(() => vi.fn(async () => ({ delivered: false, outcome: 'pre_write_refused' })));
 vi.mock('./group-project-wake', () => ({ wakeForGroupPost: wake }));
 vi.mock('./group-project-tool-members', () => ({ groupProjectMentionMembers: async () => fx.members }));
 const ledgerState = vi.hoisted(() => ({
@@ -118,6 +118,7 @@ vi.mock('./group-project-host', () => ({
     get: async () => fx.gp,
     list: async () => [fx.gp],
     resolveMembers: async () => fx.members,
+    resolveDeliveryMembers: async () => ({ members: fx.members.map((m) => ({ ...m, kind: 'durable' as const })), unverified: [], verified: false }),
     deliveryIdentity: async () => fx.deliveryIdentity,
     setDeliveryHoldProvider: vi.fn(),
     notifyDeliveryHoldChanged: vi.fn(),
@@ -192,7 +193,7 @@ beforeEach(() => {
   receipts.clear();
   urgentCounts.clear();
   wake.mockReset();
-  wake.mockResolvedValue(false);
+  wake.mockResolvedValue({ delivered: false, outcome: 'pre_write_refused' });
   fx.gp = { id: 'gp1', name: 'Release', description: '', instructions: '', createdAt: '', metadata: {} };
   fx.membership = { version: 1, autoJoin: true, explicit: [], excluded: [] };
   fx.members = [{ address: 'lead', name: 'lead' }, { address: 'dev', name: 'dev' }, { address: 'qa', name: 'qa' }];
@@ -492,7 +493,8 @@ it('only inbox and mentions request a wake, never the sender itself', async () =
   await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
   expect(wake).not.toHaveBeenCalled();
   await post('qa', 'inbox-dev'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
-  expect(wake).toHaveBeenCalledWith('gp1', 'dev', 'dev', expect.any(String), expect.any(Array), expect.any(Array), expect.any(Array));
+  expect(wake).toHaveBeenCalledWith('gp1', 'dev', 'dev', expect.any(String), expect.any(Array), expect.any(Array), expect.any(Array),
+    { attemptId: expect.any(String), allPostIds: expect.any(Array) });
   wake.mockClear();
   await post('dev', 'inbox-dev', '@dev', 'dev'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
   expect(wake).not.toHaveBeenCalled();
@@ -514,14 +516,15 @@ it('rebuilds a sleeping summary from sequence numbers after delivery restarts', 
 
 it('a slow wake cannot delay another recipient urgent delivery', async () => {
   const dev = runtime('dev');
-  let release!: (value: boolean) => void;
-  wake.mockImplementationOnce(() => new Promise<boolean>((resolve) => { release = resolve; }));
+  type Outcome = Awaited<ReturnType<typeof wake>>;
+  let release!: (value: Outcome) => void;
+  wake.mockImplementationOnce(() => new Promise<Outcome>((resolve) => { release = resolve; }));
   seq++;
   fx.messages.push({ id: `m${seq}`, sender: 'qa', topic: 'general', body: '@lead @dev', urgent: true, timestamp: '', seq });
   for (const fn of fx.changeListeners) fn({ groupProjectId: 'gp1', seq, part: 'board' });
   await vi.advanceTimersByTimeAsync(0);
   expect(dev.sendMessage).toHaveBeenCalledTimes(1);
-  release(false);
+  release({ delivered: false, outcome: 'pre_write_refused' });
   await vi.advanceTimersByTimeAsync(0);
 });
 

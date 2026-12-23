@@ -15,7 +15,7 @@ import * as projectStore from '../project-store';
 import { listDurable } from '../agent-config';
 import { resolveOrchestrationPolicies } from '../orchestration-policy';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
-import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { readAgentCardView } from './dispatcher-agent-card-source';
 import { isDispatcherPath } from './dispatcher-paths';
 import type { ConnectableAgent } from '../../../shared/dispatcher-settings-page';
@@ -72,9 +72,7 @@ export async function listConnectableAgents(deps: ConnectedAgentsDeps = {}): Pro
       }
     } catch (err) {
       // telemetry-exempt: that project's agents are left out of the list until it can be read; logged.
-      appLog('core:dispatcher', 'warn', 'Connected agents: a project could not be read', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:dispatcher', 'Connected agents: a project could not be read', err);
     }
   }
   return out.sort((a, b) => a.projectName.localeCompare(b.projectName) || a.name.localeCompare(b.name));

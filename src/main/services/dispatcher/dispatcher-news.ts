@@ -35,7 +35,7 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { replaceFile } from '../../util/atomic-file';
-import { readStateFileSync, setAsideStateFileSync } from '../../util/state-file-backup';
+import { openStateFileSync } from '../../util/state-file-backup';
 import { getBaseDirPath } from '../base-dir';
 import { appLog } from '../log-service';
 import { recordNewsTriage } from '../../telemetry/dispatcher-telemetry';
@@ -134,24 +134,14 @@ function parseState(text: string): TriageState {
 /** Not marked loaded while the file can't be read or set aside, so nothing is saved over it. */
 function readState(): TriageState {
   if (loaded && state) return state;
-  const file = getNewsStatePath();
-  const read = readStateFileSync(file, { parse: parseState });
-  if (read.state === 'io-failed') {
-    appLog(NS, 'warn', 'Dispatcher news state not read', { meta: { error: errorText(read.error) } });
-    return (state ??= emptyTriageState());
-  }
-  if (read.state === 'corrupt') {
-    appLog(NS, 'warn', 'Dispatcher news state is damaged; setting it aside', { meta: { error: errorText(read.error) } });
-    try {
-      setAsideStateFileSync(file, { setAsidePath: (attempt) => `${file}.corrupt-${Date.now()}-${attempt}` });
-    } catch (err) {
-      // telemetry-exempt: logged; the damaged file stays where it is and is not saved over
-      appLog(NS, 'warn', 'Damaged Dispatcher news state not set aside', { meta: { error: errorText(err) } });
-      return (state ??= emptyTriageState());
-    }
-  }
+  const opened = openStateFileSync(getNewsStatePath(), parseState, {
+    unreadable: 'Dispatcher news state not read',
+    damaged: 'Dispatcher news state is damaged; setting it aside',
+    notSetAside: 'Damaged Dispatcher news state not set aside',
+  }, (message, error) => appLog(NS, 'warn', message, { meta: { error } }));
+  if (!opened) return (state ??= emptyTriageState());
   loaded = true;
-  const saved = read.state === 'good' ? read.value : emptyTriageState();
+  const saved = opened.saved ?? emptyTriageState();
   if (!state) return (state = saved);
   // What was held or shown while the file couldn't be read adds to what it holds.
   const lastCheckInAt = state.lastCheckInAt ?? saved.lastCheckInAt;

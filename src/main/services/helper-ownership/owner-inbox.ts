@@ -1,6 +1,6 @@
 import * as fsp from 'fs/promises';
 import { replaceFile } from '../../util/atomic-file';
-import { readStateFileSync, setAsideStateFileSync } from '../../util/state-file-backup';
+import { openStateFileSync } from '../../util/state-file-backup';
 /**
  * The owner inbox: what Clubhouse holds for an agent that owns helpers.
  *
@@ -113,25 +113,15 @@ function parseInbox(text: string): Partial<InboxFile> {
 /** Not marked loaded while the file can't be read or set aside, so nothing is saved over it. */
 function load(): void {
   if (loaded) return;
-  const file = inboxFile();
-  const read = readStateFileSync(file, { parse: parseInbox });
-  if (read.state === 'io-failed') {
-    appLog('core:orchestration', 'warn', 'Could not read the helper owner inbox', { meta: { error: errorText(read.error) } });
-    return;
-  }
-  if (read.state === 'corrupt') {
-    appLog('core:orchestration', 'warn', 'The helper owner inbox is damaged; setting it aside', { meta: { error: errorText(read.error) } });
-    try {
-      setAsideStateFileSync(file, { setAsidePath: (attempt) => `${file}.corrupt-${Date.now()}-${attempt}` });
-    } catch (err) {
-      // telemetry-exempt: logged; the damaged file stays where it is and is not saved over
-      appLog('core:orchestration', 'warn', 'Could not set aside the damaged helper owner inbox', { meta: { error: errorText(err) } });
-      return;
-    }
-  }
+  const opened = openStateFileSync(inboxFile(), parseInbox, {
+    unreadable: 'Could not read the helper owner inbox',
+    damaged: 'The helper owner inbox is damaged; setting it aside',
+    notSetAside: 'Could not set aside the damaged helper owner inbox',
+  }, (message, error) => appLog('core:orchestration', 'warn', message, { meta: { error } }));
+  if (!opened) return;
   loaded = true;
-  if (read.state !== 'good') return;
-  const raw = read.value;
+  const raw = opened.saved;
+  if (!raw) return;
   const cutoff = inboxNow() - ROUTED_QUESTION_TTL_MS;
   // Anything added while the file couldn't be read is newer than what it holds, and still has to be saved.
   if (routed.size + pending.length + reported.size > 0) scheduleSave();

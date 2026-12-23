@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import { replaceFile, replaceFileSync, renameWithRetry, renameSyncWithRetry } from './atomic-file';
 import type { AtomicReplacementOptions, CommitPrecondition, ReplaceFileOptions } from './atomic-file';
+import { errorText } from '../../shared/error-text';
 
 /** Errors stay with their file: callers decide what to log, repair, or block. */
 export type StateFileRead<T> =
@@ -200,4 +201,33 @@ export async function setAsideStateFile(file: string, options: StateFileSetAside
     return target;
   }
   throw new Error('Too many recovery copies');
+}
+
+/** What a store reports, each with the error, when its file can't be used. */
+export interface StateFileProblems { unreadable: string; damaged: string; notSetAside: string }
+
+/**
+ * Read a store that starts empty when its file is missing or damaged. A damaged
+ * file is set aside first. Null while the file can't be read or set aside: the
+ * caller must not save over it.
+ */
+export function openStateFileSync<T>(
+  file: string, parse: (raw: string) => T, problems: StateFileProblems, warn: (message: string, error: string) => void,
+): { saved?: T } | null {
+  const read = readStateFileSync(file, { parse });
+  if (read.state === 'good') return { saved: read.value };
+  if (read.state === 'missing') return {};
+  if (read.state === 'io-failed') {
+    warn(problems.unreadable, errorText(read.error));
+    return null;
+  }
+  warn(problems.damaged, errorText(read.error));
+  try {
+    setAsideStateFileSync(file, { setAsidePath: (attempt) => `${file}.corrupt-${Date.now()}-${attempt}` });
+    return {};
+  } catch (error) {
+    // telemetry-exempt: reported by the caller; the damaged file stays where it is and is not saved over
+    warn(problems.notSetAside, errorText(error));
+    return null;
+  }
 }

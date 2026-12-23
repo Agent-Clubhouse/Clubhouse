@@ -1,6 +1,6 @@
 import * as fsp from 'fs/promises';
 import { replaceFile } from '../../util/atomic-file';
-import { readStateFileSync, setAsideStateFileSync } from '../../util/state-file-backup';
+import { openStateFileSync } from '../../util/state-file-backup';
 /**
  * The Dispatcher's usage, split into conversations and background work
  * (#3040). Counted from the chat events of its two agents: each finished turn
@@ -93,27 +93,16 @@ function sumTotals(a: DispatcherUsageTotals, b: DispatcherUsageTotals): Dispatch
 /** Not marked loaded while the file can't be read or set aside, so nothing is saved over it. */
 function load(): void {
   if (loaded) return;
-  const file = usageFile();
-  const read = readStateFileSync(file, { parse: parseUsage });
-  if (read.state === 'io-failed') {
-    appLog('core:dispatcher', 'warn', 'Could not read the Dispatcher usage totals', { meta: { error: errorText(read.error) } });
-    return;
-  }
-  if (read.state === 'corrupt') {
-    appLog('core:dispatcher', 'warn', 'The Dispatcher usage totals are damaged; setting them aside', { meta: { error: errorText(read.error) } });
-    try {
-      setAsideStateFileSync(file, { setAsidePath: (attempt) => `${file}.corrupt-${Date.now()}-${attempt}` });
-    } catch (err) {
-      // telemetry-exempt: logged; the damaged file stays where it is and is not saved over
-      appLog('core:dispatcher', 'warn', 'Could not set aside the damaged Dispatcher usage totals', { meta: { error: errorText(err) } });
-      return;
-    }
-  }
+  const opened = openStateFileSync(usageFile(), parseUsage, {
+    unreadable: 'Could not read the Dispatcher usage totals',
+    damaged: 'The Dispatcher usage totals are damaged; setting them aside',
+    notSetAside: 'Could not set aside the damaged Dispatcher usage totals',
+  }, (message, error) => appLog('core:dispatcher', 'warn', message, { meta: { error } }));
+  if (!opened) return;
   loaded = true;
   // Turns counted while the file couldn't be read still have to be saved.
   if (days.size > 0) scheduleSave();
-  if (read.state !== 'good') return;
-  for (const [day, split] of Object.entries(read.value.days ?? {})) {
+  for (const [day, split] of Object.entries(opened.saved?.days ?? {})) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !split) continue;
     const base = emptyUsageSplit(day);
     const saved = {
@@ -147,7 +136,7 @@ async function save(): Promise<void> {
     await replaceFile(target, `${JSON.stringify(body, null, 2)}\n`, undefined);
   } catch (err) {
     // telemetry-exempt: logged; the totals stay in memory and are written with the next turn
-    appLog('core:dispatcher', 'warn', 'Could not save the Dispatcher usage totals', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:dispatcher', 'warn', 'Could not save the Dispatcher usage totals', { meta: { error: errorText(err) } });
   }
 }
 

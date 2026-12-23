@@ -19,6 +19,7 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { createHash, randomBytes } from 'crypto';
+import { orIfMissing } from '../../util/missing-file';
 import { getDispatcherMemoryPath } from './dispatcher-paths';
 import { isRecord } from '../../../shared/records';
 
@@ -79,13 +80,8 @@ export function memorySlug(name: string): string {
 
 
 /** A file's text, or null when it doesn't exist. */
-export async function readIfExists(file: string): Promise<string | null> {
-  try {
-    return await fsp.readFile(file, 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw err;
-  }
+export function readIfExists(file: string): Promise<string | null> {
+  return orIfMissing(fsp.readFile(file, 'utf-8'), null);
 }
 
 /** Create the folders and a starting index. Leaves anything already there alone. */
@@ -583,12 +579,8 @@ export async function recordMemoryRead(page: string, root?: string, now: number 
 }
 
 async function historyFiles(dir: string): Promise<string[]> {
-  try {
-    return (await fsp.readdir(dir, { withFileTypes: true })).filter((e) => e.isFile() && /^\d{13}-[a-f0-9]+\.md$/.test(e.name)).map((e) => e.name).sort();
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw err;
-  }
+  const entries = await orIfMissing(fsp.readdir(dir, { withFileTypes: true }), []);
+  return entries.filter((e) => e.isFile() && /^\d{13}-[a-f0-9]+\.md$/.test(e.name)).map((e) => e.name).sort();
 }
 
 async function historyPath(page: string, root: string = getDispatcherMemoryPath()): Promise<string> {
@@ -620,11 +612,7 @@ export async function pruneMemoryHistory(root: string = getDispatcherMemoryPath(
   const { resolveMemoryPage } = await import('./dispatcher-memory-reader');
   await resolveMemoryPage(`${MEMORY_HISTORY_DIR}/snapshot.md`, root, true);
   const walk = async (dir: string): Promise<void> => {
-    let entries: import('fs').Dirent[];
-    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-      throw err;
-    }
+    const entries = await orIfMissing(fsp.readdir(dir, { withFileTypes: true }), []);
     await prunePageHistory(dir, now);
     for (const entry of entries) if (entry.isDirectory()) await walk(path.join(dir, entry.name));
   };

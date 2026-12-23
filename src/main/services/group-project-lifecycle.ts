@@ -12,6 +12,7 @@ import { groupProjectHost } from './group-project-host';
 import * as ptyManager from './pty-manager';
 import { agentRegistry } from './agent-registry';
 import type { BindingTargetKind } from './clubhouse-mcp/types';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { getAgentRuntime } from './agent-runtime';
 import { isShellSession } from './pty-shell-sessions';
@@ -46,9 +47,7 @@ export function injectPtyMessage(agentId: string, message: string): void {
       if (outcome.outcome === 'stopping') throw new AgentStoppingError(agentId);
       if (outcome.outcome !== 'sent') throw new Error(`Agent ${agentId} is not running`);
     }).catch((err) => {
-      appLog('core:group-project', 'warn', 'Chat injection failed', {
-        meta: { agentId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:group-project', 'Chat injection failed', err, { agentId });
     });
     return;
   }
@@ -66,9 +65,7 @@ export function injectPtyMessage(agentId: string, message: string): void {
     ptyManager.write(agentId, `\x1b[200~${message}\x1b[201~`);
     setTimeout(() => ptyManager.write(agentId, '\r'), getPasteDelayMs(agentId));
   } catch (err) {
-    appLog('core:group-project', 'warn', 'PTY injection failed', {
-      meta: { agentId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:group-project', 'PTY injection failed', err, { agentId });
   }
 }
 
@@ -130,9 +127,7 @@ async function syncMemberships(agentId: string): Promise<void> {
       // Loaded here: the roles module reads the grants store, which this module's users needn't load.
       void import('./group-project-roles').then(({ revokeGroupProjectRoles }) => revokeGroupProjectRoles(projectId, agentId)).catch((err) => {
         // telemetry-exempt: a grant on a group project the agent left still needs membership to reach any tool; logged
-        appLog('core:group-project', 'warn', 'Could not take lead and admin from an agent that left', {
-          meta: { agentId, projectId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:group-project', 'Could not take lead and admin from an agent that left', err, { agentId, projectId });
       });
 
       const agentName = agentNames.get(agentId) || resolveAgentName(agentId);
@@ -141,9 +136,7 @@ async function syncMemberships(agentId: string): Promise<void> {
         const projName = proj?.name || projectId;
         await groupProjectHost.post(projectId, 'system', 'system', `${agentName} left project "${projName}"`);
       } catch (err) {
-        appLog('core:group-project', 'warn', 'Failed to post leave event', {
-          meta: { agentId, projectId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:group-project', 'Failed to post leave event', err, { agentId, projectId });
       }
     }
   }
@@ -206,26 +199,20 @@ async function syncMemberships(agentId: string): Promise<void> {
           // have general/control seeded. Safe to call on every join — idempotent.
           await groupProjectHost.ensureChannels(projectId);
         } catch (err) {
-          appLog('core:group-project', 'warn', 'Failed to ensure project channels on join', {
-            meta: { agentId, projectId, error: err instanceof Error ? err.message : String(err) },
-          });
+          logFailure('core:group-project', 'Failed to ensure project channels on join', err, { agentId, projectId });
         }
 
         try {
           // Keyed by the member's address, so a second agent with the same name gets its own inbox (#1646).
           await groupProjectHost.ensureInbox(projectId, agentName, agentId);
         } catch (err) {
-          appLog('core:group-project', 'warn', 'Failed to create inbox channel', {
-            meta: { agentId, projectId, error: err instanceof Error ? err.message : String(err) },
-          });
+          logFailure('core:group-project', 'Failed to create inbox channel', err, { agentId, projectId });
         }
 
         try {
           await groupProjectHost.post(projectId, 'system', 'system', `${agentName} joined project "${projectName}"`);
         } catch (err) {
-          appLog('core:group-project', 'warn', 'Failed to post join event', {
-            meta: { agentId, projectId, error: err instanceof Error ? err.message : String(err) },
-          });
+          logFailure('core:group-project', 'Failed to post join event', err, { agentId, projectId });
         }
       }
 

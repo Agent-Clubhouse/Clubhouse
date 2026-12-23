@@ -38,7 +38,8 @@ import {
   MEMORY_HISTORY_DIR,
   type TopicStatus,
 } from './dispatcher-memory';
-import { isoWeekOf, linkTargets, rollUpTimeline, type RollupResult } from './dispatcher-memory-timeline';
+import { isoWeekOf, linkTargets, monthOfWeek, rollUpTimeline, type RollupResult } from './dispatcher-memory-timeline';
+import { orIfMissing } from '../../util/missing-file';
 import type { DispatcherMemoryHealth } from '../../telemetry/dispatcher-telemetry';
 import { CALLS_DIR, pendingCallSummaries, retiredCallLogs } from './dispatcher-memory-calls';
 
@@ -111,13 +112,7 @@ export async function listMemoryPages(root?: string, nowMs: number = Date.now())
   const base = memoryPaths(root).root;
   const out: MemoryPage[] = [];
   async function walk(dir: string): Promise<void> {
-    let entries: import('fs').Dirent[];
-    try {
-      entries = await fsp.readdir(dir, { withFileTypes: true });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-      throw err;
-    }
+    const entries = await orIfMissing(fsp.readdir(dir, { withFileTypes: true }), []);
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
@@ -184,16 +179,6 @@ function candidates(root: string, page: string, file: string): string[] {
 function insideMemory(root: string, file: string): boolean {
   const rel = path.relative(root, file);
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
-}
-
-/** The month a week rolls into: its Thursday's, as rollUpTimeline does. */
-function monthOfWeek(week: string): string {
-  const match = /^(\d{4})-W(\d{2})$/.exec(week)!;
-  const year = Number(match[1]);
-  const jan4 = Date.UTC(year, 0, 4);
-  const monday = jan4 - ((new Date(jan4).getUTCDay() || 7) - 1) * DAY_MS + (Number(match[2]) - 1) * 7 * DAY_MS;
-  const thursday = new Date(monday + 3 * DAY_MS);
-  return `${thursday.getUTCFullYear()}-${String(thursday.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
 interface Resolver {
@@ -266,13 +251,7 @@ function replaceLinks(text: string, replacements: Map<string, string>): string {
 async function snapshot(root: string): Promise<Set<string>> {
   const out = new Set<string>();
   async function walk(dir: string): Promise<void> {
-    let entries: import('fs').Dirent[];
-    try {
-      entries = await fsp.readdir(dir, { withFileTypes: true });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-      throw err;
-    }
+    const entries = await orIfMissing(fsp.readdir(dir, { withFileTypes: true }), []);
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory() && !(dir === root && entry.name === MEMORY_HISTORY_DIR)) await walk(full);

@@ -22,7 +22,7 @@ const fx = vi.hoisted(() => ({
   alive: new Set<string>(),
   sent: [] as Array<{ agentId: string; text: string }>,
   agentConfigListeners: new Set<() => void>(),
-  wake: vi.fn(async () => false),
+  wake: vi.fn(async () => ({ delivered: false, outcome: 'pre_write_refused' })),
 }));
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fx.home } }));
@@ -158,7 +158,7 @@ describe('delivery identity primitives (slice A)', () => {
     fx.sent.length = 0;
     fx.agentConfigListeners.clear();
     fx.wake.mockReset();
-    fx.wake.mockResolvedValue(false);
+    fx.wake.mockResolvedValue({ delivered: false, outcome: 'pre_write_refused' });
     bindingManager._resetForTesting();
     await restart();
   });
@@ -494,7 +494,7 @@ describe('delivery identity primitives (slice A)', () => {
     it('uses wakeForGroupPost when resuming asleep direct mentions after a hold clears', async () => {
       const gp = await groupProjectHost.create('Wake On Resume');
       vi.spyOn(groupProjectHost, 'resolveMembers').mockResolvedValue([{ address: 'dev', name: 'dev', projectId: 'proj_1' }]);
-      fx.wake.mockResolvedValue(true);
+      fx.wake.mockResolvedValue({ delivered: true, outcome: 'delivered' });
 
       const stopDelivery = watchGroupProjectDelivery();
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

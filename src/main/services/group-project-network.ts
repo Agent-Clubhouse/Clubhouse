@@ -134,10 +134,13 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       return null;
     }
   };
+  const peers = {
+    connected: (machine: string) => start.transport.connected(machine),
+    isMember: (machine: string) => start.isMember(machine),
+    machineName: (machine: string) => start.transport.machineName(machine),
+  };
   groupProjectHost.setNetworkLink({
-    connected: (machine) => start.transport.connected(machine),
-    isMember: (machine) => start.isMember(machine),
-    machineName: (machine) => start.transport.machineName(machine),
+    ...peers,
     sync: async (machine, request: SyncRequest): Promise<SyncResponse> =>
       readSyncResponse(await postJson(machine, GROUP_PROJECT_SYNC_PATH, request as unknown as Record<string, unknown>), machine),
     sendWrites: async (machine, writes: QueuedWrite[]): Promise<WriteResponse> =>
@@ -152,19 +155,15 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
 
   // Creating on another computer (#3547): sent at once or not at all, never queued.
   groupProjectRemoteCreate.setLink({
-    connected: (machine) => start.transport.connected(machine),
-    isMember: (machine) => start.isMember(machine),
+    ...peers,
     members: () => start.members(),
-    machineName: (machine) => start.transport.machineName(machine),
     post: (machine, path, body) => start.transport.post(machine, path, body),
     agreedCreate,
   });
 
   // The host's roster (#3548): read-only, asked for when a person looks.
   groupProjectRoster.setLink({
-    connected: (machine) => start.transport.connected(machine),
-    isMember: (machine) => start.isMember(machine),
-    machineName: (machine) => start.transport.machineName(machine),
+    ...peers,
     post: (machine, path, body, postOptions) => start.transport.post(machine, path, body, postOptions),
   });
 
@@ -191,6 +190,11 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
     // All at once, so a slow computer doesn't hold up the ones after it.
     await Promise.allSettled(start.members().map((machine) => tell(machine, notice)));
   };
+  const scheduleNotify = () => {
+    if (timer) return;
+    timer = setTimeout(() => { void notify(); }, NOTICE_DELAY_MS);
+    timer.unref?.();
+  };
   const retries = new Set<ReturnType<typeof setTimeout>>();
   const tell = async (machine: string, notice: ChangedNotice, retry = true): Promise<void> => {
     if (generation !== lifecycle || !start.transport.connected(machine)) return;
@@ -211,10 +215,7 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       return;
     }
     const relevant = change.requestIds.reduce((found, id) => approvalIds.delete(id) || found, false);
-    if (relevant && !timer) {
-      timer = setTimeout(() => { void notify(); }, NOTICE_DELAY_MS);
-      timer.unref?.();
-    }
+    if (relevant) scheduleNotify();
   });
   const offChanged = groupProjectHost.onChange((change) => {
     // This computer's copy went (deleted on its host, or no longer shared): so do its cards and wires.
@@ -226,10 +227,7 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       const project = change.project ?? await groupProjectHost.get(change.groupProjectId).catch((): null => null);
       if (!project || project.network?.role === 'replica' || (project.scope?.reach !== 'network' && change.part !== 'deleted')) return;
       pending.add(change.groupProjectId);
-      if (!timer) {
-        timer = setTimeout(() => { void notify(); }, NOTICE_DELAY_MS);
-        timer.unref?.();
-      }
+      scheduleNotify();
     })();
   });
 

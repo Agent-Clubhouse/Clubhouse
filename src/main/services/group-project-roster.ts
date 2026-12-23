@@ -34,7 +34,7 @@ import { readJsonFile, writeJsonFile } from './group-project-json-file';
 import { rosterCachePath } from './group-project-paths';
 import { markRosterChanged } from './group-change-signal';
 import type { ChangedGroupIds } from '../../shared/group-change-events';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 
 /** How the roster reaches a host; group-project-network.ts provides it. */
 export interface GroupProjectRosterLink {
@@ -238,7 +238,7 @@ class GroupProjectRosterService {
         changed.push(id);
       } catch (err) {
         // telemetry-exempt: readers are told, so they ask and see for themselves; logged
-        appLog('core:group-project', 'warn', 'Could not compare a group project roster with the one last sent', { meta: { groupProjectId: id, error: err instanceof Error ? err.message : String(err) } });
+        logFailure('core:group-project', 'Could not compare a group project roster with the one last sent', err, { groupProjectId: id });
         changed.push(id);
       }
     }
@@ -356,9 +356,7 @@ class GroupProjectRosterService {
           answer = readRosterAnswer(response.body, host, request);
         } catch (err) {
           // telemetry-exempt: shown as a stale or unavailable roster, with when it was last read; logged
-          appLog('core:group-project', 'warn', 'Could not read a group project roster from its host', {
-            meta: { groupProjectId, host, error: err instanceof Error ? err.message : String(err) },
-          });
+          logFailure('core:group-project', 'Could not read a group project roster from its host', err, { groupProjectId, host });
           return { kind: 'failed' };
         }
         if (answer.status !== 'ok') return { kind: answer.status };
@@ -389,9 +387,7 @@ class GroupProjectRosterService {
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
       // telemetry-exempt: a damaged saved roster is ignored, and the next read from the host replaces it; logged
-      appLog('core:group-project', 'warn', 'Ignored a saved group project roster that could not be read', {
-        meta: { groupProjectId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:group-project', 'Ignored a saved group project roster that could not be read', err, { groupProjectId });
       return null;
     }
   }
@@ -405,7 +401,7 @@ class GroupProjectRosterService {
       await writeJsonFile(rosterCachePath(groupProjectId), entry, { createDir: false, compact: true });
     } catch (err) {
       // telemetry-exempt: the roster still shows from memory; only a restart while the host is offline loses it; logged
-      appLog('core:group-project', 'warn', 'Could not save a group project roster', { meta: { groupProjectId, error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:group-project', 'Could not save a group project roster', err, { groupProjectId });
     }
   }
 

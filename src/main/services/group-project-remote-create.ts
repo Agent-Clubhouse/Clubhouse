@@ -31,8 +31,8 @@ import {
 } from '../../shared/group-project-types';
 import { canonicalMemberAddress } from '../../shared/group-project-members';
 import { parseAgentAddress } from '../../shared/agent-address';
-import { readJsonFile, writeJsonFile } from './group-project-json-file';
-import type { SettingsCommitPrecondition } from './settings-store';
+import { keyedSerialQueue } from '../util/serial-queue';
+import { listFileRows, readJsonFile, storedList, writeJsonFile } from './group-project-json-file';
 import { networkCreateAnswersPath, networkCreateRequestsPath } from './group-project-paths';
 import { groupProjectHost } from './group-project-host';
 import { GroupProjectError } from './group-project-errors';
@@ -41,8 +41,8 @@ import * as projectStore from './project-store';
 import {
   callKey, recordGrantRequest, consumeCallApprovalScope, onGrantRequestsChanged, peekGrantRequest, type ConsumedCallApproval,
 } from './grant-requests';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
-import { isRecord } from '../../shared/records';
 import { errorText } from '../../shared/error-text';
 
 /** Answers kept per host, at most, and for how long after their last change. */
@@ -112,12 +112,7 @@ interface SentRequest {
   final?: RemoteCreateOutcome['status'];
 }
 
-interface StoredList<T> { version: 1; items: T[] }
-
-function validateList<T>(value: unknown): StoredList<T> {
-  if (!isRecord(value) || value.version !== 1 || !Array.isArray(value.items)) throw new Error('Remote create state is not a valid version 1 record.');
-  return { version: 1, items: value.items as T[] };
-}
+const CREATE_STATE = 'Remote create state';
 
 class RefusedError extends Error {}
 
@@ -129,8 +124,8 @@ class GroupProjectRemoteCreate {
   private link: RemoteCreateLink | null = null;
   private deps: RemoteCreateHostDeps | null = null;
   private answers: AnswerEntry[] | null = null;
-  private sent: SentRequest[] | null = null;
-  private chains = new Map<string, Promise<unknown>>();
+  private sent = storedList<SentRequest>(networkCreateRequestsPath, CREATE_STATE);
+  private serial = keyedSerialQueue();
   private rate = new Map<string, number[]>();
   private offRequests: (() => void) | null = null;
   private capabilityCache = new Map<string, { at: number; supported: boolean }>();
@@ -157,19 +152,9 @@ class GroupProjectRemoteCreate {
       }
       void this.closed(change.requestIds, change.reason, change.allowed === true, approvals).catch((err) => {
         // telemetry-exempt: the answer is kept for a retry once the store can be written
-        appLog('core:group-project', 'warn', 'Could not record an answer to a remote create', { meta: { error: errorText(err) } });
+        logFailure('core:group-project', 'Could not record an answer to a remote create', err);
       });
     }) : null;
-  }
-
-  private serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const previous = this.chains.get(key) ?? Promise.resolve();
-    const next = previous.then(fn, fn);
-    const settle = (): void => undefined;
-    const tail: Promise<void> = next.then(settle, settle);
-    this.chains.set(key, tail);
-    void tail.then(() => { if (this.chains.get(key) === tail) this.chains.delete(key); });
-    return next;
   }
 
   private nameOf(machine: string): string {
@@ -180,7 +165,7 @@ class GroupProjectRemoteCreate {
 
   private async loadAnswers(): Promise<AnswerEntry[]> {
     if (!this.answers) {
-      const items = (await readJsonFile(networkCreateAnswersPath(), (): StoredList<AnswerEntry> => ({ version: 1, items: [] }), validateList<AnswerEntry>)).items;
+      const items = await readJsonFile(networkCreateAnswersPath(), (): AnswerEntry[] => [], (value) => listFileRows<AnswerEntry>(value, CREATE_STATE));
       // Approvals live in memory: one waiting from before a restart can't be answered any more,
       // unless it was allowed and created just before the restart, which its mark shows.
       const answers: AnswerEntry[] = [];
@@ -207,7 +192,7 @@ class GroupProjectRemoteCreate {
       const waiting = kept.filter((e) => e.answer.status === 'waiting');
       const finals = kept.filter((e) => e.answer.status !== 'waiting').slice(-Math.max(0, ANSWERS_MAX - 1 - waiting.length));
       const items = [...waiting, ...finals, entry];
-      await writeJsonFile(networkCreateAnswersPath(), { version: 1, items } satisfies StoredList<AnswerEntry>);
+      await writeJsonFile(networkCreateAnswersPath(), { version: 1, items });
       this.answers = items;
     });
   }
@@ -230,14 +215,14 @@ class GroupProjectRemoteCreate {
     try { project = await groupProjectHost.get(entry.answer.groupProjectId); }
     catch (err) {
       // A failed lookup is not an absent group: stay pending so the next request, startPending or a restart starts it (#3592 L1).
-      appLog('core:group-project', 'warn', 'Could not look up a remote create to start it', { meta: { error: errorText(err) } });
+      logFailure('core:group-project', 'Could not look up a remote create to start it', err);
       return;
     }
     // A group that is gone has nothing to start; its answer stays created and the start is settled, as before.
     if (project) {
       await this.deps?.afterCreate?.(project).catch((err: unknown) => {
         // telemetry-exempt: the group exists; membership catches up on its next reconcile
-        appLog('core:group-project', 'warn', 'Could not start membership of a remote create', { meta: { id: project.id, error: errorText(err) } });
+        logFailure('core:group-project', 'Could not start membership of a remote create', err, { id: project.id });
       });
     }
     const { started: _pending, ...done } = entry;
@@ -248,7 +233,7 @@ class GroupProjectRemoteCreate {
     for (const entry of (this.answers ?? []).filter((e) => e.started === false)) {
       await this.serial(`machine:${entry.machine}`, () => this.start(entry.machine, entry.requestId)).catch((err: unknown) => {
         // telemetry-exempt: tried again on the next request for it
-        appLog('core:group-project', 'warn', 'Could not start a recovered remote create', { meta: { error: errorText(err) } });
+        logFailure('core:group-project', 'Could not start a recovered remote create', err);
       });
     }
   }
@@ -472,7 +457,7 @@ class GroupProjectRemoteCreate {
       // Setup runs after the group is registered (#5094): don't answer that nothing was made if one carries this request's mark.
       const made = await this.madeFor(entry.machine, entry.requestId, entry.hash);
       if (made) {
-        appLog('core:group-project', 'warn', 'A remote create was made but not fully set up', { meta: { id: made, error: errorText(err) } });
+        logFailure('core:group-project', 'A remote create was made but not fully set up', err, { id: made });
         return;
       }
       await refuse(`Creating it failed: ${errorText(err)} Nothing was created.`);
@@ -483,7 +468,7 @@ class GroupProjectRemoteCreate {
       await groupProjectHost.flushRegistry();
     } catch (err) {
       // telemetry-exempt: the group exists; no answer is recorded, so a retry finds it by its mark
-      appLog('core:group-project', 'warn', 'A remote create was made but not yet saved', { meta: { id: project.id, error: errorText(err) } });
+      logFailure('core:group-project', 'A remote create was made but not yet saved', err, { id: project.id });
       return;
     }
     await this.saveAnswer(this.finalEntry(entry, { status: 'created', groupProjectId: project.id }));
@@ -493,27 +478,16 @@ class GroupProjectRemoteCreate {
 
   // ── The asking computer ─────────────────────────────────────────────────
 
-  private async loadSent(): Promise<SentRequest[]> {
-    if (!this.sent) this.sent = (await readJsonFile(networkCreateRequestsPath(), (): StoredList<SentRequest> => ({ version: 1, items: [] }), validateList<SentRequest>)).items;
-    return this.sent;
-  }
-
   private saveSent(next: SentRequest, commitGuard?: RemoteCreateCommitGuard): Promise<void> {
     return this.serial('requests-file', async () => {
       const now = Date.now();
-      const items = [...(await this.loadSent()).filter((s) => s.request.requestId !== next.request.requestId && now - Date.parse(s.savedAt) < REQUESTS_TTL_MS), next]
+      const items = [...(await this.sent.load()).filter((s) => s.request.requestId !== next.request.requestId && now - Date.parse(s.savedAt) < REQUESTS_TTL_MS), next]
         .slice(-REQUESTS_MAX);
-      if (commitGuard) {
-        const precondition: SettingsCommitPrecondition = {
-          prepare: async () => { commitGuard.assertAuthorized(); },
-          check: () => { commitGuard.assertAuthorized(); },
-          atomicCommitted: () => { commitGuard.onCommitted(); },
-        };
-        await writeJsonFile(networkCreateRequestsPath(), { version: 1, items } satisfies StoredList<SentRequest>, { precondition });
-      } else {
-        await writeJsonFile(networkCreateRequestsPath(), { version: 1, items } satisfies StoredList<SentRequest>);
-      }
-      this.sent = items;
+      await this.sent.save(items, commitGuard && {
+        prepare: async () => { commitGuard.assertAuthorized(); },
+        check: () => { commitGuard.assertAuthorized(); },
+        atomicCommitted: () => { commitGuard.onCommitted(); },
+      });
     });
   }
 
@@ -576,7 +550,7 @@ class GroupProjectRemoteCreate {
     const hostName = this.nameOf(machine);
     let saved: SentRequest | undefined;
     if (retryOf) {
-      saved = (await this.loadSent()).find((s) => s.request.requestId === retryOf);
+      saved = (await this.sent.load()).find((s) => s.request.requestId === retryOf);
       commitGuard?.assertAuthorized();
       if (!saved || saved.host !== machine || saved.request.author && JSON.stringify(saved.request.author) !== JSON.stringify(author)) throw new Error(GROUP_CREATE_REQUEST_MISSING_MESSAGE);
     } else {
@@ -620,7 +594,7 @@ class GroupProjectRemoteCreate {
     const sent = saved;
     const noteFinal = (final: RemoteCreateOutcome['status']) => this.saveSent({ ...sent, final }).catch((err: unknown) => {
       // telemetry-exempt: logged; the host's answer is returned, and a retry of the saved id gets it again
-      appLog('core:group-project', 'warn', 'Could not record the answer to a remote create', { meta: { host: machine, requestId: request.requestId, error: errorText(err) } });
+      logFailure('core:group-project', 'Could not record the answer to a remote create', err, { host: machine, requestId: request.requestId });
     });
     if (answer.status !== 'created') {
       if (answer.status !== 'busy') await noteFinal(answer.status);
@@ -629,7 +603,7 @@ class GroupProjectRemoteCreate {
     await noteFinal('created');
     await groupProjectHost.syncFrom(machine).catch((err: unknown) => {
       // telemetry-exempt: the copy arrives with the host's next notice
-      appLog('core:group-project', 'warn', 'Could not fetch a group project created on another computer', { meta: { host: machine, error: errorText(err) } });
+      logFailure('core:group-project', 'Could not fetch a group project created on another computer', err, { host: machine });
     });
     const project = await groupProjectHost.get(answer.groupProjectId).catch((): null => null);
     return { ...base, status: 'created', groupProjectId: answer.groupProjectId, project };
@@ -662,8 +636,8 @@ class GroupProjectRemoteCreate {
     this.link = null;
     this.deps = null;
     this.answers = null;
-    this.sent = null;
-    this.chains.clear();
+    this.sent.forget();
+    this.serial = keyedSerialQueue();
     this.rate.clear();
     this.capabilityCache.clear();
   }

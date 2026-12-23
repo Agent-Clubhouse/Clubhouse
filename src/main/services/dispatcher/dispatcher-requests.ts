@@ -1,6 +1,6 @@
 import * as fsp from 'fs/promises';
 import { replaceFile } from '../../util/atomic-file';
-import { readStateFileSync, setAsideStateFileSync } from '../../util/state-file-backup';
+import { openStateFileSync } from '../../util/state-file-backup';
 import { localCallInputs } from '../dispatcher-federation-local-work';
 import type { FederatedRequest } from '../../../shared/dispatcher-federation-requests';
 /**
@@ -28,11 +28,11 @@ import type { FederatedRequest } from '../../../shared/dispatcher-federation-req
  */
 import * as path from 'path';
 import { getBaseDirPath } from '../base-dir';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { deadlineTimer } from '../timing';
 import type { ChatEvent, MessageDelivery, TurnStopReason } from '../../../shared/chat';
 import type { NewsKind } from './dispatcher-triage';
-import { errorText } from '../../../shared/error-text';
 
 const NS = 'core:dispatcher';
 
@@ -185,23 +185,13 @@ function parseRequests(text: string): DispatcherRequest[] {
 
 function load(now = Date.now()): DispatcherRequest[] {
   if (loaded && requests) return requests;
-  const file = getRequestsPath();
-  const read = readStateFileSync(file, { parse: parseRequests });
-  if (read.state === 'io-failed') {
-    appLog(NS, 'warn', 'Dispatcher requests not read', { meta: { error: errorText(read.error) } });
-    return (requests ??= []);
-  }
-  if (read.state === 'corrupt') {
-    appLog(NS, 'warn', 'Dispatcher requests are damaged; setting them aside', { meta: { error: errorText(read.error) } });
-    try {
-      setAsideStateFileSync(file, { setAsidePath: (attempt) => `${file}.corrupt-${Date.now()}-${attempt}` });
-    } catch (err) {
-      // telemetry-exempt: logged; the damaged file stays where it is and is not saved over
-      appLog(NS, 'warn', 'Damaged Dispatcher requests not set aside', { meta: { error: errorText(err) } });
-      return (requests ??= []);
-    }
-  }
-  const saved = read.state === 'good' ? read.value : [];
+  const opened = openStateFileSync(getRequestsPath(), parseRequests, {
+    unreadable: 'Dispatcher requests not read',
+    damaged: 'Dispatcher requests are damaged; setting them aside',
+    notSetAside: 'Damaged Dispatcher requests not set aside',
+  }, (message, error) => appLog(NS, 'warn', message, { meta: { error } }));
+  if (!opened) return (requests ??= []);
+  const saved = opened.saved ?? [];
   // Requests made while the file couldn't be read stay as they are, after the saved ones.
   const made = requests ?? [];
   loaded = true;
@@ -252,7 +242,7 @@ function save(): void {
       await replaceFile(file, body, undefined);
     } catch (err) {
       // telemetry-exempt: the requests stay in memory for this run; logged
-      appLog(NS, 'warn', 'Dispatcher requests not saved', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      logFailure(NS, 'Dispatcher requests not saved', err);
     }
   });
 }
@@ -267,7 +257,7 @@ function changed(now = Date.now()): void {
       listener();
     } catch (err) {
       // telemetry-exempt: logged; one listener must not stop the others
-      appLog(NS, 'warn', 'Dispatcher request listener failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      logFailure(NS, 'Dispatcher request listener failed', err);
     }
   }
 }
@@ -320,7 +310,7 @@ function end(r: DispatcherRequest, ending: RequestEnding, now: number, detail?: 
     endedHandler?.(copy(r), ending, clean);
   } catch (err) {
     // telemetry-exempt: logged; the request is ended either way
-    appLog(NS, 'warn', 'Dispatcher request outcome not passed on', { meta: { request: r.id, error: err instanceof Error ? err.message : String(err) } });
+    logFailure(NS, 'Dispatcher request outcome not passed on', err, { request: r.id });
   }
 }
 

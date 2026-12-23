@@ -64,6 +64,7 @@ import { withMemoryIndex } from './dispatcher-memory-migration';
 import { appendSection, instructionsWithSkills, writeDispatcherSkills, type SkillsConventions } from './dispatcher-skills';
 
 export { appendSection } from './dispatcher-skills';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { IPC } from '../../../shared/ipc-channels';
@@ -409,13 +410,19 @@ async function applyBehavior(targets: BehaviorTarget[], { live }: { live: boolea
       if (live && sameProvider && (modelChanged || effortChanged)) await switchRunningModel(agent.id, model, effort);
     } catch (err) {
       // telemetry-exempt: logged; the agent keeps the model it had, and the next start tries again
-      appLog(NS, 'warn', 'Could not apply the Dispatcher\'s Behavior', {
-        meta: { agentId: agent.id, provider, level, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure(NS, 'Could not apply the Dispatcher\'s Behavior', err, { agentId: agent.id, provider, level });
     }
   }
   if (JSON.stringify(behaviorState()) !== before) emitChanged();
   return applied;
+}
+
+/** Queued, so the caller never waits on a CLI. applyBehavior logs its own failures and never throws. */
+function applyBehaviorLater(wanted: () => boolean = () => true): void {
+  const queuedIn = generation;
+  void enqueue(async () => {
+    if (queuedIn === generation && wanted()) await applyBehavior(behaviorTargets(), { live: true });
+  });
 }
 
 /** A model left out and 'default' both mean the CLI's default. */
@@ -473,9 +480,7 @@ async function writeChosenModels(targets: BehaviorTarget[], { throwOnError = fal
           if (throwOnError || !updates.contextWindow) throw err;
           await agentConfig.updateDurableConfig(dir, agent.id, { ...updates, contextWindow: null });
           // telemetry-exempt: logged; it starts with the CLI's default context, and Settings shows the pick without one
-          appLog(NS, 'warn', 'The context chosen for the Dispatcher is no longer offered, so it was dropped', {
-            meta: { agentId: agent.id, role, provider: pick.provider, contextWindow: updates.contextWindow, error: err instanceof Error ? err.message : String(err) },
-          });
+          logFailure(NS, 'The context chosen for the Dispatcher is no longer offered, so it was dropped', err, { agentId: agent.id, role, provider: pick.provider, contextWindow: updates.contextWindow });
           pick = { ...pick, contextWindow: null };
           await saveDispatcherModels({ ...getDispatcherModels(), [role]: pick });
         }
@@ -484,9 +489,7 @@ async function writeChosenModels(targets: BehaviorTarget[], { throwOnError = fal
     } catch (err) {
       if (throwOnError || target.forLaunch) throw err;
       // telemetry-exempt: logged; the agent keeps the model it had, and the next start tries again
-      appLog(NS, 'warn', 'Could not give the Dispatcher the model chosen for it', {
-        meta: { agentId: agent.id, role, provider: pick.provider, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure(NS, 'Could not give the Dispatcher the model chosen for it', err, { agentId: agent.id, role, provider: pick.provider });
     }
   }
   return written;
@@ -545,11 +548,7 @@ export async function setDispatcherBehavior(level: DispatcherBehavior): Promise<
   const changed = await saveDispatcherBehavior(level);
   if (changed) {
     emitChanged();
-    const queuedIn = generation;
-    // applyBehavior logs its own failures and never throws.
-    void enqueue(async () => {
-      if (queuedIn === generation) await applyBehavior(behaviorTargets(), { live: true });
-    });
+    applyBehaviorLater();
   }
   return getDispatcherState();
 }
@@ -566,9 +565,7 @@ async function switchToPick(agentId: string, pick: DispatcherRoleModel): Promise
     await switchRunningModel(agentId, pick.model, pick.effort);
   } catch (err) {
     // telemetry-exempt: logged; the record has the pick, so its next start uses it
-    appLog(NS, 'warn', 'Could not switch the Dispatcher\'s running session to the model chosen for it', {
-      meta: { agentId, provider: pick.provider, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'Could not switch the Dispatcher\'s running session to the model chosen for it', err, { agentId, provider: pick.provider });
   }
 }
 
@@ -616,9 +613,7 @@ async function restoreRecord(dir: string, agentId: string, provider: string | un
     if (!updates.contextWindow) throw err;
     await agentConfig.updateDurableConfig(dir, agentId, { ...updates, contextWindow: null });
     // telemetry-exempt: logged; it runs with the CLI's default context
-    appLog(NS, 'warn', 'The Dispatcher\'s earlier context is no longer offered, so it was cleared', {
-      meta: { agentId, provider, contextWindow, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'The Dispatcher\'s earlier context is no longer offered, so it was cleared', err, { agentId, provider, contextWindow });
   }
 }
 
@@ -684,11 +679,7 @@ export async function setDispatcherModels(input: unknown): Promise<DispatcherSta
     if (update.byHand) {
       switchToPicksLater(written);
     } else {
-      const queuedIn = generation;
-      // applyBehavior logs its own failures and never throws.
-      void enqueue(async () => {
-        if (queuedIn === generation) await applyBehavior(behaviorTargets(), { live: true });
-      });
+      applyBehaviorLater();
     }
     return getDispatcherState();
   }
@@ -792,10 +783,7 @@ export async function completeDispatcherSetup(
     meta: { provider: input.provider, behavior: input.behavior, preset: input.personality.preset, image: input.image === undefined ? 'kept' : input.image ? 'new' : 'removed' },
   });
   // Give both agents their models for the saved level, on the provider just chosen.
-  const queuedIn = generation;
-  void enqueue(async () => {
-    if (queuedIn === generation) await applyBehavior(behaviorTargets(), { live: true });
-  });
+  applyBehaviorLater();
   emitChanged();
   return getDispatcherState();
 }
@@ -819,9 +807,7 @@ function emitChanged(): void {
       listener(state);
     } catch (err) {
       // telemetry-exempt: logged; one listener must not stop the others
-      appLog(NS, 'warn', 'Dispatcher change listener failed', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure(NS, 'Dispatcher change listener failed', err);
     }
   }
 }
@@ -875,7 +861,7 @@ async function markCreatedWithSetup(): Promise<void> {
     await fsp.writeFile(createdMarkerPath(), `${JSON.stringify({ createdAt: new Date().toISOString() })}\n`);
   } catch (err) {
     // telemetry-exempt: logged; setup then reads as an upgrade, which only adds one line to it
-    appLog(NS, 'warn', 'Could not mark the Dispatcher as new', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure(NS, 'Could not mark the Dispatcher as new', err);
   }
 }
 
@@ -898,18 +884,18 @@ async function ensureCreated(): Promise<DurableAgentConfig> {
   // On by default means this can run at first launch: wait for what the probe finds, so it isn't pinned to a CLI the user doesn't have.
   await whenDefaultsDetected();
   const orchestrator = defaultDispatcherOrchestrator();
-  const created = await agentConfig.createDurable(
-    dir,
-    DISPATCHER_NAME,
-    AGENT_COLORS[0].id,
-    undefined, // the CLI's default model
-    false,
-    orchestrator,
-    true, // free agent mode
-  );
-  await agentConfig.updateDurableConfig(dir, created.id, { idleSleep: 'never', runtimeMode: 'chat' });
+  const created = await createAgent(dir, DISPATCHER_NAME, AGENT_COLORS[0].id, undefined, orchestrator);
   await markCreatedWithSetup();
   appLog(NS, 'info', 'Dispatcher created', { meta: { agentId: created.id, orchestrator } });
+  return created;
+}
+
+/** A new agent in free agent mode, with chat on and idle sleep off. Without a model it runs the CLI's default. */
+async function createAgent(
+  dir: string, name: string, color: string, model: string | undefined, orchestrator: OrchestratorId | undefined,
+): Promise<DurableAgentConfig> {
+  const created = await agentConfig.createDurable(dir, name, color, model, false, orchestrator, true);
+  await agentConfig.updateDurableConfig(dir, created.id, { idleSleep: 'never', runtimeMode: 'chat' });
   return (await agentConfig.getDurableConfig(dir, created.id)) ?? created;
 }
 
@@ -933,9 +919,7 @@ async function mirror(from: DurableAgentConfig, to: DurableAgentConfig, toDir: s
   } catch (err) {
     if (err instanceof SupersededDispatcherRefresh) throw err;
     // telemetry-exempt: logged; the two records differ until the next change, and the Dispatcher keeps working
-    appLog(NS, 'warn', 'Could not copy a Dispatcher setting between its records', {
-      meta: { agentId: to.id, fields: [...Object.keys(updates.identity), ...Object.keys(updates.config)], error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'Could not copy a Dispatcher setting between its records', err, { agentId: to.id, fields: [...Object.keys(updates.identity), ...Object.keys(updates.config)] });
   }
   return (await agentConfig.getDurableConfig(toDir, to.id)) ?? to;
 }
@@ -951,19 +935,11 @@ async function ensureChat(coordinator: DurableAgentConfig): Promise<DurableAgent
   await fsp.mkdir(dir, { recursive: true });
   const existing = await readConfig(dir);
   if (existing) return mirror(coordinator, existing, dir);
-  const created = await agentConfig.createDurable(
-    dir,
-    coordinator.name,
-    coordinator.color,
-    coordinator.model,
-    false,
-    coordinator.orchestrator ?? defaultDispatcherOrchestrator(),
-    true, // free agent mode
+  const created = await createAgent(
+    dir, coordinator.name, coordinator.color, coordinator.model, coordinator.orchestrator ?? defaultDispatcherOrchestrator(),
   );
-  await agentConfig.updateDurableConfig(dir, created.id, { idleSleep: 'never', runtimeMode: 'chat' });
   appLog(NS, 'info', 'Dispatcher chat created', { meta: { agentId: created.id, dispatcherId: coordinator.id } });
-  const fresh = (await agentConfig.getDurableConfig(dir, created.id)) ?? created;
-  return mirror(coordinator, fresh, dir);
+  return mirror(coordinator, created, dir);
 }
 
 /**
@@ -993,9 +969,7 @@ async function refreshRoleInstructions(agent: DurableAgentConfig, dir: string = 
     await writeInstructions(agent, dir);
   } catch (err) {
     const role: DispatcherRole = isDispatcherChatPath(dir) ? 'chat' : 'work';
-    appLog(NS, 'warn', 'Dispatcher instructions were not refreshed', {
-      meta: { role, agentId: agent.id, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'Dispatcher instructions were not refreshed', err, { role, agentId: agent.id });
     // Existing best-effort renderer notice: no chat wake, delivery receipt,
     // persistent status, raw error/custom text, or launch-failure code.
     try {
@@ -1039,9 +1013,7 @@ async function writeSkills(dir: string, role: DispatcherRole, provider: Orchestr
     return conventions;
   } catch (err) {
     // telemetry-exempt: logged and rethrown; keep prior instruction bytes, not a new incomplete root
-    appLog(NS, 'warn', 'Could not write the Dispatcher\'s skills', {
-      meta: { role, provider: provider.id, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'Could not write the Dispatcher\'s skills', err, { role, provider: provider.id });
     throw err;
   }
 }
@@ -1143,9 +1115,7 @@ function watchChanges(): void {
     // A CLI change gets the new provider's instructions file.
     const queuedIn = generation;
     void enqueue(() => (queuedIn === generation ? refreshAfterChange(projectPath, revision) : Promise.resolve())).catch((err) => {
-      appLog(NS, 'warn', 'Dispatcher config refresh failed', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure(NS, 'Dispatcher config refresh failed', err);
     });
   }),
   // Its row and view stay while it runs.
@@ -1154,10 +1124,7 @@ function watchChanges(): void {
   onRequestsChanged(() => emitChanged()),
   // A change to the Auto mapping can fix or break Behavior's models: check again, and apply at once.
   onHelperRoutingChanged(() => {
-    const queuedIn = generation;
-    void enqueue(async () => {
-      if (queuedIn === generation && isDispatcherEnabled()) await applyBehavior(behaviorTargets(), { live: true });
-    });
+    applyBehaviorLater(isDispatcherEnabled);
   })];
   stopWatching = () => { for (const unsubscribe of unsubscribers) unsubscribe(); };
 }
