@@ -7,7 +7,6 @@ import { DEFAULT_PROJECT_STATE } from '../../shared/project-state';
 import {
   createAnnexProjectParityHost,
   listClubhouseFilesConfined,
-  MAX_CLUBHOUSE_FILES_BYTES,
   MAX_REPO_KEYS_BYTES,
   type AnnexProjectParityDeps,
 } from './annex-project-parity';
@@ -34,7 +33,7 @@ function makeDeps(overrides: Partial<AnnexProjectParityDeps> = {}): AnnexProject
     isInsideGitRepo: vi.fn(async () => true),
     gitInit: vi.fn(async () => true),
     assertAllowedPath: vi.fn(async () => undefined),
-    listClubhouseFiles: vi.fn(async () => ['agents.json', 'agents/', 'agents/a1.json']),
+    listClubhouseFiles: vi.fn(async () => ({ files: ['agents.json', 'agents/', 'agents/a1.json'], truncated: false })),
     isProjectStateReady: vi.fn(() => true),
     applyProjectStateChange: vi.fn(() => true),
     getProjectState: vi.fn(() => ({ ...DEFAULT_PROJECT_STATE, idleDays: 14 })),
@@ -237,26 +236,19 @@ describe('annex-project-parity host handlers (#4675)', () => {
     expect(truncRes.body).toEqual({ files: countCapped.files, truncated: true });
   });
 
-  it('caps oversized repoKeys and clubhouse-files replies by UTF-8 bytes and reports truncated', async () => {
+  it('caps oversized repoKeys replies by UTF-8 bytes and reports truncated', async () => {
     const bigRepoKeys: Record<string, string> = {};
     for (let i = 0; i < 600; i++) {
       bigRepoKeys[`proj_${i}`] = `github.com/org/${'r'.repeat(600)}_${i}`;
     }
-    const bigFiles = Array.from({ length: 1200 }, (_, i) => `nested/${'f'.repeat(600)}_${i}.json`);
     const host = createAnnexProjectParityHost(makeDeps({
       repoKeysFor: vi.fn(async () => bigRepoKeys),
-      listClubhouseFiles: vi.fn(async () => bigFiles),
     }));
 
     const repoReply = await host.readRepoKeys(() => true);
     expect(repoReply.status).toBe(200);
     expect((repoReply.body as { truncated?: boolean }).truncated).toBe(true);
     expect(Buffer.byteLength(JSON.stringify((repoReply.body as { repoKeys: Record<string, string> }).repoKeys), 'utf8')).toBeLessThanOrEqual(MAX_REPO_KEYS_BYTES);
-
-    const filesReply = await host.listClubhouseFiles('proj_a', () => true);
-    expect(filesReply.status).toBe(200);
-    expect((filesReply.body as { truncated?: boolean }).truncated).toBe(true);
-    expect(Buffer.byteLength(JSON.stringify((filesReply.body as { files: string[] }).files), 'utf8')).toBeLessThanOrEqual(MAX_CLUBHOUSE_FILES_BYTES);
   });
 
   it('applies project state ops with strict body and op keys and rejects remote-supplied identity fields', async () => {
@@ -340,6 +332,7 @@ describe('annex-project-parity host handlers (#4675)', () => {
     expect(await committedGitHost.gitInit('proj_a', {}, () => gitAllowed)).toEqual({
       status: 409,
       body: { error: 'authorization_revoked_after_commit', committed: true },
+      committed: true,
     });
 
     gitAllowed = true;
@@ -397,6 +390,7 @@ describe('annex-project-parity host handlers (#4675)', () => {
     expect(await reorderHost.reorderProjects({ orderedIds: ['proj_b', 'proj_a'] }, () => reorderAllowed)).toEqual({
       status: 409,
       body: { error: 'authorization_revoked_after_commit', committed: true },
+      committed: true,
     });
     expect(reorderDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
 
@@ -422,6 +416,7 @@ describe('annex-project-parity host handlers (#4675)', () => {
     expect(await committedStateHost.applyProjectState({ op: { type: 'setIdleDays', days: 7 } }, () => stateAllowed)).toEqual({
       status: 409,
       body: { error: 'authorization_revoked_after_commit', committed: true },
+      committed: true,
     });
     expect(committedStateDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
 
@@ -560,6 +555,7 @@ describe('annex-project-parity host handlers (#4675)', () => {
     expect(await createAnnexProjectParityHost(postRevokeDeps).writeDefaultMcps('proj_a', { mcpIds: ['ado'] }, () => postAllowed)).toEqual({
       status: 409,
       body: { error: 'authorization_revoked_after_commit', committed: true },
+      committed: true,
     });
     expect(postRevokeDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
   });
@@ -593,6 +589,7 @@ describe('annex-project-parity host handlers (#4675)', () => {
     expect(await createAnnexProjectParityHost(postDeps).applyProjectLinks({ op }, () => postAllowed)).toEqual({
       status: 409,
       body: { error: 'authorization_revoked_after_commit', committed: true },
+      committed: true,
     });
     expect(postDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
   });
@@ -656,6 +653,7 @@ describe('annex-project-parity host handlers (#4675)', () => {
     expect(await createAnnexProjectParityHost(postDeps).resetProject('proj_b', { confirmName: 'Beta' }, () => postAllowed)).toEqual({
       status: 409,
       body: { error: 'authorization_revoked_after_commit', committed: true },
+      committed: true,
     });
     expect(postDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
 
@@ -672,6 +670,7 @@ describe('annex-project-parity host handlers (#4675)', () => {
     expect(await createAnnexProjectParityHost(rmFailRevokedDeps).resetProject('proj_b', { confirmName: 'Beta' }, () => rmFailAllowed)).toEqual({
       status: 409,
       body: { error: 'authorization_revoked_after_commit', committed: true },
+      committed: true,
     });
     expect(rmFailRevokedDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
 
@@ -783,7 +782,256 @@ describe('annex-project-parity host handlers (#4675)', () => {
     expect(await createAnnexProjectParityHost(postDeps).retireImport({ reviewId: 'review-tok-1' }, () => postAllowed)).toEqual({
       status: 409,
       body: { error: 'authorization_revoked_after_commit', committed: true },
+      committed: true,
     });
     expect(postDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('annex-project-parity: every route', () => {
+  type Host = ReturnType<typeof createAnnexProjectParityHost>;
+  type Ask = (host: Host, authorized: () => boolean, id?: string) => Promise<{ status: number; body: unknown }>;
+  type Route = [string, Array<keyof AnnexProjectParityDeps>, Ask];
+  const REVOKED = { status: 403, body: { error: 'authorization_revoked' } };
+  const MADE = { status: 409, body: { error: 'authorization_revoked_after_commit', committed: true }, committed: true };
+  const refused = (status: number, error: string) => ({ status, body: { error } });
+  const yes = () => true;
+  const WRAPPER = { binary: 'run', separator: '--', orchestratorMap: { 'claude-code': { subcommand: 'claude' } } };
+  const FIND = ['listProjects', 'assertAllowedPath'] as const;
+
+  const PROJECT_READS: Route[] = [
+    ['checkGit', [...FIND, 'isInsideGitRepo'], (h, ok, id = 'proj_a') => h.checkGit(id, ok)],
+    ['listClubhouseFiles', [...FIND, 'listClubhouseFiles'], (h, ok, id = 'proj_a') => h.listClubhouseFiles(id, ok)],
+  ];
+  const READS: Route[] = [
+    ...PROJECT_READS,
+    ['readRepoKeys', ['listProjects', 'repoKeysFor'], (h, ok) => h.readRepoKeys(ok)],
+    ['reviewImportRetirement', ['reviewImportRetirement'], (h, ok) => h.reviewImportRetirement({ agentId: 'a', importId: 'i', destination: '/d' }, ok)],
+  ];
+  /** The last thing each one asks is the change. */
+  const PROJECT_CHANGES: Route[] = [
+    ['gitInit', [...FIND, 'gitInit'], (h, ok, id = 'proj_a') => h.gitInit(id, {}, ok)],
+    ['writeLaunchWrapper', [...FIND, 'writeLaunchWrapper'], (h, ok, id = 'proj_a') => h.writeLaunchWrapper(id, { wrapper: WRAPPER }, ok)],
+    ['writeMcpCatalog', [...FIND, 'writeMcpCatalog'], (h, ok, id = 'proj_a') => h.writeMcpCatalog(id, { catalog: [] }, ok)],
+    ['writeDefaultMcps', [...FIND, 'writeDefaultMcps'], (h, ok, id = 'proj_a') => h.writeDefaultMcps(id, { mcpIds: ['m'] }, ok)],
+    ['resetProject', [...FIND, 'clubhouseDirExists', 'resetProject'], (h, ok, id = 'proj_b') => h.resetProject(id, { confirmName: 'Beta' }, ok)],
+  ];
+  const CHANGES: Route[] = [
+    ...PROJECT_CHANGES,
+    ['reorderProjects', ['reorderProjects'], (h, ok) => h.reorderProjects({ orderedIds: ['proj_b', 'proj_a'] }, ok)],
+    ['applyProjectState', ['isProjectStateReady', 'applyProjectStateChange'], (h, ok) => h.applyProjectState({ op: { type: 'setIdleDays', days: 7 } }, ok)],
+    ['applyProjectLinks', ['applyProjectLinks'], (h, ok) => h.applyProjectLinks({ op: { type: 'link', a: 'proj_a', b: 'proj_b' } }, ok)],
+    ['retireImport', ['retireImport'], (h, ok) => h.retireImport({ reviewId: 'review-1' }, ok)],
+  ];
+  const ASIDE = new Set(['broadcastSnapshotRefresh', 'getProjectState']);
+
+  /** A host that notes what it asks, and calls `during` once that has answered. */
+  function traced(during: (count: number) => void = () => {}) {
+    const asked: string[] = [];
+    const deps = makeDeps();
+    const noted = Object.fromEntries(Object.entries(deps).map(([name, service]) => [name, ASIDE.has(name) ? service : (...args: unknown[]) => {
+      asked.push(name);
+      const at = asked.length;
+      const result: unknown = (service as (...a: unknown[]) => unknown)(...args);
+      if (!(result instanceof Promise)) { during(at); return result; }
+      return result.then((value: unknown) => { during(at); return value; });
+    }])) as unknown as AnnexProjectParityDeps;
+    return { asked, deps, host: createAnnexProjectParityHost(noted) };
+  }
+
+  it.each(READS)('%s stops at whichever access ends in, also when that fails', async (_name, services, ask) => {
+    const { host, asked } = traced();
+    expect((await ask(host, yes)).status).toBe(200);
+    expect(asked).toEqual(services);
+    for (let last = 0; last <= services.length; last++) {
+      let still = last > 0;
+      const leaving = traced((count) => { if (count === last) still = false; });
+      expect(await ask(leaving.host, () => still)).toEqual(REVOKED);
+      expect(leaving.asked).toEqual(services.slice(0, last));
+      if (last === 0) continue;
+      still = true;
+      const failing = makeDeps({ [services[last - 1]]: vi.fn(async () => { still = false; throw new Error('/private/path'); }) });
+      expect(await ask(createAnnexProjectParityHost(failing), () => still)).toEqual(REVOKED);
+    }
+  });
+
+  it.each(CHANGES)('%s changes nothing once access has ended, and says so when it already has', async (name, services, ask) => {
+    const paired = traced();
+    expect(await ask(paired.host, yes)).toMatchObject({ status: 200, committed: true });
+    expect(paired.asked).toEqual(services);
+    expect(paired.deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(name === 'gitInit' ? 0 : 1);
+    for (let last = 0; last <= services.length; last++) {
+      let still = last > 0;
+      const { host, asked, deps } = traced((count) => { if (count === last) still = false; });
+      expect(await ask(host, () => still)).toEqual(last === services.length ? MADE : REVOKED);
+      expect(asked).toEqual(services.slice(0, last));
+      expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(last === services.length && name !== 'gitInit' ? 1 : 0);
+    }
+  });
+
+  it.each([...PROJECT_READS, ...PROJECT_CHANGES])('%s refuses a project it cannot read, does not have, or may not touch', async (_name, _services, ask) => {
+    const { host, asked } = traced();
+    for (const id of ['..%2Fetc', '%E0%A4%A', '', '..']) expect(await ask(host, yes, id)).toEqual(refused(400, 'invalid_id'));
+    expect(asked).toEqual([]);
+    expect(await ask(host, yes, 'proj_gone')).toEqual(refused(404, 'project_not_found'));
+    expect(asked).toEqual(['listProjects']);
+    const outside = makeDeps({ assertAllowedPath: vi.fn(async () => { throw new Error('/private/path'); }) });
+    expect(await ask(createAnnexProjectParityHost(outside), yes)).toEqual(refused(403, 'path_not_allowed'));
+  });
+
+  it('refuses a body it cannot read before asking anything', async () => {
+    const { host, asked } = traced();
+    const long = 'x'.repeat(65_537);
+    const many = (count: number, value: unknown) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`k${i}`, value]));
+    const wrappers: unknown[] = [
+      undefined, 'run', { ...WRAPPER, binary: '' }, { ...WRAPPER, binary: 'a\0' }, { ...WRAPPER, separator: long }, { ...WRAPPER, extra: 1 },
+      { ...WRAPPER, orchestratorMap: [] }, { ...WRAPPER, orchestratorMap: many(101, { subcommand: '' }) }, { ...WRAPPER, orchestratorMap: { c: { subcommand: 'x', more: 1 } } },
+      { ...WRAPPER, orchestratorMap: { constructor: { subcommand: 'x' } } }, { ...WRAPPER, orchestratorMap: { '': { subcommand: 'x' } } }, { ...WRAPPER, orchestratorMap: { ['k'.repeat(1025)]: { subcommand: 'x' } } },
+      { ...WRAPPER, env: null }, { ...WRAPPER, env: { 'A=B': 'x' } }, { ...WRAPPER, env: { A: 1 } }, { ...WRAPPER, env: many(257, '') }, { ...WRAPPER, env: { ['k'.repeat(257)]: '' } }, { ...WRAPPER, env: JSON.parse('{"__proto__":"x"}') },
+      { ...WRAPPER, refreshCommandId: 5 }, { ...WRAPPER, contributingPluginId: null }, { ...WRAPPER, env: many(5, 'x'.repeat(60_000)) },
+    ];
+    for (const wrapper of wrappers) expect(await host.writeLaunchWrapper('proj_a', { wrapper }, yes)).toEqual(refused(400, 'invalid_body'));
+    const entry = { id: 'm', name: 'M', description: '' };
+    for (const catalog of [undefined, {}, [{ ...entry, id: '' }], [entry, entry], [{ ...entry, extra: 1 }], Array.from({ length: 5 }, (_, i) => ({ ...entry, id: `m${i}`, description: 'x'.repeat(60_000) }))]) {
+      expect(await host.writeMcpCatalog('proj_a', { catalog }, yes)).toEqual(refused(400, 'invalid_body'));
+    }
+    for (const mcpIds of [undefined, [''], [1], 'm', Array(300).fill('x'.repeat(1000))]) expect(await host.writeDefaultMcps('proj_a', { mcpIds }, yes)).toEqual(refused(400, 'invalid_body'));
+    for (const confirmName of [undefined, '', 5, 'a\0', 'x'.repeat(257)]) expect(await host.resetProject('proj_a', { confirmName }, yes)).toEqual(refused(400, 'invalid_body'));
+    for (const reviewId of [undefined, '', 5, 'x'.repeat(201)]) expect(await host.retireImport({ reviewId }, yes)).toEqual(refused(400, 'invalid_body'));
+    expect(await host.reviewImportRetirement({ agentId: 'a', importId: 'i', destination: 'x'.repeat(4097) }, yes)).toEqual(refused(400, 'invalid_body'));
+    expect(await host.reorderProjects({ orderedIds: Array(1001).fill('proj_a') }, yes)).toEqual(refused(400, 'invalid_body'));
+    for (const op of [null, 'forget', {}, { type: 'constructor' }, { type: 'setIdleDays', days: 7, projectId: 'proj_a' }, { type: 'setIdleDays', days: 'x' }, { type: 'forget', projectIds: Array(1001).fill('proj_a') }]) {
+      expect(await host.applyProjectState({ op }, yes)).toEqual(refused(400, 'invalid_body'));
+    }
+    for (const op of [null, {}, { type: 'toString', a: 'proj_a' }, { type: 'link', a: 'proj_a' }, { type: 'unlink', a: 'proj_a', b: 'proj_b' }]) expect(await host.applyProjectLinks({ op }, yes)).toEqual(refused(400, 'invalid_body'));
+    const notEmpty: unknown[] = [null, [], { x: 1 }];
+    for (const body of notEmpty) expect(await host.gitInit('proj_a', body, yes)).toEqual(refused(400, 'invalid_body'));
+    for (const orderedIds of [['..'], ['a/b'], [1]]) expect(await host.reorderProjects({ orderedIds }, yes)).toEqual(refused(400, 'invalid_id'));
+    for (const op of [{ type: 'markActivity', projectId: 'a/b', at: 1 }, { type: 'forget', projectIds: ['proj_a', '..'] }]) expect(await host.applyProjectState({ op }, yes)).toEqual(refused(400, 'invalid_id'));
+    expect(asked).toEqual([]);
+  });
+
+  it('takes the longest wrapper names it allows, and saves the wrapper as it was sent', async () => {
+    const deps = makeDeps();
+    const wrapper = { ...WRAPPER, separator: '', orchestratorMap: { ['k'.repeat(1024)]: { subcommand: '' } }, env: { ['E'.repeat(256)]: '' }, refreshCommandId: 'r', contributingPluginId: 'p' };
+    expect((await createAnnexProjectParityHost(deps).writeLaunchWrapper('proj_a', { wrapper }, yes)).status).toBe(200);
+    expect(vi.mocked(deps.writeLaunchWrapper).mock.calls[0].slice(0, 2)).toEqual([PROJECT_A.path, wrapper]);
+  });
+
+  it('shows nothing and commits nothing when nothing changed', async () => {
+    const deps = makeDeps({
+      applyProjectStateChange: vi.fn(() => false),
+      applyProjectLinks: vi.fn(async () => ({ view: { revision: 1, links: [], keptSeparate: [] }, committed: false })),
+      gitInit: vi.fn(async () => false),
+      clubhouseDirExists: vi.fn(async () => false),
+    });
+    const host = createAnnexProjectParityHost(deps);
+    for (const name of ['applyProjectState', 'applyProjectLinks', 'gitInit', 'resetProject']) {
+      const reply = await CHANGES.find(([route]) => route === name)![2](host, yes);
+      expect(reply.status).toBe(200);
+      expect(reply).not.toHaveProperty('committed');
+    }
+    expect(deps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
+    expect(deps.resetProject).not.toHaveBeenCalled();
+  });
+
+  it('says a reset did not work, and shows what is gone when it had begun', async () => {
+    for (const begun of [false, true]) {
+      const deps = makeDeps({ resetProject: vi.fn(async (_path, check, started) => { check?.(); if (begun) started?.(); throw new Error('EBUSY /private/path'); }) });
+      expect(await createAnnexProjectParityHost(deps).resetProject('proj_b', { confirmName: 'Beta' }, yes)).toEqual({ status: 200, body: { ok: false } });
+      expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(begun ? 1 : 0);
+    }
+  });
+
+  it.each([
+    ['Project link pairing changed.', 403, 'authorization_revoked'],
+    ['Annex identity is not ready for project links.', 409, 'project_links_not_ready'],
+    ['That computer isn’t paired now.', 409, 'peer_not_paired'],
+    ["That computer isn't paired now.", 409, 'peer_not_paired'],
+    ['Too many project link records.', 409, 'project_links_limit_reached'],
+    ['Only a paired controller can apply remote project links.', 403, 'peer_role_not_allowed'],
+    ['Invalid project link change.', 400, 'invalid_body'],
+    ['Invalid remote project reference.', 400, 'invalid_body'],
+    ['A project cannot link to itself.', 400, 'invalid_body'],
+  ])('answers the link failure "%s" with %i %s', async (message, status, code) => {
+    const host = createAnnexProjectParityHost(makeDeps({ applyProjectLinks: vi.fn(async () => { throw new Error(message); }) }));
+    expect(await host.applyProjectLinks({ op: { type: 'unlink', a: 'proj_a' } }, yes)).toEqual(refused(status, code));
+  });
+
+  it('throws on any other failure', async () => {
+    const lost = vi.fn(async () => { throw new Error('EIO'); });
+    const host = createAnnexProjectParityHost(makeDeps({ applyProjectLinks: lost, writeDefaultMcps: lost, listProjects: lost }));
+    await expect(host.applyProjectLinks({ op: { type: 'unlink', a: 'proj_a' } }, yes)).rejects.toThrow('EIO');
+    await expect(host.writeDefaultMcps('proj_a', { mcpIds: [] }, yes)).rejects.toThrow('EIO');
+  });
+
+  it('cuts projects, state and links to what the caller will read, in order', async () => {
+    const names = (count: number, size: number) => Array.from({ length: count }, (_, i) => `${i}-${'é'.repeat(size)}`);
+    const pinned = names(1100, 10);
+    const state = { pinnedProjectIds: pinned, inactiveProjectIds: names(1100, 100), projectActivity: Object.fromEntries(names(1000, 140).map((id) => [id, 1])), idleDays: 3 };
+    const view = { revision: 4, links: names(900, 200).map((id) => [id]), keptSeparate: names(400, 200), inactive: names(900, 200).map((id) => [id]) };
+    const host = createAnnexProjectParityHost(makeDeps({
+      getProjectState: vi.fn(() => state),
+      applyProjectLinks: vi.fn(async () => ({ view, committed: true })),
+      reorderProjects: vi.fn(async () => Array(1001).fill(PROJECT_B)),
+    }));
+    const body = async (ask: Promise<{ body: unknown }>) => (await ask).body as Record<string, never> & { truncated?: boolean };
+    const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8');
+
+    const cutState = await body(host.applyProjectState({ op: { type: 'setIdleDays', days: 3 } }, yes));
+    expect(cutState).toMatchObject({ truncated: true, state: { pinnedProjectIds: pinned.slice(0, 1000), idleDays: 3 } });
+    expect(size(cutState.state)).toBeLessThanOrEqual(512 * 1024);
+    expect(size(cutState.state)).toBeGreaterThan(500 * 1024);
+
+    const cutLinks = await body(host.applyProjectLinks({ op: { type: 'unlink', a: 'proj_a' } }, yes));
+    const { keptSeparate } = cutLinks.view as { keptSeparate: string[] };
+    expect(keptSeparate.length).toBeGreaterThan(300);
+    expect(cutLinks).toEqual({ truncated: true, view: { revision: 4, links: view.links, keptSeparate: view.keptSeparate.slice(0, keptSeparate.length), inactive: [] } });
+    expect(size(cutLinks.view)).toBeLessThanOrEqual(512 * 1024);
+
+    const cutProjects = await body(host.reorderProjects({ orderedIds: ['proj_b'] }, yes));
+    expect(cutProjects.truncated).toBe(true);
+    expect(cutProjects.projects).toHaveLength(1000);
+  });
+
+  it('takes at most 1000 of each list in the project state', async () => {
+    const ids = Array.from({ length: 1001 }, (_, i) => `proj_${i}`);
+    for (const [list, all] of [['inactiveProjectIds', ids], ['projectActivity', Object.fromEntries(ids.map((id) => [id, 1]))]] as const) {
+      const state = { ...DEFAULT_PROJECT_STATE, pinnedProjectIds: ['x'.repeat(530_000)], [list]: all };
+      const host = createAnnexProjectParityHost(makeDeps({ getProjectState: vi.fn(() => state) }));
+      const { body } = await host.applyProjectState({ op: { type: 'setIdleDays', days: 3 } }, yes);
+      const cut = (body as { state: Record<string, object> }).state;
+      expect(cut.pinnedProjectIds).toEqual([]);
+      expect(Object.keys(cut[list])).toHaveLength(1000);
+    }
+  });
+
+  it('lists no file after the first one that does not fit', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-parity-cut-'));
+    tempDirs.push(root);
+    fs.mkdirSync(path.join(root, '.clubhouse', 'a'), { recursive: true });
+    for (const name of ['a/much-longer-name.json', 'b']) fs.writeFileSync(path.join(root, '.clubhouse', ...name.split('/')), '');
+    expect(await listClubhouseFilesConfined(root, { maxBytes: 20 })).toEqual({ files: ['a/'], truncated: true });
+  });
+
+  it('answers with the names of the wrapper\'s variables in order', async () => {
+    const { body } = await createAnnexProjectParityHost(makeDeps()).writeLaunchWrapper('proj_a', { wrapper: { ...WRAPPER, env: { B: 'secret', A: 'secret' } } }, yes);
+    expect(body).toEqual({ ok: true, configured: true, binary: 'run', separator: '--', envNames: ['A', 'B'], hasEnv: true });
+  });
+
+  it('refuses an import answer too large to send, and stops a retirement whose access has ended', async () => {
+    const large = { ok: false as const, reason: 'x'.repeat(140_000), message: '' };
+    const host = createAnnexProjectParityHost(makeDeps({ reviewImportRetirement: vi.fn(async () => large) as never }));
+    expect(await host.reviewImportRetirement({ agentId: 'a', importId: 'i', destination: '/d' }, yes)).toEqual(refused(500, 'response_too_large'));
+    let still = true;
+    const retired = vi.fn();
+    const leaving = createAnnexProjectParityHost(makeDeps({ retireImport: vi.fn(async (_id, hooks) => { still = false; hooks?.precondition?.(); retired(); return large; }) as never }));
+    expect(await leaving.retireImport({ reviewId: 'review-1' }, () => still)).toEqual(REVOKED);
+    expect(retired).not.toHaveBeenCalled();
+  });
+
+  it('leaves names that are traps out of the repository keys', async () => {
+    const host = createAnnexProjectParityHost(makeDeps({ repoKeysFor: vi.fn(async () => JSON.parse('{"__proto__":"x","proj_a":"k","constructor":"y"}')) }));
+    expect(await host.readRepoKeys(yes)).toEqual({ status: 200, body: { repoKeys: { proj_a: 'k' } } });
   });
 });

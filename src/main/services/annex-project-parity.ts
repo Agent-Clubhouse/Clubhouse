@@ -29,8 +29,9 @@ import {
 } from '../../shared/project-state';
 import { isLaunchCatalog, isLaunchCatalogIds } from '../../shared/remote-agent-launch-catalog';
 import { isValidParityId } from '../../shared/remote-agent-parity';
-import { decodeParityId } from './annex-parity-input';
-import type { AppParityReply } from './annex-app-parity';
+import { refuse, revoked, saving, whileAuthorized, type ParityAccess, type Saving } from './annex-parity-access';
+import { bodyFields, emptyBody, idFrom, invalidBody, invalidId, isSafeName, jsonBytes, noLarger, okUnlessCut, roomIn } from './annex-parity-input';
+import type { ParityReply } from './annex-parity-routes';
 import {
   writeDefaultMcps as writeDefaultMcpsService,
   writeLaunchWrapper as writeLaunchWrapperService,
@@ -67,7 +68,7 @@ export interface AnnexProjectParityDeps {
   isInsideGitRepo: (dirPath: string) => Promise<boolean>;
   gitInit: (dirPath: string) => Promise<boolean>;
   assertAllowedPath: (dirPath: string) => Promise<void>;
-  listClubhouseFiles: (projectPath: string) => Promise<string[] | ConfinedClubhouseFilesResult>;
+  listClubhouseFiles: (projectPath: string) => Promise<ConfinedClubhouseFilesResult>;
   isProjectStateReady: () => boolean;
   applyProjectStateChange: (op: ProjectStateOp) => boolean;
   getProjectState: () => ProjectState;
@@ -109,7 +110,6 @@ export interface AnnexProjectParityDeps {
   broadcastSnapshotRefresh: () => void;
 }
 
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export const MAX_PROJECT_IDS = 1000;
 export const MAX_CLUBHOUSE_FILES = 10_000;
 export const MAX_CLUBHOUSE_FILES_BYTES = 512 * 1024;
@@ -129,191 +129,134 @@ export const MAX_RESET_CONFIRM_NAME_LENGTH = 256;
 export const PROJECT_PARITY_WRITE_MAX_BYTES = 1600 * 1024;
 const GIT_INIT_TIMEOUT_MS = 10_000;
 
-const LAUNCH_WRAPPER_KEYS = new Set([
-  'binary',
-  'separator',
-  'orchestratorMap',
-  'env',
-  'refreshCommandId',
-  'contributingPluginId',
-]);
-const ORCHESTRATOR_MAPPING_KEYS = new Set(['subcommand']);
-const PROJECT_LINKS_OP_KEYS: Record<ProjectLinksOp['type'], ReadonlySet<string>> = {
-  link: new Set(['type', 'a', 'b']),
-  keepSeparate: new Set(['type', 'a', 'b']),
-  unlink: new Set(['type', 'a']),
-  split: new Set(['type', 'a']),
+/** What each kind of operation carries. */
+const PROJECT_LINKS_OP_FIELDS: Record<ProjectLinksOp['type'], readonly string[]> = {
+  link: ['type', 'a', 'b'],
+  keepSeparate: ['type', 'a', 'b'],
+  unlink: ['type', 'a'],
+  split: ['type', 'a'],
+};
+const PROJECT_STATE_OP_FIELDS: Record<ProjectStateOp['type'], readonly string[]> = {
+  setPinned: ['type', 'projectId', 'pinned'],
+  setInactive: ['type', 'projectId', 'inactive', 'at'],
+  markActivity: ['type', 'projectId', 'at'],
+  seedActivity: ['type', 'projectIds', 'at'],
+  setIdleDays: ['type', 'days'],
+  forget: ['type', 'projectIds'],
 };
 
-const PROJECT_STATE_OP_KEYS: Record<ProjectStateOp['type'], ReadonlySet<string>> = {
-  setPinned: new Set(['type', 'projectId', 'pinned']),
-  setInactive: new Set(['type', 'projectId', 'inactive', 'at']),
-  markActivity: new Set(['type', 'projectId', 'at']),
-  seedActivity: new Set(['type', 'projectIds', 'at']),
-  setIdleDays: new Set(['type', 'days']),
-  forget: new Set(['type', 'projectIds']),
-};
+const ok = (body: unknown): ParityReply => ({ status: 200, body });
 
-class RevokedBeforeCommitError extends Error {
-  constructor() {
-    super('authorization_revoked');
-  }
+/** The operation a body asks for, with nothing in it that its kind doesn't take. */
+function opFrom<Op>(body: unknown, fields: Record<string, readonly string[]>, parse: (raw: unknown) => Op | null): Op {
+  const { op } = bodyFields(body, ['op']);
+  const allowed = isPlainRecord(op) && Object.entries(fields).find(([type]) => type === op.type)?.[1];
+  return (allowed && parse(bodyFields(op, allowed))) || invalidBody();
 }
 
-const refuse = (status: number, error: string): AppParityReply => ({ status, body: { error } });
-const revoked = (): AppParityReply => refuse(403, 'authorization_revoked');
-const committedAfterRevoke = (): AppParityReply => ({
-  status: 409,
-  body: { error: 'authorization_revoked_after_commit', committed: true },
+function stateOpFrom(body: unknown): ProjectStateOp {
+  const op = opFrom(body, PROJECT_STATE_OP_FIELDS, parseProjectStateOp);
+  const ids = 'projectIds' in op ? op.projectIds : 'projectId' in op ? [op.projectId] : [];
+  if (ids.length > MAX_PROJECT_IDS) return invalidBody();
+  return ids.every(isValidParityId) ? op : invalidId();
+}
+
+const linksOpFrom = (body: unknown): ProjectLinksOp => opFrom(body, PROJECT_LINKS_OP_FIELDS, (raw) => {
+  try {
+    return parseProjectLinksOp(raw);
+  } catch {
+    // telemetry-exempt: answered as invalid_body, without what was sent.
+    return null;
+  }
 });
 
-function hasOnlyBodyKeys(body: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
-  return Object.keys(body).every((k) => allowed.has(k) && !FORBIDDEN_KEYS.has(k));
+function orderFrom(body: unknown): string[] {
+  const { orderedIds } = bodyFields(body, ['orderedIds']);
+  if (!Array.isArray(orderedIds) || orderedIds.length > MAX_PROJECT_IDS) return invalidBody();
+  return orderedIds.every(isValidParityId) ? orderedIds : invalidId();
 }
 
-function isBoundedText(value: unknown, max = MAX_LAUNCH_WRAPPER_TEXT_LENGTH): value is string {
-  return typeof value === 'string' && value.length <= max && !value.includes('\0');
+const textFrom = (value: unknown, max = MAX_LAUNCH_WRAPPER_TEXT_LENGTH): string => (
+  typeof value === 'string' && value.length <= max && !value.includes('\0') ? value : invalidBody()
+);
+
+/** Named things, each read with `read`. */
+function namedFrom<T>(raw: unknown, maxCount: number, isName: (name: string) => boolean, read: (value: unknown) => T): Record<string, T> {
+  const entries = isPlainRecord(raw) ? Object.entries(raw) : invalidBody();
+  if (entries.length > maxCount || !entries.every(([name]) => textFrom(name) && isSafeName(name) && isName(name))) return invalidBody();
+  return Object.fromEntries(entries.map(([name, value]) => [name, read(value)]));
 }
 
-function parseLaunchWrapperPayload(raw: unknown): LaunchWrapperConfig | null | 'invalid' {
-  if (raw === null) return null;
-  if (!isPlainRecord(raw) || !hasOnlyBodyKeys(raw, LAUNCH_WRAPPER_KEYS)) return 'invalid';
-  if (!isBoundedText(raw.binary) || raw.binary.length === 0) return 'invalid';
-  if (!isBoundedText(raw.separator)) return 'invalid';
-  if (!isPlainRecord(raw.orchestratorMap)) return 'invalid';
-  const mapEntries = Object.entries(raw.orchestratorMap);
-  if (mapEntries.length > 100) return 'invalid';
-  const orchestratorMap: Record<string, { subcommand: string }> = {};
-  for (const [key, mapping] of mapEntries) {
-    if (
-      FORBIDDEN_KEYS.has(key)
-      || key.length === 0
-      || key.length > 1024
-      || key.includes('\0')
-      || !isPlainRecord(mapping)
-      || !hasOnlyBodyKeys(mapping, ORCHESTRATOR_MAPPING_KEYS)
-      || !isBoundedText(mapping.subcommand)
-    ) {
-      return 'invalid';
-    }
-    orchestratorMap[key] = { subcommand: mapping.subcommand };
-  }
-  let env: Record<string, string> | undefined;
-  if (raw.env !== undefined) {
-    if (!isPlainRecord(raw.env)) return 'invalid';
-    const envEntries = Object.entries(raw.env);
-    if (envEntries.length > MAX_LAUNCH_WRAPPER_ENV_ENTRIES) return 'invalid';
-    env = {};
-    for (const [key, value] of envEntries) {
-      if (
-        FORBIDDEN_KEYS.has(key)
-        || key.length === 0
-        || key.length > MAX_LAUNCH_WRAPPER_ENV_KEY_LENGTH
-        || key.includes('\0')
-        || key.includes('=')
-        || !isBoundedText(value)
-      ) {
-        return 'invalid';
-      }
-      env[key] = value;
-    }
-  }
-  let refreshCommandId: string | undefined;
-  if (raw.refreshCommandId !== undefined) {
-    if (!isBoundedText(raw.refreshCommandId)) return 'invalid';
-    refreshCommandId = raw.refreshCommandId;
-  }
-  let contributingPluginId: string | undefined;
-  if (raw.contributingPluginId !== undefined) {
-    if (!isBoundedText(raw.contributingPluginId)) return 'invalid';
-    contributingPluginId = raw.contributingPluginId;
-  }
-  const normalized: LaunchWrapperConfig = {
-    binary: raw.binary,
-    separator: raw.separator,
-    orchestratorMap,
-    ...(env !== undefined ? { env } : {}),
-    ...(refreshCommandId !== undefined ? { refreshCommandId } : {}),
-    ...(contributingPluginId !== undefined ? { contributingPluginId } : {}),
-  };
-  if (Buffer.byteLength(JSON.stringify(normalized), 'utf8') > MAX_LAUNCH_WRAPPER_BYTES) {
-    return 'invalid';
-  }
-  return normalized;
+/** The launch wrapper to save, or null to remove it. */
+function wrapperFrom(body: unknown): LaunchWrapperConfig | null {
+  const { wrapper } = bodyFields(body, ['wrapper']);
+  if (wrapper === null) return null;
+  const { binary, separator, orchestratorMap, env, refreshCommandId, contributingPluginId } =
+    bodyFields(wrapper, ['binary', 'separator', 'orchestratorMap', 'env', 'refreshCommandId', 'contributingPluginId']);
+  return noLarger({
+    binary: textFrom(binary) || invalidBody(),
+    separator: textFrom(separator),
+    orchestratorMap: namedFrom(orchestratorMap, 100, (name) => name.length <= 1024, (cli) => ({ subcommand: textFrom(bodyFields(cli, ['subcommand']).subcommand) })),
+    ...(env !== undefined && {
+      env: namedFrom(env, MAX_LAUNCH_WRAPPER_ENV_ENTRIES, (name) => name.length <= MAX_LAUNCH_WRAPPER_ENV_KEY_LENGTH && !name.includes('='), (value) => textFrom(value)),
+    }),
+    ...(refreshCommandId !== undefined && { refreshCommandId: textFrom(refreshCommandId) }),
+    ...(contributingPluginId !== undefined && { contributingPluginId: textFrom(contributingPluginId) }),
+  }, MAX_LAUNCH_WRAPPER_BYTES);
 }
 
-function parseMcpCatalogPayload(raw: unknown): McpCatalogEntry[] | 'invalid' {
-  if (!isLaunchCatalog(raw)) return 'invalid';
-  const normalized: McpCatalogEntry[] = [];
-  for (const entry of raw) {
-    if (!isPlainRecord(entry) || Object.keys(entry).some((k) => FORBIDDEN_KEYS.has(k))) return 'invalid';
-    let args: McpCatalogEntry['args'];
-    if (entry.args !== undefined) {
-      args = [];
-      for (const arg of entry.args) {
-        if (!isPlainRecord(arg) || Object.keys(arg).some((k) => FORBIDDEN_KEYS.has(k))) return 'invalid';
-        args.push({
-          name: arg.name,
-          required: arg.required,
-          ...(arg.description !== undefined ? { description: arg.description } : {}),
-        });
-      }
-    }
-    normalized.push({
-      id: entry.id,
-      name: entry.name,
-      description: entry.description,
-      ...(args !== undefined ? { args } : {}),
-    });
-  }
-  if (Buffer.byteLength(JSON.stringify(normalized), 'utf8') > MAX_MCP_CATALOG_BYTES) {
-    return 'invalid';
-  }
-  return normalized;
+function catalogFrom(body: unknown): McpCatalogEntry[] {
+  const { catalog } = bodyFields(body, ['catalog']);
+  return isLaunchCatalog(catalog) ? noLarger(catalog, MAX_MCP_CATALOG_BYTES) : invalidBody();
 }
 
-function capProjectLinksView(view: ProjectLinksView): { view: ProjectLinksView; truncated: boolean } {
-  if (Buffer.byteLength(JSON.stringify(view), 'utf8') <= MAX_PROJECT_LINKS_REPLY_BYTES) {
-    return { view, truncated: false };
+function mcpIdsFrom(body: unknown): string[] {
+  const { mcpIds } = bodyFields(body, ['mcpIds']);
+  return isLaunchCatalogIds(mcpIds) ? noLarger(mcpIds, MAX_DEFAULT_MCPS_BYTES) : invalidBody();
+}
+
+/** Text fields that may not be empty, each at most as long as it says. */
+function textsFrom<Name extends string>(body: unknown, limits: Record<Name, number>): Record<Name, string> {
+  const fields = bodyFields(body, Object.keys(limits)) as Record<Name, unknown>;
+  for (const [name, max] of Object.entries(limits) as Array<[Name, number]>) {
+    const value = fields[name];
+    if (typeof value !== 'string' || value.length === 0 || value.length > max) return invalidBody();
   }
-  const links: string[][] = [];
-  const keptSeparate: string[] = [];
-  const inactive: string[][] = [];
-  let bytes = Buffer.byteLength(JSON.stringify({
+  return fields as Record<Name, string>;
+}
+
+function cappedLinks(view: ProjectLinksView): ParityReply {
+  if (jsonBytes(view) <= MAX_PROJECT_LINKS_REPLY_BYTES) return ok({ view });
+  const { take } = roomIn({ ...view, links: [], keptSeparate: [], ...(view.inactive && { inactive: [] }) }, MAX_PROJECT_LINKS_REPLY_BYTES);
+  return okUnlessCut({ view: {
     revision: view.revision,
-    links: [],
-    keptSeparate: [],
-    ...(view.inactive ? { inactive: [] } : {}),
-  }), 'utf8');
-  for (const group of view.links) {
-    const entryBytes = Buffer.byteLength(JSON.stringify(group), 'utf8') + 1;
-    if (bytes + entryBytes > MAX_PROJECT_LINKS_REPLY_BYTES) break;
-    links.push(group);
-    bytes += entryBytes;
-  }
-  for (const pair of view.keptSeparate) {
-    const entryBytes = Buffer.byteLength(JSON.stringify(pair), 'utf8') + 1;
-    if (bytes + entryBytes > MAX_PROJECT_LINKS_REPLY_BYTES) break;
-    keptSeparate.push(pair);
-    bytes += entryBytes;
-  }
-  if (view.inactive) {
-    for (const group of view.inactive) {
-      const entryBytes = Buffer.byteLength(JSON.stringify(group), 'utf8') + 1;
-      if (bytes + entryBytes > MAX_PROJECT_LINKS_REPLY_BYTES) break;
-      inactive.push(group);
-      bytes += entryBytes;
-    }
-  }
-  return {
-    view: {
-      revision: view.revision,
-      links,
-      keptSeparate,
-      ...(view.inactive ? { inactive } : {}),
-    },
-    truncated: true,
-  };
+    links: take(view.links),
+    keptSeparate: take(view.keptSeparate),
+    ...(view.inactive && { inactive: take(view.inactive) }),
+  } }, true);
+}
+
+function cappedState(state: ProjectState): ParityReply {
+  if (jsonBytes(state) <= MAX_PROJECT_STATE_REPLY_BYTES) return ok({ state });
+  const { idleDays } = state;
+  const { take, takeNamed } = roomIn({ pinnedProjectIds: [], inactiveProjectIds: [], projectActivity: {}, idleDays }, MAX_PROJECT_STATE_REPLY_BYTES);
+  return okUnlessCut({ state: {
+    pinnedProjectIds: take(state.pinnedProjectIds, MAX_PROJECT_IDS),
+    inactiveProjectIds: take(state.inactiveProjectIds, MAX_PROJECT_IDS),
+    projectActivity: takeNamed(state.projectActivity, MAX_PROJECT_IDS),
+    idleDays,
+  } }, true);
+}
+
+/** Where a failure to link projects comes from is only in its words. */
+function linkRefusal(error: unknown): ParityReply | undefined {
+  const message = error instanceof Error ? error.message : '';
+  if (message === 'Project link pairing changed.') return revoked();
+  if (message === 'Annex identity is not ready for project links.') return refuse(409, 'project_links_not_ready');
+  if (/isn[’']t paired now/.test(message)) return refuse(409, 'peer_not_paired');
+  if (message === 'Too many project link records.') return refuse(409, 'project_links_limit_reached');
+  if (message.startsWith('Only a paired controller')) return refuse(403, 'peer_role_not_allowed');
+  return /^Invalid (remote )?project|^A project cannot link to itself\.$/.test(message) ? refuse(400, 'invalid_body') : undefined;
 }
 
 function runGitInit(dirPath: string): Promise<boolean> {
@@ -322,101 +265,6 @@ function runGitInit(dirPath: string): Promise<boolean> {
       resolve(!err);
     });
   });
-}
-
-function capRepoKeys(raw: Record<string, string>): { repoKeys: Record<string, string>; truncated: boolean } {
-  const repoKeys: Record<string, string> = {};
-  let count = 0;
-  let bytes = 2; // {}
-  let truncated = false;
-  for (const [key, value] of Object.entries(raw)) {
-    if (FORBIDDEN_KEYS.has(key) || typeof value !== 'string') continue;
-    const entryBytes = Buffer.byteLength(JSON.stringify(key), 'utf8') + Buffer.byteLength(JSON.stringify(value), 'utf8') + 2;
-    if (count >= MAX_PROJECT_IDS || bytes + entryBytes > MAX_REPO_KEYS_BYTES) {
-      truncated = true;
-      break;
-    }
-    repoKeys[key] = value;
-    count += 1;
-    bytes += entryBytes;
-  }
-  return { repoKeys, truncated };
-}
-
-function capProjectsReply(raw: Project[]): { projects: Project[]; truncated: boolean } {
-  const projects: Project[] = [];
-  let bytes = 2; // []
-  let truncated = false;
-  for (const project of raw) {
-    const entryBytes = Buffer.byteLength(JSON.stringify(project), 'utf8') + 1;
-    if (projects.length >= MAX_PROJECT_IDS || bytes + entryBytes > MAX_PROJECTS_REPLY_BYTES) {
-      truncated = true;
-      break;
-    }
-    projects.push(project);
-    bytes += entryBytes;
-  }
-  return { projects, truncated };
-}
-
-function capClubhouseFiles(raw: string[]): { files: string[]; truncated: boolean } {
-  const files: string[] = [];
-  let bytes = 2; // []
-  let truncated = false;
-  for (const entry of raw) {
-    if (typeof entry !== 'string') continue;
-    const entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8') + 1;
-    if (files.length >= MAX_CLUBHOUSE_FILES || bytes + entryBytes > MAX_CLUBHOUSE_FILES_BYTES) {
-      truncated = true;
-      break;
-    }
-    files.push(entry);
-    bytes += entryBytes;
-  }
-  return { files, truncated };
-}
-
-function capProjectState(state: ProjectState): { state: ProjectState; truncated: boolean } {
-  if (Buffer.byteLength(JSON.stringify(state), 'utf8') <= MAX_PROJECT_STATE_REPLY_BYTES) {
-    return { state, truncated: false };
-  }
-  const pinnedProjectIds: string[] = [];
-  const inactiveProjectIds: string[] = [];
-  const projectActivity: Record<string, number> = {};
-  let bytes = Buffer.byteLength(JSON.stringify({
-    pinnedProjectIds: [],
-    inactiveProjectIds: [],
-    projectActivity: {},
-    idleDays: state.idleDays,
-  }), 'utf8');
-  for (const id of state.pinnedProjectIds) {
-    const entryBytes = Buffer.byteLength(JSON.stringify(id), 'utf8') + 1;
-    if (pinnedProjectIds.length >= MAX_PROJECT_IDS || bytes + entryBytes > MAX_PROJECT_STATE_REPLY_BYTES) break;
-    pinnedProjectIds.push(id);
-    bytes += entryBytes;
-  }
-  for (const id of state.inactiveProjectIds) {
-    const entryBytes = Buffer.byteLength(JSON.stringify(id), 'utf8') + 1;
-    if (inactiveProjectIds.length >= MAX_PROJECT_IDS || bytes + entryBytes > MAX_PROJECT_STATE_REPLY_BYTES) break;
-    inactiveProjectIds.push(id);
-    bytes += entryBytes;
-  }
-  for (const [id, at] of Object.entries(state.projectActivity)) {
-    if (FORBIDDEN_KEYS.has(id)) continue;
-    const entryBytes = Buffer.byteLength(JSON.stringify(id), 'utf8') + Buffer.byteLength(String(at), 'utf8') + 2;
-    if (Object.keys(projectActivity).length >= MAX_PROJECT_IDS || bytes + entryBytes > MAX_PROJECT_STATE_REPLY_BYTES) break;
-    projectActivity[id] = at;
-    bytes += entryBytes;
-  }
-  return {
-    state: {
-      pinnedProjectIds,
-      inactiveProjectIds,
-      projectActivity,
-      idleDays: state.idleDays,
-    },
-    truncated: true,
-  };
 }
 
 /** Recursively lists entries under `<projectPath>/.clubhouse` without following symlinks. */
@@ -436,464 +284,139 @@ export async function listClubhouseFilesConfined(
   }
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return { files: [], truncated: false };
 
+  const { take, wasCut } = roomIn([], maxBytes);
   const files: string[] = [];
-  let bytes = 2; // []
-  let truncated = false;
   const walk = async (dir: string, prefix: string): Promise<void> => {
-    if (truncated) return;
     const entries = await fsp.readdir(dir, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if (truncated) break;
+      if (wasCut()) return;
       if (entry.isSymbolicLink()) continue;
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-      const item = entry.isDirectory() ? `${rel}/` : rel;
-      const entryBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + 1;
-      if (files.length >= maxFiles || bytes + entryBytes > maxBytes) {
-        truncated = true;
-        break;
-      }
-      files.push(item);
-      bytes += entryBytes;
-      if (entry.isDirectory()) {
-        await walk(path.join(dir, entry.name), rel);
-      }
+      files.push(...take([entry.isDirectory() ? `${rel}/` : rel], maxFiles - files.length));
+      if (entry.isDirectory() && !wasCut()) await walk(path.join(dir, entry.name), rel);
     }
   };
   await walk(clubhouseDir, '');
-  return { files, truncated };
+  return { files, truncated: wasCut() };
 }
 
 export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
-  async function findProject(projectId: string): Promise<Project | null> {
-    const projects = await deps.listProjects();
-    return projects.find((p) => p.id === projectId) ?? null;
-  }
-
-  async function checkPathAllowed(projectPath: string, authorized: () => boolean): Promise<AppParityReply | null> {
-    try {
-      await deps.assertAllowedPath(projectPath);
-    } catch {
-      // telemetry-exempt: sandbox refusal maps to a closed 403 without leaking host paths
-      if (!authorized()) return revoked();
-      return refuse(403, 'path_not_allowed');
-    }
-    if (!authorized()) return revoked();
-    return null;
-  }
-
-  async function readRepoKeys(authorized: () => boolean): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    const projects = await deps.listProjects();
-    if (!authorized()) return revoked();
-    const rawRepoKeys = await deps.repoKeysFor(projects);
-    if (!authorized()) return revoked();
-    const { repoKeys, truncated } = capRepoKeys(rawRepoKeys);
-    return { status: 200, body: truncated ? { repoKeys, truncated: true } : { repoKeys } };
-  }
-
-  async function checkGit(projectIdRaw: string, authorized: () => boolean): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    const projectId = decodeParityId(projectIdRaw);
-    if (!projectId) return refuse(400, 'invalid_id');
-    const project = await findProject(projectId);
-    if (!authorized()) return revoked();
-    if (!project) return refuse(404, 'project_not_found');
-    const pathRefusal = await checkPathAllowed(project.path, authorized);
-    if (pathRefusal) return pathRefusal;
-    const isGitRepo = await deps.isInsideGitRepo(project.path);
-    if (!authorized()) return revoked();
-    return { status: 200, body: { isGitRepo } };
-  }
-
-  async function gitInit(projectIdRaw: string, rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    const projectId = decodeParityId(projectIdRaw);
-    if (!projectId) return refuse(400, 'invalid_id');
-    if (rawBody !== undefined && (!isPlainRecord(rawBody) || Object.keys(rawBody).length > 0)) {
-      return refuse(400, 'invalid_body');
-    }
-    const project = await findProject(projectId);
-    if (!authorized()) return revoked();
-    if (!project) return refuse(404, 'project_not_found');
-    const pathRefusal = await checkPathAllowed(project.path, authorized);
-    if (pathRefusal) return pathRefusal;
-    if (!authorized()) return revoked();
-    const ok = await deps.gitInit(project.path);
-    if (!authorized()) return ok ? committedAfterRevoke() : revoked();
-    return { status: 200, body: { ok }, ...(ok ? { committed: true } : {}) };
-  }
-
-  async function reorderProjects(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['orderedIds']))) {
-      return refuse(400, 'invalid_body');
-    }
-    if (!Array.isArray(rawBody.orderedIds) || rawBody.orderedIds.length > MAX_PROJECT_IDS) {
-      return refuse(400, 'invalid_body');
-    }
-    const orderedIds: string[] = [];
-    for (const id of rawBody.orderedIds) {
-      if (typeof id !== 'string' || !isValidParityId(id)) return refuse(400, 'invalid_id');
-      orderedIds.push(id);
-    }
-    if (!authorized()) return revoked();
-    let projects: Project[];
-    try {
-      projects = await deps.reorderProjects(orderedIds, () => {
-        if (!authorized()) throw new RevokedBeforeCommitError();
-      });
-    } catch (err) {
-      if (err instanceof RevokedBeforeCommitError) return revoked();
-      throw err;
-    }
-    deps.broadcastSnapshotRefresh();
-    if (!authorized()) return committedAfterRevoke();
-    const { projects: bounded, truncated } = capProjectsReply(projects);
-    return { status: 200, body: truncated ? { projects: bounded, truncated: true } : { projects: bounded }, committed: true };
-  }
-
-  async function listClubhouseFiles(projectIdRaw: string, authorized: () => boolean): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    const projectId = decodeParityId(projectIdRaw);
-    if (!projectId) return refuse(400, 'invalid_id');
-    const project = await findProject(projectId);
-    if (!authorized()) return revoked();
-    if (!project) return refuse(404, 'project_not_found');
-    const pathRefusal = await checkPathAllowed(project.path, authorized);
-    if (pathRefusal) return pathRefusal;
-    const rawResult = await deps.listClubhouseFiles(project.path);
-    if (!authorized()) return revoked();
-    const rawFiles = Array.isArray(rawResult) ? rawResult : rawResult.files;
-    const walkerTruncated = !Array.isArray(rawResult) && rawResult.truncated === true;
-    const { files, truncated: capTruncated } = capClubhouseFiles(rawFiles);
-    const truncated = walkerTruncated || capTruncated;
-    return { status: 200, body: truncated ? { files, truncated: true } : { files } };
-  }
-
-  async function applyProjectState(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['op']))) {
-      return refuse(400, 'invalid_body');
-    }
-    if (!isPlainRecord(rawBody.op) || typeof rawBody.op.type !== 'string') {
-      return refuse(400, 'invalid_body');
-    }
-    const allowedOpKeys = Object.prototype.hasOwnProperty.call(PROJECT_STATE_OP_KEYS, rawBody.op.type)
-      ? PROJECT_STATE_OP_KEYS[rawBody.op.type as ProjectStateOp['type']]
-      : undefined;
-    if (!allowedOpKeys || !hasOnlyBodyKeys(rawBody.op, allowedOpKeys)) {
-      return refuse(400, 'invalid_body');
-    }
-    const op = parseProjectStateOp(rawBody.op);
-    if (!op) return refuse(400, 'invalid_body');
-    if ('projectId' in op && !isValidParityId(op.projectId)) return refuse(400, 'invalid_id');
-    if ('projectIds' in op) {
-      if (op.projectIds.length > MAX_PROJECT_IDS) return refuse(400, 'invalid_body');
-      if (op.projectIds.some((id) => !isValidParityId(id))) return refuse(400, 'invalid_id');
-    }
-    if (!deps.isProjectStateReady()) return refuse(409, 'project_state_not_ready');
-    if (!authorized()) return revoked();
-    const changed = deps.applyProjectStateChange(op);
-    deps.broadcastSnapshotRefresh();
-    if (!authorized()) return changed ? committedAfterRevoke() : revoked();
-    const { state, truncated } = capProjectState(deps.getProjectState());
-    return { status: 200, body: truncated ? { state, truncated: true } : { state }, ...(changed ? { committed: true } : {}) };
-  }
-
-  async function writeLaunchWrapper(
-    projectIdRaw: string,
-    rawBody: unknown,
-    authorized: () => boolean,
-  ): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    const projectId = decodeParityId(projectIdRaw);
-    if (!projectId) return refuse(400, 'invalid_id');
-    if (
-      !isPlainRecord(rawBody)
-      || !hasOnlyBodyKeys(rawBody, new Set(['wrapper']))
-      || !Object.prototype.hasOwnProperty.call(rawBody, 'wrapper')
-    ) {
-      return refuse(400, 'invalid_body');
-    }
-    const parsed = parseLaunchWrapperPayload(rawBody.wrapper);
-    if (parsed === 'invalid') return refuse(400, 'invalid_body');
-    const project = await findProject(projectId);
-    if (!authorized()) return revoked();
-    if (!project) return refuse(404, 'project_not_found');
-    const pathRefusal = await checkPathAllowed(project.path, authorized);
-    if (pathRefusal) return pathRefusal;
-    if (!authorized()) return revoked();
-    const precondition = () => {
-      if (!authorized()) throw new RevokedBeforeCommitError();
-    };
-    try {
-      if (parsed === null) {
-        await deps.writeLaunchWrapper(project.path, undefined, precondition, { clearCatalogSnapshot: true });
-      } else {
-        await deps.writeLaunchWrapper(project.path, parsed, precondition);
-      }
-    } catch (err) {
-      if (err instanceof RevokedBeforeCommitError) return revoked();
-      throw err;
-    }
-    deps.broadcastSnapshotRefresh();
-    if (!authorized()) return committedAfterRevoke();
-    if (parsed === null) {
-      return { status: 200, body: { ok: true, configured: false }, committed: true };
-    }
-    const envNames = parsed.env ? Object.keys(parsed.env).sort() : [];
-    return {
-      status: 200,
-      body: {
-        ok: true,
-        configured: true,
-        binary: parsed.binary,
-        separator: parsed.separator,
-        envNames,
-        hasEnv: envNames.length > 0,
-      },
-      committed: true,
-    };
-  }
-
-  async function writeMcpCatalog(
-    projectIdRaw: string,
-    rawBody: unknown,
-    authorized: () => boolean,
-  ): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    const projectId = decodeParityId(projectIdRaw);
-    if (!projectId) return refuse(400, 'invalid_id');
-    if (
-      !isPlainRecord(rawBody)
-      || !hasOnlyBodyKeys(rawBody, new Set(['catalog']))
-      || !Object.prototype.hasOwnProperty.call(rawBody, 'catalog')
-    ) {
-      return refuse(400, 'invalid_body');
-    }
-    const catalog = parseMcpCatalogPayload(rawBody.catalog);
-    if (catalog === 'invalid') return refuse(400, 'invalid_body');
-    const project = await findProject(projectId);
-    if (!authorized()) return revoked();
-    if (!project) return refuse(404, 'project_not_found');
-    const pathRefusal = await checkPathAllowed(project.path, authorized);
-    if (pathRefusal) return pathRefusal;
-    if (!authorized()) return revoked();
-    try {
-      await deps.writeMcpCatalog(project.path, catalog, () => {
-        if (!authorized()) throw new RevokedBeforeCommitError();
-      });
-    } catch (err) {
-      if (err instanceof RevokedBeforeCommitError) return revoked();
-      throw err;
-    }
-    deps.broadcastSnapshotRefresh();
-    if (!authorized()) return committedAfterRevoke();
-    return { status: 200, body: { ok: true, count: catalog.length }, committed: true };
-  }
-
-  async function writeDefaultMcps(
-    projectIdRaw: string,
-    rawBody: unknown,
-    authorized: () => boolean,
-  ): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    const projectId = decodeParityId(projectIdRaw);
-    if (!projectId) return refuse(400, 'invalid_id');
-    if (
-      !isPlainRecord(rawBody)
-      || !hasOnlyBodyKeys(rawBody, new Set(['mcpIds']))
-      || !Object.prototype.hasOwnProperty.call(rawBody, 'mcpIds')
-    ) {
-      return refuse(400, 'invalid_body');
-    }
-    if (!isLaunchCatalogIds(rawBody.mcpIds)) return refuse(400, 'invalid_body');
-    const mcpIds = rawBody.mcpIds.slice();
-    if (Buffer.byteLength(JSON.stringify(mcpIds), 'utf8') > MAX_DEFAULT_MCPS_BYTES) {
-      return refuse(400, 'invalid_body');
-    }
-    const project = await findProject(projectId);
-    if (!authorized()) return revoked();
-    if (!project) return refuse(404, 'project_not_found');
-    const pathRefusal = await checkPathAllowed(project.path, authorized);
-    if (pathRefusal) return pathRefusal;
-    if (!authorized()) return revoked();
-    try {
-      await deps.writeDefaultMcps(project.path, mcpIds, () => {
-        if (!authorized()) throw new RevokedBeforeCommitError();
-      });
-    } catch (err) {
-      if (err instanceof RevokedBeforeCommitError) return revoked();
-      throw err;
-    }
-    deps.broadcastSnapshotRefresh();
-    if (!authorized()) return committedAfterRevoke();
-    return { status: 200, body: { ok: true, mcpIds }, committed: true };
-  }
-
-  async function applyProjectLinks(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['op']))) {
-      return refuse(400, 'invalid_body');
-    }
-    if (!isPlainRecord(rawBody.op) || typeof rawBody.op.type !== 'string') {
-      return refuse(400, 'invalid_body');
-    }
-    const allowedOpKeys = Object.prototype.hasOwnProperty.call(PROJECT_LINKS_OP_KEYS, rawBody.op.type)
-      ? PROJECT_LINKS_OP_KEYS[rawBody.op.type as ProjectLinksOp['type']]
-      : undefined;
-    if (!allowedOpKeys || !hasOnlyBodyKeys(rawBody.op, allowedOpKeys)) {
-      return refuse(400, 'invalid_body');
-    }
-    let op: ProjectLinksOp;
-    try {
-      op = parseProjectLinksOp(rawBody.op);
-    } catch {
-      // telemetry-exempt: invalid op maps to closed 400 without exposing raw input.
-      return refuse(400, 'invalid_body');
-    }
-    if (!authorized()) return revoked();
-    let result: { view: ProjectLinksView; committed: boolean };
-    try {
-      result = await deps.applyProjectLinks(op, () => authorized());
-    } catch (err) {
-      if (err instanceof RevokedBeforeCommitError) return revoked();
-      const message = err instanceof Error ? err.message : '';
-      if (message === 'Project link pairing changed.') return revoked();
-      if (!authorized()) return revoked();
-      if (message === 'Annex identity is not ready for project links.') return refuse(409, 'project_links_not_ready');
-      if (message.includes('isn’t paired now') || message.includes("isn't paired now")) return refuse(409, 'peer_not_paired');
-      if (message === 'Too many project link records.') return refuse(409, 'project_links_limit_reached');
-      if (message.startsWith('Invalid project') || message.startsWith('Invalid remote project') || message === 'A project cannot link to itself.') {
-        return refuse(400, 'invalid_body');
-      }
-      if (message.startsWith('Only a paired controller')) return refuse(403, 'peer_role_not_allowed');
-      throw err;
-    }
-    deps.broadcastSnapshotRefresh();
-    if (!authorized()) return result.committed ? committedAfterRevoke() : revoked();
-    const { view, truncated } = capProjectLinksView(result.view);
-    return {
-      status: 200,
-      body: truncated ? { view, truncated: true } : { view },
-      ...(result.committed ? { committed: true } : {}),
-    };
-  }
-
-  async function resetProject(
-    projectIdRaw: string,
-    rawBody: unknown,
-    authorized: () => boolean,
-  ): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    const projectId = decodeParityId(projectIdRaw);
-    if (!projectId) return refuse(400, 'invalid_id');
-    if (
-      !isPlainRecord(rawBody)
-      || !hasOnlyBodyKeys(rawBody, new Set(['confirmName']))
-      || typeof rawBody.confirmName !== 'string'
-      || rawBody.confirmName.length === 0
-      || rawBody.confirmName.length > MAX_RESET_CONFIRM_NAME_LENGTH
-      || rawBody.confirmName.includes('\0')
-    ) {
-      return refuse(400, 'invalid_body');
-    }
-    const project = await findProject(projectId);
-    if (!authorized()) return revoked();
-    if (!project) return refuse(404, 'project_not_found');
-    const expectedName = project.displayName || project.name;
-    if (rawBody.confirmName !== expectedName) {
-      return refuse(400, 'confirmation_required');
-    }
-    const pathRefusal = await checkPathAllowed(project.path, authorized);
-    if (pathRefusal) return pathRefusal;
-    const exists = await deps.clubhouseDirExists(project.path);
-    if (!authorized()) return revoked();
-    if (!exists) {
-      return { status: 200, body: { ok: true } };
-    }
-    let deleteStarted = false;
-    try {
-      await deps.resetProject(
-        project.path,
-        () => {
-          if (!authorized()) throw new RevokedBeforeCommitError();
-        },
-        () => {
-          deleteStarted = true;
-        },
-      );
-    } catch (err) {
-      if (err instanceof RevokedBeforeCommitError) return revoked();
-      if (!authorized()) {
-        if (deleteStarted) {
-          deps.broadcastSnapshotRefresh();
-          return committedAfterRevoke();
-        }
-        return revoked();
-      }
-      // telemetry-exempt: matches local project:reset-project returning false on rm failure without exposing host paths.
-      return { status: 200, body: { ok: false } };
-    }
-    deps.broadcastSnapshotRefresh();
-    if (!authorized()) return committedAfterRevoke();
-    return { status: 200, body: { ok: true }, committed: true };
-  }
-
-  async function reviewImportRetirement(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    if (
-      !isPlainRecord(rawBody)
-      || !hasOnlyBodyKeys(rawBody, new Set(['agentId', 'importId', 'destination']))
-      || typeof rawBody.agentId !== 'string' || rawBody.agentId.length === 0 || rawBody.agentId.length > 200
-      || typeof rawBody.importId !== 'string' || rawBody.importId.length === 0 || rawBody.importId.length > 200
-      || typeof rawBody.destination !== 'string' || rawBody.destination.length === 0 || rawBody.destination.length > 4096
-    ) {
-      return refuse(400, 'invalid_body');
-    }
-    const result = await deps.reviewImportRetirement(rawBody.agentId, rawBody.importId, rawBody.destination);
-    if (!authorized()) return revoked();
-    if (Buffer.byteLength(JSON.stringify(result), 'utf8') > MAX_IMPORT_RETIRE_REPLY_BYTES) {
-      return refuse(500, 'response_too_large');
-    }
-    return { status: 200, body: result };
-  }
-
-  async function retireImport(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    if (
-      !isPlainRecord(rawBody)
-      || !hasOnlyBodyKeys(rawBody, new Set(['reviewId']))
-      || typeof rawBody.reviewId !== 'string' || rawBody.reviewId.length === 0 || rawBody.reviewId.length > 200
-    ) {
-      return refuse(400, 'invalid_body');
-    }
-    let committed = false;
-    const result = await deps.retireImport(rawBody.reviewId, {
-      precondition: () => {
-        if (!authorized()) {
-          throw new ImportError('authorization_revoked', 'This device is no longer authorized.');
-        }
-      },
-      onCommitted: () => {
-        committed = true;
-      },
+  /** A route about one project here, whose folder may be used. `parse` reads the body before anything is asked. */
+  function aboutProject<Input>(parse: (body: unknown) => Input, run: (access: ParityAccess, project: Project, input: Input) => Promise<ParityReply>) {
+    return (idRaw: string, body: unknown, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => {
+      const id = idFrom(idRaw);
+      const input = parse(body);
+      const project = (await access.step(() => deps.listProjects())).find((p) => p.id === id);
+      if (!project) return refuse(404, 'project_not_found');
+      await access.step(() => deps.assertAllowedPath(project.path), () => refuse(403, 'path_not_allowed'));
+      return run(access, project, input);
     });
-    if (committed) deps.broadcastSnapshotRefresh();
-    if (!authorized()) return committed ? committedAfterRevoke() : revoked();
-    if (!committed && result.ok === false && result.reason === 'authorization_revoked') {
-      return revoked();
-    }
-    if (Buffer.byteLength(JSON.stringify(result), 'utf8') > MAX_IMPORT_RETIRE_REPLY_BYTES) {
-      return refuse(500, 'response_too_large');
-    }
-    return {
-      status: 200,
-      body: result,
-      ...(committed ? { committed: true } : {}),
-    };
   }
+
+  const readProject = (run: (access: ParityAccess, project: Project) => Promise<ParityReply>) => (idRaw: string, authorized: () => boolean) =>
+    aboutProject(emptyBody, run)(idRaw, undefined, authorized);
+
+  /** A route with a body and no project in its path. */
+  const withBody = <Input>(parse: (body: unknown) => Input, run: (access: ParityAccess, input: Input, authorized: () => boolean) => Promise<ParityReply>) =>
+    (body: unknown, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => run(access, parse(body), authorized));
+
+  /** Makes a change that every connected computer is to see. */
+  const change = (access: ParityAccess, work: (at: Saving) => Promise<ParityReply>, refusal?: (error: unknown) => ParityReply | undefined) =>
+    saving(access, work, { shown: deps.broadcastSnapshotRefresh, refusal });
+
+  const readRepoKeys = (authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async ({ step }) => {
+    const projects = await step(() => deps.listProjects());
+    const found = await step(() => deps.repoKeysFor(projects));
+    const { takeNamed, wasCut } = roomIn({}, MAX_REPO_KEYS_BYTES);
+    return okUnlessCut({ repoKeys: takeNamed(found, MAX_PROJECT_IDS) }, wasCut());
+  });
+
+  const checkGit = readProject(async ({ step }, project) => ok({ isGitRepo: await step(() => deps.isInsideGitRepo(project.path)) }));
+
+  const listClubhouseFiles = readProject(async ({ step }, project) => {
+    const { files, truncated } = await step(() => deps.listClubhouseFiles(project.path));
+    return okUnlessCut({ files }, truncated);
+  });
+
+  const gitInit = aboutProject(emptyBody, (access, project) => saving(access, async ({ made }) => {
+    const done = await deps.gitInit(project.path);
+    if (done) made();
+    return ok({ ok: done });
+  }));
+
+  const reorderProjects = withBody(orderFrom, (access, orderedIds) => change(access, async ({ check, made }) => {
+    const projects = await deps.reorderProjects(orderedIds, check);
+    made();
+    const { take, wasCut } = roomIn([], MAX_PROJECTS_REPLY_BYTES);
+    return okUnlessCut({ projects: take(projects, MAX_PROJECT_IDS) }, wasCut());
+  }));
+
+  const applyProjectState = withBody(stateOpFrom, async (access, op) => {
+    if (!deps.isProjectStateReady()) return refuse(409, 'project_state_not_ready');
+    return change(access, async ({ made }) => {
+      if (deps.applyProjectStateChange(op)) made();
+      return cappedState(deps.getProjectState());
+    });
+  });
+
+  /** A route that saves one of the settings a project starts its agents with. */
+  const saveSetting = <Input>(parse: (body: unknown) => Input, save: (projectPath: string, input: Input, check: () => void) => Promise<void>, saved: (input: Input) => object) =>
+    aboutProject(parse, (access, project, input) => change(access, async ({ check, made }) => {
+      await save(project.path, input, check);
+      made();
+      return ok({ ok: true, ...saved(input) });
+    }));
+
+  const writeLaunchWrapper = saveSetting(wrapperFrom, (projectPath, wrapper, check) => (
+    wrapper ? deps.writeLaunchWrapper(projectPath, wrapper, check) : deps.writeLaunchWrapper(projectPath, undefined, check, { clearCatalogSnapshot: true })
+  ), (wrapper) => {
+    if (!wrapper) return { configured: false };
+    const { binary, separator, env = {} } = wrapper;
+    // The names only: values may be secrets.
+    const envNames = Object.keys(env).sort();
+    return { configured: true, binary, separator, envNames, hasEnv: envNames.length > 0 };
+  });
+
+  const writeMcpCatalog = saveSetting(catalogFrom, deps.writeMcpCatalog, (catalog) => ({ count: catalog.length }));
+
+  const writeDefaultMcps = saveSetting(mcpIdsFrom, deps.writeDefaultMcps, (mcpIds) => ({ mcpIds }));
+
+  const applyProjectLinks = withBody(linksOpFrom, (access, op, authorized) => change(access, async ({ made }) => {
+    const { view, committed } = await deps.applyProjectLinks(op, authorized);
+    if (committed) made();
+    return cappedLinks(view);
+  }, linkRefusal));
+
+  const resetProject = aboutProject((body) => {
+    const { confirmName } = textsFrom(body, { confirmName: MAX_RESET_CONFIRM_NAME_LENGTH });
+    return textFrom(confirmName);
+  }, async (access, project, confirmName) => {
+    if (confirmName !== (project.displayName || project.name)) return refuse(400, 'confirmation_required');
+    if (!(await access.step(() => deps.clubhouseDirExists(project.path)))) return ok({ ok: true });
+    return change(access, async ({ check, made }) => {
+      await deps.resetProject(project.path, check, made);
+      made();
+      return ok({ ok: true });
+    }, () => ok({ ok: false })); // Like Reset project on this computer, which says only that it didn't work.
+  });
+
+  const importReply = (result: ImportUserResult<unknown>): ParityReply => (
+    jsonBytes(result) > MAX_IMPORT_RETIRE_REPLY_BYTES ? refuse(500, 'response_too_large') : ok(result)
+  );
+
+  const reviewImportRetirement = withBody(
+    (body) => textsFrom(body, { agentId: 200, importId: 200, destination: 4096 }),
+    async ({ step }, { agentId, importId, destination }) => importReply(await step(() => deps.reviewImportRetirement(agentId, importId, destination))),
+  );
+
+  const retireImport = withBody((body) => textsFrom(body, { reviewId: 200 }), (access, { reviewId }, authorized) => change(access, async ({ made }) => (
+    importReply(await deps.retireImport(reviewId, {
+      // The import service turns its own errors into a result, and access is checked again after it.
+      precondition: () => { if (!authorized()) throw new ImportError('authorization_revoked', 'This device is no longer authorized.'); },
+      onCommitted: made,
+    }))
+  )));
 
   return {
     readRepoKeys,

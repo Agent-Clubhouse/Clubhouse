@@ -72,16 +72,50 @@ export async function whileAuthorized(authorized: () => boolean, route: (access:
   }
 }
 
-/**
- * Makes a change, and marks its answer as committed. From when `made` says the change has begun, a
- * failure or an ended access means nobody can say how it went, and that is answered with `unknown`.
- */
-export async function changing(
-  { step, check }: ParityAccess,
-  { made, unknown, refusal }: { made: () => boolean; unknown: ParityReply; refusal?: (error: unknown) => Answer },
-  work: (check: () => void) => Promise<ParityReply>,
-): Promise<ParityReply> {
-  const ended = (): Answer => (made() ? unknown : undefined);
-  const reply = await step(() => work(() => check(ended)), (error) => ended() ?? refusal?.(error), ended);
+/** Whether this is a route ending with its answer. A service that catches errors has to let it through. */
+export const isRouteAnswer = (error: unknown): boolean => error instanceof RouteAnswered;
+
+interface Change {
+  /** Whether the change has begun. */
+  made: () => boolean;
+  /** The answer when access has ended by then. */
+  ended: ParityReply;
+  /** The answer when it fails after it began. Without one it is answered like a failure before that. */
+  failed?: ParityReply;
+  refusal?: (error: unknown) => Answer;
+}
+
+/** Makes a change, and marks its answer as committed once it has begun. An access that ended before that stops it. */
+export async function changing({ step, check }: ParityAccess, { made, ended, failed, refusal }: Change, work: (check: () => void) => Promise<ParityReply>): Promise<ParityReply> {
+  const lost = (): Answer => (made() ? ended : undefined);
+  const reply = await step(() => { check(); return work(() => check(lost)); }, (error) => (made() ? failed : undefined) ?? refusal?.(error), lost);
   return made() ? { ...reply, committed: true } : reply;
+}
+
+const REVOKED_AFTER_COMMIT: ParityReply = { status: 409, body: { error: 'authorization_revoked_after_commit', committed: true }, committed: true };
+
+export interface Saving {
+  /** For the service to call right before it saves. Stops the route if access has ended. */
+  check: () => void;
+  /** Says that something is saved. */
+  made: () => void;
+}
+
+/**
+ * Makes a change whose service says when it's saved. `shown` runs once that is so, also when the rest
+ * fails, to tell everyone else. A caller whose access ended by then hears that it was saved.
+ */
+export function saving(
+  access: ParityAccess,
+  work: (at: Saving) => Promise<ParityReply>,
+  { shown, refusal }: { shown?: () => void; refusal?: (error: unknown) => Answer } = {},
+): Promise<ParityReply> {
+  let saved = false;
+  return changing(access, { made: () => saved, ended: REVOKED_AFTER_COMMIT, refusal }, async (check) => {
+    try {
+      return await work({ check, made: () => { saved = true; } });
+    } finally {
+      if (saved) shown?.();
+    }
+  });
 }
