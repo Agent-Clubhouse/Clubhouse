@@ -134,16 +134,21 @@ function isFileReceipt(v: unknown): v is FileReceipt {
     && (p.verified === undefined || typeof p.verified === 'boolean');
 }
 
-/** One chain per store file, so concurrent edits of different workspace files never lose each other's entries. */
-const storeLocks = new Map<string, Promise<unknown>>();
-function withStoreLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = storeLocks.get(key) ?? Promise.resolve();
-  const next = prev.then(fn, fn);
-  const tail = next.then(() => {}, () => {});
-  storeLocks.set(key, tail);
-  void tail.then(() => { if (storeLocks.get(key) === tail) storeLocks.delete(key); });
-  return next;
+/** Runs work one at a time per key, in this process. */
+function keyedLock(): <T>(key: string, fn: () => Promise<T>) => Promise<T> {
+  const locks = new Map<string, Promise<unknown>>();
+  return (key, fn) => {
+    const prev = locks.get(key) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    const tail = next.then(() => {}, () => {});
+    locks.set(key, tail);
+    void tail.then(() => { if (locks.get(key) === tail) locks.delete(key); });
+    return next;
+  };
 }
+
+/** One chain per store file, so concurrent edits of different workspace files never lose each other's entries. */
+const withStoreLock = keyedLock();
 
 /**
  * A JSON map in one owner-only file, replaced atomically (written, synced,
@@ -487,15 +492,7 @@ async function swapFile(
 }
 
 /** Serialize Clubhouse's own edits of the same file inside this process. */
-const fileLocks = new Map<string, Promise<unknown>>();
-function withFileLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = fileLocks.get(key) ?? Promise.resolve();
-  const next = prev.then(fn, fn);
-  const tail = next.then(() => {}, () => {});
-  fileLocks.set(key, tail);
-  void tail.then(() => { if (fileLocks.get(key) === tail) fileLocks.delete(key); });
-  return next;
-}
+const withFileLock = keyedLock();
 
 /**
  * The committed receipt, after settling a pending record a crash left. A
@@ -619,7 +616,13 @@ export const fail = (relFile: string, code: AntigravityWorkspaceErrorCode, reaso
   throw new AntigravityWorkspaceError(code, `${relFile}: ${reason}. Fix the file, then wake the agent again.`);
 };
 
-// ── One owned member (hooks.json and similar) ──────────────────────────────
+/** The containers Clubhouse still owns after an edit took `removed` out and, when `added` is given, put that one in. */
+export const containersAfter = (owned: CommittedOwnership, removed: string[], added?: string | null): string[] => {
+  const kept = owned.containers.filter((c) => !removed.includes(c));
+  return added && !kept.includes(added) ? [...kept, added] : kept;
+};
+
+// ── One owned member (the hook, the MCP bridge) ────────────────────────────
 
 /** What Clubhouse writes when the file is absent, before its lines go in. */
 export const TOP_LEVEL_SKELETON = '{}\n';
@@ -628,6 +631,15 @@ export interface OwnedMember {
   /** Null for a top-level member; else the top-level object holding it. */
   container: string | null;
   key: string;
+}
+
+export interface OwnedMemberOptions extends FileOptions {
+  /** What Clubhouse writes when the file is absent. Default TOP_LEVEL_SKELETON. */
+  skeleton?: string;
+  /** What a refusal calls the member. Default 'entry'. */
+  noun?: string;
+  /** Added to the refusal of a member Clubhouse has no record of writing. */
+  collisionHint?: string;
 }
 
 /**
@@ -640,7 +652,7 @@ export async function insertOwnedMember(
   worktree: string,
   relFile: string,
   member: OwnedMember & { valueJsonText: string },
-  options: FileOptions = {},
+  options: OwnedMemberOptions = {},
 ): Promise<{ file: string; created: boolean }> {
   try { JSON.parse(member.valueJsonText); }
   catch {
@@ -651,16 +663,20 @@ export async function insertOwnedMember(
   const slot = slotOf(member.container, member.key);
   const line = memberLine(member.key, member.valueJsonText);
   const { file, created } = await transact(worktree, relFile, options, (current, owned) => {
-    const stripped = stripOwned(current ?? TOP_LEVEL_SKELETON, owned, (s) => s === slot);
+    const stripped = stripOwned(current ?? options.skeleton ?? TOP_LEVEL_SKELETON, owned, (s) => s === slot);
     if (stripped.ok === false) return fail(relFile, stripped.code, stripped.reason);
     if (keysOf(stripped.text, member.container).includes(member.key)) {
-      return fail(relFile, 'collision', `a ${JSON.stringify(member.key)} entry that Clubhouse has no record of writing is configured`);
+      // No adoption from matching bytes (a start interrupted before its receipt was committed lands here too).
+      return fail(relFile, 'collision', `a ${JSON.stringify(member.key)} ${options.noun ?? 'entry'} that Clubhouse has no record of writing is configured${options.collisionHint ?? ''}`);
     }
     const next = insertLines(stripped.text, member.container, [line]);
     if (next.ok === false) return fail(relFile, next.code, next.reason);
-    const containers = owned.containers.filter((c) => !stripped.removedContainers.includes(c));
-    if (next.addedContainer && member.container) containers.push(member.container);
-    return { next: next.text, owned: { ...owned, created: owned.created || current === null, members: { ...owned.members, [slot]: [sha256(line)] }, containers } };
+    return { next: next.text, owned: {
+      ...owned,
+      created: owned.created || current === null,
+      members: { ...owned.members, [slot]: [sha256(line)] },
+      containers: containersAfter(owned, stripped.removedContainers, next.addedContainer ? member.container : null),
+    } };
   });
   return { file, created };
 }
@@ -678,7 +694,7 @@ export async function removeOwnedMember(
   worktree: string,
   relFile: string,
   member: OwnedMember,
-  options: FileOptions & { skeleton?: string } = {},
+  options: OwnedMemberOptions = {},
 ): Promise<RemoveResult> {
   const slot = slotOf(member.container, member.key);
   try {
@@ -691,10 +707,10 @@ export async function removeOwnedMember(
       if (stripped.removed.length === 0) return 'unchanged';
       const members = { ...owned.members };
       delete members[slot];
-      const nextOwned: CommittedOwnership = { ...owned, members, containers: owned.containers.filter((c) => !stripped.removedContainers.includes(c)) };
+      const nextOwned: CommittedOwnership = { ...owned, members, containers: containersAfter(owned, stripped.removedContainers) };
       return { next: finalText(stripped.text, nextOwned, options.skeleton ?? TOP_LEVEL_SKELETON), owned: nextOwned };
     });
-    if (leftover) return { repair: `a ${JSON.stringify(member.key)} entry that Clubhouse has no record of writing is still configured` };
+    if (leftover) return { repair: `a ${JSON.stringify(member.key)} ${options.noun ?? 'entry'} that Clubhouse has no record of writing is still configured` };
     return result.deleted ? 'deleted' : result.changed ? 'restored' : 'clean';
   } catch (err) {
     if (err instanceof AntigravityWorkspaceError) return { repair: err.message };
