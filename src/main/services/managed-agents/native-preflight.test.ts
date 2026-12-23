@@ -492,6 +492,12 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
       'escape = "\\e"\n',
       'escape = "\\x41"\n',
       'time = 07:32\n',
+      // Not TOML: a lone carriage return doesn't end a comment, and must not hide a table from the scan either.
+      'model = "a" # note\r["mcp_servers".x]\n',
+      '[a.\rhooks]\n',
+      'model = "a\u0001"\n',
+      `deep = ${'['.repeat(34)}${']'.repeat(34)}\n`,
+      `deep = ${'['.repeat(20_000)}\n`,
     ]) {
       writeRel('.codex/config.toml', malicious);
       await expect(enforceNativeInputPreflight(wt, 'codex-cli', backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
@@ -516,6 +522,10 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
     expect(scanTomlRootKeys(fs.readFileSync(path.join(wt, '.codex/config.toml'), 'utf-8'))).toEqual({
       ok: true,
       rootKeys: ['model', 'retries', 'hex_flag', 'ratio', 'enabled', 'created', 'features', 'profiles'],
+    });
+    // Keys the way TOML spells them, one name each, after a byte order mark and with Windows line ends.
+    expect(scanTomlRootKeys(`\uFEFF"m\\u0063p_servers".a = 1\r\n3.14 = 1\r\n[[x.y]]\r\n[x.z]\r\n[__proto__]\r\ndeep = ${'['.repeat(33)}${']'.repeat(33)}`)).toEqual({
+      ok: true, rootKeys: ['mcp_servers', '3', 'x', '__proto__'],
     });
     expect((await enforceNativeInputPreflight(wt, 'codex-cli', backupRoot)).status).toBe('clean');
     expect(() => assertNoAmbientNativeInputsSync(wt, 'codex-cli')).not.toThrow();
