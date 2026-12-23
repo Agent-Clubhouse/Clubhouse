@@ -565,12 +565,14 @@ function addMember(input: NetworkMember, from: string, s: MembershipState): bool
 }
 
 /**
- * Whether this computer paired with a member itself, rather than learning of it from another
- * device. Pairing here is the only thing that saves this computer's own fingerprint as `addedBy`;
- * a row without one, or with anything else in it, doesn't count.
+ * Whether a removal of `removed` counts when `from` delivers it: the whole rule, in one place.
+ * It counts from the device itself, or from a member this computer paired with itself. Pairing
+ * here is the only thing that saves this computer's own fingerprint as `addedBy`; a member another
+ * device introduced, or one with nothing saved there, doesn't count.
  */
-function pairedHere(fingerprint: string): boolean {
-  const addedBy = annexPeers.getPeer(fingerprint)?.addedBy;
+function acceptsRemovalFrom(from: string, removed: string): boolean {
+  if (lower(from) === lower(removed)) return true;
+  const addedBy = annexPeers.getPeer(from)?.addedBy;
   return typeof addedBy === 'string' && isSelf(addedBy);
 }
 
@@ -584,7 +586,7 @@ function pairedHere(fingerprint: string): boolean {
 function applyRemoval(removal: NetworkRemoval, from: string, s: MembershipState): boolean {
   if (isSelf(removal.fingerprint)) return holdLeaveRequest(removal, from, s);
   // Not recorded either: a kept removal is passed on, and blocks the device from joining.
-  if (lower(from) !== lower(removal.fingerprint) && !pairedHere(from)) {
+  if (!acceptsRemovalFrom(from, removal.fingerprint)) {
     appLog('core:annex', 'debug', 'Ignored a removal from a member this computer did not pair with', { meta: { fingerprint: removal.fingerprint, from } });
     return false;
   }
