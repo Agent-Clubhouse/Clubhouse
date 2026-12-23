@@ -50,6 +50,8 @@ import {
   agentCallPayloadHash, validGroupAgentCallIntent, type GroupAgentCallIntent,
   type AnnexDeliveryStore, type DeliveryOutboxItem, type DurableAgentCall, type ReceiverDelivery, type SenderDelivery,
 } from './annex-delivery-store';
+import { isRecord, onlyKeys } from '../../shared/records';
+import { closedRecord, copyFields, listOf, oneOf, openRecord, optional, text, whole } from '../../shared/shapes';
 import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexDeliveryReceipt, AnnexDeliveryStatus, AuthenticatedAnnexOrigin } from '../../shared/annex-delivery';
 import {
   connectionAuthority, connectionDirectionActive, getConnectionDirection, listAllConnectionDirections, onConnectionGrantsChanged,
@@ -767,7 +769,7 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   // A connection made under an earlier pairing with that computer sends nothing until the person turns it back on here.
   const saved = federationDirection({ agentId: callerId }, { agentId: to, machineId: machine }) ? undefined : getConnectionDirection({ agentId: callerId }, { agentId: to, machineId: machine });
   if (saved && !connectionDirectionActive(saved)) return textResult(`This connection was made before ${machineName} was removed or paired again, so it is off. Turn it back on in the Connections card.`, true);
-  if (context !== undefined && !validContext(context)) return textResult('The trusted Annex causal context is invalid.', true);
+  if (context !== undefined && !isContext(context)) return textResult('The trusted Annex causal context is invalid.', true);
   args = structuredClone(args);
   if (context) context = structuredClone(context);
   const controllerLink = federationDirection({ agentId: callerId }, { agentId: to, machineId: machine })
@@ -906,8 +908,7 @@ export async function forwardWakeAgentCall(callerId: string, targetId: string, t
     admit: () => {
       const machine = remoteMachineOf(targetId), owner = transport, store = deliveries, self = selfFingerprint(), generation = lifecycle;
       if (!machine || !self || !owner || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callId)) return { result: failure('invalid_wake_call') };
-      if (options.requestIds && (!Array.isArray(options.requestIds) || !options.requestIds.length || options.requestIds.length > 2
-        || options.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200))) return { result: failure('invalid_wake_approval') };
+      if (options.requestIds && (!isApproval(options.requestIds) || !options.requestIds.length)) return { result: failure('invalid_wake_approval') };
       if (held) {
         if (wakeCallFollowUpRefusal(callerId, targetId, args, callId) || !options.requestIds
           || deliveryHash([...options.requestIds].sort()) !== deliveryHash([...(held.requestIds ?? [])].sort())) return { result: failure('wake_follow_up_unavailable') };
@@ -1586,8 +1587,7 @@ export function forwardGroupAgentCall(callerId: string, targetId: string, group:
       const machine = remoteMachineOf(targetId), owner = transport, store = deliveries, self = selfFingerprint();
       if (!self || !machine || !owner || !validGroupAgentCallIntent(group) || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callId)
         || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callerId)) return { result: failure('not_sent', 'invalid_group_call') };
-      if (options.requestIds && (!Array.isArray(options.requestIds) || !options.requestIds.length || options.requestIds.length > 2
-        || options.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200))) return { result: failure('not_sent', 'invalid_group_approval') };
+      if (options.requestIds && (!isApproval(options.requestIds) || !options.requestIds.length)) return { result: failure('not_sent', 'invalid_group_approval') };
       const publication = captureControllerPublication(machine), generation = lifecycle;
       if (!directEpoch(publication.epoch)) return { result: failure('not_sent', 'pairing_unverified') };
       const pairing = savedMemberPairings.capture(machine);
@@ -2019,56 +2019,37 @@ function receiveHeldMessage(machine: string, body: AgentCallBody, authority?: Gr
   }
 }
 
+const isId = text(200, 1);
+const isApproval = listOf(isId, 2);
+const isIssued = (value: unknown): value is string => text(100, 1)(value) && Number.isFinite(Date.parse(value));
+const isIntent = closedRecord({ version: oneOf(1), issuedAt: isIssued });
+const isContext = closedRecord({ rootId: isId, depth: whole(0), parentId: optional(isId) });
+const senderFields = { agentId: (value: unknown): value is string => isId(value) && !value.includes('@'), name: isId, projectName: optional(isId) };
+const callFields = {
+  v: oneOf(AGENT_CALL_VERSION), callId: isId, to: isId, tool: text(100, 1), args: isRecord, from: openRecord(senderFields),
+  context: optional(isContext), epoch: optional(closedRecord({ sender: isId, receiver: isId })),
+  group: optional(validGroupAgentCallIntent), groupApproval: optional(isApproval), groupIssuedAt: optional(isIssued),
+  wake: optional(isIntent), wakeApproval: optional(isApproval), heldMessage: optional(isIntent),
+};
+const isCall = openRecord(callFields);
+
+/** A copy of the call's own fields, or null when it isn't one. A group, wake or held call has no other fields. */
 function parseBody(raw: unknown): AgentCallBody | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const b = raw as Record<string, unknown>;
-  const from = b.from as Record<string, unknown> | undefined;
-  const str = (v: unknown, max = 200) => typeof v === 'string' && v.length > 0 && v.length <= max;
-  if (b.v !== AGENT_CALL_VERSION || !str(b.callId) || !str(b.to) || !str(b.tool, 100)) return null;
-  if (!from || !str(from.agentId) || String(from.agentId).includes('@') || !str(from.name)) return null;
-  if (from.projectName !== undefined && !str(from.projectName)) return null;
-  if (!b.args || typeof b.args !== 'object' || Array.isArray(b.args)) return null;
-  if (b.group !== undefined && !validGroupAgentCallIntent(b.group)) return null;
-  if (b.group !== undefined && (Object.keys(b).some(key => !['v', 'callId', 'from', 'to', 'tool', 'args', 'context', 'epoch', 'group', 'groupApproval', 'groupIssuedAt'].includes(key))
-    || Object.keys(from).some(key => !['agentId', 'name', 'projectName'].includes(key)))) return null;
-  if (b.group !== undefined && (!str(b.groupIssuedAt, 100) || !Number.isFinite(Date.parse(b.groupIssuedAt as string)))) return null;
-  if (b.groupIssuedAt !== undefined && !b.group) return null;
-  if (b.groupApproval !== undefined && (!b.group || !Array.isArray(b.groupApproval) || b.groupApproval.length > 2
-    || b.groupApproval.some(id => !str(id)))) return null;
-  if (b.wake !== undefined) {
-    const wake = b.wake as Record<string, unknown>;
-    if (!wake || typeof wake !== 'object' || Array.isArray(wake) || wake.version !== 1 || !str(wake.issuedAt, 100) || !Number.isFinite(Date.parse(wake.issuedAt as string))
-      || Object.keys(wake).some(key => !['version', 'issuedAt'].includes(key)) || b.group || b.tool !== WAKE_TOOL || !directEpoch(b.epoch as AnnexDeliveryEpoch | undefined)) return null;
-    if (Object.keys(b).some(key => !['v', 'callId', 'from', 'to', 'tool', 'args', 'context', 'epoch', 'wake', 'wakeApproval'].includes(key))) return null;
+  if (!isCall(raw)) return null;
+  const { group, wake, heldMessage } = raw;
+  const only = (...own: string[]) => onlyKeys(raw, ['v', 'callId', 'from', 'to', 'tool', 'args', 'context', 'epoch', ...own]);
+  if (group ? !raw.groupIssuedAt || !only('group', 'groupApproval', 'groupIssuedAt') : raw.groupIssuedAt || raw.groupApproval) return null;
+  if (wake ? raw.tool !== WAKE_TOOL || !directEpoch(raw.epoch) || !only('wake', 'wakeApproval') : raw.wakeApproval) return null;
+  if (raw.wakeApproval && !raw.wakeApproval.length) return null;
+  if (heldMessage) {
+    if (raw.tool !== 'send_message' || !directEpoch(raw.epoch) || !only('heldMessage')) return null;
+    const identifier = /^held_([0-9a-z]+)_[0-9a-f-]{36}$/.exec(raw.callId);
+    if (!identifier || parseInt(identifier[1], 36) !== Date.parse(heldMessage.issuedAt)) return null;
   }
-  if (b.wakeApproval !== undefined && (!b.wake || !Array.isArray(b.wakeApproval) || !b.wakeApproval.length || b.wakeApproval.length > 2 || b.wakeApproval.some(id => !str(id)))) return null;
-  if (b.heldMessage !== undefined) {
-    const held = b.heldMessage as Record<string, unknown>;
-    if (!held || typeof held !== 'object' || Array.isArray(held) || held.version !== 1 || !str(held.issuedAt, 100) || !Number.isFinite(Date.parse(held.issuedAt as string))
-      || Object.keys(held).some(key => !['version', 'issuedAt'].includes(key)) || b.group || b.wake || b.tool !== 'send_message' || !directEpoch(b.epoch as AnnexDeliveryEpoch | undefined)
-      || (b.args as Record<string, unknown>).hold_if_sleeping !== true) return null;
-    const identifier = (b.callId as string).match(/^held_([0-9a-z]+)_[0-9a-f-]{36}$/);
-    if (!identifier || parseInt(identifier[1], 36) !== Date.parse(held.issuedAt as string)) return null;
-    if (Object.keys(b).some(key => !['v', 'callId', 'from', 'to', 'tool', 'args', 'context', 'epoch', 'heldMessage'].includes(key))) return null;
-    if (Object.keys(from).some(key => !['agentId', 'name', 'projectName'].includes(key))) return null;
-  }
-  if ((b.args as Record<string, unknown>).hold_if_sleeping === true && !b.heldMessage) return null;
-  if (b.context !== undefined && !validContext(b.context)) return null;
-  if (b.epoch !== undefined && (!b.epoch || typeof b.epoch !== 'object'
-    || !str((b.epoch as AnnexDeliveryEpoch).sender) || !str((b.epoch as AnnexDeliveryEpoch).receiver)
-    || Object.keys(b.epoch).some((k) => !['sender', 'receiver'].includes(k)))) return null;
-  return {
-    v: AGENT_CALL_VERSION, callId: b.callId as string, to: b.to as string, tool: b.tool as string, args: (b.group ? structuredClone(b.args) : b.args) as Record<string, unknown>,
-    from: { agentId: from.agentId as string, name: from.name as string, ...(from.projectName !== undefined && { projectName: from.projectName as string }) },
-    ...(b.context !== undefined && { context: b.context as AnnexCallContext }),
-    ...(b.epoch !== undefined && { epoch: b.epoch as AnnexDeliveryEpoch }),
-    ...(b.group !== undefined && { group: structuredClone(b.group) as GroupAgentCallIntent }),
-    ...(b.groupApproval !== undefined && { groupApproval: [...b.groupApproval as string[]] }),
-    ...(b.groupIssuedAt !== undefined && { groupIssuedAt: b.groupIssuedAt as string }),
-    ...(b.wake !== undefined && { wake: structuredClone(b.wake) as NonNullable<AgentCallBody['wake']> }),
-    ...(b.wakeApproval !== undefined && { wakeApproval: [...b.wakeApproval as string[]] }),
-    ...(b.heldMessage !== undefined && { heldMessage: structuredClone(b.heldMessage) as NonNullable<AgentCallBody['heldMessage']> }),
-  };
+  if (!!heldMessage !== (raw.args.hold_if_sleeping === true)) return null;
+  if ((group || heldMessage) && !onlyKeys(raw.from, Object.keys(senderFields))) return null;
+  const call = group || wake || heldMessage ? structuredClone(raw) : raw;
+  return copyFields<AgentCallBody>(callFields, { ...call, from: copyFields(senderFields, call.from) });
 }
 
 /** Cache protection only. Malformed/oversized/ambiguous envelopes never become replayable answers. */
@@ -2079,14 +2060,6 @@ export function guardedGroupAgentCallEnvelope(body: string | undefined): boolean
     if (!value || typeof value !== 'object' || Array.isArray(value) || Object.prototype.hasOwnProperty.call(value, 'group') || Object.prototype.hasOwnProperty.call(value, 'heldMessage') || value.tool === WAKE_TOOL) return true;
     return parseBody(value) === null;
   } catch { return true; }
-}
-
-function validContext(raw: unknown): raw is AnnexCallContext {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const c = raw as Record<string, unknown>;
-  const id = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 200;
-  return id(c.rootId) && Number.isSafeInteger(c.depth) && Number(c.depth) >= 0
-    && (c.parentId === undefined || id(c.parentId)) && Object.keys(c).every((k) => ['rootId', 'depth', 'parentId'].includes(k));
 }
 
 /**
