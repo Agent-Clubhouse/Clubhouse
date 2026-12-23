@@ -375,7 +375,7 @@ describe('readProjectAgentDefaults', () => {
 
 describe('writeProjectAgentDefaults', () => {
   it.each([false, true])('marks a defaults write pending before its first read and clears it on completion/failure (%s)', async (fail) => {
-    let finish!: (value: string) => void;
+    let finish: ((value: string) => void) | undefined;
     vi.mocked(fsp.readFile).mockImplementationOnce(() => new Promise<string>((r) => { finish = r; }));
     vi.mocked(fsp.writeFile).mockImplementation(async () => { if (fail) throw new Error('synthetic write failure'); });
     const before = projectSettingsMutationState(PROJECT);
@@ -384,7 +384,9 @@ describe('writeProjectAgentDefaults', () => {
     expect(projectSettingsMutationState(PROJECT).pending).toBe(true);
     expect(projectSettingsMutationState(PROJECT + '/.').pending).toBe(true);
     expect(projectSettingsMutationState(PROJECT).generation).toBeGreaterThan(before.generation);
-    finish('{}');
+    expect(finish).toBeUndefined();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    finish!('{}');
     expect(await settled).toBe(fail ? 'failed' : 'saved');
     expect(projectSettingsMutationState(PROJECT).pending).toBe(false);
   });
