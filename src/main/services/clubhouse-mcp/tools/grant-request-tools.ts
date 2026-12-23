@@ -49,7 +49,7 @@ import { callerGrants, checkGrantRequestCaller, connectionReadEvidence } from '.
 import { registerGlobalTool } from '../tool-registry';
 import { cachedComputers } from './remote-snapshots';
 import { textResult } from '../tool-result';
-import { objectSchema } from '../input-schema';
+import { enumField, objectSchema, stringField } from '../input-schema';
 import { samePath } from '../../../util/same-path';
 
 const GROUP_PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -312,20 +312,12 @@ export function registerGrantRequestTools(): void {
         + 'If the user explicitly enabled Change own permissions = Allow, local requests apply immediately with audit history and one-click undo (meta-permissions, raising agent.dispose, and remote/federated turns still require or block approval). '
         + 'Ask only for what the task needs. You can\'t change permissions for other agents.',
       inputSchema: objectSchema({
-        action: { type: 'string', enum: [...GRANT_ACTIONS], description: 'The permission, as a refusal names it (for example settings.app.write).' },
-        target: {
-          type: 'string',
-          enum: [...REQUEST_GRANT_TARGETS],
-          description: 'Where: self, parent (your orchestrator), my_helpers, created_by_me (only for connection.bootstrap), connected (agents you are connected to), remote_dispatcher (another computer’s Dispatcher), group_members, group_project (with group_project_id), own_project, any_project, app, any, or action (with action_id).',
-        },
-        mode: {
-          type: 'string',
-          enum: ['off', 'ask', 'allow'],
-          description: 'Desired mode: "off" (never), "ask" (ask first), or "allow" (always). Defaults to "allow".',
-        },
-        action_id: { type: 'string', description: 'With target "action": the Action\'s id.' },
-        group_project_id: { type: 'string', description: 'With target "group_project": the group project\'s id.' },
-        reason: { type: 'string', description: 'Why you need this change, in a sentence or two. The user sees this.' },
+        action: enumField([...GRANT_ACTIONS], 'The permission, as a refusal names it (for example settings.app.write).'),
+        target: enumField([...REQUEST_GRANT_TARGETS], 'Where: self, parent (your orchestrator), my_helpers, created_by_me (only for connection.bootstrap), connected (agents you are connected to), remote_dispatcher (another computer’s Dispatcher), group_members, group_project (with group_project_id), own_project, any_project, app, any, or action (with action_id).'),
+        mode: enumField(['off', 'ask', 'allow'], 'Desired mode: "off" (never), "ask" (ask first), or "allow" (always). Defaults to "allow".'),
+        action_id: stringField('With target "action": the Action\'s id.'),
+        group_project_id: stringField('With target "group_project": the group project\'s id.'),
+        reason: stringField('Why you need this change, in a sentence or two. The user sees this.'),
       }, ['action', 'target', 'reason']),
     },
     async (agentId, args) => {
@@ -562,7 +554,7 @@ export function registerGrantRequestTools(): void {
         + 'Read-only: only a person answers them, in Needs you on any paired desktop or phone. '
         + 'Without machine, other_computers adds each other computer\'s Clubhouse permission requests from its last snapshot, with its age (other_computers does not include CLI prompts). '
         + 'With machine, that computer\'s Dispatcher lists its own, under its own permissions and approval (older computers may omit CLI prompts).',
-      inputSchema: objectSchema({ machine: { type: 'string', description: 'Optional paired computer name or fingerprint from list_other_dispatchers. That computer\'s Dispatcher runs this read under its own permissions and approval; its own list is returned.' } }),
+      inputSchema: objectSchema({ machine: stringField('Optional paired computer name or fingerprint from list_other_dispatchers. That computer\'s Dispatcher runs this read under its own permissions and approval; its own list is returned.') }),
     },
     async () => {
       const now = Date.now();

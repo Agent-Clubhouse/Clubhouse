@@ -33,7 +33,7 @@ import {
 } from '../../../../shared/helper-evals';
 import type { DurableAgentConfig } from '../../../../shared/types';
 import { errorResult, jsonResult } from '../tool-result';
-import { objectSchema } from '../input-schema';
+import { enumField, numberField, objectSchema, stringField } from '../input-schema';
 import { McpArgError } from './validation';
 
 const ALLOWED_ARG_KEYS = new Set(['helper', 'summary', 'artifacts', 'learnings', 'gotchas', 'reviewFeedback']);
@@ -264,35 +264,15 @@ export function registerHelperCloseoutTool(): void {
         'Callable by a helper for itself (omit helper) or by its direct parent orchestrator for its own direct helper (pass helper). ' +
         'Strictly optional and never required for hand_off or dispose_helper; capped at 16 KiB UTF-8 after secret and local-path scrubbing.',
       inputSchema: objectSchema({
-        helper: {
-          type: 'string',
-          description: 'Optional helper id or name when a direct parent writes a closeout for its own helper. Omit when a helper writes its own closeout.',
-        },
-        summary: {
-          type: 'string',
-          minLength: 1,
-          maxLength: HELPER_CLOSEOUT_MAX_SUMMARY_CHARS,
-          description: 'Concise outcome summary (required, max 2000 characters).',
-        },
+        helper: stringField('Optional helper id or name when a direct parent writes a closeout for its own helper. Omit when a helper writes its own closeout.'),
+        summary: stringField('Concise outcome summary (required, max 2000 characters).', { minLength: 1, maxLength: HELPER_CLOSEOUT_MAX_SUMMARY_CHARS }),
         artifacts: {
           type: 'array',
           maxItems: HELPER_CLOSEOUT_MAX_ARTIFACTS,
-          items: {
-            type: 'object',
-            properties: {
-              kind: {
-                type: 'string',
-                enum: [...HELPER_ARTIFACT_KINDS],
-                description: 'Artifact reference kind.',
-              },
-              ref: {
-                type: 'string',
-                maxLength: 500,
-                description: 'Scrubbed URL, commit SHA, branch name, or repo-relative path (never an absolute local path).',
-              },
-            },
-            required: ['kind', 'ref'],
-          },
+          items: objectSchema({
+            kind: enumField([...HELPER_ARTIFACT_KINDS], 'Artifact reference kind.'),
+            ref: stringField('Scrubbed URL, commit SHA, branch name, or repo-relative path (never an absolute local path).', { maxLength: 500 }),
+          }, ['kind', 'ref']),
           description: 'Optional links and artifacts (max 20 items).',
         },
         learnings: {
@@ -310,12 +290,7 @@ export function registerHelperCloseoutTool(): void {
         reviewFeedback: {
           type: 'object',
           properties: {
-            rounds: {
-              type: 'number',
-              minimum: 0,
-              maximum: HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS,
-              description: 'Optional number of review rounds (non-negative integer).',
-            },
+            rounds: numberField('Optional number of review rounds (non-negative integer).', { minimum: 0, maximum: HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS }),
             notes: {
               type: 'array',
               maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,

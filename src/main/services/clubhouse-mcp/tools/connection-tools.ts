@@ -22,7 +22,7 @@ import { registerGroupProjectManagementTools } from './group-project-management-
 import { registerGlobalTool, type ToolRegistrationOptions } from '../tool-registry';
 import { bindingManager } from '../binding-manager';
 import type { McpToolDefinition, McpToolResult } from '../types';
-import { objectSchema } from '../input-schema';
+import { booleanField, objectSchema, stringField } from '../input-schema';
 import { McpArgError, optionalBoolean, requireString } from './validation';
 import { agentRegistry, getAgentProjectPath } from '../../agent-registry';
 import * as agentConfig from '../../agent-config';
@@ -709,15 +709,11 @@ export function registerConnectionTools(): void {
   const helperMembershipOptions: ToolRegistrationOptions = {
     group: 'orchestration', grant: { actions: ['connection.manage'], target: 'agent_arg', from: { args: ['helper'], names: 'self_and_helpers' } },
   };
-  const helperMembershipSchema: McpToolDefinition['inputSchema'] = {
-    type: 'object',
-    properties: {
-      group_project: { type: 'string', description: PROJECT_REF },
-      project: { type: 'string', description: 'Legacy alias for group_project.' },
-      helper: { type: 'string', description: AGENT_REF },
-    },
-    required: ['helper'],
-  };
+  const helperMembershipSchema: McpToolDefinition['inputSchema'] = objectSchema({
+    group_project: stringField(PROJECT_REF),
+    project: stringField('Legacy alias for group_project.'),
+    helper: stringField(AGENT_REF),
+  }, ['helper']);
   registerGlobalTool('add_to_group_project', {
     description: 'Add you or one of your helpers to a group project. Supply group_project, or its legacy alias project. The membership is saved and comes back when Clubhouse restarts.',
     inputSchema: helperMembershipSchema,
@@ -732,10 +728,10 @@ export function registerConnectionTools(): void {
     { actions: ['connection.manage'] as const, target: 'agent_arg' as const, strictTargets: true, from: { args: ['agent'], names: 'registered' as const } },
     { actions: ['connection.manage'] as const, target: 'group_project_arg' as const, from: { args: ['project'] } },
   ];
-  const membershipSchema = { type: 'object' as const, properties: {
-    project: { type: 'string', description: 'Group project name or id.' },
-    agent: { type: 'string', description: 'A local durable agent or Dispatcher id or unique name.' },
-  }, required: ['project', 'agent'] };
+  const membershipSchema = objectSchema({
+    project: stringField('Group project name or id.'),
+    agent: stringField('A local durable agent or Dispatcher id or unique name.'),
+  }, ['project', 'agent']);
   registerGlobalTool('join_group_project', {
     description: 'Add an agent you may manage to a group project you may manage.', inputSchema: membershipSchema,
   }, answered('join_group_project', (caller, args) => handleAddToGroupProject(caller, args, true)), { ...connectionOptions, grant: membershipGrant });
@@ -752,9 +748,9 @@ export function registerConnectionTools(): void {
       'New directions allow status, output, reachability, messages, files and wake; clear and compact stay off. ' +
       'Set twoWay to connect both directions. Each direction is saved and read back; existing switches are kept.',
     inputSchema: objectSchema({
-      from: { type: 'string', description: CONNECTION_AGENT_REF },
-      to: { type: 'string', description: CONNECTION_AGENT_REF },
-      twoWay: { type: 'boolean', description: 'Also connect `to` back to `from`. Default false.' },
+      from: stringField(CONNECTION_AGENT_REF),
+      to: stringField(CONNECTION_AGENT_REF),
+      twoWay: booleanField('Also connect `to` back to `from`. Default false.'),
       allow: { type: 'array', items: { type: 'string', enum: CONNECTION_SWITCHES.map((s) => s.tool) }, description: 'Optional tools to allow on a new outgoing direction. Reset tools require your agent.reset grant on the receiver.' },
       allow_back: { type: 'array', items: { type: 'string', enum: CONNECTION_SWITCHES.map((s) => s.tool) }, description: 'Optional tools for the reverse direction; defaults to allow when given.' },
     }, ['from', 'to']),
@@ -765,27 +761,27 @@ export function registerConnectionTools(): void {
       'Remove a connection made with connect_agents. Set twoWay to remove both directions. ' +
       'Connections drawn on the canvas, and the connection between you and your helpers, stay.',
     inputSchema: objectSchema({
-      from: { type: 'string', description: CONNECTION_AGENT_REF },
-      to: { type: 'string', description: CONNECTION_AGENT_REF },
-      twoWay: { type: 'boolean', description: 'Also remove `to` → `from`. Default false.' },
-      two_way: { type: 'boolean', description: 'Compatibility spelling of twoWay.' },
+      from: stringField(CONNECTION_AGENT_REF),
+      to: stringField(CONNECTION_AGENT_REF),
+      twoWay: booleanField('Also remove `to` → `from`. Default false.'),
+      two_way: booleanField('Compatibility spelling of twoWay.'),
     }, ['from', 'to']),
   }, answered('disconnect_agents', handleDisconnectAgents), pairOptions);
 
   registerGlobalTool('set_connection_tools', {
     description: 'Set one direction of a connection you made. Other sources and directions stay unchanged. Returns saved switches. Reset tools require your agent.reset grant on the receiver. Dispatcher-owned connections keep their existing ownership rules.',
     inputSchema: objectSchema({
-      from: { type: 'string', description: CONNECTION_AGENT_REF },
-      to: { type: 'string', description: CONNECTION_AGENT_REF },
+      from: stringField(CONNECTION_AGENT_REF),
+      to: stringField(CONNECTION_AGENT_REF),
       allow: { type: 'array', items: { type: 'string', enum: CONNECTION_SWITCHES.map((s) => s.tool) } },
-      twoWay: { type: 'boolean', description: 'Also set the reverse direction. Default false.' },
-      two_way: { type: 'boolean', description: 'Compatibility spelling of twoWay for Dispatcher connections.' },
+      twoWay: booleanField('Also set the reverse direction. Default false.'),
+      two_way: booleanField('Compatibility spelling of twoWay for Dispatcher connections.'),
       allow_back: { type: 'array', items: { type: 'string', enum: CONNECTION_SWITCHES.map((s) => s.tool) } },
     }, ['from', 'to', 'allow']),
   }, handleSetConnectionTools, pairOptions);
 
   registerGlobalTool('list_connections', {
     description: 'View saved connections, sources, switches and whether you may change each direction. Follows connection.manage until connection.read is set. Leave agent out or pass your exact id to view your own without asking by default. Saved choices still apply. Where the default would ask first, skipping that also needs agent.read on yourself to be allowed. Names and addresses keep their existing checks. Changes need connection.manage.',
-    inputSchema: objectSchema({ agent: { type: 'string', description: 'Leave out or pass your exact own id to read your connections without asking by default; saved choices still apply. Where the default would ask first, skipping that also needs agent.read on yourself to be allowed. Your own name is checked like any other name. Another agent id or unique name, or an agentId@machine network address, needs connection.read (which follows connection.manage until set) on it.' } }),
+    inputSchema: objectSchema({ agent: stringField('Leave out or pass your exact own id to read your connections without asking by default; saved choices still apply. Where the default would ask first, skipping that also needs agent.read on yourself to be allowed. Your own name is checked like any other name. Another agent id or unique name, or an agentId@machine network address, needs connection.read (which follows connection.manage until set) on it.') }),
   }, answered('list_connections', handleListConnections, false), { group: 'connectionReads', grant: { actions: ['connection.read'], target: 'agent_arg', allowRemote: true, from: { args: ['agent'], names: 'registered', missing: 'caller' } } });
 }

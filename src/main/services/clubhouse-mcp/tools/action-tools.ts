@@ -56,7 +56,7 @@ import {
 } from '../../../../shared/actions';
 import { isRecord } from '../../../../shared/records';
 import { compactResult, jsonResult } from '../tool-result';
-import { objectSchema } from '../input-schema';
+import { booleanField, enumField, numberField, objectSchema, stringField } from '../input-schema';
 
 /** The permission each tool needs in the agent permission model (#2921). */
 export const ACTION_TOOL_PERMISSIONS = {
@@ -393,26 +393,26 @@ const TRIGGER_SCHEMA = {
   description: 'Local schedule, once, or event; no remote sources. Debounce: delaySeconds/delayMinutes; fixed window: coalesceSeconds. Throttle composes. Any watches readable durable and quick agents.',
   properties: {
     kind: { type: 'string', enum: ['schedule', 'once', 'event'] },
-    preset: { type: 'string', enum: [...SCHEDULE_PRESETS], description: 'Schedules: daily, weekdays, weekly, hourly, or cron for Custom (cron).' },
-    hour: { type: 'number', description: 'Schedules with a preset: hour, 0 to 23. Unused by hourly. Default 9.' },
-    minute: { type: 'number', description: 'Schedules with a preset: minute, 0 to 59. Default 0.' },
-    weekday: { type: 'number', description: 'Weekly schedules: 0 (Sunday) to 6 (Saturday). Default 1.' },
-    cron: { type: 'string', description: 'Schedules: a 5-field cron line in local time. Required for preset "cron"; filled in from hour and minute for the others.' },
-    missed: { type: 'string', enum: [...MISSED_RUN_RULES], description: 'Schedules: skip (default), once or each.' },
-    absenceMinutes: { type: 'number', minimum: MIN_ABSENCE_MINUTES, description: 'app.returned only: required absence in whole minutes, at least 5. Default 30. Tracking runs only while an enabled action uses this event.' },
+    preset: enumField([...SCHEDULE_PRESETS], 'Schedules: daily, weekdays, weekly, hourly, or cron for Custom (cron).'),
+    hour: numberField('Schedules with a preset: hour, 0 to 23. Unused by hourly. Default 9.'),
+    minute: numberField('Schedules with a preset: minute, 0 to 59. Default 0.'),
+    weekday: numberField('Weekly schedules: 0 (Sunday) to 6 (Saturday). Default 1.'),
+    cron: stringField('Schedules: a 5-field cron line in local time. Required for preset "cron"; filled in from hour and minute for the others.'),
+    missed: enumField([...MISSED_RUN_RULES], 'Schedules: skip (default), once or each.'),
+    absenceMinutes: numberField('app.returned only: required absence in whole minutes, at least 5. Default 30. Tracking runs only while an enabled action uses this event.', { minimum: MIN_ABSENCE_MINUTES }),
     afterLocalTime: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', description: 'Events only: run at or after this local wall-clock time, HH:MM. Events before it are ignored. Delayed and queued starts recheck the time. Also applies to Run now.' },
-    oncePerDay: { type: 'boolean', description: 'Events only: once per calendar day; moving the clock back gives no extra run. Starts consume the day, including Run now and failures. Skips do not. Saved across restarts.' },
-    coalesceSeconds: { type: 'number', minimum: MIN_COALESCE_SECONDS, maximum: MAX_COALESCE_SECONDS, description: 'Events: fixed 10 to 600 second window from the first event. Devices group separately. No delay or replay. Any-agent turns and quick finishes default to 60 and list unique readable agents.' },
+    oncePerDay: booleanField('Events only: once per calendar day; moving the clock back gives no extra run. Starts consume the day, including Run now and failures. Skips do not. Saved across restarts.'),
+    coalesceSeconds: numberField('Events: fixed 10 to 600 second window from the first event. Devices group separately. No delay or replay. Any-agent turns and quick finishes default to 60 and list unique readable agents.', { minimum: MIN_COALESCE_SECONDS, maximum: MAX_COALESCE_SECONDS }),
     throttle: {
       type: 'object', description: 'Events: per-Action sliding cap across all sources, including Run now and failures. Throttled skips consume no lifetime runs or calendar day. Composes with delay or coalescing.',
       properties: {
-        maxRuns: { type: 'number', minimum: 1, description: 'Maximum started runs in the sliding window, a positive whole number.' },
-        perMinutes: { type: 'number', minimum: 1, maximum: MAX_DELAY_MINUTES, description: 'Sliding window length in whole minutes, up to one week. Saved across restarts.' },
+        maxRuns: numberField('Maximum started runs in the sliding window, a positive whole number.', { minimum: 1 }),
+        perMinutes: numberField('Sliding window length in whole minutes, up to one week. Saved across restarts.', { minimum: 1, maximum: MAX_DELAY_MINUTES }),
       },
       required: ['maxRuns', 'perMinutes'],
     },
     at: { type: ['string', 'number'], description: 'Once: a date and time like 2026-11-08T09:00 (local time when no zone is given; a date alone is local midnight), or epoch milliseconds. Must be in the future.' },
-    event: { type: 'string', enum: [...ACTION_EVENT_KINDS], description: 'Events: what should happen.' },
+    event: enumField([...ACTION_EVENT_KINDS], 'Events: what should happen.'),
     source: {
       type: 'object',
       description: 'Agent: id/self, never Dispatcher. Project: id/name/path. App: kind app. Any: turns/quick finishes, needs agent.watch and agent.read. Device: optional deviceId/deviceKind, needs device.read.',
@@ -420,15 +420,15 @@ const TRIGGER_SCHEMA = {
         kind: { type: 'string', enum: ['agent', 'project', 'group_project', 'app', 'any', 'device'] },
         agentId: { type: 'string' },
         projectId: { type: 'string' },
-        groupProjectId: { type: 'string', description: 'Group project whose board is watched.' },
-        topic: { type: 'string', description: 'For message-posted events, an optional topic filter.' },
-        deviceId: { type: 'string', description: 'Devices only: one id from list_devices. Left out means any device directly seen by this computer.' },
-        deviceKind: { type: 'string', enum: ['computer', 'phone'], description: 'Devices only: filter to computers or phones. May be combined with deviceId.' },
+        groupProjectId: stringField('Group project whose board is watched.'),
+        topic: stringField('For message-posted events, an optional topic filter.'),
+        deviceId: stringField('Devices only: one id from list_devices. Left out means any device directly seen by this computer.'),
+        deviceKind: enumField(['computer', 'phone'], 'Devices only: filter to computers or phones. May be combined with deviceId.'),
       },
     },
-    delayMinutes: { type: 'number', minimum: 1, maximum: MAX_DELAY_MINUTES, description: 'Events: whole-minute trailing debounce. New events restart it; re-check when it ends. Survives restart. Required for idle unless using delaySeconds. No coalescing or any-agent source.' },
-    delaySeconds: { type: 'number', minimum: 1, maximum: MAX_DELAY_MINUTES * 60, description: 'Events: whole-second debounce, up to one week. New events restart it; re-check when it ends. Devices wait separately. Survives restart. Use instead of delayMinutes. No coalescing or any-agent source.' },
-    branch: { type: 'string', description: 'Git events: run only for this branch, e.g. "main".' },
+    delayMinutes: numberField('Events: whole-minute trailing debounce. New events restart it; re-check when it ends. Survives restart. Required for idle unless using delaySeconds. No coalescing or any-agent source.', { minimum: 1, maximum: MAX_DELAY_MINUTES }),
+    delaySeconds: numberField('Events: whole-second debounce, up to one week. New events restart it; re-check when it ends. Devices wait separately. Survives restart. Use instead of delayMinutes. No coalescing or any-agent source.', { minimum: 1, maximum: MAX_DELAY_MINUTES * 60 }),
+    branch: stringField('Git events: run only for this branch, e.g. "main".'),
   },
   required: ['kind'],
 };
@@ -443,39 +443,35 @@ const STEPS_SCHEMA = {
     description: 'The Dispatcher can target itself by id or "self" with wake or message. It cannot put itself to sleep or start quick agents.',
     properties: {
       kind: { type: 'string', enum: [...ACTION_STEP_KINDS] },
-      agentId: { type: 'string', description: 'Agent id or "self". Message only: id@machine for connected ordinary agents; agent/Dispatcher owner needs agent.message Allow. Ask first refuses. No remote wake/sleep or remote Dispatcher target.' },
-      prompt: { type: 'string', description: 'wake: optional first message. quick: the quick agent\'s task.' },
-      text: { type: 'string', description: 'message: the message. notify: the notice text.' },
-      topic: { type: 'string', description: 'group_post: the board topic.' },
-      delivery: { type: 'string', enum: ['queue', 'steer'], description: 'message: queue (default) or steer the current turn, falling back to queue if unsupported. A sleeping local target wakes with the message only if the owner may wake it. Otherwise refuses with a reason.' },
-      latestOnly: { type: 'boolean', description: 'message: replace older queued messages from this Action with its newest queued message. Default off. Does not replace user messages or messages from other Actions.' },
-      maxWaitMinutes: { type: 'number', minimum: 1, maximum: MAX_DELAY_MINUTES, description: 'message: maximum whole minutes undelivered in the queue, up to one week. Default no limit. On expiry the message is removed, logged and recorded as expired in run history.' },
-      projectId: { type: 'string', description: 'quick: the project to run in, by id, name or path. Left out: the worktree agent\'s project, or your own.' },
-      worktreeAgentId: { type: 'string', description: 'quick: run in this agent\'s worktree instead of the project root.' },
-      orchestrator: { type: 'string', description: 'quick: a CLI, or "auto" for helper routing. Left out: the project\'s provider, as before.' },
-      difficulty: { type: 'string', enum: ['easy', 'medium', 'hard'], description: 'quick with orchestrator "auto": task difficulty. Default: medium.' },
-      model: { type: 'string', description: 'quick: which model to use.' },
+      agentId: stringField('Agent id or "self". Message only: id@machine for connected ordinary agents; agent/Dispatcher owner needs agent.message Allow. Ask first refuses. No remote wake/sleep or remote Dispatcher target.'),
+      prompt: stringField('wake: optional first message. quick: the quick agent\'s task.'),
+      text: stringField('message: the message. notify: the notice text.'),
+      topic: stringField('group_post: the board topic.'),
+      delivery: enumField(['queue', 'steer'], 'message: queue (default) or steer the current turn, falling back to queue if unsupported. A sleeping local target wakes with the message only if the owner may wake it. Otherwise refuses with a reason.'),
+      latestOnly: booleanField('message: replace older queued messages from this Action with its newest queued message. Default off. Does not replace user messages or messages from other Actions.'),
+      maxWaitMinutes: numberField('message: maximum whole minutes undelivered in the queue, up to one week. Default no limit. On expiry the message is removed, logged and recorded as expired in run history.', { minimum: 1, maximum: MAX_DELAY_MINUTES }),
+      projectId: stringField('quick: the project to run in, by id, name or path. Left out: the worktree agent\'s project, or your own.'),
+      worktreeAgentId: stringField('quick: run in this agent\'s worktree instead of the project root.'),
+      orchestrator: stringField('quick: a CLI, or "auto" for helper routing. Left out: the project\'s provider, as before.'),
+      difficulty: enumField(['easy', 'medium', 'hard'], 'quick with orchestrator "auto": task difficulty. Default: medium.'),
+      model: stringField('quick: which model to use.'),
     },
     required: ['kind'],
   },
 };
 
 const ACTION_FIELDS = {
-  groupProjectId: { type: 'string', description: 'Create for this group project on its host; requires its Admin grant.' },
-  name: { type: 'string', description: 'Optional. Left out, a name is suggested from the trigger and first step.' },
+  groupProjectId: stringField('Create for this group project on its host; requires its Admin grant.'),
+  name: stringField('Optional. Left out, a name is suggested from the trigger and first step.'),
   trigger: TRIGGER_SCHEMA,
   steps: STEPS_SCHEMA,
-  overlap: {
-    type: 'string',
-    enum: ['skip', 'queue'],
-    description: 'When the trigger fires while this action\'s last run is still going: skip (default) or queue (run it after the current run).',
-  },
-  enabled: { type: 'boolean', description: 'On (default) or off.' },
+  overlap: enumField(['skip', 'queue'], 'When the trigger fires while this action\'s last run is still going: skip (default) or queue (run it after the current run).'),
+  enabled: booleanField('On (default) or off.'),
   endsAt: { anyOf: [{ type: 'number' }, { type: 'string' }, { type: 'null' }], description: 'Recurring actions: stop at a future absolute time, epoch ms or a date with timezone. A running run finishes normally. Pass null to remove.' },
   maxRuns: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'null' }], description: 'Recurring actions: lifetime started-run limit, including Run now and failures. Skips, including throttled runs, do not count. runsUsed survives restarts and edits. Pass null to remove.' },
 };
 
-const ID_FIELD = { id: { type: 'string', description: 'The action\'s id, from list_actions.' } };
+const ID_FIELD = { id: stringField('The action\'s id, from list_actions.') };
 
 const RESULT_NOTE =
   'Results use the same model as Settings > Actions, plus "description", the action in plain words. ' +
@@ -614,9 +610,9 @@ export function registerActionTools(): void {
         'any problem from its last run, next run time and last run, and optional endsAt, maxRuns and lifetime runsUsed. You see every action; you can change and run only those you made. ' +
         'With machine set, it reads that paired computer\'s actions instead. That read is read-only, and the other computer may ask its owner to approve it; ' +
         'if it does, the result carries an operationId and requestId, and you call list_actions again with both and the same machine once the owner has answered. ' + RESULT_NOTE,
-      inputSchema: objectSchema({ machine: { type: 'string', description: 'Optional paired computer alias or full fingerprint. Follow-ups require the original returned fingerprint.' },
-        operationId: { type: 'string', description: 'Opaque original Actions read operation; requires requestId and machine.' },
-        requestId: { type: 'string', description: 'Opaque original host approval; requires operationId and machine.' } }),
+      inputSchema: objectSchema({ machine: stringField('Optional paired computer alias or full fingerprint. Follow-ups require the original returned fingerprint.'),
+        operationId: stringField('Opaque original Actions read operation; requires requestId and machine.'),
+        requestId: stringField('Opaque original host approval; requires operationId and machine.') }),
     },
     (callerId, args) => args.machine !== undefined ? remoteActionsRead(callerId, args) : guarded('list_actions', callerId, args, (scope) => listActions(scope)),
     { ...LIST, preGrantRefusal: (args, caller) => {
@@ -694,7 +690,7 @@ export function registerActionTools(): void {
         oncePerDay: TRIGGER_SCHEMA.properties.oncePerDay,
         coalesceSeconds: TRIGGER_SCHEMA.properties.coalesceSeconds,
         throttle: TRIGGER_SCHEMA.properties.throttle,
-        note: { type: 'string', description: 'Optional. What the message should remind you of, e.g. "Tag the release." Left out, it says you asked to be told.' },
+        note: stringField('Optional. What the message should remind you of, e.g. "Tag the release." Left out, it says you asked to be told.'),
         name: ACTION_FIELDS.name,
       }, ['event']),
     },

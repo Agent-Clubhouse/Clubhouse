@@ -134,7 +134,7 @@ import { applyTemplateGrants } from '../../agent-grants-service';
 import { errorText } from '../../../../shared/error-text';
 import { guardedAnswer } from '../guarded-answer';
 import { jsonResult, textResult } from '../tool-result';
-import { objectSchema } from '../input-schema';
+import { enumField, objectSchema, stringField, stringListField } from '../input-schema';
 import { samePath } from '../../../util/same-path';
 import { serialQueue } from '../../../util/serial-queue';
 
@@ -1905,60 +1905,30 @@ export function registerHelperTools(): void {
         '(the one you name, else your helper template, which is the default helper template unless the person set one for you), with parts added or removed for it only, and persona is ignored. ' +
         'Naming a template or changing parts needs the person to let orchestrators choose helper templates; otherwise every helper gets your helper template. ' +
         'You own every helper you start: once its work is verified (nothing uncommitted or unpushed, and merged or pushed), record it with hand_off and dispose of it with dispose_helper so idle helpers do not pile up, unless it still holds unique work in progress, unlanded completed source, or a user-preserved named identity or custom setup.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          name: { type: 'string', description: 'The helper\'s name (also its default folder).' },
-          task: { type: 'string', description: 'The task, sent as the helper\'s first message.' },
-          persona: { type: 'string', description: 'Ignored: templates replace personas, so use template.' },
-          template: { type: 'string', description: `${NEEDS_MANAGED} The template to build the helper from (list_agent_templates). Leave out for your helper template (the default helper template unless the person set one for you).` },
-          addParts: { type: 'array', items: { type: 'string' }, description: `${NEEDS_MANAGED} Agent part ids (list_agent_parts) to add for this helper only.` },
-          removeParts: { type: 'array', items: { type: 'string' }, description: `${NEEDS_MANAGED} Agent part ids from the template to leave out for this helper only. To swap a part, remove one and add another. The Clubhouse MCP part can't be removed.` },
-          provider: {
-            type: 'string',
-            description: 'Optional CLI id for the helper, for example claude-code, codex-cli or copilot-cli. Defaults to yours when omitted. When Smart routing is on for you, default to "auto" with difficulty. Name a CLI, model or effort only when the user asked for it, or for a deliberate user-requested case such as a security review. The task needing it alone is not a reason. Clubhouse picks Claude Code or Codex, favoring the CLI that has used less of its plan limit. This balances plan use, not cost. Copilot is a last resort if allowed in Settings. Its quota is unknown, and it never outranks another eligible CLI, even one with low or temporarily unreadable quota. It refuses if Smart routing is off.',
-          },
-          cli: {
-            type: 'string',
-            description: 'The older name for provider, and it still works. Pass one of them. If both are given they must match.',
-          },
-          model: {
-            type: 'string',
-            description:
-              'Optional model for the helper: an id from list_models for the helper\'s CLI (or an alias that CLI accepts). ' +
-              'Refused if the CLI\'s live list doesn\'t have it; only warned if Clubhouse fell back to a list that may be stale.',
-          },
-          effort: {
-            type: 'string',
-            description:
-              'Optional reasoning effort, kept for every start and wake: one of the model\'s "efforts" from list_models. Defaults to what the CLI picks. ' +
-              'Antigravity accepts low, medium, high, xhigh or max even when per-model effort metadata is absent; advertised model-specific levels still apply. ' +
-              'Checked like model. A later change to the helper\'s model or CLI clears it.',
-          },
-          taskProfile: {
-            type: 'string', enum: [...HELPER_TASK_PROFILES],
-            description: 'Optional explicit task category for local Auto burn calibration. Never inferred from task text; omitted means unspecified.',
-          },
-          difficulty: {
-            type: 'string',
-            enum: [...HELPER_DIFFICULTIES],
-            description:
-              'Optional: how demanding the task is, so the model and effort come from the presets for the helper\'s CLI. It never changes the CLI. ' +
-              'easy: mechanical, well specified, easy to check. medium: normal feature or bug work in a known area with clear acceptance. ' +
-              'hard: ambiguous, cross-cutting, concurrency, security or data-loss risk, or a mistake that is costly to catch.',
-          },
-          access: { type: 'string', enum: ['same', ...FIVE_LEVELS, ...ACCESS_LEVELS], description: 'Access level: same (default), or a lower one: plan, ask, auto_edit, auto or full_access (standard, auto and bypass still work). A level above yours is refused.' },
-          branchFrom: { type: 'string', description: 'Optional branch or commit the helper\'s branch starts from. Defaults to HEAD.' },
-          folder: { type: 'string', description: 'Optional folder name under .clubhouse/agents/. Defaults to the name.' },
-          project: {
-            type: 'string',
-            description:
-              'Optional project name or path from list_projects, to start the helper in another project. ' +
-              'Defaults to yours. A project in the same git repository as yours is refused.',
-          },
-        },
-        required: ['name', 'task'],
-      },
+      inputSchema: objectSchema({
+        name: stringField('The helper\'s name (also its default folder).'),
+        task: stringField('The task, sent as the helper\'s first message.'),
+        persona: stringField('Ignored: templates replace personas, so use template.'),
+        template: stringField(`${NEEDS_MANAGED} The template to build the helper from (list_agent_templates). Leave out for your helper template (the default helper template unless the person set one for you).`),
+        addParts: stringListField(`${NEEDS_MANAGED} Agent part ids (list_agent_parts) to add for this helper only.`),
+        removeParts: stringListField(`${NEEDS_MANAGED} Agent part ids from the template to leave out for this helper only. To swap a part, remove one and add another. The Clubhouse MCP part can't be removed.`),
+        provider: stringField('Optional CLI id for the helper, for example claude-code, codex-cli or copilot-cli. Defaults to yours when omitted. When Smart routing is on for you, default to "auto" with difficulty. Name a CLI, model or effort only when the user asked for it, or for a deliberate user-requested case such as a security review. The task needing it alone is not a reason. Clubhouse picks Claude Code or Codex, favoring the CLI that has used less of its plan limit. This balances plan use, not cost. Copilot is a last resort if allowed in Settings. Its quota is unknown, and it never outranks another eligible CLI, even one with low or temporarily unreadable quota. It refuses if Smart routing is off.'),
+        cli: stringField('The older name for provider, and it still works. Pass one of them. If both are given they must match.'),
+        model: stringField('Optional model for the helper: an id from list_models for the helper\'s CLI (or an alias that CLI accepts). ' +
+          'Refused if the CLI\'s live list doesn\'t have it; only warned if Clubhouse fell back to a list that may be stale.'),
+        effort: stringField('Optional reasoning effort, kept for every start and wake: one of the model\'s "efforts" from list_models. Defaults to what the CLI picks. ' +
+          'Antigravity accepts low, medium, high, xhigh or max even when per-model effort metadata is absent; advertised model-specific levels still apply. ' +
+          'Checked like model. A later change to the helper\'s model or CLI clears it.'),
+        taskProfile: enumField([...HELPER_TASK_PROFILES], 'Optional explicit task category for local Auto burn calibration. Never inferred from task text; omitted means unspecified.'),
+        difficulty: enumField([...HELPER_DIFFICULTIES], 'Optional: how demanding the task is, so the model and effort come from the presets for the helper\'s CLI. It never changes the CLI. ' +
+          'easy: mechanical, well specified, easy to check. medium: normal feature or bug work in a known area with clear acceptance. ' +
+          'hard: ambiguous, cross-cutting, concurrency, security or data-loss risk, or a mistake that is costly to catch.'),
+        access: enumField(['same', ...FIVE_LEVELS, ...ACCESS_LEVELS], 'Access level: same (default), or a lower one: plan, ask, auto_edit, auto or full_access (standard, auto and bypass still work). A level above yours is refused.'),
+        branchFrom: stringField('Optional branch or commit the helper\'s branch starts from. Defaults to HEAD.'),
+        folder: stringField('Optional folder name under .clubhouse/agents/. Defaults to the name.'),
+        project: stringField('Optional project name or path from list_projects, to start the helper in another project. ' +
+          'Defaults to yours. A project in the same git repository as yours is refused.'),
+      }, ['name', 'task']),
     },
     (agentId, args) => guarded('start_helper', agentId, () => startHelper(agentId, args)),
     // Choosing its template, parts or access gives the helper what agent.grant covers (#3000).
@@ -1982,7 +1952,7 @@ export function registerHelperTools(): void {
     'sleep_helper',
     {
       description: 'Put one of your helpers to sleep. Returns once it has stopped. Its worktree and session stay; wake_helper resumes it.',
-      inputSchema: objectSchema({ helper: { type: 'string', description: 'The helper\'s id or name.' } }, ['helper']),
+      inputSchema: objectSchema({ helper: stringField('The helper\'s id or name.') }, ['helper']),
     },
     (agentId, args) => guarded('sleep_helper', agentId, () => sleepHelper(agentId, args)),
     { group: 'orchestration', grant: { actions: ['agent.sleep'], target: 'my_helpers' } },
@@ -1995,8 +1965,8 @@ export function registerHelperTools(): void {
         'Wake one of your sleeping helpers, resuming its last session (or starting a fresh session if an Auto-routed helper switches CLI), optionally with a message. ' +
         'A running helper just gets the message.',
       inputSchema: objectSchema({
-        helper: { type: 'string', description: 'The helper\'s id or name.' },
-        message: { type: 'string', description: 'Optional message for the helper.' },
+        helper: stringField('The helper\'s id or name.'),
+        message: stringField('Optional message for the helper.'),
       }, ['helper']),
     },
     (agentId, args) => guarded('wake_helper', agentId, () => wakeHelper(agentId, args)),
@@ -2010,7 +1980,7 @@ export function registerHelperTools(): void {
         'List registered Clubhouse projects (name, path, default branch). Omit machine for this computer; name a paired computer for its authorized catalog, labelled by computer and observation time, even when its Dispatcher is off. Hidden rows are counted without names or paths. Recipient Ask returns opaque operationId/requestId/expiry; only after a human answer, explicitly repeat with those exact IDs and the original computer’s full fingerprint (aliases are not accepted for follow-up). Uncertain outcomes never auto-retry. ' +
         'Local helper markers say which can take a helper from you: your own project is marked "yours"; ' +
         'projects marked "sameRepository" (the same git repository as yours) or "notGit" can\'t take a helper from you.',
-      inputSchema: objectSchema({ machine: { type: 'string', description: 'Paired computer name or full fingerprint. Omit for this computer; an invalid or unavailable remote never falls back locally.' }, operationId: { type: 'string', description: 'Original opaque pending read operation; only for explicit follow-up.' }, requestId: { type: 'string', description: 'Original recipient approval request; requires operationId and machine.' } }),
+      inputSchema: objectSchema({ machine: stringField('Paired computer name or full fingerprint. Omit for this computer; an invalid or unavailable remote never falls back locally.'), operationId: stringField('Original opaque pending read operation; only for explicit follow-up.'), requestId: stringField('Original recipient approval request; requires operationId and machine.') }),
     },
     (agentId, args) => guarded('list_projects', agentId, () => listProjects(agentId, args)),
     // The Dispatcher (#2536) gets it too; it is in no project, so nothing is "yours". Its chat (#3913)
@@ -2034,8 +2004,8 @@ export function registerHelperTools(): void {
         'For helper agents: send a message to the agent that started you (your parent), such as ' +
         'progress, a question or your result. Agents without a parent get an error.',
       inputSchema: objectSchema({
-        text: { type: 'string', description: 'The message.' },
-        message: { type: 'string', description: 'Same as text, for callers that use that name.' },
+        text: stringField('The message.'),
+        message: stringField('Same as text, for callers that use that name.'),
       }),
     },
     (agentId, args) => guarded('message_parent', agentId, () => messageParent(agentId, args)),
