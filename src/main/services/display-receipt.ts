@@ -5,7 +5,7 @@ export const displayAnswer = (item: DisplayValue<unknown>) => ({ state: item.sta
   sources: item.inputs.map(({ field, source }) => ({ field, source })) });
 
 /** Reads once and leaves a receipt that is current while reading again gives the same `answer`. */
-export function readWithReceipt<T>(read: () => T, answer: (value: T) => unknown, receipts: DisplayReceipt[] | undefined): T {
+export function readWithReceipt<T>(read: () => T, answer: (value: NoInfer<T>) => unknown, receipts: DisplayReceipt[] | undefined): T {
   const value = read();
   if (receipts) {
     const admitted = JSON.stringify(answer(value));
