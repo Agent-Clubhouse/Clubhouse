@@ -727,34 +727,6 @@ async function writeSettings(projectPath: string, settings: ProjectSettings, pre
   });
 }
 
-async function resolveSourceSubdirSegments(
-  projectPath: string,
-  field: 'defaultSkillsPath' | 'defaultAgentsPath',
-  defaultSubdir: string,
-  kind: SafeEntryKind,
-): Promise<string[]> {
-  const clubhouse = await resolveExistingRoot(projectPath, ['.clubhouse'], kind);
-  if (!clubhouse) {
-    return ['.clubhouse', ...splitSafeRelativeSubdir(defaultSubdir, kind)];
-  }
-  const settingsFile = path.join(clubhouse.canonicalRoot, 'settings.json');
-  try {
-    const st = await fsp.lstat(settingsFile);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw invalidEntryPath(kind);
-    }
-  } catch (err) {
-    if (isEnoent(err)) {
-      return ['.clubhouse', ...splitSafeRelativeSubdir(defaultSubdir, kind)];
-    }
-    if (err instanceof InvalidEntryPathError && err.kind === kind) throw err;
-    throw invalidEntryPath(kind);
-  }
-  const settings = await readSettings(clubhouse.canonicalBase);
-  const subdir = settings[field] || defaultSubdir;
-  return ['.clubhouse', ...splitSafeRelativeSubdir(subdir, kind)];
-}
-
 /**
  * Shared safe relative subdir splitter reusing #4865 validation.
  */
@@ -762,17 +734,24 @@ export function splitSafeEntrySubdir(subdir: string, kind: 'skill' | 'agent temp
   return splitSafeRelativeSubdir(subdir, kind);
 }
 
+const SOURCE_FOLDERS = {
+  skill: { field: 'defaultSkillsPath', defaultSubdir: 'skills' },
+  'agent template': { field: 'defaultAgentsPath', defaultSubdir: 'agent-templates' },
+} as const;
+
 /**
- * Shared project source-directory resolver matching `writeSource*` / `deleteSource*`
- * (`defaultSkillsPath || 'skills'` and `defaultAgentsPath || 'agent-templates'`, with `.bak` fallback).
+ * Where a project keeps its source skills or agent templates: the folder its
+ * settings name (with `.bak` fallback), else the default one.
  */
 export async function resolveSourceEntryRootSegments(
   projectPath: string,
   kind: 'skill' | 'agent template',
 ): Promise<string[]> {
-  return kind === 'skill'
-    ? resolveSourceSubdirSegments(projectPath, 'defaultSkillsPath', 'skills', 'skill')
-    : resolveSourceSubdirSegments(projectPath, 'defaultAgentsPath', 'agent-templates', 'agent template');
+  const { field, defaultSubdir } = SOURCE_FOLDERS[kind];
+  const clubhouse = await resolveExistingRoot(projectPath, ['.clubhouse'], kind);
+  const hasSettings = clubhouse && await checkRegularFile(path.join(clubhouse.canonicalRoot, 'settings.json'), kind);
+  const saved = hasSettings ? (await readSettings(clubhouse.canonicalBase))[field] : undefined;
+  return ['.clubhouse', ...splitSafeRelativeSubdir(saved || defaultSubdir, kind)];
 }
 
 /**
@@ -818,62 +797,39 @@ export async function assertSafeExistingEntryTarget(
   return root.canonicalRoot;
 }
 
-export async function listSourceSkills(projectPath: string): Promise<SkillEntry[]> {
+async function listSourceEntries(projectPath: string, kind: 'skill' | 'agent template'): Promise<SkillEntry[]> {
   let rootSegments: string[];
   try {
-    rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultSkillsPath', 'skills', 'skill');
+    rootSegments = await resolveSourceEntryRootSegments(projectPath, kind);
   } catch {
-    // telemetry-exempt: invalid source skills path fails closed without listing.
+    // telemetry-exempt: invalid source path fails closed without listing.
     return [];
   }
-  const displaySkillsDir = path.join(projectPath, ...rootSegments);
+  const displayDir = path.join(projectPath, ...rootSegments);
   try {
-    const root = await resolveExistingRoot(projectPath, rootSegments, 'skill');
+    const root = await resolveExistingRoot(projectPath, rootSegments, kind);
     if (!root) return [];
     const entries = await fsp.readdir(root.canonicalRoot, { withFileTypes: true });
     const dirs = entries
       .filter((e) => !e.isSymbolicLink() && e.isDirectory() && isProviderSkillName(e.name) && !WINDOWS_RESERVED_NAME_RE.test(e.name));
     return Promise.all(dirs.map(async (e) => {
-      const canonicalSkillPath = path.join(root.canonicalRoot, e.name);
-      const displaySkillPath = path.join(displaySkillsDir, e.name);
-      const hasReadme = await isRegularFileNoFollow(path.join(canonicalSkillPath, 'README.md'));
-      return { name: e.name, path: displaySkillPath, hasReadme };
+      const hasReadme = await isRegularFileNoFollow(path.join(root.canonicalRoot, e.name, 'README.md'));
+      return { name: e.name, path: path.join(displayDir, e.name), hasReadme };
     }));
   } catch (err) {
     // telemetry-exempt: symlink/containment failures fail closed; other errors log sanitized code only.
-    if (err instanceof InvalidEntryPathError && err.kind === 'skill') return [];
-    appLog(LOG_NS, 'warn', 'Failed to list source skills', { meta: { code: errCode(err) } });
+    if (err instanceof InvalidEntryPathError && err.kind === kind) return [];
+    appLog(LOG_NS, 'warn', `Failed to list source ${kind}s`, { meta: { code: errCode(err) } });
     return [];
   }
 }
 
-export async function listSourceAgentTemplates(projectPath: string): Promise<AgentTemplateEntry[]> {
-  let rootSegments: string[];
-  try {
-    rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultAgentsPath', 'agent-templates', 'agent template');
-  } catch {
-    // telemetry-exempt: invalid source agent template path fails closed without listing.
-    return [];
-  }
-  const displayAgentsDir = path.join(projectPath, ...rootSegments);
-  try {
-    const root = await resolveExistingRoot(projectPath, rootSegments, 'agent template');
-    if (!root) return [];
-    const entries = await fsp.readdir(root.canonicalRoot, { withFileTypes: true });
-    const dirs = entries
-      .filter((e) => !e.isSymbolicLink() && e.isDirectory() && isProviderSkillName(e.name) && !WINDOWS_RESERVED_NAME_RE.test(e.name));
-    return Promise.all(dirs.map(async (e) => {
-      const canonicalAgentPath = path.join(root.canonicalRoot, e.name);
-      const displayAgentPath = path.join(displayAgentsDir, e.name);
-      const hasReadme = await isRegularFileNoFollow(path.join(canonicalAgentPath, 'README.md'));
-      return { name: e.name, path: displayAgentPath, hasReadme };
-    }));
-  } catch (err) {
-    // telemetry-exempt: symlink/containment failures fail closed; other errors log sanitized code only.
-    if (err instanceof InvalidEntryPathError && err.kind === 'agent template') return [];
-    appLog(LOG_NS, 'warn', 'Failed to list source agent templates', { meta: { code: errCode(err) } });
-    return [];
-  }
+export function listSourceSkills(projectPath: string): Promise<SkillEntry[]> {
+  return listSourceEntries(projectPath, 'skill');
+}
+
+export function listSourceAgentTemplates(projectPath: string): Promise<AgentTemplateEntry[]> {
+  return listSourceEntries(projectPath, 'agent template');
 }
 
 /**
@@ -881,7 +837,7 @@ export async function listSourceAgentTemplates(projectPath: string): Promise<Age
  */
 export async function writeSourceSkillContent(projectPath: string, skillName: string, content: string): Promise<void> {
   assertSafeEntryName(skillName, 'skill');
-  const rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultSkillsPath', 'skills', 'skill');
+  const rootSegments = await resolveSourceEntryRootSegments(projectPath, 'skill');
   await writeSafeEntryContent(projectPath, rootSegments, skillName, 'SKILL.md', content, 'skill');
 }
 
@@ -890,7 +846,7 @@ export async function writeSourceSkillContent(projectPath: string, skillName: st
  */
 export async function deleteSourceSkill(projectPath: string, skillName: string): Promise<void> {
   assertSafeEntryName(skillName, 'skill');
-  const rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultSkillsPath', 'skills', 'skill');
+  const rootSegments = await resolveSourceEntryRootSegments(projectPath, 'skill');
   await deleteSafeEntryDir(projectPath, rootSegments, skillName, 'skill');
 }
 
@@ -926,7 +882,7 @@ export async function readSourceMissionContent(projectPath: string, missionId: s
  */
 export async function writeSourceAgentTemplateContent(projectPath: string, agentName: string, content: string): Promise<void> {
   assertSafeEntryName(agentName, 'agent template');
-  const rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultAgentsPath', 'agent-templates', 'agent template');
+  const rootSegments = await resolveSourceEntryRootSegments(projectPath, 'agent template');
   await writeSafeEntryContent(projectPath, rootSegments, agentName, 'README.md', content, 'agent template');
 }
 
@@ -935,7 +891,7 @@ export async function writeSourceAgentTemplateContent(projectPath: string, agent
  */
 export async function deleteSourceAgentTemplate(projectPath: string, agentName: string): Promise<void> {
   assertSafeEntryName(agentName, 'agent template');
-  const rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultAgentsPath', 'agent-templates', 'agent template');
+  const rootSegments = await resolveSourceEntryRootSegments(projectPath, 'agent template');
   await deleteSafeEntryDir(projectPath, rootSegments, agentName, 'agent template');
 }
 
