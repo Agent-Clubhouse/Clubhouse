@@ -827,10 +827,12 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.markUncertain(inFlight.item, session, reason, sessionEndReason);
   }
 
-  /** Taken back into use; it still dispatches nothing while it is held (see isHeld). */
-  private reviveSession(session: ChatDriverSession): void {
+  /** Take a session back into use. It still dispatches nothing while it is held, as it is when nothing reads it (see isHeld). */
+  private takeBackSession(session: ChatDriverSession): void {
+    this.session = session;
     this.retiredSessions.delete(session);
     this.sessionTerminals.delete(session);
+    if (!this.pumping.has(session)) this.unobservedSessions.add(session);
   }
 
   /**
@@ -862,12 +864,10 @@ export class ChatAgentRuntime implements AgentRuntime {
    * nothing. wasStopped stays true.
    */
   private keepAfterFailedClose(session: ChatDriverSession, recorder: { details: ChatDetailsRecorder | undefined; runId: string | undefined }): void {
-    this.session = session;
+    this.takeBackSession(session);
     this.stopping = false;
     this.detailsRecorder = recorder.details;
     this.displayRunId = recorder.runId;
-    this.reviveSession(session);
-    if (!this.pumping.has(session)) this.unobservedSessions.add(session);
     if (!this.isHeld(session)) {
       this.resumeSubmissionQueue(session);
       return;
@@ -1167,6 +1167,19 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.resumingQueue = false;
     }
     if (this.isEligibleForIdleTimer(session)) this.armIdleTimer();
+  }
+
+  private async resumeAfterQuestionClosed(session: ChatDriverSession | undefined): Promise<void> {
+    if (this.state !== 'waiting_input' || this.hasUnroutedQuestions()) return;
+    if (this.hasUnsettledPermissions()) {
+      await this.setState('waiting_permission');
+    } else if (this.turnId !== undefined) {
+      await this.setState('running');
+    } else {
+      await this.setState('idle');
+      // Refuses a session replaced meanwhile.
+      await this.resumeIdleQueueOnce(session);
+    }
   }
 
   /**
@@ -1493,16 +1506,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.questionRequests.delete(draft.data.requestId);
         this.routedQuestions.delete(draft.data.requestId);
         this.questionTurns.delete(draft.data.requestId);
-        if (this.state === 'waiting_input' && !this.hasUnroutedQuestions()) {
-          if (this.hasUnsettledPermissions()) {
-            await this.setState('waiting_permission');
-          } else if (this.turnId !== undefined) {
-            await this.setState('running');
-          } else {
-            await this.setState('idle');
-            if (this.isSameLiveSession(session)) await this.resumeIdleQueueOnce(session);
-          }
-        }
+        await this.resumeAfterQuestionClosed(session);
         break;
       }
       case 'permission_resolved':
@@ -1558,23 +1562,12 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.retireRuntime(reason === 'error' || exitCode ? 'error' : 'sleeping');
     this.turnPublication?.release();
     this.stopping = false;
-    this.turnPublication?.release();
     this.detailsRecorder = undefined;
     this.displayRunId = undefined;
     this.returnRestoredRestartQueue();
     this.discardQueue('session_close', reason);
     // Nothing can start after the end: no reservation or open turn outlives it.
-    this.pendingTurns.clear();
-    this.receiptlessStarts.clear();
-    this.receiptlessQueuedStarts.clear();
-    this.receiptlessSubmissions.clear();
-    this.receiptlessOwnershipUnknown = false;
-    this.unknownInputTurns.clear();
-    this.reservedInputs.clear();
-    this.turnId = undefined;
-    this.turnStartedAt = null;
-    this.inFlightTools.clear();
-    this.toolCallTurns.clear();
+    this.forgetTurns();
     this.clearIdleTimer();
     this.settleAllPermissions();
     // Drivers that never echo leave their keys behind; nothing can echo after the end.
@@ -1901,6 +1894,21 @@ export class ChatAgentRuntime implements AgentRuntime {
   /** Drop what a reservation would have carried when it starts no turn. */
   private forgetReserved(token: symbol | undefined): void {
     if (token) { this.reservedInputs.delete(token); this.receiptlessStarts.delete(token); this.receiptlessQueuedStarts.delete(token); this.receiptlessSubmissions.delete(token); }
+  }
+
+  /** The open turn, its tools and every reservation. */
+  private forgetTurns(): void {
+    this.pendingTurns.clear();
+    this.receiptlessStarts.clear();
+    this.receiptlessQueuedStarts.clear();
+    this.receiptlessSubmissions.clear();
+    this.receiptlessOwnershipUnknown = false;
+    this.unknownInputTurns.clear();
+    this.reservedInputs.clear();
+    this.turnId = undefined;
+    this.turnStartedAt = null;
+    this.inFlightTools.clear();
+    this.toolCallTurns.clear();
   }
 
   private claimPendingTrace(pending: symbol | undefined, trace: ChatTraceContext | undefined): void {
@@ -3393,11 +3401,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     try {
       const result = await session.stopForRestart();
       if (!result.exitConfirmed) {
-        if (wasCurrent) {
-          this.session = session;
-          this.reviveSession(session);
-          if (!this.pumping.has(session)) this.unobservedSessions.add(session);
-        }
+        if (wasCurrent) this.takeBackSession(session);
         return { exitConfirmed: false };
       }
       this.recordRestartExit();
@@ -3409,11 +3413,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       await this.end('stopped', 0, undefined, true);
       return { exitConfirmed: true };
     } catch (error) {
-      if (wasCurrent) {
-        this.session = session;
-        this.reviveSession(session);
-        if (!this.pumping.has(session)) this.unobservedSessions.add(session);
-      }
+      if (wasCurrent) this.takeBackSession(session);
       throw error;
     } finally { this.stopping = false; }
   }
@@ -3476,12 +3476,8 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.closingForClear = new Promise<void>((resolve) => { release = resolve; });
         try { await old.close(); }
         catch (err) {
-          if (!this.ended) {
-            this.session = old;
-            // Taken back, as after a failed stop: its uncertain sends stay settled, and it is held if nothing reads it.
-            this.reviveSession(old);
-            if (!this.pumping.has(old)) this.unobservedSessions.add(old);
-          }
+          // As after a failed stop: its uncertain sends stay settled, and it is held if nothing reads it.
+          if (!this.ended) this.takeBackSession(old);
           appLog('core:chat', 'warn', 'Driver close failed during clear', {
             meta: { driver: this.opts.driverId, result: 'close_failed' },
           });
@@ -3502,19 +3498,9 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.voiceTranscript.clear();
       this.clearPendingTrace();
       this.submissionOwner = Symbol();
-      this.pendingTurns.clear();
-      this.receiptlessStarts.clear();
-      this.receiptlessQueuedStarts.clear();
-      this.receiptlessSubmissions.clear();
-      this.receiptlessOwnershipUnknown = false;
-      this.unknownInputTurns.clear();
-      this.reservedInputs.clear();
+      this.forgetTurns();
       this.turnInputs.clear();
       this.turnTrace = undefined;
-      this.turnId = undefined;
-      this.turnStartedAt = null;
-      this.inFlightTools.clear();
-      this.toolCallTurns.clear();
       check?.();
       if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
       // Finish queued writes, and uncertain settlements, under the old id before starting its replacement.
@@ -3859,17 +3845,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       ...(ownerTurn && { turnId: ownerTurn }),
       data: resolution,
     });
-    if (!this.isSameLiveSession(session)) return;
-    if (this.state === 'waiting_input' && !this.hasUnroutedQuestions()) {
-      if (this.hasUnsettledPermissions()) {
-        await this.setState('waiting_permission');
-      } else if (this.turnId !== undefined) {
-        await this.setState('running');
-      } else {
-        await this.setState('idle');
-        await this.resumeIdleQueueOnce(session);
-      }
-    }
+    if (this.isSameLiveSession(session)) await this.resumeAfterQuestionClosed(session);
   }
 
   hasPendingQuestion(requestId: string): boolean {
