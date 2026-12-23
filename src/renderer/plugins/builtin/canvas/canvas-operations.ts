@@ -420,11 +420,11 @@ interface Rect {
   height: number;
 }
 
-function viewToRect(v: CanvasView): Rect {
+export function viewToRect(v: CanvasView): Rect {
   return { x: v.position.x, y: v.position.y, width: v.size.width, height: v.size.height };
 }
 
-function rectsOverlap(a: Rect, b: Rect): boolean {
+export function rectsOverlap(a: Rect, b: Rect): boolean {
   return a.x < b.x + b.width && a.x + a.width > b.x &&
          a.y < b.y + b.height && a.y + a.height > b.y;
 }

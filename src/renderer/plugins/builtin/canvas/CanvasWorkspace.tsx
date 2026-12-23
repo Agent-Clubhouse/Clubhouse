@@ -175,6 +175,9 @@ const CanvasViewCard = React.memo(function CanvasViewCard({
   );
 });
 
+const isNotRunning = (agent: { status: string }) => agent.status === 'sleeping' || agent.status === 'error';
+const sleepingIds = (api: PluginAPI) => new Set(api.agents.list().filter(isNotRunning).map((agent) => agent.id));
+
 export function CanvasWorkspace({
   views,
   viewport,
@@ -327,20 +330,11 @@ export function CanvasWorkspace({
   const nonZoneViews = useMemo(() => views.filter((v) => v.type !== 'zone'), [views]);
 
   // ── Sleeping agent tracking (for wire dimming) ─────────────────
-  const [sleepingLocalIds, setSleepingLocalIds] = useState<ReadonlySet<string>>(() => {
-    const s = new Set<string>();
-    for (const a of api.agents.list()) {
-      if (a.status === 'sleeping' || a.status === 'error') s.add(a.id);
-    }
-    return s;
-  });
+  const [sleepingLocalIds, setSleepingLocalIds] = useState<ReadonlySet<string>>(() => sleepingIds(api));
   useEffect(() => {
     const sub = api.agents.onAnyChange(() => {
       setSleepingLocalIds((prev) => {
-        const next = new Set<string>();
-        for (const a of api.agents.list()) {
-          if (a.status === 'sleeping' || a.status === 'error') next.add(a.id);
-        }
+        const next = sleepingIds(api);
         if (prev.size === next.size && [...prev].every((id) => next.has(id))) return prev;
         return next;
       });
@@ -352,7 +346,7 @@ export function CanvasWorkspace({
   const sleepingAgentIds = useMemo(() => {
     const sleeping = new Set<string>(sleepingLocalIds);
     for (const [nsId, agent] of Object.entries(remoteAgents)) {
-      if (agent.status === 'sleeping' || agent.status === 'error') sleeping.add(nsId);
+      if (isNotRunning(agent)) sleeping.add(nsId);
     }
     return sleeping;
   }, [sleepingLocalIds, remoteAgents]);
@@ -360,14 +354,9 @@ export function CanvasWorkspace({
   // ── Satellite pause detection ─────────────────────────────────
   const satellitePaused = useAnnexClientStore((s) => s.satellitePaused);
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
-  const isAnySatellitePaused = useMemo(() => {
-    if (!activeProjectId || !isRemoteProjectId(activeProjectId)) return false;
-    const parsed = parseNamespacedId(activeProjectId);
-    if (!parsed) return false;
-    return !!satellitePaused[parsed.satelliteId];
-  }, [satellitePaused, activeProjectId]);
   // The paused computer's name when it's known (#2766).
   const activeSatelliteId = activeProjectId && isRemoteProjectId(activeProjectId) ? parseNamespacedId(activeProjectId)?.satelliteId ?? null : null;
+  const isAnySatellitePaused = !!activeSatelliteId && !!satellitePaused[activeSatelliteId];
   const pausedComputerName = useSatelliteName(activeSatelliteId);
 
   const handleWireClick = useCallback((binding: McpBindingEntry, event: React.MouseEvent) => {
