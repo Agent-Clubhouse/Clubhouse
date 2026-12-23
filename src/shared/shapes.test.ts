@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  allDifferent, closedRecord, copyFields, exactRecord, isBoolean, isFiniteNumber, isString, listOf, mapOf, matching, nullable, oneOf, oneOfText, openRecord, optional, text, whole, type Checked,
+  allDifferent, closedRecord, copyFields, exactRecord, isBoolean, isFiniteNumber, isString, listOf, mapOf, matching, nullable, oneOf, openRecord, optional, text, whole, type Checked,
 } from './shapes';
 
 describe('single values', () => {

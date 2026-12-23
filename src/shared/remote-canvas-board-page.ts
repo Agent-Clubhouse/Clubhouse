@@ -2,7 +2,7 @@
 import { REMOTE_CANVAS_MEMBERSHIP_SOURCE } from './remote-canvas-membership-page';
 import { isPageReason, isPositive } from './remote-page';
 import { isRevision } from './remote-host-operation';
-import { allDifferent, closedRecord, isBoolean, line, listOf, oneOf, whole, type Checked } from './shapes';
+import { allDifferent, closedRecord, isBoolean, isFiniteNumber, line, listOf, oneOf, whole, type Checked } from './shapes';
 
 export const REMOTE_CANVAS_BOARD_SOURCE = 'selected-canvas-board' as const;
 export const REMOTE_CANVAS_BOARD_MAX_VIEWS = 500;
@@ -11,7 +11,6 @@ export const REMOTE_CANVAS_BOARD_VIEW_TYPES = ['agent', 'anchor', 'plugin', 'sti
 export const isRemoteCanvasBoardQuery = closedRecord({ card: oneOf('canvases'), source: oneOf(REMOTE_CANVAS_BOARD_SOURCE), member: isRevision, selection: isRevision });
 export type RemoteCanvasBoardQuery = Checked<typeof isRemoteCanvasBoardQuery>;
 
-const isFiniteNumber = (value: unknown): value is number => Number.isFinite(value);
 const isSize = (value: unknown): value is number => isFiniteNumber(value) && value >= 0;
 const isView = closedRecord({
   /** The member view's key is the membership row key; other keys are opaque and never derived by clients. */
