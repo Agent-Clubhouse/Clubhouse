@@ -53,149 +53,74 @@ export interface DurableConfigProjectRef {
   path: string;
 }
 
-function validateSafeString(value: unknown, maxLength: number): string {
-  if (typeof value !== 'string' || value.length > maxLength || value.includes('\0')) {
-    throw new AgentConfigParityError('invalid_update', 400);
-  }
-  return value;
+const invalidUpdate = () => new AgentConfigParityError('invalid_update', 400);
+
+/** An object with some of these fields and no others. */
+function patchObject(raw: unknown, allowed: ReadonlySet<string>): Record<string, unknown> {
+  if (!isPlainRecord(raw)) throw invalidUpdate();
+  const keys = Object.keys(raw);
+  if (keys.length === 0 || keys.some((k) => !allowed.has(k) || FORBIDDEN_OBJECT_KEYS.has(k))) throw invalidUpdate();
+  return raw;
 }
 
-function validateQuickDefaultsPatch(raw: unknown): RemoteQuickAgentDefaultsPatch {
-  if (!isPlainRecord(raw)) throw new AgentConfigParityError('invalid_update', 400);
-  const keys = Object.keys(raw);
-  if (keys.length === 0 || keys.some((k) => !ALLOWED_QUICK_KEYS.has(k) || FORBIDDEN_OBJECT_KEYS.has(k))) {
-    throw new AgentConfigParityError('invalid_update', 400);
-  }
+/** The sent value, where null clears what is saved. */
+function clearable<T>(value: unknown, valid: (value: unknown) => value is T): T | null {
+  if (value === null || valid(value)) return value;
+  throw invalidUpdate();
+}
+
+const safeString = (maxLength: number) => (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= maxLength && !value.includes('\0');
+const listOf = (maxItems: number, valid: (item: unknown) => boolean) => (value: unknown): value is string[] =>
+  Array.isArray(value) && value.length <= maxItems && value.every(valid);
+const mcpKey = (value: unknown): value is string => value !== '' && safeString(DURABLE_CONFIG_LIMITS.maxMcpKeyLength)(value);
+const sourceControlProvider = (value: unknown): value is SourceControlProvider => SOURCE_CONTROL_PROVIDERS.has(value as SourceControlProvider);
+
+function validateQuickDefaultsPatch(sent: unknown): RemoteQuickAgentDefaultsPatch {
+  const raw = patchObject(sent, ALLOWED_QUICK_KEYS);
   const patch: RemoteQuickAgentDefaultsPatch = {};
-  if ('systemPrompt' in raw) {
-    patch.systemPrompt = raw.systemPrompt === null ? null : validateSafeString(raw.systemPrompt, DURABLE_CONFIG_LIMITS.maxPromptLength);
-  }
-  if ('defaultModel' in raw) {
-    patch.defaultModel = raw.defaultModel === null ? null : validateSafeString(raw.defaultModel, DURABLE_CONFIG_LIMITS.maxModelLength);
-  }
+  if ('systemPrompt' in raw) patch.systemPrompt = clearable(raw.systemPrompt, safeString(DURABLE_CONFIG_LIMITS.maxPromptLength));
+  if ('defaultModel' in raw) patch.defaultModel = clearable(raw.defaultModel, safeString(DURABLE_CONFIG_LIMITS.maxModelLength));
   if ('allowedTools' in raw) {
-    if (raw.allowedTools === null) {
-      patch.allowedTools = null;
-    } else if (
-      Array.isArray(raw.allowedTools)
-      && raw.allowedTools.length <= DURABLE_CONFIG_LIMITS.maxAllowedTools
-      && raw.allowedTools.every((item) => typeof item === 'string' && item.length <= DURABLE_CONFIG_LIMITS.maxToolLength && !item.includes('\0'))
-    ) {
-      patch.allowedTools = [...raw.allowedTools];
-    } else {
-      throw new AgentConfigParityError('invalid_update', 400);
-    }
+    patch.allowedTools = clearable(raw.allowedTools, listOf(DURABLE_CONFIG_LIMITS.maxAllowedTools, safeString(DURABLE_CONFIG_LIMITS.maxToolLength)));
   }
-  if ('access' in raw) {
-    if (raw.access === null) {
-      patch.access = null;
-    } else if (isAccessLevel(raw.access)) {
-      patch.access = raw.access;
-    } else {
-      throw new AgentConfigParityError('invalid_update', 400);
-    }
-  }
+  if ('access' in raw) patch.access = clearable(raw.access, isAccessLevel);
   if ('freeAgentMode' in raw) {
-    if (typeof raw.freeAgentMode !== 'boolean') throw new AgentConfigParityError('invalid_update', 400);
+    if (typeof raw.freeAgentMode !== 'boolean') throw invalidUpdate();
     patch.freeAgentMode = raw.freeAgentMode;
   }
   return patch;
 }
 
+/** The entries of an object with at most `max` safe keys. */
+function mcpEntries(raw: unknown, max: number): [string, unknown][] {
+  if (!isPlainRecord(raw)) throw invalidUpdate();
+  const entries = Object.entries(raw);
+  if (entries.length > max || entries.some(([key]) => !mcpKey(key) || FORBIDDEN_OBJECT_KEYS.has(key))) throw invalidUpdate();
+  return entries;
+}
+
 function validateMcpConfigsPatch(raw: unknown): RemoteMcpConfigsPatch {
   if (raw === null) return null;
-  if (!isPlainRecord(raw)) throw new AgentConfigParityError('invalid_update', 400);
-  const serverEntries = Object.entries(raw);
-  if (serverEntries.length > DURABLE_CONFIG_LIMITS.maxMcpServers) {
-    throw new AgentConfigParityError('invalid_update', 400);
-  }
   const out: Record<string, Record<string, string | null> | null> = {};
-  for (const [serverId, flags] of serverEntries) {
-    if (
-      !serverId
-      || serverId.length > DURABLE_CONFIG_LIMITS.maxMcpKeyLength
-      || serverId.includes('\0')
-      || FORBIDDEN_OBJECT_KEYS.has(serverId)
-    ) {
-      throw new AgentConfigParityError('invalid_update', 400);
-    }
-    if (flags === null) {
-      out[serverId] = null;
-      continue;
-    }
-    if (!isPlainRecord(flags)) throw new AgentConfigParityError('invalid_update', 400);
-    const flagEntries = Object.entries(flags);
-    if (flagEntries.length > DURABLE_CONFIG_LIMITS.maxMcpFlagsPerServer) {
-      throw new AgentConfigParityError('invalid_update', 400);
-    }
-    const cleanFlags: Record<string, string | null> = {};
-    for (const [flag, val] of flagEntries) {
-      if (
-        !flag
-        || flag.length > DURABLE_CONFIG_LIMITS.maxMcpKeyLength
-        || flag.includes('\0')
-        || FORBIDDEN_OBJECT_KEYS.has(flag)
-      ) {
-        throw new AgentConfigParityError('invalid_update', 400);
-      }
-      if (val === null) {
-        cleanFlags[flag] = null;
-      } else {
-        cleanFlags[flag] = validateSafeString(val, DURABLE_CONFIG_LIMITS.maxMcpValueLength);
-      }
-    }
-    out[serverId] = cleanFlags;
+  for (const [serverId, flags] of mcpEntries(raw, DURABLE_CONFIG_LIMITS.maxMcpServers)) {
+    out[serverId] = flags === null ? null : Object.fromEntries(mcpEntries(flags, DURABLE_CONFIG_LIMITS.maxMcpFlagsPerServer)
+      .map(([flag, value]) => [flag, clearable(value, safeString(DURABLE_CONFIG_LIMITS.maxMcpValueLength))]));
   }
   return out;
 }
 
-export function validateRemoteDurableConfigPatch(raw: unknown): RemoteDurableConfigPatch {
-  if (!isPlainRecord(raw)) throw new AgentConfigParityError('invalid_update', 400);
-  const keys = Object.keys(raw);
-  if (keys.length === 0 || keys.some((k) => !ALLOWED_PATCH_KEYS.has(k) || FORBIDDEN_OBJECT_KEYS.has(k))) {
-    throw new AgentConfigParityError('invalid_update', 400);
-  }
+export function validateRemoteDurableConfigPatch(sent: unknown): RemoteDurableConfigPatch {
+  const raw = patchObject(sent, ALLOWED_PATCH_KEYS);
   const patch: RemoteDurableConfigPatch = {};
-  if ('quickAgentDefaults' in raw) {
-    patch.quickAgentDefaults = validateQuickDefaultsPatch(raw.quickAgentDefaults);
-  }
-  if ('mcpIds' in raw) {
-    if (raw.mcpIds === null) {
-      patch.mcpIds = null;
-    } else if (
-      Array.isArray(raw.mcpIds)
-      && raw.mcpIds.length <= DURABLE_CONFIG_LIMITS.maxMcpServers
-      && raw.mcpIds.every((id) => typeof id === 'string' && id.length > 0 && id.length <= DURABLE_CONFIG_LIMITS.maxMcpKeyLength && !id.includes('\0'))
-    ) {
-      patch.mcpIds = [...raw.mcpIds];
-    } else {
-      throw new AgentConfigParityError('invalid_update', 400);
-    }
-  }
-  if ('mcpConfigs' in raw) {
-    patch.mcpConfigs = validateMcpConfigsPatch(raw.mcpConfigs);
-  }
-  if ('effort' in raw) {
-    if (raw.effort === null) {
-      patch.effort = null;
-    } else if (isEffortValue(raw.effort)) {
-      patch.effort = raw.effort;
-    } else {
-      throw new AgentConfigParityError('invalid_update', 400);
-    }
-  }
+  if ('quickAgentDefaults' in raw) patch.quickAgentDefaults = validateQuickDefaultsPatch(raw.quickAgentDefaults);
+  if ('mcpIds' in raw) patch.mcpIds = clearable(raw.mcpIds, listOf(DURABLE_CONFIG_LIMITS.maxMcpServers, mcpKey));
+  if ('mcpConfigs' in raw) patch.mcpConfigs = validateMcpConfigsPatch(raw.mcpConfigs);
+  if ('effort' in raw) patch.effort = clearable(raw.effort, isEffortValue);
   for (const key of COMMAND_KEYS) {
-    if (key in raw) patch[key] = raw[key] === null ? null : validateSafeString(raw[key], DURABLE_CONFIG_LIMITS.maxCommandLength);
+    if (key in raw) patch[key] = clearable(raw[key], safeString(DURABLE_CONFIG_LIMITS.maxCommandLength));
   }
-  if ('sourceControlProvider' in raw) {
-    if (raw.sourceControlProvider === null) {
-      patch.sourceControlProvider = null;
-    } else if (typeof raw.sourceControlProvider === 'string' && SOURCE_CONTROL_PROVIDERS.has(raw.sourceControlProvider as SourceControlProvider)) {
-      patch.sourceControlProvider = raw.sourceControlProvider as SourceControlProvider;
-    } else {
-      throw new AgentConfigParityError('invalid_update', 400);
-    }
-  }
+  if ('sourceControlProvider' in raw) patch.sourceControlProvider = clearable(raw.sourceControlProvider, sourceControlProvider);
   return patch;
 }
 
