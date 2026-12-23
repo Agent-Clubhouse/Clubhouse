@@ -559,11 +559,7 @@ async function readAgentsFromDisk(projectPath: string, verified?: VerifiedRecord
     // current file had to be recovered from backup first, or when the current
     // file held invalid records (copying it into the backup would replace the
     // last known-good snapshot with a damaged one).
-    if (droppedInvalid) {
-      await writeAgentsToDiskSkippingBackup(projectPath, deduped);
-    } else {
-      await writeAgentsToDisk(projectPath, deduped);
-    }
+    await writeAgentsToDisk(projectPath, deduped, { skipBackup: droppedInvalid });
   }
 
   return { agents: deduped, uncertain };
@@ -630,14 +626,6 @@ export function normalizeHelperFields(agents: DurableAgentConfig[]): number {
   return changed.size;
 }
 
-async function writeAgentsToDisk(projectPath: string, agents: DurableAgentConfig[], options: { precondition?: SettingsCommitPrecondition; committed?(): void; snapshot?: string; text?: string } = {}): Promise<void> {
-  await writeAgentsToDiskWithOptions(projectPath, agents, { ...options, skipBackup: false });
-}
-
-async function writeAgentsToDiskSkippingBackup(projectPath: string, agents: DurableAgentConfig[]): Promise<void> {
-  await writeAgentsToDiskWithOptions(projectPath, agents, { skipBackup: true });
-}
-
 class AgentConfigBackupGuardError extends Error {
   readonly telemetryName = 'AgentConfigBackupGuardError';
   constructor(message = 'Primary agent records were committed, but backup refresh was refused after its authority retired.') { super(message); }
@@ -691,7 +679,7 @@ function agentsFileText(agents: DurableAgentConfig[]): string {
   return JSON.stringify(agents, null, 2);
 }
 
-async function writeAgentsToDiskWithOptions(
+async function writeAgentsToDisk(
   projectPath: string,
   agents: DurableAgentConfig[],
   /** `snapshot` and `text`: `agents` as compact JSON and as the file's own text, when the caller already has them. */
@@ -1597,7 +1585,7 @@ export async function restoreFromBackup(projectPath: string): Promise<{ restored
     if (!info.backupAgents.length) throw new Error('No valid backup is available. Repair .clubhouse/agents.json before starting an agent.');
     // This is the explicit, user-confirmed recovery action. Keep the backup
     // intact; passive reads and lifecycle writes never take this path.
-    await writeAgentsToDiskSkippingBackup(projectPath, info.backupAgents);
+    await writeAgentsToDisk(projectPath, info.backupAgents, { skipBackup: true });
     clearAgentConfigCache(projectPath);
     await initializeDurableProject(projectPath);
     notifyAgentConfigChanged(projectPath);
