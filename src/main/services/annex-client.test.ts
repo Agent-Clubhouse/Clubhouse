@@ -9388,6 +9388,7 @@ describe('annex-client', () => {
       expect(await annexClient.requestAgentDetails(FP, 'other')).toEqual({ status: 'error' });
       answers.push({ status: 200, body: { ...value, version: 2 } });
       expect(await annexClient.requestAgentDetails(FP, 'a?/#')).toEqual({ status: 'error' });
+      expect(await annexClient.requestAgentDetails(FP, '\ud800')).toEqual({ status: 'error' });
     });
     it('withholds a schema-valid prior Details snapshot after the same record reconnects', async () => {
       const { REMOTE_DETAILS_CARD_IDS, isRemoteAgentDetails } = await import('../../shared/remote-agent-details');
