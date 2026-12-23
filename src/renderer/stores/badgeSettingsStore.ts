@@ -28,6 +28,17 @@ function persist(state: BadgeSettingsState): void {
   });
 }
 
+/** Shows a change and saves it; one that can't be sent goes back. */
+function apply(change: Partial<BadgeSettingsState>): void {
+  const before = useBadgeSettingsStore.getState();
+  useBadgeSettingsStore.setState(change);
+  try {
+    persist(useBadgeSettingsStore.getState());
+  } catch {
+    useBadgeSettingsStore.setState(before);
+  }
+}
+
 // Memoization cache for getProjectSettings — avoids creating new object refs
 // on every call, which would cause infinite re-renders if used as a Zustand selector.
 const _projectSettingsCache = new Map<string, { result: ResolvedBadgeSettings; enabled: boolean; pluginBadges: boolean; projectRailBadges: boolean; override: Partial<ResolvedBadgeSettings> | undefined }>();
@@ -52,15 +63,7 @@ export const useBadgeSettingsStore = create<BadgeSettingsState>((set, get) => ({
     }
   },
 
-  saveAppSettings: async (partial) => {
-    const prev = { enabled: get().enabled, pluginBadges: get().pluginBadges, projectRailBadges: get().projectRailBadges };
-    set(partial);
-    try {
-      persist(get());
-    } catch {
-      set(prev);
-    }
-  },
+  saveAppSettings: async (partial) => apply(partial),
 
   getProjectSettings: (projectId) => {
     const { enabled, pluginBadges, projectRailBadges, projectOverrides } = get();
@@ -89,25 +92,12 @@ export const useBadgeSettingsStore = create<BadgeSettingsState>((set, get) => ({
   },
 
   setProjectOverride: async (projectId, partial) => {
-    const prevOverrides = get().projectOverrides;
-    const existing = prevOverrides[projectId] ?? {};
-    const newOverrides = { ...prevOverrides, [projectId]: { ...existing, ...partial } };
-    set({ projectOverrides: newOverrides });
-    try {
-      persist(get());
-    } catch {
-      set({ projectOverrides: prevOverrides });
-    }
+    const { projectOverrides } = get();
+    apply({ projectOverrides: { ...projectOverrides, [projectId]: { ...projectOverrides[projectId], ...partial } } });
   },
 
   clearProjectOverride: async (projectId) => {
-    const prevOverrides = get().projectOverrides;
-    const { [projectId]: _, ...rest } = prevOverrides;
-    set({ projectOverrides: rest });
-    try {
-      persist(get());
-    } catch {
-      set({ projectOverrides: prevOverrides });
-    }
+    const { [projectId]: _, ...rest } = get().projectOverrides;
+    apply({ projectOverrides: rest });
   },
 }));
