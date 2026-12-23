@@ -16,7 +16,9 @@ import { cleanHelperEvalText, httpUrlSpans } from './helper-evals-store';
 const END = String.raw`(?![\w]|[.,]\d|[-/]\d|\s+(?:of|out\s+of)\s+\d|\s+(?:part|phase|slice|step|stage)\b|\s+(?:files?|commits?|lines?|comments?|days?|hours?|tests?)\b)`;
 const NAMED = new RegExp(String.raw`(?<![\w/#-])(PRs?|pull\s+requests?)\s*[:=]?\s*(#?)(\d{1,7})${END}`, 'gi');
 /** The rest of "PRs #12, #13 and #14". The number after "and" is the last one. */
-const LISTED = new RegExp(String.raw`(\s*,?\s*and\s+|\s*[&+]\s*|\s*,\s*|\s*/\s*)(#?)(\d{1,7})${END}`, 'y');
+const LISTED = new RegExp(String.raw`(\s*,?\s*and\s+|\s*[&+]\s*|\s*,\s*|\s*/\s*)#(\d{1,7})${END}`, 'y');
+/** "PRs 12 and 13" with nothing after it: in "PRs 12 and 15 reviews" the second number is a count. */
+const LISTED_BARE = /\s+and\s+(\d{2,7})(?=\s*(?:$|[;:)\n]|[.,](?!\d)))/y;
 /** "#12 as 3129b9b": the commit it was merged as. */
 const AS_COMMIT = /(?<![\w/#.-])#(\d{1,7})\s+as\s+`?(?=[0-9a-f]*\d)[0-9a-f]{7,64}\b/gi;
 
@@ -54,9 +56,16 @@ export function pullRequestRefs(note: string, repo: string): HelperArtifactRef[]
     if ((!match[2] && match[3].length < 2) || !own(match.index)) continue;
     numbers.add(Number(match[3]));
     if (!/s$/i.test(match[1])) continue;
-    LISTED.lastIndex = match.index + match[0].length;
-    for (let next = LISTED.exec(text); next && (next[2] || next[3].length > 1); next = LISTED.exec(text)) {
-      numbers.add(Number(next[3]));
+    const end = match.index + match[0].length;
+    if (!match[2]) {
+      LISTED_BARE.lastIndex = end;
+      const second = LISTED_BARE.exec(text);
+      if (second) numbers.add(Number(second[1]));
+      continue;
+    }
+    LISTED.lastIndex = end;
+    for (let next = LISTED.exec(text); next; next = LISTED.exec(text)) {
+      numbers.add(Number(next[2]));
       if (next[1].includes('and')) break;
     }
   }

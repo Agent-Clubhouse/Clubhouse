@@ -141,6 +141,28 @@ describe('review facts the parent gives at hand_off', () => {
     expect((await store.read('helper'))?.outcome.verdict).toBe('rejected');
   });
 
+  it('drops review rounds once the helper is woken and handed off again without them', async () => {
+    await start();
+    await store.handoff('helper', handoff(), undefined, { reviewRounds: 3 });
+    await store.wake('helper');
+    expect((await store.read('helper'))?.outcome.reviewRounds).toBe(3);
+    await store.handoff('helper', handoff());
+    expect((await store.read('helper'))?.outcome).not.toHaveProperty('reviewRounds');
+    await store.writeCloseout('helper', { summary: 'Done', reviewFeedback: { rounds: 5 } });
+    await store.handoff('helper', handoff());
+    expect((await store.read('helper'))?.outcome.reviewRounds).toBe(5);
+  });
+
+  it('takes the count in a closeout written after a wake over the parent\'s earlier one', async () => {
+    await start();
+    await store.handoff('helper', handoff(), undefined, { reviewRounds: 3 });
+    await store.wake('helper');
+    expect((await store.writeCloseout('helper', { summary: 'Done' })).reviewRounds).toBeNull();
+    expect((await store.writeCloseout('helper', { summary: 'Done', reviewFeedback: { rounds: 4 } })).reviewRounds).toBe(4);
+    await store.handoff('helper', handoff());
+    expect((await store.read('helper'))?.outcome.reviewRounds).toBe(4);
+  });
+
   it('win over the rounds in a closeout, before or after it', async () => {
     await start();
     await store.writeCloseout('helper', { summary: 'Done', reviewFeedback: { rounds: 1 } });

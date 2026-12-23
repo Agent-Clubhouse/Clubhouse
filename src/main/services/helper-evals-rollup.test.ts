@@ -267,9 +267,9 @@ describe('blinded token figures', () => {
     if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, shapeOf(inner)]));
     return value === null ? 'null' : typeof value;
   };
-  const packetFor = async (provider: string, tokens: HelperEvalTokenTotals, tokenCoverage: HelperLifecycleEvalRecord['execution']['tokenCoverage']) => {
+  const packetFor = async (provider: string, tokens: HelperEvalTokenTotals, tokenCoverage: HelperLifecycleEvalRecord['execution']['tokenCoverage'], turns: number | null = 4) => {
     const record = makeRecord({ helperId: 'h', provider });
-    Object.assign(record.execution, { tokens, tokenCoverage });
+    Object.assign(record.execution, { tokens, tokenCoverage, turns });
     const store = { listAll: async () => [record] } as unknown as HelperEvalsStore;
     return buildBlindedHelperEvalPacket(new ScribeBlindingSession(), { store, now: () => NOW });
   };
@@ -282,7 +282,7 @@ describe('blinded token figures', () => {
     ]);
     expect(packets[1]).toEqual(packets[0]);
     expect(packets[2]).toEqual(packets[0]);
-    expect(packets[0].records[0]).toMatchObject({ tokens: { input: 10, output: 2 }, tokenCoverage: 'known' });
+    expect(packets[0].records[0]).toMatchObject({ tokens: { input: 10, output: 2 }, tokenCoverage: 'known', turns: 4 });
     expect(packets[0].buckets[0]).toMatchObject({ tokenCoverage: 'known', tokenCoverageCounts: { known: 1, unknown: 0 } });
     for (const hidden of ['cachedInput', 'cacheWrite', 'reasoning', 'complete"', 'partial']) expect(JSON.stringify(packets[1])).not.toContain(hidden);
   });
@@ -295,6 +295,10 @@ describe('blinded token figures', () => {
     expect(packets[1]).toEqual(packets[0]);
     expect(packets[2]).toEqual(packets[0]);
     expect(packets[0].records[0]).toMatchObject({ tokens: { input: null, output: null }, tokenCoverage: 'unknown' });
+    // A chat whose CLI reports nothing has turns; a terminal run has none. Neither shows.
+    expect(await packetFor('copilot-cli', NONE, 'not_supported', null)).toEqual(packets[0]);
+    expect(packets[0].records[0].turns).toBeNull();
+    expect(packets[0].buckets[0]).toMatchObject({ medianTurns: null, p90Turns: null });
     const reporting = await packetFor('codex-cli', { ...NONE, input: 1, output: 1 }, 'partial');
     expect(Object.keys(shapeOf(reporting.records[0]) as object)).toEqual(Object.keys(packets[0].records[0]));
   });

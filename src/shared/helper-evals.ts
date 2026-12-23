@@ -150,8 +150,10 @@ export interface HelperLifecycleEvalRecord {
     artifacts: HelperArtifactRef[];
     /** Reported by the parent at hand_off or in a closeout, never counted by the app. Absent or null: unknown. */
     reviewRounds?: number | null;
-    /** The parent gave `reviewRounds` at hand_off, so a closeout doesn't replace it. */
+    /** The parent gave `reviewRounds` at hand_off, so a closeout doesn't replace it until the helper is woken again. */
     reviewRoundsFromParent?: true;
+    /** `wakeCount` when `reviewRounds` was given, as for the verdict. */
+    reviewRoundsWakeCount?: number;
     /** Absent: the parent gave none. */
     verdict?: HelperVerdict;
     /** `wakeCount` when the verdict was given: work done after a later wake isn't covered by it. */
