@@ -54,11 +54,11 @@ vi.mock('../../scribe/scribe-service', () => ({
   startScribe: h.start, updateScribe: h.update, extendScribe: h.extend, stopScribe: h.stop, listScribes: h.list,
 }));
 vi.mock('../../scribe/scribe-watch', async (original) => {
-  const { isLiveScribe, isWatchable } = await original<typeof import('../../scribe/scribe-watch')>();
+  const { isLiveScribe } = await original<typeof import('../../scribe/scribe-watch')>();
   return {
-    isLiveScribe, isWatchable,
+    isLiveScribe,
     storedScribes: async () => h.rows,
-    mayWatch: (id: string) => !h.hidden.has(id),
+    mayWatch: (id: string, agent: { scribe?: true; quick?: true }) => !agent.scribe && !agent.quick && !h.hidden.has(id),
     dispatcherMayRead: (_action: string, target: { projectPath?: string }) => !h.hidden.has(target.projectPath ?? ''),
   };
 });

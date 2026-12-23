@@ -69,7 +69,7 @@ vi.mock('../binding-manager', () => ({ bindingManager: { getBindingsForAgent: mo
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 
 import { sessionCaptureFor, whenSessionCapturesSettled } from '../../session-capture-barrier';
-import { agentInputReadiness, sleepAgent, wakeWiredAgent } from './agent-lifecycle';
+import { agentInputReadiness, durableAgentIn, sleepAgent, wakeWiredAgent } from './agent-lifecycle';
 
 const request = { callerId: 'dispatcher', targetId: 'target', targetName: 'boss' };
 
@@ -136,6 +136,15 @@ describe('agent-lifecycle', () => {
     expect(JSON.stringify(log)).not.toContain(mission);
     expect(result.content[0].text).toContain(mission);
     expect(mocks.broadcast).toHaveBeenCalledWith(expect.anything(), 'target', `EACCES: ${mission}`);
+  });
+
+  it('finds an agent in the one folder it is asked about, unless it was deleted', async () => {
+    mocks.listDurable.mockResolvedValue([{ id: 'here', name: 'scribe' }, { id: 'gone', name: 'old', disposedAt: '2026-12-23T00:00:00Z' }]);
+    expect(await durableAgentIn('/helpers', 'here')).toEqual({ projectPath: '/helpers', agentConfig: { id: 'here', name: 'scribe' } });
+    expect(mocks.listDurable).toHaveBeenCalledWith('/helpers');
+    expect(await durableAgentIn('/helpers', 'gone')).toBeNull();
+    expect(await durableAgentIn('/helpers', 'nobody')).toBeNull();
+    expect(mocks.listProjects).not.toHaveBeenCalled();
   });
 
   describe('sleepAgent', () => {

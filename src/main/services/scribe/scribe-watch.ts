@@ -51,13 +51,9 @@ export function dispatcherMayRead(action: 'agent.read' | 'project.read', target:
   return evaluateGrant({ caller: { kind: 'agent', agentId }, action, target }, grantsFromFacts(agentId, { dispatcher: true, helper: false, orchestrates: true, crossProject: true })).outcome === 'allow';
 }
 
-/** An agent on this computer that a Scribe can watch: saved, and not a Scribe itself. */
-export function isWatchable(agent: KnownAgent): boolean {
-  return !agent.quick && !agent.scribe;
-}
-
+/** Whether a Scribe can watch this agent: one that is saved, isn't a Scribe itself, and that the Dispatcher may read. */
 export function mayWatch(agentId: string, agent: KnownAgent): boolean {
-  return isWatchable(agent) && dispatcherMayRead('agent.read', {
+  return !agent.quick && !agent.scribe && dispatcherMayRead('agent.read', {
     kind: 'agent', agentId, projectPath: agent.projectPath,
     relations: agent.parentAgentId === getDispatcherAgentId() ? ['my_helper'] : [],
   });

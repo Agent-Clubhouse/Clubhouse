@@ -18,7 +18,7 @@ import { appLog } from '../../log-service';
 import * as projectStore from '../../project-store';
 import { addScribeNote, MAX_NOTE_CHARS } from '../../scribe/scribe-notes';
 import { extendScribe, listScribes, ScribeError, startScribe, stopScribe, updateScribe } from '../../scribe/scribe-service';
-import { dispatcherMayRead, isLiveScribe, isWatchable, mayWatch, storedScribes } from '../../scribe/scribe-watch';
+import { dispatcherMayRead, isLiveScribe, mayWatch, storedScribes } from '../../scribe/scribe-watch';
 import { numberField, objectSchema, stringField, stringListField } from '../input-schema';
 import type { ToolGrantDeclaration } from '../tool-grants';
 import { registerGlobalTool } from '../tool-registry';
@@ -65,7 +65,7 @@ function pick<T extends { id: string; name?: string }>(items: readonly T[], ref:
 }
 
 function agentIds(refs: readonly string[]): string[] {
-  const agents = [...knownAgents()].flatMap(([id, agent]) => (isWatchable(agent) && mayWatch(id, agent) ? [{ id, name: agent.name }] : []));
+  const agents = [...knownAgents()].flatMap(([id, agent]) => (mayWatch(id, agent) ? [{ id, name: agent.name }] : []));
   return [...new Set(refs.map((ref) => pick(agents, ref, 'agent').id))];
 }
 
