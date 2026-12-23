@@ -1,9 +1,7 @@
-import { serialQueue } from '../util/serial-queue';
 import { sharedHandoffProjectsLinked, inspectSharedHandoffProjectsLinked } from './project-links-store';
 import { recordActive, remotePeers } from './pairing-bindings';
 import { createGuardedDisk } from './replica-store';
 import { peekStoredSettingsSync } from './settings-store';
-import { currentSettingsOrigin, auditChanged } from './settings-audit';
 function parse(raw: unknown): string[][] {
   if (!Array.isArray(raw) || raw.length > 200 || Buffer.byteLength(JSON.stringify(raw)) > 128 * 1024) throw new Error('Invalid linked projects.');
   const seen = new Set<string>();
@@ -20,8 +18,6 @@ function parse(raw: unknown): string[][] {
 const openDisk = () => createGuardedDisk<{ groups: string[][] }>('handoff-project-links.json', { groups: [] }, (value) => ({ groups: parse(value.groups) }), 'Linked-project routing is unreadable.');
 let disk: ReturnType<typeof openDisk> | undefined;
 let committed: string[][] | undefined;
-let unavailable = false;
-let pending = serialQueue();
 const store = () => disk ??= openDisk();
 /**
  * Legacy groups predate pairing bindings: they keep working for a computer
@@ -31,15 +27,18 @@ function legacyGroupActive(localProject: string, sourceMachine: string, sourcePr
   if (localSource) return true;
   return recordActive('project-link', `legacy\0${localProject}\0${sourceMachine.toLowerCase()}\0${sourceProject}`, remotePeers([sourceMachine]));
 }
+function grouped(groups: string[][], localProject: string, sourceMachine: string, sourceProject: string, localSource: boolean): boolean {
+  const remote = `remote||${sourceMachine}||${sourceProject}`;
+  return groups.some((group) => group.includes(localProject) && (group.includes(remote) || localSource && group.includes(sourceProject)));
+}
 export function handoffProjectsLinked(localProject: string, sourceMachine: string, sourceProject: string, localSource = false): boolean {
   try {
     const shared = sharedHandoffProjectsLinked(localProject, sourceMachine, sourceProject, localSource);
     if (shared !== undefined) return shared;
   } catch { return false; /* telemetry-exempt: unreadable shared routing fails closed */ }
-  if (unavailable || !legacyGroupActive(localProject, sourceMachine, sourceProject, localSource)) return false;
+  if (!legacyGroupActive(localProject, sourceMachine, sourceProject, localSource)) return false;
   try { committed ??= parse(store().read().groups); } catch { return false; /* telemetry-exempt: corrupt routing hints never choose a project */ }
-  const remote = `remote||${sourceMachine}||${sourceProject}`;
-  return committed.some((group) => group.includes(localProject) && (group.includes(remote) || localSource && group.includes(sourceProject)));
+  return grouped(committed, localProject, sourceMachine, sourceProject, localSource);
 }
 /** Passive committed hints only. Corrupt routing cannot make a project eligible. */
 export function inspectHandoffProjectsLinked(localProject: string, sourceMachine: string, sourceProject: string, localSource = false): boolean {
@@ -49,22 +48,7 @@ export function inspectHandoffProjectsLinked(localProject: string, sourceMachine
     if (!legacyGroupActive(localProject, sourceMachine, sourceProject, localSource)) return false;
     const raw = peekStoredSettingsSync('handoff-project-links.json', { maxBytes: 1024 * 1024 });
     if (raw === 'missing' || raw === 'unreadable') return false;
-    const remote = `remote||${sourceMachine}||${sourceProject}`;
-    return parse(raw.groups).some(group => group.includes(localProject) && (group.includes(remote) || localSource && group.includes(sourceProject)));
+    return grouped(parse(raw.groups), localProject, sourceMachine, sourceProject, localSource);
   } catch { return false; /* telemetry-exempt: unreadable routing hints never select a receiving project */ }
 }
-/** Mirrors the person's existing #3066 project groups, never an agent or peer claim. */
-export async function setHandoffProjectLinks(raw: unknown): Promise<void> {
-  const origin = currentSettingsOrigin();
-  if (origin.surface !== 'ui' || origin.actorId) throw new Error('Only the person can link receiving projects.');
-  const groups = parse(raw);
-  const work = async () => {
-    const previous = store().read().groups;
-    if (JSON.stringify(committed ?? previous) === JSON.stringify(groups)) { unavailable = false; return; }
-    try { await store().save({ groups }); } catch (error) { unavailable = true; throw error; }
-    committed = groups; unavailable = false;
-    await auditChanged('app', 'handoff.project_links');
-  };
-  return pending(work);
-}
-export function _resetHandoffProjectLinksForTesting(): void { disk = undefined; committed = undefined; unavailable = false; pending = serialQueue(); }
+export function _resetHandoffProjectLinksForTesting(): void { disk = undefined; committed = undefined; }
