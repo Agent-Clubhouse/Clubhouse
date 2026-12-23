@@ -187,6 +187,12 @@ describe('uiStore', () => {
       expect(getState().projectExplorerTab['proj-1']).toBe('plugin:files');
     });
 
+    it('sends the app-wide route of a retired built-in to Agents', () => {
+      getState().setExplorerTab('settings');
+      getState().setExplorerTab('plugin:app:browser');
+      expect(getState().explorerTab).toBe('agents');
+    });
+
     it('restoreProjectView restores saved tab', () => {
       useUIStore.setState({ projectExplorerTab: { 'proj-1': 'plugin:app:canvas' } });
       getState().restoreProjectView('proj-1');
