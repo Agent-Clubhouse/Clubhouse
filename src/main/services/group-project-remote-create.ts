@@ -112,6 +112,8 @@ interface SentRequest {
   final?: RemoteCreateOutcome['status'];
 }
 
+type FinalAnswer = { status: 'created'; groupProjectId: string } | { status: 'refused' | 'declined' | 'expired'; reason: string };
+
 const CREATE_STATE = 'Remote create state';
 
 class RefusedError extends Error {}
@@ -197,11 +199,18 @@ class GroupProjectRemoteCreate {
     });
   }
 
-  private finalEntry(entry: AnswerEntry, answer: { status: 'created'; groupProjectId: string } | { status: 'refused' | 'declined' | 'expired'; reason: string }): AnswerEntry {
+  private finalEntry(entry: AnswerEntry, answer: FinalAnswer): AnswerEntry {
     return {
       machine: entry.machine, requestId: entry.requestId, hash: entry.hash, at: new Date().toISOString(), answer: { v: 1, requestId: entry.requestId, ...answer },
       ...(answer.status === 'created' && { started: false as const }),
     };
+  }
+
+  /** Record how a request ended, and answer with it. */
+  private async finish(entry: AnswerEntry, answer: FinalAnswer): Promise<RemoteCreateAnswer> {
+    const final = this.finalEntry(entry, answer);
+    await this.saveAnswer(final);
+    return final.answer;
   }
 
   /**
@@ -270,10 +279,9 @@ class GroupProjectRemoteCreate {
     if (earlier?.answer.status !== 'created') {
       const made = await this.madeFor(machine, requestId, hash);
       if (made) {
-        const created = this.finalEntry(earlier ?? entry, { status: 'created', groupProjectId: made });
-        await this.saveAnswer(created);
+        const created = await this.finish(earlier ?? entry, { status: 'created', groupProjectId: made });
         await this.start(machine, requestId);
-        return created.answer;
+        return created;
       }
     }
     if (earlier?.started === false) await this.start(machine, requestId);
@@ -282,29 +290,21 @@ class GroupProjectRemoteCreate {
 
     // Keep the existing per-computer admission bound; pairing never bypasses host scope validation.
     const now = Date.now();
-    if (!earlier) {
-      const recent = (this.rate.get(machine) ?? []).filter((t) => now - t < RATE_WINDOW_MS);
-      if (recent.length >= RATE_MAX) return transient('busy', 'Too many create requests from your computer. Wait a few minutes, then retry.');
-      recent.push(now);
-      this.rate.set(machine, recent);
-    }
+    const recent = (this.rate.get(machine) ?? []).filter((t) => now - t < RATE_WINDOW_MS);
+    if (recent.length >= RATE_MAX) return transient('busy', 'Too many create requests from your computer. Wait a few minutes, then retry.');
+    recent.push(now);
+    this.rate.set(machine, recent);
 
     let plan: Plan;
     try {
       plan = await this.resolvePlan(machine, request);
     } catch (err) {
       if (!(err instanceof RefusedError)) throw err;
-      const refused = this.finalEntry(entry, { status: 'refused', reason: `${err.message} Nothing was created.` });
-      await this.saveAnswer(refused);
-      return refused.answer;
+      return this.finish(entry, { status: 'refused', reason: `${err.message} Nothing was created.` });
     }
     if (request.author?.kind === 'agent') {
       const outcome = await this.agentAuthorization(machine, request, plan);
-      if (outcome.status === 'refused') {
-        const refused = this.finalEntry(entry, { status: 'refused', reason: outcome.reason });
-        await this.saveAnswer(refused);
-        return refused.answer;
-      }
+      if (outcome.status === 'refused') return this.finish(entry, { status: 'refused', reason: outcome.reason });
       if (outcome.status === 'needs_approval') {
         const pending: AnswerEntry = { ...entry, request, plan, grantRequestId: outcome.requestId, answer: { v: 1, requestId, status: 'waiting', expiresAt: outcome.expiresAt } };
         await this.saveAnswer(pending);
@@ -323,8 +323,6 @@ class GroupProjectRemoteCreate {
   private async legacyApproval(entry: AnswerEntry, request: RemoteCreateRequest, plan: Plan): Promise<RemoteCreateAnswer> {
     const place = this.deps?.approvalPlace() ?? { agentId: '__app__', agentName: 'Clubhouse', projectPath: '__app__' };
     const { machine, requestId } = entry;
-    const transient = (status: 'busy', reason: string): RemoteCreateAnswer => ({ v: 1, requestId, status, reason });
-
     const key = callKey(place.agentId, REMOTE_CREATE_TOOL, { machine, requestId });
     const context = `${REMOTE_CREATE_TOOL}\0${machine}\0${requestId}\0${hashOf(plan)}`;
     const review: RemoteCreateReview = {
@@ -341,7 +339,7 @@ class GroupProjectRemoteCreate {
       actions: ['connection.manage'], where: 'a new group project on this computer', toolName: REMOTE_CREATE_TOOL,
       detail: details.split('\n')[0], details, argumentsText: JSON.stringify({ machine, requestId }), remoteCreateReview: review,
     }, Date.now(), { context, asks: [{ action: 'connection.manage', where: 'a new group project on this computer' }], snapshot: plan });
-    if (!recorded.ok) return transient('busy', 'Too many approvals are waiting on this computer. Nothing was created. Retry after they are answered.');
+    if (!recorded.ok) return { v: 1, requestId, status: 'busy', reason: 'Too many approvals are waiting on this computer. Nothing was created. Retry after they are answered.' };
     const pending: AnswerEntry = {
       ...entry, answer: { v: 1, requestId, status: 'waiting', expiresAt: recorded.request.expiresAt },
       request, grantRequestId: recorded.request.requestId, key, context, plan,
@@ -408,19 +406,18 @@ class GroupProjectRemoteCreate {
           await this.approved(current, approvals.get(current.grantRequestId!) ?? null);
           return;
         }
-        const final = reason === 'answered'
-          ? this.finalEntry(current, { status: 'declined', reason: 'A person there declined it. Nothing was created.' })
-          : this.finalEntry(current, { status: 'expired', reason: reason === 'expired'
+        await this.finish(current, reason === 'answered'
+          ? { status: 'declined', reason: 'A person there declined it. Nothing was created.' }
+          : { status: 'expired', reason: reason === 'expired'
             ? 'Nobody answered the approval in time. Nothing was created. Ask again.'
             : 'The approval was withdrawn there. Nothing was created. Ask again.' });
-        await this.saveAnswer(final);
       });
     }
   }
 
   /** Allowed: used once, checked again, then created. */
   private async approved(entry: AnswerEntry, approval: ConsumedCallApproval | null): Promise<void> {
-    const refuse = async (reason: string) => { await this.saveAnswer(this.finalEntry(entry, { status: 'refused', reason })); };
+    const refuse = async (reason: string) => { await this.finish(entry, { status: 'refused', reason }); };
     if (!entry.request || !entry.plan || entry.request.author?.kind !== 'agent' && (!approval || approval.scope.context !== entry.context)) {
       await refuse('The approval didn\'t match this request. Nothing was created.');
       return;
@@ -446,7 +443,6 @@ class GroupProjectRemoteCreate {
 
   /** Same host executor for a current human request and recovery of an older approved request. */
   private async createPrepared(entry: AnswerEntry, plan: Plan): Promise<void> {
-    const refuse = async (reason: string) => { await this.saveAnswer(this.finalEntry(entry, { status: 'refused', reason })); };
     let project: GroupProject;
     try {
       project = await groupProjectHost.create(plan.name, { scope: plan.scope, membership: plan.membership }, {
@@ -460,7 +456,7 @@ class GroupProjectRemoteCreate {
         logFailure('core:group-project', 'A remote create was made but not fully set up', err, { id: made });
         return;
       }
-      await refuse(`Creating it failed: ${errorText(err)} Nothing was created.`);
+      await this.finish(entry, { status: 'refused', reason: `Creating it failed: ${errorText(err)} Nothing was created.` });
       return;
     }
     try {
@@ -471,7 +467,7 @@ class GroupProjectRemoteCreate {
       logFailure('core:group-project', 'A remote create was made but not yet saved', err, { id: project.id });
       return;
     }
-    await this.saveAnswer(this.finalEntry(entry, { status: 'created', groupProjectId: project.id }));
+    await this.finish(entry, { status: 'created', groupProjectId: project.id });
     appLog('core:group-project', 'info', 'Group project created for another computer', { meta: { id: project.id, machine: entry.machine } });
     await this.start(entry.machine, entry.requestId);
   }
@@ -632,14 +628,7 @@ class GroupProjectRemoteCreate {
 
   _resetForTesting(): void {
     this.offRequests?.();
-    this.offRequests = null;
-    this.link = null;
-    this.deps = null;
-    this.answers = null;
-    this.sent.forget();
-    this.serial = keyedSerialQueue();
-    this.rate.clear();
-    this.capabilityCache.clear();
+    Object.assign(this, new GroupProjectRemoteCreate());
   }
 }
 
@@ -650,6 +639,5 @@ function membershipLabel(plan: Plan): string {
     ? 'every agent in the project here and on linked computers, now and later'
     : 'every agent in the project here, now and later';
 }
-
 
 export const groupProjectRemoteCreate = new GroupProjectRemoteCreate();
