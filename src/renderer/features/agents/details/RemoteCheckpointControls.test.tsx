@@ -1,14 +1,15 @@
 import { StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { CheckpointControls, clearCheckpointIntentsForTesting, type CheckpointPort } from './RemoteCheckpointControls';
+import { CheckpointControls, clearCheckpointIntentsForTesting } from './RemoteCheckpointControls';
 import type { CheckpointChange, CheckpointReceipt, CheckpointView } from '../../../../shared/remote-checkpoint-operation';
 
 const target = { projectId: 'project', agentId: 'agent' };
-let api: CheckpointPort, view: CheckpointView, operation: number;
+type Client = typeof window.clubhouse.annexClient;
+let api: { read: Client['checkpointRead']; review: Client['checkpointReview']; submit: Client['checkpointSubmit']; status: Client['checkpointOutcome'] }, view: CheckpointView, operation: number;
 const result = { reverted: ['src/a.ts', 'src/b.ts'], conflicts: [] as string[], skipped: [] as string[], undoable: true };
 const receipt = (id: string, extra = {}): CheckpointReceipt => ({ operation: id, subject: target, state: 'settled', applied: true, result, ...extra });
-const props = (extra = {}) => ({ host: 'host', target, generation: 'first', connected: true, api, ...extra });
+const props = (extra = {}) => ({ host: 'host', target, generation: 'first', connected: true, ...extra });
 const begin = async () => fireEvent.click(await screen.findByRole('button', { name: 'Revert last turn…' }));
 const confirm = async () => fireEvent.click(await screen.findByRole('button', { name: 'Revert', exact: true }));
 beforeEach(() => {
@@ -20,6 +21,7 @@ beforeEach(() => {
     submit: vi.fn(async (_host, _target, admission) => receipt(admission.operation)),
     status: vi.fn(async (_host, _target, id) => receipt(id)),
   };
+  Object.assign(window.clubhouse.annexClient, { checkpointRead: api.read, checkpointReview: api.review, checkpointSubmit: api.submit, checkpointOutcome: api.status });
 });
 
 it('reviews once, confirms the host shared-turn summary, and submits once before displaying actual result paths', async () => {
@@ -156,7 +158,7 @@ it('reports a settled host refusal and an unavailable original outcome without a
 });
 
 it('withholds a stale-generation confirmation and late review without submitting', async () => {
-  let finish!: (admission: Awaited<ReturnType<CheckpointPort['review']>>) => void;
+  let finish!: (admission: Awaited<ReturnType<Client['checkpointReview']>>) => void;
   vi.mocked(api.review).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
   const rendered = render(<CheckpointControls {...props()} />);
   await waitFor(() => expect(screen.getByRole('button', { name: 'Revert last turn…' })).toBeEnabled());

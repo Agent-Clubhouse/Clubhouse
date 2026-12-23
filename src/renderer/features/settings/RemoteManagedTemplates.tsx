@@ -8,29 +8,17 @@ import { ACCESS_LEVELS } from '../../../shared/agent-access';
 import { SANDBOX_MODES, APPROVAL_POLICIES } from '../../../shared/execution-policy';
 import { isTemplateView, isTemplateAdmission, type TemplateDraft, type TemplateTarget, type LocalTemplateView, type LocalTemplateChange, type TemplateAdmission, type TemplateReceipt } from '../../../shared/remote-managed-templates';
 import { isRecord } from '../../../shared/records';
-export interface TemplatesPort {
-  read(host: string, target: TemplateTarget): Promise<LocalTemplateView>;
-  review(host: string, change: LocalTemplateChange): Promise<TemplateAdmission>;
-  submit(host: string, target: TemplateTarget, admission: { operation: string; admission: string }): Promise<TemplateReceipt>;
-  status(host: string, target: TemplateTarget, operation: string): Promise<TemplateReceipt>;
-}
-const port: TemplatesPort = {
-  read: (host, target) => window.clubhouse.annexClient.managedTemplatesRead(host, target),
-  review: (host, change) => window.clubhouse.annexClient.managedTemplatesReview(host, change),
-  submit: (host, target, admission) => window.clubhouse.annexClient.managedTemplatesSubmit(host, target, admission),
-  status: (host, target, operation) => window.clubhouse.annexClient.managedTemplatesOutcome(host, target, operation),
-};
 const blank = (): TemplateDraft => ({ name: '', description: '', setup: { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }, settings: {} });
 const consumerKey = (v: { projectId: string; agentId: string }) => JSON.stringify([v.projectId, v.agentId]);
-const ignore = (_busy: boolean) => {};
 const APPLIED_NOT_REFRESHED = 'The host applied this action, but the refresh failed. Check the original outcome to refresh again. Nothing will be sent again.';
 const PUSH_NOT_SENT = 'This push was not sent because its preview is no longer valid. Preview the push again before you apply it.';
 const REVIEW_NOT_SENT = 'This action was not sent because its review is no longer valid. Choose it again to start a new review.';
 /** No local managed hooks, provider catalog, dispatch, activation or tool approvals. */
-export function ManagedTemplatesField({ host, name, current = () => true, onBusy = ignore, api = port }: { host: string; name: string; current?(): boolean; onBusy?(value: boolean): void; api?: TemplatesPort }) {
+export function ManagedTemplatesField({ host, name }: { host: string; name: string }) {
+  const api = window.clubhouse.annexClient;
   const [target, select] = useState<TemplateTarget>({}), identity = JSON.stringify(target), owner = useRef({ identity, token: Symbol() }), mounted = useRef(true), working = useRef(false);
   if (owner.current.identity !== identity) owner.current = { identity, token: Symbol() };
-  const token = owner.current.token, live = (value: symbol) => mounted.current && owner.current.token === value && current();
+  const token = owner.current.token, live = (value: symbol) => mounted.current && owner.current.token === value;
   const [source, setSource] = useState<LocalTemplateView>(), [draft, setDraft] = useState<TemplateDraft>(blank), [settingsText, setSettingsText] = useState('{}'), [chosen, choose] = useState<string[]>([]);
   const [busy, setBusy] = useState(false), [blocked, block] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [preview, setPreview] = useState<{ admission: TemplateAdmission; change: LocalTemplateChange }>();
@@ -42,10 +30,9 @@ export function ManagedTemplatesField({ host, name, current = () => true, onBusy
   const pending = !!original && (!original.receipt || original.receipt.state === 'pending' || original.receipt.applied === null);
   const locked = busy || blocked || pending, valid = !!settings && !!draft.name.trim() && draft.name.length <= 200;
   const knownCopy = original?.receipt?.applied === true && !original.receipt.result?.complete && !!original.receipt.result?.templateId && (original.action === 'create' || original.action === 'copy');
-  useLayoutEffect(() => { onBusy(busy || dirty || pending); }, [busy, dirty, pending, onBusy]);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; onBusy(false); }; }, [onBusy]);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const checkedRead = async (selection: TemplateTarget) => {
-    const result = await api.read(host, selection), { readProof, ...view } = result;
+    const result = await api.managedTemplatesRead(host, selection), { readProof, ...view } = result;
     if (!isTemplateView(view, selection) || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('unavailable'); return result;
   };
   const show = (view: LocalTemplateView) => {
@@ -94,10 +81,10 @@ export function ManagedTemplatesField({ host, name, current = () => true, onBusy
     let notSent = false;
     try {
       const { admission, receipt } = await runReviewedOperation({ current: () => live(t),
-        review: async () => { const admission = prepared?.admission ?? await api.review(host, change); if (!isTemplateAdmission(admission, change)) throw new Error('invalid'); return admission; },
+        review: async () => { const admission = prepared?.admission ?? await api.managedTemplatesReview(host, change); if (!isTemplateAdmission(admission, change)) throw new Error('invalid'); return admission; },
         admitted: admission => { if (live(t)) setOriginal({ operation: admission.operation, action }); },
-        submit: admission => api.submit(host, target, admission).catch((reason: unknown) => { notSent = refusalCode(reason) === 'managed_templates_transport_retired'; throw reason; }),
-        status: operation => api.status(host, target, operation),
+        submit: admission => api.managedTemplatesSubmit(host, target, admission).catch((reason: unknown) => { notSent = refusalCode(reason) === 'managed_templates_transport_retired'; throw reason; }),
+        status: operation => api.managedTemplatesOutcome(host, target, operation),
       });
       await reconcile(t, { operation: admission.operation, action }, receipt);
     } catch (reason) { /* telemetry-exempt: the message names only the stage (not sent, may have reached the host with no known outcome, or applied but not refreshed). Any original ID that may have been sent is kept; private error text never enters the view. */
@@ -118,14 +105,14 @@ export function ManagedTemplatesField({ host, name, current = () => true, onBusy
   };
   const reviewPush = async () => {
     if (!source || locked || working.current || !valid || !live(token)) return; const t = token, change = request('push'); working.current = true; setBusy(true); setError(''); setPreview(undefined);
-    try { const admission = await api.review(host, change); if (!isTemplateAdmission(admission, change)) throw new Error('invalid'); if (live(t)) setPreview({ admission, change }); }
+    try { const admission = await api.managedTemplatesReview(host, change); if (!isTemplateAdmission(admission, change)) throw new Error('invalid'); if (live(t)) setPreview({ admission, change }); }
     catch { /* telemetry-exempt: the preview step failed before any native write. The earlier preview is already gone and no approval is inferred. */ if (live(t)) setError('The host refused this push preview. Read the current template and consumer settings before trying a new preview.'); }
     finally { if (live(t)) { working.current = false; setBusy(false); } }
   };
   const status = async () => {
     if (!original || busy || working.current || !live(token)) return; const t = token; working.current = true; setBusy(true);
     let receipt: TemplateReceipt | undefined;
-    try { receipt = await api.status(host, target, original.operation); if (live(t)) setError(''); await reconcile(t, original, receipt); }
+    try { receipt = await api.managedTemplatesOutcome(host, target, original.operation); if (live(t)) setError(''); await reconcile(t, original, receipt); }
     catch { /* telemetry-exempt: with a receipt, the read after an applied result failed; without one, the check itself did. A known applied result is still reported as applied, the ID is kept and recovery is GET-only. */ if (live(t)) setError(receipt ? APPLIED_NOT_REFRESHED : original.receipt?.applied === true ? 'The host applied this action, but the outcome check failed. Nothing was sent again.' : 'The outcome check failed. Nothing was sent again.'); }
     finally { if (live(t)) { working.current = false; setBusy(false); } }
   };
