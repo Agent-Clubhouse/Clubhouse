@@ -293,7 +293,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/RemotePluginMarketplaceDialog.tsx","sha256":"1b3bd87d4cfa42a9e014b1512f16f806912a0440921c2e249c2aa29940b341af"},
     {"file":"src/renderer/features/settings/RemoteProjectSettingsView.tsx","sha256":"497fd7f4c0aeec55c4840c80987f6ac316bd5ded86a927d23147df08910c76a6"},
     {"file":"src/renderer/features/settings/RemoteVoiceSettingsSection.tsx","sha256":"9672177c6eb7808c6d643ea334338282164dfe6fd66cc63cc13c203e7d445497"},
-    {"file":"src/renderer/features/settings/RemoteSettingsPages.tsx","sha256":"4e587afab18adaa3b0e848d972b1cc8590c4ddb9bfb00e25d06477cbd5bbb6dd"},
+    {"file":"src/renderer/features/settings/RemoteSettingsPages.tsx","sha256":"769e893f429dff66c4b883197c4612e4e4cb2b877216375707992066aae822e8"},
     {"file":"src/renderer/features/settings/RemoteSmartRoutingSettingsView.tsx","sha256":"3328dea6bb3976308348f752ba5abd018b5d9c95da1a6a2802ca42af07454118"},
     {"file":"src/renderer/features/settings/RemoteStartupStatusPanel.tsx","sha256":"45c902dfaf1fa95851e7ad27a5e0cfb745d57d14f7ddd5ace891b57b87a006cf"},
     {"file":"src/renderer/features/settings/RemoteUpdatesSettingsView.tsx","sha256":"f90299d7c9523f43a668bfe9c2b2d8abdf27dc40a8546587420bb57528c5f177"},

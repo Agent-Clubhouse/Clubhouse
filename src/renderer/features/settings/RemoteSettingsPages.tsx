@@ -205,7 +205,10 @@ export function RemoteOrchestratorSettingsView(page: RemotePageProps) {
   const locked = !connected || defaults.saving;
 
   const save = (what: string, change: (now: AgentDefaults) => Promise<Partial<AgentDefaults>>) => {
-    void defaults.save(async (now) => ({ ...now, ...await change(now) }),
+    void defaults.save(async (now) => {
+      const changed = await change(now);
+      return (current) => ({ ...current, ...changed });
+    },
       (err) => (err instanceof Error && err.message ? err.message : `Could not update ${what} on ${hostName}.`));
   };
   const toggleCli = (providerId: string, turnOn: boolean) => save('enabled CLIs', async ({ orchestrators: { settings, revision } }) => ({
@@ -341,7 +344,10 @@ export function RemoteDisplaySettingsView(page: RemotePageProps) {
   const controller = useHostSettings(page);
   const theme = useRemoteRead(page, () => window.clubhouse.annexClient.appGetTheme(fingerprint), `Could not read theme settings on ${hostName}.`);
   const saveTheme = (themeId: string) => theme.save(
-    (now) => window.clubhouse.annexClient.appSaveTheme(fingerprint, { expectedRevision: now.revision, themeId }),
+    async (now) => {
+      const saved = await window.clubhouse.annexClient.appSaveTheme(fingerprint, { expectedRevision: now.revision, themeId });
+      return () => saved;
+    },
     `Could not save theme on ${hostName}. Refresh and try again.`,
   );
 
@@ -782,6 +788,11 @@ function RemoteTelemetryExport({ page, controller, telemetry }: {
   const [endpoint, setEndpoint] = useState('');
   const [headers, setHeaders] = useState<Array<{ name: string; value: string }>>([]);
   const locked = !connected || telemetry.saving;
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
 
   const stopEditing = (panel: TelemetryPanel) => {
     if (panel === 'azure') setConnectionString('');
@@ -791,22 +802,22 @@ function RemoteTelemetryExport({ page, controller, telemetry }: {
   const change = (panel: TelemetryPanel, run: TelemetryChange, host?: string, ...ack: Parameters<TelemetryChange>) => {
     const failed = `Could not update telemetry settings on ${hostName}.`;
     setFailure(null);
-    void telemetry.save(async (now) => {
+    void telemetry.save(async () => {
       try {
         const result = await run(...ack);
         if (result.ok) {
           stopEditing(panel);
-          controller.reload();
+          // Not the next connection's.
+          if (live.current) controller.reload();
         } else if ('needs' in result) {
           setConfirm({ needs: result.needs, host, retry: (given) => change(panel, run, host, given) });
         } else {
           setFailure({ panel, message: ('message' in result && result.message) || failed });
         }
-        return result.status ?? now;
+        if (result.status) return () => result.status;
       } catch {
         // telemetry-exempt: shown to the user, without what was typed.
         setFailure({ panel, message: failed });
-        return now;
       }
     }, failed);
   };
@@ -1008,10 +1019,10 @@ export function RemoteLoggingSettingsView(page: RemotePageProps) {
   }, [settingsRevision]);
 
   const apply = (patch: Omit<RemoteLoggingSettingsPatch, 'expectedRevision'>) => {
-    void logging.save(async (now) => ({
-      ...await window.clubhouse.annexClient.appSaveLoggingSettings(fingerprint, { expectedRevision: now.revision, ...patch }),
-      known: now.known,
-    }), `Could not save logging settings on ${hostName}. Refresh and try again.`);
+    void logging.save(async (now) => {
+      const saved = await window.clubhouse.annexClient.appSaveLoggingSettings(fingerprint, { expectedRevision: now.revision, ...patch });
+      return ({ known }) => ({ ...saved, known });
+    }, `Could not save logging settings on ${hostName}. Refresh and try again.`);
   };
   const settings = logging.value?.settings;
   const locked = !connected || logging.saving;
@@ -1269,15 +1280,14 @@ function RemoteFeedbackSettings(page: RemotePageProps) {
   const change = (run: () => Promise<{ status: FeedbackStatus; message: string }>, failed: string) => {
     if (!connected || saving) return;
     setMessage(null);
-    void feedback.save(async (now) => {
+    void feedback.save(async () => {
       try {
         const result = await run();
         setMessage(result.message);
-        return result.status;
+        return () => result.status;
       } catch {
         // telemetry-exempt: shown to the user, without echoing the invitation.
         setMessage(failed);
-        return now;
       }
     }, failed);
   };

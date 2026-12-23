@@ -18,8 +18,13 @@ export interface RemoteRead<T> extends Held<T> {
   set: (value: T) => void;
   /** Read again; what is shown stays until the answer. */
   reload: () => Promise<void>;
-  /** Run a change and show what it answers. One at a time, and only once there is a value. */
-  save: (change: (value: T) => Promise<T>, failed: string | ((err: unknown) => string)) => Promise<void>;
+  /**
+   * Run a change, one at a time and only once there is a value. It answers how
+   * to change what is shown by then, which may be newer than `value`; nothing
+   * leaves that as it is. A read under way meanwhile may be of before the
+   * change, so it is asked again.
+   */
+  save: (change: (value: T) => Promise<((current: T) => T) | void>, failed: string | ((err: unknown) => string)) => Promise<void>;
 }
 
 const nothing = <T>(): Held<T> => ({ value: null, error: null, loading: false, saving: false });
@@ -39,12 +44,20 @@ export function useRemoteRead<T>(
   const [held, setHeld] = useState<Held<T> & { scope: string }>({ scope, ...nothing<T>() });
   const shown: Held<T> = held.scope === scope ? held : nothing();
   const latest = useRef(0);
+  const reading = useRef(false);
+  const scopeNow = useRef(scope);
+  scopeNow.current = scope;
   const update = (change: Partial<Held<T>>) => setHeld((now) => (now.scope === scope ? { ...now, ...change } : now));
 
   const reload = async () => {
     if (!connected) return;
     const mine = ++latest.current;
-    const answer = (change: Partial<Held<T>>) => { if (mine === latest.current) update({ ...change, loading: false }); };
+    const answer = (change: Partial<Held<T>>) => {
+      if (mine !== latest.current) return;
+      reading.current = false;
+      update({ ...change, loading: false });
+    };
+    reading.current = true;
     update({ loading: true, error: null });
     try {
       const value = await read();
@@ -58,19 +71,21 @@ export function useRemoteRead<T>(
   useEffect(() => {
     setHeld({ scope, ...nothing<T>() });
     void reload();
-    return () => { latest.current++; };
+    return () => { latest.current++; reading.current = false; };
   }, [scope]);
 
   const save: RemoteRead<T>['save'] = async (change, failedToSave) => {
     if (!connected || shown.saving || shown.value === null) return;
     update({ saving: true, error: null });
     try {
-      update({ value: await change(shown.value) });
+      const apply = await change(shown.value);
+      if (apply) setHeld((now) => (now.scope === scope && now.value !== null ? { ...now, value: apply(now.value) } : now));
     } catch (err) {
       // telemetry-exempt: shown to the user.
       update({ error: typeof failedToSave === 'string' ? failedToSave : failedToSave(err) });
     } finally {
       update({ saving: false });
+      if (reading.current && scopeNow.current === scope) void reload();
     }
   };
 

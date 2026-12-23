@@ -145,6 +145,47 @@ describe('a change on a paired computer that fails', () => {
   });
 });
 
+describe('answers that cross on the way', () => {
+  it('keeps a setting that a Refresh brought in while another one was saved', async () => {
+    const providers = { settings: { enabled: [] }, revision: 'r3', registeredProviders: [] };
+    host().appGetDefaultAccess = vi.fn(async () => ({ level: 'ask', revision: 'r1' }));
+    host().appGetHeadlessSettings = vi.fn().mockResolvedValueOnce({ defaultMode: 'headless', revision: 'old' }).mockResolvedValue({ defaultMode: 'interactive', revision: 'new' });
+    host().appGetOrchestratorSettings = vi.fn(async () => providers);
+    let saved!: (value: unknown) => void;
+    host().appSetDefaultAccess = vi.fn(() => new Promise((resolve) => { saved = resolve; }));
+    host().appSaveHeadlessSettings = vi.fn(async () => ({ defaultMode: 'headless', revision: 'newer' }));
+    render(<RemoteOrchestratorSettingsView {...PAGE} />);
+    await screen.findByLabelText('Default access');
+    fireEvent.click(button('Refresh'));
+    fireEvent.change(screen.getByLabelText('Default access'), { target: { value: 'auto' } });
+    await waitFor(() => expect(screen.getByLabelText('Quick agent mode')).toHaveValue('interactive'));
+    await act(async () => { saved({ level: 'auto', revision: 'r2' }); });
+    expect(screen.getByLabelText('Default access')).toHaveValue('auto');
+    expect(screen.getByLabelText('Quick agent mode')).toHaveValue('interactive');
+    fireEvent.change(screen.getByLabelText('Quick agent mode'), { target: { value: 'headless' } });
+    await waitFor(() => expect(host().appSaveHeadlessSettings).toHaveBeenCalledWith('fp', { expectedRevision: 'new', defaultMode: 'headless' }));
+  });
+
+  it('leaves the next connection’s settings alone when telemetry saved over the one before', async () => {
+    const status = { exportPaused: false, enabled: true, running: true, destinations: [], sampleRate: 1, azure: { configured: false }, otlp: { configured: false }, secureStorage: 'available', offlineItems: 0 };
+    host().appGetLoggingSettings = vi.fn(async () => { throw new Error('offline'); });
+    host().appGetLoggingNamespaces = vi.fn(async () => ({ namespaces: [] }));
+    host().appGetTelemetryStatus = vi.fn(async () => status);
+    let saved!: (value: unknown) => void;
+    host().appSaveTelemetryAzure = vi.fn(() => new Promise((resolve) => { saved = resolve; }));
+    const view = render(<RemoteLoggingSettingsView {...PAGE} />);
+    fireEvent.change(await screen.findByLabelText('Azure connection string'), { target: { value: 'InstrumentationKey=x' } });
+    fireEvent.click(button('Save'));
+    view.rerender(<RemoteLoggingSettingsView {...PAGE} generation={2} />);
+    await waitFor(() => expect(screen.getByLabelText('Azure connection string')).toBeEnabled());
+    expect(screen.getByLabelText('Azure connection string')).toHaveValue('');
+    expect(host().getAppSettings).toHaveBeenCalledTimes(2);
+    await act(async () => { saved({ ok: true, status: { ...status, azure: { configured: true } } }); });
+    expect(host().getAppSettings).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId('remote-telemetry-azure-saved')).not.toBeInTheDocument();
+  });
+});
+
 describe('Feedback on a paired computer', () => {
   const status = (over: Partial<FeedbackStatus> = {}) => ({
     started: true, state: 'disconnected', connected: false, enrolled: true, canCapture: false, notice: null, expiresAt: null, storage: { available: true },
