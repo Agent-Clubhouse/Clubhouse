@@ -1942,8 +1942,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private async submit(
-    session: ChatDriverSession, content: ContentBlock[], delivery: MessageDelivery, owner: symbol, pending?: symbol,
-    beforeInput?: () => void, onDispatch?: () => void, onReceipt?: (receipt: ReceiptStart) => void, sendOptions?: ChatDriverSendOptions,
+    session: ChatDriverSession, content: ContentBlock[], delivery: MessageDelivery, owner: symbol, pending: symbol | undefined,
+    beforeInput: (() => void) | undefined, onDispatch: () => void, onReceipt: ((receipt: ReceiptStart) => void) | undefined, sendOptions: ChatDriverSendOptions,
   ): Promise<MessageDelivery> {
     if (this.ended || this.session !== session || owner !== this.submissionOwner) throw new Error('The original chat session changed before input dispatch.');
     if (!session.sendWithReceipt) {
@@ -1952,9 +1952,8 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.receiptlessSubmissions.add(pending);
       }
       if (this.receiptlessOwnershipUnknown) markFederationInputOwnershipUnknown(this.agentId);
-      onDispatch?.();
-      if (sendOptions) return session.send(content, delivery, beforeInput, sendOptions);
-      return beforeInput ? session.send(content, delivery, beforeInput) : session.send(content, delivery);
+      onDispatch();
+      return session.send(content, delivery, beforeInput, sendOptions);
     }
     // Supplied tokens were registered by the caller before activation. Never
     // re-grant a removed token; fallback steer creates one under the same owner.
@@ -1962,9 +1961,8 @@ export class ChatAgentRuntime implements AgentRuntime {
     const { submissions } = this.recordOf(session);
     submissions.inFlight++;
     try {
-      onDispatch?.();
-      const receipt = await (sendOptions ? session.sendWithReceipt(content, delivery, beforeInput, sendOptions)
-        : beforeInput ? session.sendWithReceipt(content, delivery, beforeInput) : session.sendWithReceipt(content, delivery));
+      onDispatch();
+      const receipt = await session.sendWithReceipt(content, delivery, beforeInput, sendOptions);
       const turn = receipt.nativeTurn;
       // Read before the finally below forgets the starts: what the receipt names, as seen so far.
       const start = turn && (submissions.observed.get(turn.id) ?? (submissions.current?.nativeId === turn.id ? submissions.current : undefined));
