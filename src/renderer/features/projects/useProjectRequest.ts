@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import type { ProjectManagementOperation, ProjectManagementResult } from '../../../shared/remote-project-management';
 
 export interface ProjectRequest { operation: ProjectManagementOperation; input: Record<string, unknown> }
@@ -17,16 +18,14 @@ export function useProjectRequest(machine: string, computer: string, startsBusy:
 
   /** Read from the host, for an effect: returns its cleanup, after which a late answer is dropped. */
   const read = (operation: ProjectManagementOperation, projectId: string | undefined, failed: string, onRead: (value: ProjectManagementResult) => void) => {
-    let current = true;
     setBusy(true);
-    window.clubhouse.annexClient.projectManagement(machine, operation, { projectId }).then(value => {
-      if (!current) return;
+    return readThen(() => window.clubhouse.annexClient.projectManagement(machine, operation, { projectId }), value => {
       // A host answer to this read settles the earlier unconfirmed request; a failed read keeps the hold.
       if (value.status === 'completed' || value.status === 'refused') setUnconfirmed(false);
       setResult(value);
       onRead(value);
-    }).catch(() => { if (current) setResult({ status: 'indeterminate', computer, message: failed }); }).finally(() => { if (current) setBusy(false); });
-    return () => { current = false; };
+      setBusy(false);
+    }, () => { setResult({ status: 'indeterminate', computer, message: failed }); setBusy(false); });
   };
 
   /** Send what `build` makes, or the same request again while it waits for approval. */

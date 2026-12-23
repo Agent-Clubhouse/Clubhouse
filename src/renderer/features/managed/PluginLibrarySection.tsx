@@ -17,6 +17,7 @@ import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { TabList } from '../../components/TabList';
+import { readThen } from '../../hooks/useRead';
 import { formatAgo } from '../agents/states/format';
 import { settingsError, settingsHelp, settingsInput } from '../settings/SettingsLayout';
 import { errorText, managed, unwrap, useManagedAction, useManagedPlugins } from './managedApi';
@@ -135,13 +136,11 @@ export function PluginInspectionDetail({ plugin, onKeepMine }: { plugin: InertMa
 
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    void unwrap(managed().inspectPlugin(plugin.id))
-      .then((d) => { if (!cancelled) { setDetail(d); setError(null); } })
-      .catch((err) => { /* telemetry-exempt: shown in the inspection panel */ if (!cancelled) setError(errorText(err)); });
-    return () => { cancelled = true; };
-  }, [plugin.id, plugin.revision]);
+  useEffect(() => readThen(
+    () => unwrap(managed().inspectPlugin(plugin.id)),
+    (d) => { setDetail(d); setError(null); },
+    (err) => setError(errorText(err)),
+  ), [plugin.id, plugin.revision]);
 
   if (error) return <p role="alert" className={`${settingsError} px-3 py-2`}>{error}</p>;
   if (!detail) return <p className={`${settingsHelp} px-3 py-2`}>Loading plugin details…</p>;
@@ -281,18 +280,14 @@ export function PluginImportDialog({ open, onClose, onImported }: {
   const [impact, setImpact] = useState<ManagedPluginImpactPreview | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) return undefined;
     setResults(null);
     setError(null);
     setSelected(null);
     setPreview(null);
     setImpact(null);
     setSharedTarget('');
-    let cancelled = false;
-    void unwrap(managed().discoverPlugins())
-      .then((r) => { if (!cancelled) setResults(r); })
-      .catch((err) => { /* telemetry-exempt: shown in the dialog */ if (!cancelled) setError(errorText(err)); });
-    return () => { cancelled = true; };
+    return readThen(() => unwrap(managed().discoverPlugins()), setResults, (err) => setError(errorText(err)));
   }, [open]);
 
   const inspectCandidate = async (projPath: string, projName: string, candidate: ManagedPluginDiscoveryCandidate) => {

@@ -28,4 +28,18 @@ describe('ManagedGitExcludesSection (D97)', () => {
     await waitFor(() => expect(section.textContent).toContain('Git ignores nothing for managed agents in this project right now.'));
     expect(section.textContent).toContain('Files git already tracks aren\'t affected');
   });
+
+  it('stops naming one project\'s files while the next project\'s are read', async () => {
+    let answer: (value: { ok: true; value: string[] }) => void = () => {};
+    vi.spyOn(m(), 'projectGitExcludes').mockImplementation((path) => (
+      path === '/p' ? Promise.resolve({ ok: true, value: ['/CLAUDE.md'] }) : new Promise((resolve) => { answer = resolve; })
+    ));
+    const { rerender } = render(<ManagedGitExcludesSection projectPath="/p" />);
+    const section = await screen.findByTestId('managed-git-excludes');
+    await waitFor(() => expect(section.textContent).toContain('/CLAUDE.md'));
+    rerender(<ManagedGitExcludesSection projectPath="/q" />);
+    await waitFor(() => expect(section.textContent).not.toContain('/CLAUDE.md'));
+    answer({ ok: true, value: ['/AGENTS.md'] });
+    await waitFor(() => expect(section.textContent).toContain('/AGENTS.md'));
+  });
 });

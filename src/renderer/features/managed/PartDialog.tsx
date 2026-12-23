@@ -3,6 +3,7 @@ import { InstructionEditor } from './InstructionEditor';
 import { useEffect, useRef, useState } from 'react';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
+import { readThen } from '../../hooks/useRead';
 import { inputClass, textareaClass } from '../agents/agentSettingsUi';
 import type { ManagedPart, ManagedPartConsumer, ManagedPartContent, ManagedPartKind, ManagedPartSummary, ManagedSkillContent } from '../../../shared/managed-agents-types';
 import { ImpactDialog, needsImpactDialog } from './ImpactDialog';
@@ -137,7 +138,7 @@ export function PartDialog({ open, kind, editId, agentName, onClose, onCreated }
 
   useEffect(() => {
     madeCopy.current = null;
-    if (!open) return;
+    if (!open) return undefined;
     setError(null);
     setImpact(false);
     setStale(null);
@@ -146,13 +147,11 @@ export function PartDialog({ open, kind, editId, agentName, onClose, onCreated }
     if (!editId) {
       setName(''); setDescription(''); setContent(blankContent(kind)); setOpened({ revision: 0, name: '', description: '' }); setUsedBy([]); setTemplates([]); setArgsText(''); setEnvText('');
       setInitialDraft(draftSnapshot('', '', blankContent(kind), '', ''));
-      return;
+      return undefined;
     }
     setLoadedId(null);
     setReadError(null);
-    let cancelled = false;
-    void unwrap(managed().getPart(editId)).then((p) => {
-      if (cancelled) return;
+    return readThen(() => unwrap(managed().getPart(editId)), (p) => {
       setLoadedId(editId);
       setName(p.name); setDescription(p.description); setContent(p.content); setOpened({ revision: p.revision, name: p.name, description: p.description }); setUsedBy(p.usedBy); setTemplates(p.templates);
       const args = p.content.kind === 'mcp' ? (p.content.args ?? []).join('\n') : '';
@@ -160,8 +159,7 @@ export function PartDialog({ open, kind, editId, agentName, onClose, onCreated }
       setArgsText(args);
       setEnvText(env);
       setInitialDraft(draftSnapshot(p.name, p.description, p.content, args, env));
-    }).catch((err) => { /* telemetry-exempt: shown to the person */ if (!cancelled) setReadError(errorText(err)); });
-    return () => { cancelled = true; };
+    }, (err) => setReadError(errorText(err)));
   }, [open, editId, kind, readTry]);
 
   const addFiles = async (items: Array<{ file: File; path: string }>) => {

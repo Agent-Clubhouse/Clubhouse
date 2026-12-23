@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
+import { readThen } from '../../hooks/useRead';
 import { inputClass } from '../agents/agentSettingsUi';
 import {
   PROJECT_PARTS_FOLDER,
@@ -143,13 +144,11 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
   const [reuse, setReuse] = useState<string>('');
   // A write may have been applied and the current state couldn't be read, so nothing more is offered.
   const [unread, setUnread] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    void unwrap(managed().reviewProjectPart(projectPath, item.key))
-      .then((r) => { if (!cancelled) { setReview(r); setName(r.suggestedName); } })
-      .catch((err) => { /* telemetry-exempt: shown to the person */ if (!cancelled) setError(errorText(err)); });
-    return () => { cancelled = true; };
-  }, [projectPath, item.key]);
+  useEffect(() => readThen(
+    () => unwrap(managed().reviewProjectPart(projectPath, item.key)),
+    (r) => { setReview(r); setName(r.suggestedName); },
+    (err) => setError(errorText(err)),
+  ), [projectPath, item.key]);
   const change = review?.current;
   // The library already has this copy: after a write that was applied, or one made elsewhere.
   const settled = review?.item.state === 'added' ? change : undefined;
