@@ -12,20 +12,9 @@ import {
   type RemoteDurableConfigPatch,
 } from '../../shared/remote-durable-config';
 import type { DurableAgentConfig } from '../../shared/types';
+import { parityCall, parseParityJson, type ParityTransport } from './annex-parity-call';
 
-export interface DurableConfigRequest {
-  method: 'GET' | 'PATCH';
-  path: string;
-  body?: string;
-  headers?: Record<string, string>;
-  timeoutMs: number;
-  maxResponseBytes: number;
-}
-
-export type DurableConfigTransport = (
-  machine: string,
-  input: DurableConfigRequest,
-) => Promise<{ status: number; body: Buffer }>;
+export type DurableConfigTransport = ParityTransport;
 
 const MAX_RESPONSE = DURABLE_CONFIG_LIMITS.maxResponseBytes + 1024;
 
@@ -33,19 +22,6 @@ function assertTarget(machine: string, projectId: string, agentId: string): void
   if (!machine || machine.length > 256 || /[\0\r\n]/.test(machine) || !isSafeRemoteConfigId(projectId) || !isSafeRemoteConfigId(agentId)) {
     throw new Error('Invalid remote agent');
   }
-}
-
-function parseResponse(body: Buffer, projectId: string, agentId: string): DurableAgentConfig {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body.toString('utf8'));
-  } catch {
-    throw new Error('Invalid durable configuration from the other computer');
-  }
-  if (!isRemoteDurableConfigResponse(parsed, projectId, agentId)) {
-    throw new Error('Invalid durable configuration from the other computer');
-  }
-  return parsed.config;
 }
 
 export async function readRemoteDurableConfig(
@@ -67,7 +43,9 @@ export async function readRemoteDurableConfig(
   if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
     throw new Error(`The other computer refused the durable configuration read (HTTP ${response.status})`);
   }
-  return parseResponse(response.body, projectId, agentId);
+  const answer = parseParityJson(response.body);
+  if (!isRemoteDurableConfigResponse(answer, projectId, agentId)) throw new Error('Invalid durable configuration from the other computer');
+  return answer.config;
 }
 
 export async function updateRemoteDurableConfig(
@@ -82,16 +60,8 @@ export async function updateRemoteDurableConfig(
   if (Buffer.byteLength(body) > DURABLE_CONFIG_LIMITS.maxBodyBytes) {
     throw new Error('Durable configuration update is too large');
   }
-  const response = await request(machine, {
-    method: 'PATCH',
-    path: durableConfigPath(projectId, agentId),
-    body,
-    headers: { 'content-type': 'application/json' },
-    timeoutMs: 15_000,
-    maxResponseBytes: MAX_RESPONSE,
-  });
-  if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throw new Error(`The other computer refused the durable configuration update (HTTP ${response.status})`);
-  }
-  return parseResponse(response.body, projectId, agentId);
+  return (await parityCall(request, machine, {
+    method: 'PATCH', path: durableConfigPath(projectId, agentId), body, maxResponseBytes: MAX_RESPONSE,
+    refused: 'the durable configuration update', result: 'durable configuration', accepts: (value) => isRemoteDurableConfigResponse(value, projectId, agentId),
+  })).config;
 }
