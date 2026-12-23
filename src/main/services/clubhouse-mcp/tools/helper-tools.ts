@@ -57,6 +57,7 @@ import { agentRegistry, type LaunchAccess } from '../../agent-registry';
 import { startDurableCreation } from '../../agent-creation';
 import * as agentSystem from '../../agent-system';
 import { getAgentRuntime } from '../../agent-runtime';
+import { isSubmitUnconfirmedError } from '../../agent-runtime/submit-unconfirmed';
 import { isAgentWaitingError, waitsForAnswer } from '../../agent-runtime/terminal-input-guard';
 import { findGitCommonDir, getDefaultBranch, getGitInfo } from '../../git-service';
 import { withoutClubhouseOwnedChanges } from '../../clubhouse-owned-files';
@@ -286,7 +287,7 @@ async function resolveTargetProject(homePath: string, orchestratorId: string, re
  */
 function notifyOrchestrator(orchestratorId: string, text: string): void {
   const deliver = () => deliverHelperUpdate(orchestratorId, `[Clubhouse] ${text}`, { fromClubhouse: true, text });
-  const keep = () => keepForOwner(orchestratorId, { kind: 'message', text: `[Clubhouse] ${text}`, routed: [{ fromClubhouse: true, text }] });
+  const keep = (unconfirmed = false) => keepForOwner(orchestratorId, { kind: 'message', text: `[Clubhouse] ${text}`, routed: [{ fromClubhouse: true, text }] }, unconfirmed);
   const delivery = hasFederationInputScope()
     ? withFederationInputs(captureFederationInputs().map((r) => ({ ...r, targetId: orchestratorId })), deliver)
     : deliver();
@@ -296,6 +297,8 @@ function notifyOrchestrator(orchestratorId: string, text: string): void {
   }).catch((err: unknown) => {
     // Waiting for an answer in its terminal, so nothing was typed: the notice goes with its next turn.
     if (isAgentWaitingError(err)) return keep();
+    // It may have landed: sent again, marked as a possible repeat (owner-delivery).
+    if (isSubmitUnconfirmedError(err)) return keep(true);
     // telemetry-exempt: logged; an undelivered update must not fail the start
     appLog('core:mcp', 'warn', 'Helper update not delivered', {
       meta: { orchestratorId, error: errorText(err) },

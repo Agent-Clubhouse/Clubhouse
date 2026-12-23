@@ -15,6 +15,7 @@ const evalStore = {
 };
 import { flushOwnerInbox, listPending, _reloadOwnerInboxForTesting, _setOwnerInboxDepsForTesting } from '../../helper-ownership/owner-inbox';
 import { startOwnerDelivery, stopOwnerDelivery } from '../../helper-ownership/owner-delivery';
+import { SubmitUnconfirmedError } from '../../agent-runtime/submit-unconfirmed';
 import { guardTerminalInput } from '../../agent-runtime/terminal-input-guard';
 import { terminalPromptState } from '../../terminal-prompt-state';
 import { rerouteOnWake } from '../../helper-ownership/reroute-wake-notes';
@@ -236,6 +237,8 @@ function beginStop(id: string, onExit?: () => void) {
 const sent = new Map<string, string[]>();
 /** Terminal agents whose runtime refuses input because they are shutting down. */
 const refusing = new Set<string>();
+/** Terminal agents whose CLI doesn't confirm what it is sent. */
+const unconfirmed = new Set<string>();
 vi.mock('../../agent-runtime', () => ({
   getAgentRuntime: (id: string) => (running.has(id)
     ? {
@@ -246,6 +249,7 @@ vi.mock('../../agent-runtime', () => ({
       sendMessage: async (text: string) => {
         if (refusing.has(id)) throw new AgentStoppingError(id);
         guardTerminalInput(id)();
+        if (unconfirmed.has(id)) throw new SubmitUnconfirmedError(id);
         sent.set(id, [...(sent.get(id) ?? []), text]);
         return { delivered: true };
       },
@@ -440,6 +444,7 @@ beforeEach(() => {
   running.clear();
   stopping.clear();
   refusing.clear();
+  unconfirmed.clear();
   sent.clear();
   for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
   _resetForTesting();
@@ -3003,6 +3008,35 @@ describe('start approvals', () => {
       expect(sent.get('orch')).toEqual([expect.stringContaining('The user declined your request')]);
     } finally {
       terminalPromptState.clear('orch');
+      stopOwnerDelivery();
+      forgetHookTurn('orch');
+      await flushOwnerInbox();
+      _setOwnerInboxDepsForTesting(null);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a notice the orchestrator may already have is kept and sent again once, saying so', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-inbox-'));
+    _setOwnerInboxDepsForTesting({ file: () => path.join(dir, 'inbox.json'), now: () => Date.now() });
+    const turnEnds = () => {
+      publishFromHookEvent('orch', { kind: 'notification', rawName: 'UserPromptSubmit' });
+      publishFromHookEvent('orch', { kind: 'stop', rawName: 'Stop' });
+    };
+    try {
+      startOwnerDelivery();
+      const id = await ask();
+      unconfirmed.add('orch');
+      await declineHelperStart(PROJECT, id);
+      await vi.waitFor(() => expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', unconfirmed: 1 })]));
+
+      unconfirmed.delete('orch');
+      turnEnds();
+      await vi.waitFor(() => expect(listPending()).toEqual([]));
+      turnEnds();
+      await flushOwnerInbox();
+      expect(sent.get('orch')).toEqual([expect.stringContaining('This may repeat a message you already have.\n[Clubhouse] The user declined your request')]);
+    } finally {
       stopOwnerDelivery();
       forgetHookTurn('orch');
       await flushOwnerInbox();
