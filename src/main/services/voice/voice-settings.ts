@@ -89,16 +89,7 @@ export function readVoiceChoices(): VoiceChoices {
   };
 }
 
-/**
- * Save the validated non-secret Azure Foundry resource endpoint (or clear it
- * with ''), and the tenant ID when given ('' clears it). Nothing is saved if
- * either is invalid.
- */
-export async function saveAzureVoiceEndpoint(endpoint: string, tenantId?: string): Promise<VoiceChoices> {
-  return saveVoiceChoices({ azureEndpoint: endpoint, azureTenantId: tenantId });
-}
-
-/** Validate configuration before saving the choices and configuration together in one store write. */
+/** Validate configuration before saving the choices and configuration together in one store write: nothing is saved if either is invalid. */
 export async function saveVoiceChoices(update: VoiceChoicesUpdate): Promise<VoiceChoices> {
   const current = readVoiceChoices();
   const trimmed = (update.azureEndpoint ?? current.azureEndpoint ?? '').trim();
