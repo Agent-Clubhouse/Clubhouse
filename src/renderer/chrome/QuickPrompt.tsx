@@ -8,7 +8,7 @@ import { newAgentOrchestrator } from '../features/agents/effective-orchestrator'
 import { useQuickAgentAccess } from '../features/agents/useQuickAgentAccess';
 import { AccessSelect } from '../features/agents/AccessSelect';
 import type { AccessLevel } from '../../shared/agent-access';
-import { isTopModal, pushModal, removeModal } from '../components/layers';
+import { isTopModal, keepTabInside, pushModal, removeModal } from '../components/layers';
 import { useQuickPromptStore } from './quickPromptStore';
 import { useChromeStore } from './chromeStore';
 import { useUIStore } from '../stores/uiStore';
@@ -16,7 +16,6 @@ import { startingProject } from './starting-project';
 import { openCreatedAgent } from './startPage';
 import { reportChromeActionFailed, reportChromeFeature } from './telemetry';
 
-const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 const selectClass = 'bg-surface-0 border border-surface-2 rounded px-2 py-1 text-xs text-ctp-text focus-ring';
 
 /**
@@ -81,7 +80,6 @@ function QuickPromptPanel() {
     inputRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (!isTopModal(token)) return;
-      const dialog = dialogRef.current;
       if (e.key === 'Escape') {
         if (e.isComposing || e.defaultPrevented) return;
         e.preventDefault();
@@ -89,14 +87,7 @@ function QuickPromptPanel() {
         if (!busyRef.current) close();
         return;
       }
-      if (e.key !== 'Tab' || !dialog) return;
-      const all = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
-      if (all.length === 0) { e.preventDefault(); dialog.focus(); return; }
-      const first = all[0];
-      const last = all[all.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey && (active === first || !dialog.contains(active))) { e.preventDefault(); last.focus(); }
-      else if (!e.shiftKey && (active === last || !dialog.contains(active))) { e.preventDefault(); first.focus(); }
+      if (e.key === 'Tab' && dialogRef.current) keepTabInside(e, dialogRef.current);
     };
     document.addEventListener('keydown', onKey, true);
     return () => {

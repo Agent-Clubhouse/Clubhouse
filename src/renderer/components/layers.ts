@@ -32,3 +32,20 @@ export function hasOpenModal(): boolean { return modalStack.length > 0; }
 export function isInLayerPortal(el: Element | null): boolean {
   return !!el?.closest(`[${LAYER_PORTAL_ATTR}]`);
 }
+
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
+
+export function focusables(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => !el.closest('[inert]'));
+}
+
+/** Tab past either end of a dialog goes round to its other end, and Tab from outside comes back in. */
+export function keepTabInside(e: KeyboardEvent, dialog: HTMLElement): void {
+  const all = focusables(dialog);
+  if (all.length === 0) { e.preventDefault(); dialog.focus(); return; }
+  const first = all[0];
+  const last = all[all.length - 1];
+  const active = document.activeElement;
+  if (e.shiftKey && (active === first || !dialog.contains(active))) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && (active === last || !dialog.contains(active))) { e.preventDefault(); first.focus(); }
+}
