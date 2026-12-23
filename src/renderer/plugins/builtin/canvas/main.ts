@@ -18,6 +18,7 @@ import { applyToActiveCanvas, broadcastCanvasState, sendRemoteCanvasMutation } f
 import { PoppedOutPlaceholder } from '../../../features/popout/PoppedOutPlaceholder';
 import { usePopouts } from '../../../hooks/usePopouts';
 import { isRemoteProjectId, parseNamespacedId, useRemoteProjectStore } from '../../../stores/remoteProjectStore';
+import type { RemoteCanvasState } from '../../../stores/remote-canvas';
 import { useUIStore } from '../../../stores/uiStore';
 import { useMcpBindingStore, type McpBindingEntry } from '../../../stores/mcpBindingStore';
 import { MCP_UNBIND_CANVAS_CLEANUP } from '../../../../shared/mcp-unbind';
@@ -161,6 +162,15 @@ export function activate(ctx: PluginContext, api: PluginAPI): void {
     store.getState().addPluginView('git', 'plugin:git:git-status', 'Git Status', { x: 250, y: 250 });
   });
   ctx.subscriptions.push(addGitDiffCmd);
+/** What the paired computer last sent for the canvases shown here: its app's, or a project's. */
+const latestRemoteCanvases = (state: ReturnType<typeof useRemoteProjectStore.getState>, appHostId: string | null, projectId: string | undefined): RemoteCanvasState | undefined =>
+  (appHostId ? state.remoteAppCanvasState[appHostId] : projectId ? state.remoteCanvasState[projectId] : undefined);
+
+function showRemoteCanvases(store: ReturnType<typeof createCanvasStore>, snapshot: RemoteCanvasState, appHostId: string | null, projectId: string | undefined): void {
+  store.getState().hydrateFromRemote(snapshot.canvases, snapshot.activeCanvasId, snapshot.wireDefinitions, snapshot.zoneWireDefinitions,
+    { hostId: appHostId ?? parseNamespacedId(projectId!)!.satelliteId, snapshot });
+}
+
 
   const addTerminalCmd = api.commands.register('add-terminal-view', () => {
     const store = getStore();
@@ -237,7 +247,9 @@ export function MainPanel({ api }: { api: PluginAPI }) {
   const projectId = api.context.projectId;
   const isRemote = projectId ? isRemoteProjectId(projectId) : false;
   const activeHostId = useUIStore((s) => s.activeHostId);
-  const isRemoteApp = isAppMode && !!activeHostId;
+  /** The computer whose app canvases are shown, when it isn't this one. */
+  const appHostId = isAppMode && activeHostId ? activeHostId : null;
+  const isRemoteApp = !!appHostId;
   const originMatchesContext = dataOrigin === (isRemote || isRemoteApp ? 'remote' : 'local');
   // The debounced local save, if one is waiting (see the auto-save below).
   const pendingSaveRef = useRef<{ timer: ReturnType<typeof setTimeout>; owner: object; run: () => void } | null>(null);
@@ -279,13 +291,8 @@ export function MainPanel({ api }: { api: PluginAPI }) {
         remoteHydrationReadyRef.current = true;
         // Read the latest snapshot after the wait, including any live updates
         // that arrived while the local flush was still in flight.
-        const remoteState = isRemoteApp && activeHostId
-          ? useRemoteProjectStore.getState().remoteAppCanvasState[activeHostId]
-          : projectId ? useRemoteProjectStore.getState().remoteCanvasState[projectId] : undefined;
-        if (remoteState) {
-          store.getState().hydrateFromRemote(remoteState.canvases, remoteState.activeCanvasId, remoteState.wireDefinitions, (remoteState as { zoneWireDefinitions?: unknown[] }).zoneWireDefinitions,
-            { hostId: isRemoteApp ? activeHostId! : parseNamespacedId(projectId!)!.satelliteId, snapshot: remoteState });
-        }
+        const snapshot = latestRemoteCanvases(useRemoteProjectStore.getState(), appHostId, projectId);
+        if (snapshot) showRemoteCanvases(store, snapshot, appHostId, projectId);
         setHydrated(true);
       })();
       return () => { cancelled = true; remoteHydrationReadyRef.current = false; };
@@ -308,35 +315,19 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       if (!cancelled) { applyCanvasSelection(store.getState(), isAppMode ? undefined : projectId); setHydrated(true); }
     })();
     return () => { cancelled = true; cancelCanvasSelection(selectionToken); };
-  }, [store, storage, isRemote, projectId, isRemoteApp, activeHostId, flushSave, navigationHandoff]);
+  }, [store, storage, isRemote, projectId, isRemoteApp, activeHostId, appHostId, flushSave, navigationHandoff]);
 
-  // Subscribe to live remote canvas state updates (project-level)
+  // Live updates of the paired computer's canvases
   useEffect(() => {
-    if (!isRemote || !projectId) return;
-    let prevState = useRemoteProjectStore.getState().remoteCanvasState[projectId];
+    if (!isRemote && !appHostId) return;
+    let shown = latestRemoteCanvases(useRemoteProjectStore.getState(), appHostId, projectId);
     return useRemoteProjectStore.subscribe((state) => {
-      const newState = state.remoteCanvasState[projectId];
-      if (newState && newState !== prevState && remoteHydrationReadyRef.current) {
-        prevState = newState;
-        store.getState().hydrateFromRemote(newState.canvases, newState.activeCanvasId, newState.wireDefinitions, (newState as { zoneWireDefinitions?: unknown[] }).zoneWireDefinitions,
-          { hostId: parseNamespacedId(projectId)!.satelliteId, snapshot: newState });
-      }
+      const latest = latestRemoteCanvases(state, appHostId, projectId);
+      if (!latest || latest === shown || !remoteHydrationReadyRef.current) return;
+      shown = latest;
+      showRemoteCanvases(store, latest, appHostId, projectId);
     });
-  }, [store, isRemote, projectId]);
-
-  // Subscribe to live remote app canvas state updates (app-level satellite)
-  useEffect(() => {
-    if (!isRemoteApp || !activeHostId) return;
-    let prevState = useRemoteProjectStore.getState().remoteAppCanvasState[activeHostId];
-    return useRemoteProjectStore.subscribe((state) => {
-      const newState = state.remoteAppCanvasState[activeHostId];
-      if (newState && newState !== prevState && remoteHydrationReadyRef.current) {
-        prevState = newState;
-        store.getState().hydrateFromRemote(newState.canvases, newState.activeCanvasId, newState.wireDefinitions, (newState as { zoneWireDefinitions?: unknown[] }).zoneWireDefinitions,
-          { hostId: activeHostId, snapshot: newState });
-      }
-    });
-  }, [store, isRemoteApp, activeHostId]);
+  }, [store, isRemote, appHostId, projectId]);
 
   // Ref for current live bindings — used by removal handlers to unbind MCP connections.
   const bindingsRef = useRef(bindings);
