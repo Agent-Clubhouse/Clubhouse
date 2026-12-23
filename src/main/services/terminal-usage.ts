@@ -142,44 +142,29 @@ export async function readTerminalRunUsage(
       reachedStart = true;
       break;
     }
-    if (format === 'claude') {
-      const message = isRecord(o.message) ? o.message : undefined;
-      if (o.type !== 'assistant' || !message) continue;
-      const usage = readClaudeUsage(message.usage);
-      if (!usage) continue;
-      // Last first: the first record of a message id met here is its final one.
-      const id = typeof message.id === 'string' && message.id ? message.id : undefined;
-      if (id) {
-        if (seen.has(id)) continue;
-        seen.add(id);
-        if (previous?.ids.has(id)) continue;
-        counted.add(id);
-      }
-      lastAt = Math.max(lastAt, at);
-      model ??= typeof message.model === 'string' ? message.model : undefined;
-      effort ??= typeof o.effort === 'string' ? o.effort : undefined;
-      tokens = addTokenUsage(tokens, usage);
-      records++;
+    const holder = format === 'claude' ? o.message : o.payload;
+    if (!isRecord(holder)) continue;
+    if (o.type === 'turn_context' && format === 'codex') {
+      model ??= typeof holder.model === 'string' ? holder.model : undefined;
+      effort ??= typeof holder.effort === 'string' ? holder.effort : undefined;
       continue;
     }
-    const payload = isRecord(o.payload) ? o.payload : undefined;
-    if (!payload) continue;
-    if (o.type === 'turn_context') {
-      model ??= typeof payload.model === 'string' ? payload.model : undefined;
-      effort ??= typeof payload.effort === 'string' ? payload.effort : undefined;
-      continue;
-    }
-    if (o.type !== 'token_usage_record') continue;
-    const usage = readCodexUsage(payload.usage);
+    if (o.type !== (format === 'claude' ? 'assistant' : 'token_usage_record')) continue;
+    const usage = format === 'claude' ? readClaudeUsage(holder.usage) : readCodexUsage(holder.usage);
     if (!usage) continue;
-    const id = typeof payload.response_id === 'string' && payload.response_id ? payload.response_id : undefined;
-    if (id) {
+    // Last first: the first record of a message or response id met here is its final one.
+    const id = format === 'claude' ? holder.id : holder.response_id;
+    if (typeof id === 'string' && id) {
       if (seen.has(id)) continue;
       seen.add(id);
       if (previous?.ids.has(id)) continue;
       counted.add(id);
     }
     lastAt = Math.max(lastAt, at);
+    if (format === 'claude') {
+      model ??= typeof holder.model === 'string' ? holder.model : undefined;
+      effort ??= typeof o.effort === 'string' ? o.effort : undefined;
+    }
     tokens = addTokenUsage(tokens, usage);
     records++;
   }

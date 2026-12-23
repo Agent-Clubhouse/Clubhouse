@@ -2,7 +2,7 @@
 import type { QuotaWindow } from '../../shared/helper-routing';
 import { normalizePacingCohorts, type PersistedPacingCohort } from '../../shared/helper-quota-pacing';
 import {
-  quotaWindowKey, sameReset, queryQuotaHistory, summarizeQuotaHistory, SAME_RESET_TOLERANCE_MS,
+  quotaWindowKey, sameReset, queryQuotaHistory, SAME_RESET_TOLERANCE_MS,
   type QuotaActivity, type QuotaHistorySampleV2, type QuotaSample,
 } from '../../shared/quota-pace';
 import { appLog } from './log-service';
@@ -177,10 +177,6 @@ export function quotaHistoryV2(providerId: string, options: Parameters<typeof qu
     failed('Could not read plan-limit history', err);
     return {};
   }
-}
-
-export function quotaHistorySummary(providerId: string, options: Parameters<typeof queryQuotaHistory>[1] = {}): Record<string, ReturnType<typeof summarizeQuotaHistory>> {
-  return Object.fromEntries(Object.entries(quotaHistoryV2(providerId, options)).map(([key, rows]) => [key, summarizeQuotaHistory(rows)]));
 }
 
 /** Backward-compatible tuple projection, now including untimed windows. */

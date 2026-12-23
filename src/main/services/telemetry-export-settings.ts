@@ -1,6 +1,6 @@
 /** Dispatcher projection of the existing telemetry controls. Credentials never leave this module. */
 import type { TelemetryLevel } from '../../shared/telemetry/attributes';
-import type { OtlpHeaderInput, TelemetryStatus } from '../../shared/telemetry/settings-types';
+import type { OtlpHeaderInput } from '../../shared/telemetry/settings-types';
 import type { SettingsCommitPrecondition } from './settings-store';
 import { findDestination, readTelemetrySettingsSnapshot, updateTelemetrySettings, legacySecrets, resolveDestination, validateDestination, withDestination, migrateLegacySecrets } from '../telemetry/settings';
 import { readSecrets, getSecureStorageState } from '../telemetry/secret-store';
@@ -53,27 +53,6 @@ export function validateExportChange(args: Record<string, unknown>): ExportChang
 }
 
 /** A fresh object with no masked suffixes, header names, URLs or free-form failure text. */
-export function projectExportStatus(status: TelemetryStatus) {
-  return {
-    schema_version: 1 as const, running: status.running === true, export_paused: status.exportPaused === true,
-    destinations: (['azure', 'otlp'] as const).map(kind => {
-      const d = status.destinations.find(entry => entry.kind === kind);
-      const state = d?.health.state;
-      return {
-        kind, label: kind === 'azure' ? 'Application Insights' : 'OTLP', endpoint_host: exportHost(d?.host),
-        configured: d?.configured === true, enabled: d?.enabled === true,
-        detail_level: d && ['errors', 'standard', 'detailed'].includes(d.level) ? d.level : 'standard',
-        connection_string: kind === 'azure' && status.azure.configured ? 'set' : 'not set',
-        headers: kind === 'otlp' && status.otlp.headers.length > 0 ? 'set' : 'not set',
-        health: {
-          state: state && ['off', 'pending', 'ok', 'failing', 'error'].includes(state) ? state : 'off',
-          ...(number(d?.health.lastSuccessAt) !== undefined ? { last_success_at: d!.health.lastSuccessAt } : {}),
-          ...(number(d?.health.lastFailureAt) !== undefined ? { last_failure_at: d!.health.lastFailureAt } : {}),
-        },
-      };
-    }),
-  };
-}
 export async function readTelemetryExport(token?: TelemetryMutationToken) {
   try {
     if (!token) await ready();

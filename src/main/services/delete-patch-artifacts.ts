@@ -363,10 +363,13 @@ export class DeletePatchArtifacts {
   }
   /** Main-only final no-await availability fence. It authorizes no delete and never extends retention. */
   assertAvailable(owner: PatchArtifactOwner, reference: PatchArtifactReference, current: PatchArtifactAuthority): void {
+    this.assertMatching(reference, current, record => record.owner === this.ownerKey(owner));
+  }
+  private assertMatching(reference: PatchArtifactReference, current: PatchArtifactAuthority, allowed: (record: RecordState) => boolean): void {
     current();
     if (this.closed || this.cleanupError) fail('artifact_storage_needs_attention');
     const record = this.records.get(reference.id);
-    if (!record || record.state !== 'available' || record.owner !== this.ownerKey(owner)
+    if (!record || record.state !== 'available' || !allowed(record)
       || record.bytes !== reference.bytes || record.sha256 !== reference.sha256 || record.expiresAt !== reference.expiresAt) fail('artifact_not_found');
     if (!this.liveAtReturn(record, current)) fail('artifact_expired');
   }
@@ -406,11 +409,7 @@ export class DeletePatchArtifacts {
   }
   /** Final no-await fence for a person's explicit local Save of the host-resolved bytes. */
   assertForLocalHuman(reference: PatchArtifactReference, current: PatchArtifactAuthority): void {
-    current();
-    if (this.closed || this.cleanupError) fail('artifact_storage_needs_attention');
-    const record = this.records.get(reference.id);
-    if (!record || record.state !== 'available' || record.bytes !== reference.bytes || record.sha256 !== reference.sha256 || record.expiresAt !== reference.expiresAt) fail('artifact_not_found');
-    if (!this.liveAtReturn(record, current)) fail('artifact_expired');
+    this.assertMatching(reference, current, () => true);
   }
   async readForLocalHuman(id: string, offset: number, length: number, current: PatchArtifactAuthority) {
     return this.readMatching(id, offset, length, current, () => true);

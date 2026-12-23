@@ -1,4 +1,5 @@
 import { removeTestTempDirSync } from '../../../test/temp-dir';
+import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -15,9 +16,7 @@ import { passThroughSink } from './__test-utils__/producing-runtime';
 import * as ledger from './helper-decision-ledger';
 import {
   _resetHelperUsageForTests,
-  bindHelperDecision,
   installHelperUsageTelemetry,
-  newDecisionId,
   recordHelperDecision,
   recordHelperDisposed,
   recordHelperReuse,
@@ -82,7 +81,7 @@ const candidate = (provider: string, over: Partial<DecisionCandidate> = {}): Dec
 
 function decision(over: Partial<HelperDecisionRecord> = {}): HelperDecisionRecord {
   return {
-    decisionId: newDecisionId(), decidedAtMs: now, policyVersion: 1, mode: 'auto', outcome: 'chosen', helperId: 'helper-1',
+    decisionId: randomUUID(), decidedAtMs: now, policyVersion: 1, mode: 'auto', outcome: 'chosen', helperId: 'helper-1',
     requested: { provider: 'auto', model: null, effort: null, difficulty: 'medium' },
     resolved: { provider: 'claude-code', model: 'claude-sonnet-5-5', effort: 'medium', difficulty: 'medium' },
     source: { model: 'builtin_mapping' }, reason: 'lower_load', fallback: 'none',
@@ -531,11 +530,11 @@ describe('what became of a decision', () => {
     expect(r.attrs['clubhouse.helper_decision.age_ms']).toBe(0);
   });
 
-  it('binds a helper id given after the decision, before the helper launches', () => {
+  it('binds a helper id first given with the spawn result', () => {
     const rec = decision({ helperId: undefined });
     recordHelperDecision(rec);
     expect(ledger.getEntry('helper-1')).toBeUndefined();
-    bindHelperDecision(rec.decisionId, 'helper-1');
+    recordHelperSpawnResult({ decisionId: rec.decisionId, helperId: 'helper-1', result: 'started' });
     expect(ledger.getEntry('helper-1')?.decisionId).toBe(rec.decisionId);
   });
 });
@@ -955,7 +954,7 @@ describe('burnPacing ledger persistence (#5935 Phase 2)', () => {
 
     const unbound = decision({ decisionId: 'dec-burn-bind', helperId: undefined, burnPacing });
     recordHelperDecision(unbound);
-    bindHelperDecision('dec-burn-bind', 'helper-burn-1');
+    recordHelperSpawnResult({ decisionId: 'dec-burn-bind', helperId: 'helper-burn-1', result: 'started' });
 
     // Malformed burnPacing (extra unknown key) is stripped rather than failing decision recording.
     const badReceipt = { ...burnPacing, leakedEmail: 'user@example.com' } as unknown as typeof burnPacing;

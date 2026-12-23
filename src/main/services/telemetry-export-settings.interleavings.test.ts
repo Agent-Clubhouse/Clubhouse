@@ -27,7 +27,7 @@ vi.mock('../telemetry/lazy-chunks', () => ({ loadSdk: h.loadSdk,
 import { applyTelemetryExport, prepareTelemetryExport, readTelemetryExport } from './telemetry-export-settings';
 import * as control from '../telemetry/control';
 import * as settings from '../telemetry/settings';
-import { readSecrets, writeSecrets, updateSecrets, deleteSecrets } from '../telemetry/secret-store';
+import { readSecrets, writeSecrets, updateSecrets } from '../telemetry/secret-store';
 import * as experimental from './experimental-settings';
 import { createIdentity, isValidIdentity } from '../telemetry/ids';
 import { disableTelemetry, enableTelemetry, getActiveDestinations, isRunning } from '../telemetry/bootstrap';
@@ -315,7 +315,7 @@ describe('versioned destination operation interleavings', () => {
     const plan = await prepareTelemetryExport({ destination: 'azure', enabled: true });
     const result = await applyTelemetryExport(plan, () => {});
     expect(result.ok).toBe(false); expect(h.requests).toEqual([]); noLeak(result);
-    await deleteSecrets(); expect(await readSecrets()).toEqual({});
+    await updateSecrets(() => ({})); expect(await readSecrets()).toEqual({});
     expect(currentBoundTelemetryOperation()).toBeUndefined();
   });
   it('keeps credential-bearing SDK diagnostics and export metadata out of log calls', async () => {

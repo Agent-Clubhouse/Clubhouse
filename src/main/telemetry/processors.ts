@@ -144,27 +144,26 @@ export class ErrorTailSpanProcessor extends ForwardingSpanProcessor {
       for (const s of buffer) this.next.onEnd(s);
     }
   }
+}
 
-  pendingTraceCount(): number {
-    return this.traces.size;
+/** Every destination's chain; one failing must not cut another's flush short. */
+abstract class FanOut<P extends { forceFlush(): Promise<void>; shutdown(): Promise<void> }> {
+  constructor(protected readonly children: P[]) {}
+  async forceFlush(): Promise<void> {
+    await Promise.allSettled(this.children.map((c) => c.forceFlush()));
+  }
+  async shutdown(): Promise<void> {
+    await Promise.allSettled(this.children.map((c) => c.shutdown()));
   }
 }
 
 /** Hands every span to each destination's chain. */
-export class FanOutSpanProcessor implements SpanProcessor {
-  constructor(private readonly children: SpanProcessor[]) {}
+export class FanOutSpanProcessor extends FanOut<SpanProcessor> implements SpanProcessor {
   onStart(span: Span, parentContext: Context): void {
     for (const c of this.children) c.onStart(span, parentContext);
   }
   onEnd(span: ReadableSpan): void {
     for (const c of this.children) c.onEnd(span);
-  }
-  async forceFlush(): Promise<void> {
-    // One destination failing must not cut another's flush short.
-    await Promise.allSettled(this.children.map((c) => c.forceFlush()));
-  }
-  async shutdown(): Promise<void> {
-    await Promise.allSettled(this.children.map((c) => c.shutdown()));
   }
 }
 
@@ -194,12 +193,7 @@ abstract class ForwardingLogProcessor implements LogRecordProcessor {
 }
 
 export class RedactionLogProcessor extends ForwardingLogProcessor {
-  constructor(
-    next: LogRecordProcessor,
-    private readonly hooks: PipelineHooks,
-    /** Optional: the multi-destination pipeline caps per destination instead (SessionCapLogProcessor). */
-    private readonly caps?: SessionCaps,
-  ) {
+  constructor(next: LogRecordProcessor, private readonly hooks: PipelineHooks) {
     super(next);
   }
 
@@ -217,23 +211,14 @@ export class RedactionLogProcessor extends ForwardingLogProcessor {
     Object.assign(bag, attributes);
     // Body is always the event name, never a message.
     record.setBody(eventName);
-    if (this.caps && !this.caps.tryAcquire('logs')) return;
     this.next.onEmit(record, ctx);
   }
 }
 
 /** Hands every (already redacted) log record to each destination's chain. */
-export class FanOutLogProcessor implements LogRecordProcessor {
-  constructor(private readonly children: LogRecordProcessor[]) {}
+export class FanOutLogProcessor extends FanOut<LogRecordProcessor> implements LogRecordProcessor {
   onEmit(record: SdkLogRecord, ctx?: Context): void {
     for (const c of this.children) c.onEmit(record, ctx);
-  }
-  async forceFlush(): Promise<void> {
-    // One destination failing must not cut another's flush short.
-    await Promise.allSettled(this.children.map((c) => c.forceFlush()));
-  }
-  async shutdown(): Promise<void> {
-    await Promise.allSettled(this.children.map((c) => c.shutdown()));
   }
 }
 

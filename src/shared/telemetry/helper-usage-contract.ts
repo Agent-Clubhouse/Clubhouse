@@ -165,7 +165,7 @@ export interface HelperDecisionRecord {
   pressure?: PressureDecision;
   /** Local-only replayable burn-rate decomposition and coast-to-reset pacing receipt (#5935). */
   burnPacing?: AutoBurnPacingReceipt;
-  /** UUID v4 (`newDecisionId()` in main/telemetry/helper-usage.ts). Immutable, and the reservation id too. */
+  /** UUID v4. Immutable, and the reservation id too. */
   decisionId: string;
   decidedAtMs: number;
   policyVersion: number;

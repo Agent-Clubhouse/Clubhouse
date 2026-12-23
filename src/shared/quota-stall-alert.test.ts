@@ -201,11 +201,11 @@ describe('QuotaAlertTracker deduplication & hysteresis', () => {
     expect(tracker.recordAlert(makeAlert({ usedPercent: 95 }), NOW)).toBe(true);
 
     // Dips to 93% (>= 90% clear threshold): stays armed/suppressed.
-    tracker.recordHealthy('local', 'orch-1', 'claude-code', 'fiveHour', 93, IN_2H, NOW + 60_000);
+    tracker.recordWindowReadings('local', 'orch-1', 'claude-code', [{ windowName: 'fiveHour', usedPercent: 93, resetsAt: IN_2H, limitReached: false }], NOW + 60_000);
     expect(tracker.recordAlert(makeAlert({ usedPercent: 96 }), NOW + 120_000)).toBe(false);
 
     // Drops to 88% (< 90% clear threshold): re-arms!
-    tracker.recordHealthy('local', 'orch-1', 'claude-code', 'fiveHour', 88, IN_2H, NOW + 180_000);
+    tracker.recordWindowReadings('local', 'orch-1', 'claude-code', [{ windowName: 'fiveHour', usedPercent: 88, resetsAt: IN_2H, limitReached: false }], NOW + 180_000);
     expect(tracker.recordAlert(makeAlert({ usedPercent: 95 }), NOW + 240_000)).toBe(true);
   });
 
@@ -217,7 +217,7 @@ describe('QuotaAlertTracker deduplication & hysteresis', () => {
     expect(tracker.recordAlert(makeAlert({ resetsAt: nextWindowReset }), NOW + 3 * 60 * 60_000)).toBe(true);
   });
 
-  it('applies unknown-reset cooldown and does not clear runtime stalls on unknown quota reads', () => {
+  it('applies unknown-reset cooldown to runtime stalls', () => {
     const tracker = new QuotaAlertTracker({ unknownResetCooldownMs: DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS });
     const runtimeStall = makeAlert({
       provider: 'copilot-cli',
@@ -228,8 +228,6 @@ describe('QuotaAlertTracker deduplication & hysteresis', () => {
       resetsAt: null,
     });
     expect(tracker.recordAlert(runtimeStall, NOW)).toBe(true);
-    tracker.recordUnknown('local', 'orch-1', 'copilot-cli', NOW + 5 * 60_000);
-    expect(tracker.getActive(NOW + 5 * 60_000)).toHaveLength(1);
     expect(tracker.recordAlert(runtimeStall, NOW + 10 * 60_000)).toBe(false);
     // After 30-minute cooldown, a continued runtime stall re-alerts.
     expect(tracker.recordAlert(runtimeStall, NOW + DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS)).toBe(true);

@@ -150,14 +150,6 @@ export interface QuotaHistorySampleV2 {
   activity?: QuotaActivity;
 }
 
-export interface QuotaHistoryWindowSummary {
-  sampleCount: number;
-  firstAt: number | null;
-  lastAt: number | null;
-  minUsedPercent: number | null;
-  maxUsedPercent: number | null;
-}
-
 /** Inclusive time range, optionally scoped to one reset epoch (including untimed buckets). */
 export function queryQuotaHistory(
   samples: readonly QuotaHistorySampleV2[],
@@ -166,16 +158,6 @@ export function queryQuotaHistory(
   return samples.filter((s) => s.at >= (options.since ?? -Infinity) && s.at <= (options.until ?? Infinity)
     && (options.resetsAt === undefined || sameReset(s.resetsAt, options.resetsAt, options.resetToleranceMs)))
     .map((s) => ({ ...s, ...(s.activity && { activity: { ...s.activity } }) }));
-}
-
-export function summarizeQuotaHistory(samples: readonly QuotaHistorySampleV2[]): QuotaHistoryWindowSummary {
-  return {
-    sampleCount: samples.length,
-    firstAt: samples.length ? Math.min(...samples.map((s) => s.at)) : null,
-    lastAt: samples.length ? Math.max(...samples.map((s) => s.at)) : null,
-    minUsedPercent: samples.length ? Math.min(...samples.map((s) => s.usedPercent)) : null,
-    maxUsedPercent: samples.length ? Math.max(...samples.map((s) => s.usedPercent)) : null,
-  };
 }
 
 /**
