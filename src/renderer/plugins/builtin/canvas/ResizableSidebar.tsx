@@ -1,5 +1,6 @@
-import React, { useState, useCallback, useRef, useEffect } from 'react';
-import { ResizeDivider } from '../../../../renderer/components/ResizeDivider';
+import React, { useState, useCallback } from 'react';
+import { ResizeDivider } from '../../../components/ResizeDivider';
+import { useRailHover } from '../../../hooks/useRailHover';
 
 /** Width of the collapsed rail in pixels. */
 export const RAIL_WIDTH = 28;
@@ -32,9 +33,7 @@ export function ResizableSidebar({
 }: ResizableSidebarProps) {
   const [width, setWidth] = useState(defaultWidth);
   const [collapsed, setCollapsed] = useState(false);
-  const [hovered, setHovered] = useState(false);
-  const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const { hovered, setHovered, onEnter, onLeave } = useRailHover();
 
   const handleResize = useCallback(
     (delta: number) => {
@@ -46,47 +45,20 @@ export function ResizableSidebar({
   const toggleCollapse = useCallback(() => {
     setCollapsed((prev) => !prev);
     setHovered(false);
-  }, []);
-
-  const handleRailEnter = useCallback(() => {
-    if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
-    setHovered(true);
-  }, []);
-
-  const handleRailLeave = useCallback(() => {
-    // Small delay so the user can move from rail into the overlay
-    hoverTimeoutRef.current = setTimeout(() => setHovered(false), 150);
-  }, []);
-
-  const handleOverlayEnter = useCallback(() => {
-    if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
-    setHovered(true);
-  }, []);
-
-  const handleOverlayLeave = useCallback(() => {
-    hoverTimeoutRef.current = setTimeout(() => setHovered(false), 150);
-  }, []);
-
-  // Cleanup timeout on unmount
-  useEffect(() => {
-    return () => {
-      if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
-    };
-  }, []);
+  }, [setHovered]);
 
   if (collapsed) {
     return (
       <div
         className="relative flex-shrink-0"
         style={{ width: RAIL_WIDTH }}
-        ref={containerRef}
         data-testid="resizable-sidebar-rail"
       >
         {/* Collapsed rail */}
         <div
           className="h-full border-r border-surface-0 bg-ctp-mantle/30 flex items-center justify-center cursor-pointer"
-          onMouseEnter={handleRailEnter}
-          onMouseLeave={handleRailLeave}
+          onMouseEnter={onEnter}
+          onMouseLeave={onLeave}
           onClick={toggleCollapse}
           title="Expand sidebar"
         >
@@ -103,8 +75,8 @@ export function ResizableSidebar({
           <div
             className={`absolute top-0 left-0 z-10 h-full shadow-xl border-r border-surface-0 ${className}`}
             style={{ width }}
-            onMouseEnter={handleOverlayEnter}
-            onMouseLeave={handleOverlayLeave}
+            onMouseEnter={onEnter}
+            onMouseLeave={onLeave}
             data-testid="resizable-sidebar-overlay"
           >
             {children}
