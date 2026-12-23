@@ -48,6 +48,7 @@ vi.mock('../services/agent-config', () => ({
   getDisposeChecks: vi.fn(async () => ({ dirty: 0, unpushed: 0, unmerged: 0 })),
   disposeHelper: vi.fn(async () => ({ ok: true, message: 'Deleted' })),
   getBackupInfo: vi.fn(),
+  updateSessionName: vi.fn(),
 }));
 
 vi.mock('../services/agent-creation', async (importOriginal) => ({
@@ -253,6 +254,11 @@ describe('agent-handlers', () => {
     expect(agentConfig.listDurable).toHaveBeenCalledWith('/project');
     // Access (#2761) is filled in for agents saved before it.
     expect(result).toEqual([{ id: 'a1', name: 'Bot', access: 'ask' }]);
+  });
+
+  it.each(['Name', null])('UPDATE_SESSION_NAME sets or clears the name (%j)', async (name) => {
+    await handlers.get(IPC.AGENT.UPDATE_SESSION_NAME)!({}, '/project', 'a1', 'sess-1', name);
+    expect(agentConfig.updateSessionName).toHaveBeenLastCalledWith('/project', 'a1', 'sess-1', name);
   });
 
   it('LIST_DURABLE cuts disposed helpers down only when asked, and never a live agent', async () => {

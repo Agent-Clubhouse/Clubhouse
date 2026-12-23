@@ -32,7 +32,7 @@ import * as annexServer from '../services/annex-server';
 import * as annexPeers from '../services/annex-peers';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { assertDesktopChatAnswer } from '../../shared/desktop-mobile-commands';
-import { stringArg, numberArg, objectArg, arrayArg, booleanArg, digestSinceArg, withHostSender, withHostValidatedArgs } from './validation';
+import { stringArg, numberArg, objectArg, arrayArg, booleanArg, nullableArg, digestSinceArg, withHostSender, withHostValidatedArgs } from './validation';
 import { assertHumanWindow, handle, personOnly } from './handle';
 import { agentFileRules, reviewedOperationHandler, withReadProof } from './reviewed-operation-handler';
 import type { GroupProjectCreateOptions } from '../../shared/group-project-types';
@@ -435,8 +435,7 @@ export function registerAnnexClientHandlers(): void {
     });
 
   person.agents(IPC.ANNEX_CLIENT.AGENT_UPDATE_SESSION_NAME,
-    [host, id, id, stringArg({ maxLength: 1024 }), stringArg({ optional: true, maxLength: 200 })],
-    (satelliteId, projectId, agentId, sessionId, friendlyName) => annexClient.requestUpdateSessionName(satelliteId, projectId, agentId, sessionId, friendlyName ?? null));
+    [host, id, id, stringArg({ maxLength: 1024 }), nullableArg(stringArg({ maxLength: 200 }))], annexClient.requestUpdateSessionName);
 
   person.grants(IPC.ANNEX_CLIENT.AGENT_SET_GRANT, [host, id, id, objectArg()], annexClient.requestSetAgentGrant);
   person.grants(IPC.ANNEX_CLIENT.AGENT_RESET_GRANTS, [host, id, id], annexClient.requestResetAgentGrants);

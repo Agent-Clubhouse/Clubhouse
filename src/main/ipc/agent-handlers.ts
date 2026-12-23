@@ -31,7 +31,7 @@ import * as dispatcher from '../services/dispatcher/dispatcher-service';
 import * as projectStore from '../services/project-store';
 import { listHelpersEverywhere } from '../services/helper-index';
 import * as permissionQueue from '../services/annex-permission-queue';
-import { withHostSender, withHostValidatedArgs, stringArg, objectArg, arrayArg, numberArg, booleanArg, type ArgValidator } from './validation';
+import { withHostSender, withHostValidatedArgs, stringArg, objectArg, arrayArg, numberArg, booleanArg, nullableArg, type ArgValidator } from './validation';
 import { handle } from './handle';
 import { pickImageDataUrl } from './pick-image';
 import { isAccessLevel, type AccessLevel } from '../../shared/agent-access';
@@ -652,8 +652,8 @@ export function registerAgentHandlers(): void {
   handle(IPC.AGENT.LIST_SESSIONS, [stringArg(), stringArg(), stringArg({ optional: true })], agentSystem.listSessions);
 
   handle(IPC.AGENT.UPDATE_SESSION_NAME,
-    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
-    async (projectPath, agentId, sessionId, friendlyName) => agentConfig.updateSessionName(projectPath, agentId, sessionId, friendlyName ?? null));
+    [stringArg(), stringArg(), stringArg(), nullableArg(stringArg())],
+    async (projectPath, agentId, sessionId, friendlyName) => agentConfig.updateSessionName(projectPath, agentId, sessionId, friendlyName));
 
   // --- Session transcript handlers ---
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { stringArg, booleanArg } from './validation';
+import { stringArg, booleanArg, nullableArg } from './validation';
 
 describe('booleanArg', () => {
   it('rejects non-boolean values', () => {
@@ -56,5 +56,19 @@ describe('stringArg', () => {
     expect(() => validator('a', 'test')).toThrow('must be at least 2');
     expect(() => validator('abcdef', 'test')).toThrow('must be at most 5');
     expect(validator('abc', 'test')).toBe('abc');
+  });
+});
+
+describe('nullableArg', () => {
+  const validator = nullableArg(stringArg({ maxLength: 4 }));
+
+  it('passes null and what the inner validator accepts', () => {
+    expect(validator(null, 'name')).toBeNull();
+    expect(validator('Name', 'name')).toBe('Name');
+  });
+
+  it('refuses what the inner validator refuses', () => {
+    expect(() => validator(undefined, 'name')).toThrow('name must be a string, received undefined');
+    expect(() => validator('Too long', 'name')).toThrow('name must be at most 4 characters');
   });
 });

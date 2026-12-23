@@ -51,6 +51,11 @@ export function stringArg(options: { minLength?: number; maxLength?: number; opt
   };
 }
 
+/** For a value the person can clear: null passes as it is. */
+export function nullableArg<T>(validator: ArgValidator<T>): ArgValidator<T | null> {
+  return (value, argName) => (value === null ? null : validator(value, argName));
+}
+
 export function booleanArg(options: { optional: true }): ArgValidator<boolean | undefined>;
 export function booleanArg(options?: { optional?: false }): ArgValidator<boolean>;
 export function booleanArg(options: { optional?: boolean } = {}): ArgValidator<boolean | undefined> {

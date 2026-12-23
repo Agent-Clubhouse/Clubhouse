@@ -19,7 +19,7 @@ import { handleChatEventForCheckpoints, listTurns, getChanges, revertTurn, undoR
 import * as chatRuntimeSettings from '../services/chat-runtime-settings';
 import * as annexEventBus from '../services/annex-event-bus';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { withHostSender, withHostValidatedArgs, withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, type ArgValidator } from './validation';
+import { withHostSender, withHostValidatedArgs, withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, nullableArg, type ArgValidator } from './validation';
 import { assertHumanWindow, handle } from './handle';
 import { resolveAttachments, sniffImage, stageAttachmentData, stageAttachmentPath } from '../services/agent-runtime/chat-attachments';
 import { fetchRemoteImage, mediaFilePath, readMedia } from '../services/agent-runtime/chat-media';
@@ -48,7 +48,7 @@ async function imageBytes(agentId: string, mediaRef: string) {
 }
 
 /** An effort: a level, omitted to keep the current one, or null for the provider's default. */
-const effortArg: ArgValidator<string | null | undefined> = (value, argName) => (value === null ? null : stringArg({ optional: true })(value, argName));
+const effortArg = nullableArg(stringArg({ optional: true }));
 
 function requireChatRuntime(agentId: string) {
   const runtime = getAgentRuntime(agentId);
