@@ -13,6 +13,7 @@ import type {
 import type { AccessLevel } from './agent-access';
 import type { AppUpdateFailureCategory } from './app-update';
 import type { UsageSummaryDays } from './usage-summary';
+import { hasAsciiControl } from './ascii-control';
 
 export const APP_LOGGING_SETTINGS_PATH = '/api/v1/app/logging/settings';
 export const APP_LOGGING_NAMESPACES_PATH = '/api/v1/app/logging/namespaces';
@@ -52,14 +53,6 @@ export const MAX_FEEDBACK_STORAGE_REASON_LENGTH = 128;
 export const VALID_LOG_RETENTIONS: readonly LogRetention[] = ['low', 'medium', 'high', 'unlimited'];
 export const VALID_LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error'];
 
-function hasControlChar(value: string): boolean {
-  for (const ch of value) {
-    const code = ch.charCodeAt(0);
-    if (code < 32 || code === 127) return true;
-  }
-  return false;
-}
-
 export function isValidAppParityRevision(value: unknown): value is string {
   return typeof value === 'string' && REVISION_PATTERN.test(value);
 }
@@ -73,7 +66,7 @@ export function isValidOrchestratorId(value: unknown): value is string {
 }
 
 export function isValidThemeIdInput(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 128 && !hasControlChar(value);
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 && !hasAsciiControl(value);
 }
 
 export function isValidLogRetention(value: unknown): value is LogRetention {
@@ -88,7 +81,7 @@ export function isValidFeedbackHeldToken(value: unknown): value is string {
   return typeof value === 'string'
     && value.length >= 1
     && value.length <= MAX_FEEDBACK_HELD_TOKEN_LENGTH
-    && !hasControlChar(value);
+    && !hasAsciiControl(value);
 }
 
 const utf8Encoder = new TextEncoder();
@@ -98,7 +91,7 @@ export function isValidFeedbackInvitation(value: unknown): value is string {
     && value.trim().length >= 1
     && value.length <= MAX_FEEDBACK_INVITATION_LENGTH
     && utf8Encoder.encode(value).byteLength <= MAX_FEEDBACK_INVITATION_BYTES
-    && !hasControlChar(value);
+    && !hasAsciiControl(value);
 }
 
 export interface RemoteLoggingSettingsResponse {

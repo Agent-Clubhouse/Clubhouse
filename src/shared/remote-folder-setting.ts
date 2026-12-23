@@ -1,5 +1,6 @@
 import { HOST_OPERATION_LIMITS, isHostOperationAdmission, isHostOperationReceipt, isRevision, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
 import { isRecord } from './records';
+import { hasAsciiControl } from './ascii-control';
 
 /**
  * Folder settings that use a native folder picker locally: plugin settings declared as directories.
@@ -34,12 +35,11 @@ export const FOLDER_SETTING_LIMITS = { pathChars: 4096, rows: 200, bodyBytes: 16
 export const FOLDER_SETTING_ERROR_PREFIX = 'folder_setting';
 
 const segment = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_.-]{1,200}$/.test(v) && v !== '.' && v !== '..';
-export const hasControlCharacter = (value: string): boolean => [...value].some(c => { const code = c.charCodeAt(0); return code < 32 || code === 127; });
 export const isFolderSettingTarget = (v: unknown): v is FolderSettingTarget => isRecord(v) && v.kind === 'plugin.directory' && Object.keys(v).every(k => ['kind', 'pluginId', 'scope', 'key'].includes(k))
   && segment(v.pluginId) && segment(v.scope) && segment(v.key);
 export const sameFolderSettingTarget = (a: FolderSettingTarget, b: FolderSettingTarget) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 const canonical = (t: FolderSettingTarget) => [t.kind, t.pluginId, t.scope, t.key];
-export const isFolderSettingValue = (v: unknown): v is string => typeof v === 'string' && v.length <= FOLDER_SETTING_LIMITS.pathChars && !hasControlCharacter(v);
+export const isFolderSettingValue = (v: unknown): v is string => typeof v === 'string' && v.length <= FOLDER_SETTING_LIMITS.pathChars && !hasAsciiControl(v);
 
 /** A host from before the Goobers integration was removed (#4720) also lists its instance folder. */
 export const withoutGoobersFolder = (v: unknown): unknown => !isRecord(v) || !Array.isArray(v.settings) ? v

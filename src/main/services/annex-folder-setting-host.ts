@@ -3,7 +3,7 @@ import * as fsp from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import * as path from 'node:path';
 import type { PluginManifest } from '../../shared/plugin-types';
-import { FOLDER_SETTING_ERROR_PREFIX as PREFIX, FOLDER_SETTING_LIMITS as LIMIT, hasControlCharacter, isFolderSettingTarget, isFolderSettingValue,
+import { FOLDER_SETTING_ERROR_PREFIX as PREFIX, FOLDER_SETTING_LIMITS as LIMIT, isFolderSettingTarget, isFolderSettingValue,
   type FolderSettingRow, type FolderSettingSummary, type FolderSettingTarget, type FolderSettingsView } from '../../shared/remote-folder-setting';
 import { isRevision } from '../../shared/remote-host-operation';
 import * as projects from './project-store';
@@ -12,6 +12,7 @@ import { DEFAULT_PLUGIN_IDS } from '../../shared/builtin-plugin-defaults';
 import { readKey as readPluginStorage, writeKey as writePluginStorage } from './plugin-storage';
 import { AnnexHostOperations, HostOperationError, type HostOperationAdapter } from './annex-host-operations';
 import { isRecord } from '../../shared/records';
+import { hasAsciiControl } from '../../shared/ascii-control';
 
 const fail = (reason: string): never => { throw new HostOperationError(`${PREFIX}_${reason}`); };
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -32,7 +33,7 @@ export async function validateHostFolder(typed: string, platform: NodeJS.Platfor
   // On Windows a path that starts with two separators is a UNC or device path (\\server\share, \\?\, \\.\).
   // Resolving one can open an outbound SMB connection, so it is refused before any filesystem call.
   if (platform === 'win32' && /^[\\/]{2}/.test(typed)) return fail('path_invalid');
-  if (!typed || typed.length > LIMIT.pathChars || hasControlCharacter(typed) || !path.isAbsolute(typed)) return fail('path_invalid');
+  if (!typed || typed.length > LIMIT.pathChars || hasAsciiControl(typed) || !path.isAbsolute(typed)) return fail('path_invalid');
   const resolved = path.resolve(typed);
   let real: string;
   try { real = await fsp.realpath(resolved); } catch { return fail('path_not_found'); }

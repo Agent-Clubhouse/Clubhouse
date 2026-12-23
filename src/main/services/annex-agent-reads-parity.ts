@@ -16,6 +16,7 @@ import { redactSecretValues } from '../telemetry/diag-redaction';
 import { answerWith, refuse, whileAuthorized } from './annex-parity-access';
 import { idFrom, jsonBytes } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
+import { hasAsciiControl } from '../../shared/ascii-control';
 
 export const ANNEX_AGENT_READS_LIMITS = {
   cliConfigScopesMaxResponseBytes: 256 * 1024,
@@ -106,14 +107,6 @@ export function redactHomePathForRemote(input: string, homeDir: string, replacem
   return input.replace(re, replacement);
 }
 
-function containsControlChars(input: string): boolean {
-  for (let i = 0; i < input.length; i += 1) {
-    const code = input.charCodeAt(i);
-    if (code < 32 || code === 127) return true;
-  }
-  return false;
-}
-
 function sanitizeCliConfigFilePath(
   scope: CliConfigScope,
   homeDir: string,
@@ -155,7 +148,7 @@ function sanitizeCliConfigValue(
 ): string {
   if (
     Buffer.byteLength(rawValue, 'utf8') > ANNEX_AGENT_READS_LIMITS.maxValueBytes
-    || containsControlChars(rawValue)
+    || hasAsciiControl(rawValue)
   ) {
     return '[redacted]';
   }
