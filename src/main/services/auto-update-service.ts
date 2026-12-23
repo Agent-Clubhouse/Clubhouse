@@ -69,11 +69,6 @@ function safeFsErrorCode(err: unknown): string {
 /** What the log says of a failure on the updater's own files: the operation and errno, never the path. */
 const fsFailure = (op: string, err: unknown) => ({ meta: { op, code: safeFsErrorCode(err) } });
 
-/** A leftover installer that isn't there is fine; any other failure is only logged, and the download goes on. */
-function installerPathFailed(op: string, err: unknown): void {
-  if (rawFsErrorCode(err) !== 'ENOENT') appLog('update:download', 'warn', 'Could not prepare update installer path', fsFailure(op, err));
-}
-
 /** One small JSON file in the profile. Losing it never blocks an update, so nothing here throws. */
 function updateRecord<T>(name: string, op: string, scope: string, label: string) {
   const file = () => path.join(app.getPath('userData'), name);
@@ -918,7 +913,7 @@ async function downloadUpdate(
     await fsp.unlink(destPath);
   } catch (err) {
     // telemetry-exempt: best-effort cache check; logged locally and the download continues.
-    installerPathFailed(precheckOp, err);
+    if (!isMissingFileError(err)) appLog('update:download', 'warn', 'Could not prepare update installer path', fsFailure(precheckOp, err));
   }
 
   setState('downloading', {
@@ -938,7 +933,7 @@ async function downloadUpdate(
           await fsp.unlink(destPath);
         } catch (err) {
           // telemetry-exempt: best-effort retry cleanup; logged locally and the retry continues.
-          installerPathFailed('retry-installer-unlink', err);
+          if (!isMissingFileError(err)) appLog('update:download', 'warn', 'Could not prepare update installer path', fsFailure('retry-installer-unlink', err));
         }
         showProgress(0);
         await downloadFile(appendTelemetryParams(artifact.url), destPath, artifact.size, showProgress);
