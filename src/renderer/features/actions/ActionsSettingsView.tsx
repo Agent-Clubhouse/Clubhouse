@@ -100,23 +100,16 @@ export function ActionsSettingsView({
   const [host, setHost] = useState('');
   const [editing, setEditing] = useState(false);
   const satellites = useAnnexClientStore(s => s.satellites);
-  if (remoteHost) {
-    return (
-      <RemoteActionsSurface key={remoteHost.host} host={remoteHost.host} label={remoteHost.label}>
-        <ActionsScreen key={remoteHost.host} onEditorChange={setEditing} />
-      </RemoteActionsSurface>
-    );
-  }
-  if (hideComputerSelect) {
-    return <ActionsScreen key="local" onEditorChange={setEditing} />;
-  }
-  const selector = <label>Computer <select aria-label="Actions computer" value={host} disabled={editing} onChange={event => setHost(event.target.value)}>
-    <option value="">This computer</option>
-    {satellites.filter(s => s.fingerprint).map(s => <option key={s.fingerprint} value={s.fingerprint}>{s.alias || s.fingerprint}{s.state !== 'connected' ? ' (offline)' : ''}</option>)}
-  </select></label>;
-  return <>{selector}{host ? <RemoteActionsSurface key={host} host={host} label={satellites.find(s => s.fingerprint === host)?.alias || 'Selected computer'}>
-    <ActionsScreen key={host} onEditorChange={setEditing} />
-  </RemoteActionsSurface> : <ActionsScreen key="local" onEditorChange={setEditing} />}</>;
+  const remote = remoteHost ?? (host && !hideComputerSelect
+    ? { host, label: satellites.find(s => s.fingerprint === host)?.alias || 'Selected computer' } : undefined);
+  const screen = <ActionsScreen key={remote?.host ?? 'local'} onEditorChange={setEditing} />;
+  return <>
+    {!remoteHost && !hideComputerSelect && <label>Computer <select aria-label="Actions computer" value={host} disabled={editing} onChange={event => setHost(event.target.value)}>
+      <option value="">This computer</option>
+      {satellites.filter(s => s.fingerprint).map(s => <option key={s.fingerprint} value={s.fingerprint}>{s.alias || s.fingerprint}{s.state !== 'connected' ? ' (offline)' : ''}</option>)}
+    </select></label>}
+    {remote ? <RemoteActionsSurface key={remote.host} host={remote.host} label={remote.label}>{screen}</RemoteActionsSurface> : screen}
+  </>;
 }
 
 function ActionsScreen({ onEditorChange }: { onEditorChange(open: boolean): void }) {

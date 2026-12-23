@@ -173,7 +173,6 @@ import {
   readActionDetailsForAgent,
   readsActionBoard,
   readSelectedActionDetailsPageForAgent,
-  listAppActions,
   observeActions,
   removeAppAction,
   runActionNow,
@@ -183,7 +182,7 @@ import {
   startActions,
   stopActions,
 } from './index';
-import { ActionError } from '../../../shared/actions';
+import { ActionError, type Action } from '../../../shared/actions';
 import { app, powerMonitor } from 'electron';
 import { publishAppEvent } from '../app-event-bus';
 import { clearLastSleepReasons, forgetLastSleepReason, noteLastSleepReason } from '../agent-runtime/last-sleep-reason';
@@ -710,6 +709,8 @@ it('a scheduled Dispatcher-owned wake reaches deliverToDispatcher while it is as
 });
 
 describe('Clubhouse’s own actions (#3040)', () => {
+  const savedAppActions = () => (h.saved.actions as Action[]).filter((a) => a.owner.kind === 'app');
+
   it('are hidden from every list, lookup and history people and agents use', async () => {
     expect(actionsReady()).toBe(true);
     const mine = createAction({ trigger: nightly, steps: [{ kind: 'notify', text: 'hi' }] }, { kind: 'user' });
@@ -719,7 +720,7 @@ describe('Clubhouse’s own actions (#3040)', () => {
     expect(listActions().map((a) => a.id)).toEqual([mine.id]);
     expect(getAction(upkeep.id)).toBeUndefined();
     expect(getAction(sub.id)).toBeUndefined();
-    expect(listAppActions().map((a) => a.name).sort()).toEqual(['Idle upkeep', 'Upkeep']);
+    expect(savedAppActions().map((a) => a.name).sort()).toEqual(['Idle upkeep', 'Upkeep']);
     expect(() => runActionNow(upkeep.id)).toThrow(ActionError);
     expect(actionHistory(upkeep.id)).toEqual([]);
   });
@@ -740,7 +741,7 @@ describe('Clubhouse’s own actions (#3040)', () => {
 
     expect(after.id).toBe(before.id);
     expect(after.subscription).toBe(true);
-    expect(listAppActions()).toHaveLength(1);
+    expect(savedAppActions()).toHaveLength(1);
     // The same definition keeps the wait in progress; a changed one starts over.
     expect((h.saved.state as { waits: unknown[] }).waits).toEqual(delayMinutes === 20 ? [wait] : []);
   });

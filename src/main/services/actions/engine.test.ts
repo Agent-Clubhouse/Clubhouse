@@ -658,14 +658,14 @@ describe('queued runs at shutdown (#4437)', () => {
     expect(h.stepCalls).toHaveLength(4);
   });
 
-  it('cancels a queued handoff selected just before stop, without starting its step', async () => {
+  it('cancels a queued run when stop comes just before it starts, without starting its step', async () => {
     const historyFlush = vi.fn(async () => {});
     const h = setup({ historyFlush });
     h.engine.start();
     const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
     vi.mocked(h.hooks.observe).mockImplementation((observation) => {
       if (observation.type === 'run' && observation.outcome === 'done') {
-        // runOnce selects its follower before execute resumes across its await.
+        // Lands between the run ending and the queued one being taken: stop() finds it in the queue.
         queueMicrotask(() => h.engine.stop());
       }
     });
@@ -677,11 +677,11 @@ describe('queued runs at shutdown (#4437)', () => {
       { outcome: 'done' },
       { id: queuedId, outcome: 'cancelled', reason: 'Clubhouse closed before it started' },
     ]);
-    expect(historyFlush).toHaveBeenCalledTimes(2);
+    expect(historyFlush).toHaveBeenCalledTimes(1);
     expect(h.engine.isRunning(action.id)).toBe(false);
   });
 
-  it('keeps a selected pre-stop handoff cancelled even if start() runs immediately after stop()', async () => {
+  it('keeps a pre-stop queued run cancelled even if start() runs immediately after stop()', async () => {
     const historyFlush = vi.fn(async () => {});
     const h = setup({ historyFlush });
     h.engine.start();
@@ -702,7 +702,7 @@ describe('queued runs at shutdown (#4437)', () => {
       { outcome: 'done' },
       { id: queuedId, outcome: 'cancelled', reason: 'Clubhouse closed before it started' },
     ]);
-    expect(historyFlush).toHaveBeenCalledTimes(2);
+    expect(historyFlush).toHaveBeenCalledTimes(1);
     expect(h.engine.isRunning(action.id)).toBe(false);
   });
 
@@ -778,7 +778,7 @@ describe('queued runs at shutdown (#4437)', () => {
       { id: preStopQueuedId, outcome: 'cancelled', reason: 'Clubhouse closed before it started' },
       { id: postRestartId, outcome: 'done' },
     ]);
-    expect(historyFlush).toHaveBeenCalledTimes(2);
+    expect(historyFlush).toHaveBeenCalledTimes(1);
     expect(h.engine.isRunning(action.id)).toBe(false);
   });
 
@@ -814,7 +814,7 @@ describe('queued runs at shutdown (#4437)', () => {
     expect(h.engine.isRunning(action.id)).toBe(false);
   });
 
-  it('drains a run synchronously enqueued by an observer during a non-recursive nextQueued branch and bounds re-entrancy', async () => {
+  it('drains a run synchronously enqueued by an observer as a queued run is refused, and bounds re-entrancy', async () => {
     const h = setup();
     h.engine.start();
     const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
@@ -837,6 +837,24 @@ describe('queued runs at shutdown (#4437)', () => {
     const skipped = h.history(action.id).filter((run) => run.outcome === 'skipped');
     expect(skipped).toHaveLength(2);
     expect(h.engine.isRunning(action.id)).toBe(false);
+
+    // A full queue is recorded whole, also when refusals queue more runs meanwhile.
+    const full = setup();
+    full.engine.start();
+    const busy = full.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    for (let i = 0; i < MAX_RUNS_PER_HOUR - 1; i++) {
+      full.engine.runNow(busy.id);
+      await flush();
+    }
+    const queuedIds: string[] = [];
+    vi.mocked(full.hooks.observe).mockImplementation((observation) => {
+      if (queuedIds.length < 2 * MAX_QUEUED_RUNS && observation.type === 'run' && observation.reasonCode === 'hourly_limit') queuedIds.push(full.engine.runNow(busy.id));
+    });
+    full.engine.runNow(busy.id);
+    for (let i = 0; i < MAX_QUEUED_RUNS; i++) queuedIds.push(full.engine.runNow(busy.id));
+    await flush();
+    expect(queuedIds).toHaveLength(2 * MAX_QUEUED_RUNS);
+    expect(full.history(busy.id).filter((run) => run.outcome === 'skipped').map((run) => run.id).sort()).toEqual([...queuedIds].sort());
 
     // Pathological unconditional re-entry terminates deterministically without hanging.
     const h2 = setup();
