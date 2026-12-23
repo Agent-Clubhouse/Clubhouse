@@ -825,20 +825,13 @@ export async function removeSourceAcrossMachines(
   try {
     for (const [from, to] of [[local(agentId), other], [other, local(agentId)]] as const) {
       const direction = getConnectionDirection(from, to);
-      if ((kind === 'user_link' && direction?.link) || (kind === 'card_link' && direction?.cardLink) || (kind === 'tool_link' && activeAgentLinks(direction).length)) changed.push([from, to]);
-      if (kind === 'user_link' && direction?.link) {
-        await setConnectionLink(from, to, false, [], precondition);
-        wroteAny = true;
-      }
-      if (kind === 'card_link' && direction?.cardLink) {
-        await removeCardDirection(from, to, precondition);
-        wroteAny = true;
-      }
-      if (kind === 'tool_link' && activeAgentLinks(direction).length) {
-        await removeAgentNetworkSources(from, to, { precondition });
-        wroteAny = true;
-        markSourceRemovedByUser(NETWORK_AGENT_CONNECTION_SOURCE_ID, bindingTargetOf(from), bindingTargetOf(to));
-      }
+      if (kind === 'user_link' ? !direction?.link : kind === 'card_link' ? !direction?.cardLink : !activeAgentLinks(direction).length) continue;
+      changed.push([from, to]);
+      if (kind === 'user_link') await setConnectionLink(from, to, false, [], precondition);
+      else if (kind === 'card_link') await removeCardDirection(from, to, precondition);
+      else await removeAgentNetworkSources(from, to, { precondition });
+      wroteAny = true;
+      if (kind === 'tool_link') markSourceRemovedByUser(NETWORK_AGENT_CONNECTION_SOURCE_ID, bindingTargetOf(from), bindingTargetOf(to));
     }
   } catch (err) {
     if (wroteAny) await rebuildPersistedBindings();
@@ -909,7 +902,6 @@ export async function removeUserLink(fromAgentId: string, toAgentId: string, pre
   await rebuildPersistedBindings();
 }
 
-/** Wire the store into the live bindings. Returns the undo, for tests. */
 /** Listeners in the renderer: a canvas updates its own copy of a wire's list (older builds read it). */
 let notifyRenderer: ((from: string, to: string, disabledTools: string[]) => void) | null = null;
 
@@ -937,13 +929,13 @@ export async function forgetConnectionAgents(agentIds: readonly string[]): Promi
   });
 }
 
+/** Wire the store into the live bindings. Returns the undo, for tests. */
 export function startConnectionGrants(options: { notify?: (from: string, to: string, disabledTools: string[]) => void } = {}): () => void {
   notifyRenderer = options.notify ?? null;
   bindingManager.setConnectionToolsSource(
     (agentId, targetId, targetKind) => (targetKind === 'agent' ? deniedConnectionTools(connectionEnd(agentId), connectionEnd(targetId)) : undefined),
     restoreTools,
   );
-  const unregister = registerPersistedBindingSource(userConnectionSource);
   // The user removed a pair, whatever held it (#3215): what the Dispatcher set on it goes once nothing binds it.
   const unwatchRemovals = onBindingRemovedByUser((agentId, targetId) => {
     void forgetDispatcherDirection(agentId, targetId).catch((err) => {
@@ -951,8 +943,11 @@ export function startConnectionGrants(options: { notify?: (from: string, to: str
       appLog('core:mcp', 'warn', 'Could not drop the tools the Dispatcher set on a removed connection', { meta: { agentId, targetId, error: errorText(err) } });
     });
   });
-  const unregisterNetwork = registerPersistedBindingSource(networkConnectionSource(NETWORK_CONNECTION_SOURCE_ID, false));
-  const unregisterNetworkAgent = registerPersistedBindingSource(networkConnectionSource(NETWORK_AGENT_CONNECTION_SOURCE_ID, true));
+  const unregister = [
+    userConnectionSource,
+    networkConnectionSource(NETWORK_CONNECTION_SOURCE_ID, false),
+    networkConnectionSource(NETWORK_AGENT_CONNECTION_SOURCE_ID, true),
+  ].map(registerPersistedBindingSource);
   const unwatchQuick = agentRegistry.onAuthChange((id) => {
     if (!agentRegistry.get(id) && activeQuickEndpoints.delete(id)) void forgetConnectionAgent(id).catch((error) => {
       appLog('core:mcp', 'warn', 'Could not remove a finished quick agent from network connections', { meta: { agentId: id, error: errorText(error) } });
@@ -986,15 +981,8 @@ export function startConnectionGrants(options: { notify?: (from: string, to: str
   const unwatch = [agentConfig.onAgentConfigChanged(changed), projectStore.onProjectsChanged(changed)];
   return () => {
     bindingManager.setConnectionToolsSource(null, null);
-    unregister();
-    unregisterNetwork();
-    unregisterNetworkAgent();
-    unwatchQuick();
-    unwatchRetired();
     activeQuickEndpoints.clear();
-    unwatchRemovals();
-    unsubscribe();
-    for (const u of unwatch) u();
+    for (const undo of [...unregister, unwatchQuick, unwatchRetired, unwatchRemovals, unsubscribe, ...unwatch]) undo();
     if (pending) clearTimeout(pending);
     notifyRenderer = null;
   };
