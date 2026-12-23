@@ -388,13 +388,7 @@ const unknownBranch = (): Attempt<GitOpResult> => ({
  * directories, so a project that is a subfolder of a repo is correctly detected.
  */
 export async function isInsideGitRepo(dirPath: string): Promise<boolean> {
-  try {
-    const out = await gitExec(['rev-parse', '--is-inside-work-tree'], dirPath);
-    return out.trim() === 'true';
-  } catch {
-    // telemetry-exempt: existing callers use this as a best-effort boolean check.
-    return false;
-  }
+  return (await tryGitExec(['rev-parse', '--is-inside-work-tree'], dirPath, 'other')) === 'true';
 }
 
 /** Status reads must distinguish a missing repository from an unavailable probe. */
@@ -429,13 +423,7 @@ export async function probeRepoTopLevel(dirPath: string): Promise<{ top: string 
  * projects with the same common dir are the same repository (#2511).
  */
 export async function findGitCommonDir(dirPath: string): Promise<string | null> {
-  let out: string;
-  try {
-    out = (await gitExec(['rev-parse', '--git-common-dir'], dirPath)).trim();
-  } catch {
-    // telemetry-exempt: not a repository (or no git) means there is no common dir.
-    return null;
-  }
+  const out = await tryGitExec(['rev-parse', '--git-common-dir'], dirPath, 'other');
   if (!out) return null;
   const resolved = path.resolve(dirPath, out);
   try {
@@ -747,6 +735,9 @@ async function resolveLocalDiffTarget(
   return { gitCwd: dirPath, workRoot: dirPath, repoRel: clean };
 }
 
+/** What `git show <spec>` prints, or '' for a file that isn't there (new, untracked or deleted). */
+const showText = (spec: string, cwd: string): Promise<string> => gitExec(['show', spec], cwd, undefined, 'diff').catch(() => '');
+
 async function readFileDiff(
   dirPath: string,
   filePath: string,
@@ -767,34 +758,19 @@ async function readFileDiff(
 
   if (isSessionConfigPath(target.repoRel)) {
     const originalRaw = await readSessionConfigTreeBlob(target.gitCwd, ref, target.repoRel);
-    let modifiedRaw: Buffer | string | null;
-    if (staged) {
-      modifiedRaw = await readSessionConfigIndexBlob(target.gitCwd, target.repoRel);
-    } else if (readWorking) {
-      modifiedRaw = await readWorking();
-    } else {
-      modifiedRaw = await readSessionConfigWorkingBlob(target.workRoot, target.repoRel);
-    }
+    const modifiedRaw = staged ? await readSessionConfigIndexBlob(target.gitCwd, target.repoRel)
+      : readWorking ? await readWorking()
+        : await readSessionConfigWorkingBlob(target.workRoot, target.repoRel);
     const reconciled = reconcileSessionConfigDiffOrThrow(target.repoRel, originalRaw, modifiedRaw);
     return { original: reconciled.original, modified: reconciled.modified };
   }
 
-  let original = '';
-  try {
-    original = await gitExec(['show', `${ref}:${target.repoRel}`], target.gitCwd, undefined, 'diff');
-  } catch {
-    // File doesn't exist in HEAD (new/untracked) — leave empty
-  }
-
+  const original = await showText(`${ref}:${target.repoRel}`, target.gitCwd);
   let modified = '';
   if (staged) {
     // Staged version from the index. The explicit stage keeps a name like `0:notes.txt`
     // from being read as stage 0 of `notes.txt`.
-    try {
-      modified = await gitExec(['show', `:0:${target.repoRel}`], target.gitCwd, undefined, 'diff');
-    } catch {
-      modified = '';
-    }
+    modified = await showText(`:0:${target.repoRel}`, target.gitCwd);
   } else if (readWorking) {
     modified = (await readWorking()) ?? '';
   } else {
@@ -915,6 +891,18 @@ export async function showCommit(dirPath: string, hash: string, pathPrefix?: str
   return gitOp('show_commit', async () => ({ value: await readCommit(dirPath, hash, pathPrefix) }));
 }
 
+/** Records of `--name-status -z` output; a rename or copy has its old path too. */
+function* nameStatusRecords(raw: string): Generator<{ status: string; path: string; origPath?: string }> {
+  const parts = raw.split('\0');
+  for (let i = 0; i < parts.length; ) {
+    const status = parts[i++];
+    if (!status) continue;
+    const origPath = /^[RC]/.test(status) ? parts[i++] ?? '' : undefined;
+    const filePath = parts[i++] || origPath;
+    if (filePath) yield { status, path: filePath, origPath };
+  }
+}
+
 async function readCommit(dirPath: string, hash: string, pathPrefix?: string): Promise<GitCommitDetail> {
   validateCommitHash(hash);
   if (pathPrefix) validatePathPrefix(pathPrefix);
@@ -931,26 +919,15 @@ async function readCommit(dirPath: string, hash: string, pathPrefix?: string): P
   // git's own text stays in the log above; callers only learn the commit couldn't be read.
   if (!value.ok) return { hash, files: [], unreadable: true };
   const rawFiles: GitCommitFileEntry[] = [];
-  const parts = value.message.split('\0');
-  for (let i = 0; i < parts.length; ) {
-    const status = parts[i++];
-    if (!status) continue;
-    if (status.startsWith('R') || status.startsWith('C')) {
-      const origPath = parts[i++] ?? '';
-      const filePath = parts[i++] || origPath;
-      if (!filePath) continue;
-      if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
-      if (pathPrefix && origPath && !matchesPathPrefix(origPath, pathPrefix)) {
-        rawFiles.push({ status: 'A', path: filePath });
-      } else {
-        rawFiles.push({ status, origPath, path: filePath });
-      }
-      continue;
-    }
-    const filePath = parts[i++] ?? '';
-    if (!filePath) continue;
+  for (const { status, origPath, path: filePath } of nameStatusRecords(value.message)) {
     if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
-    rawFiles.push({ status, path: filePath });
+    if (origPath === undefined) {
+      rawFiles.push({ status, path: filePath });
+    } else if (pathPrefix && origPath && !matchesPathPrefix(origPath, pathPrefix)) {
+      rawFiles.push({ status: 'A', path: filePath });
+    } else {
+      rawFiles.push({ status, origPath, path: filePath });
+    }
   }
 
   const hasSessionConfig = rawFiles.some(
@@ -971,16 +948,14 @@ async function readCommit(dirPath: string, hash: string, pathPrefix?: string): P
     const beforeRaw = await readSessionConfigTreeBlob(topRoot, `${hash}^`, beforeTarget);
     const afterRaw = await readSessionConfigTreeBlob(topRoot, hash, entry.path);
     if (pathIsSession && (!entry.origPath || origIsSession)) {
-      const reconciled = reconcileSessionConfigDiffOrThrow(entry.path, beforeRaw, afterRaw);
-      if (!reconciled.changed) continue;
-      files.push(entry);
+      if (!reconcileSessionConfigDiffOrThrow(entry.path, beforeRaw, afterRaw).changed) continue;
     } else {
       // Renamed between a session config path and a non-session-config path.
       const sessionPath = origIsSession ? entry.origPath! : entry.path;
       filterSessionConfigSideOrThrow(sessionPath, beforeRaw, beforeTarget);
       filterSessionConfigSideOrThrow(sessionPath, afterRaw, entry.path);
-      files.push(entry);
     }
+    files.push(entry);
   }
   return { hash, files };
 }
@@ -1014,20 +989,8 @@ async function readCommitFileDiff(
     return { original: reconciled.original, modified: reconciled.modified };
   }
 
-  let original = '';
-  try {
-    original = await gitExec(['show', `${hash}^:${repoRel}`], dirPath, undefined, 'diff');
-  } catch {
-    // File didn't exist before this commit
-  }
-
-  let modified = '';
-  try {
-    modified = await gitExec(['show', `${hash}:${repoRel}`], dirPath, undefined, 'diff');
-  } catch {
-    // File was deleted in this commit
-  }
-
+  const original = await showText(`${hash}^:${repoRel}`, dirPath);
+  const modified = await showText(`${hash}:${repoRel}`, dirPath);
   return { original, modified };
 }
 
@@ -1114,13 +1077,8 @@ export async function readWorkTreeBranch(dirPath: string): Promise<string | null
  * not a repository or has no commits yet.
  */
 export async function getHeadSha(dirPath: string): Promise<string | null> {
-  try {
-    const sha = (await gitExec(['rev-parse', '--verify', 'HEAD'], dirPath, undefined, 'head_sha')).trim();
-    return /^[0-9a-f]{7,64}$/i.test(sha) ? sha : null;
-  } catch {
-    // telemetry-exempt: not a repo or no commits yet; null is the answer.
-    return null;
-  }
+  const sha = await tryGitExec(['rev-parse', '--verify', 'HEAD'], dirPath, 'head_sha');
+  return sha && /^[0-9a-f]{7,64}$/i.test(sha) ? sha : null;
 }
 
 /** Resolve a ref expression (such as `HEAD` or `<sha>^`) to a commit sha, or null when absent. */
@@ -1374,20 +1332,8 @@ export async function resolveMergeBase(root: string, base?: string, coalesceRead
 /** Statuses from `git diff --no-renames --name-status -z` (no rename detection, like the numstat it pairs with). */
 function parseNameStatusZ(raw: string): Map<string, BranchFileStatus> {
   const map = new Map<string, BranchFileStatus>();
-  const parts = raw.split('\0');
-  for (let i = 0; i < parts.length; ) {
-    const code = parts[i++];
-    if (!code) continue;
-    if (code.startsWith('R') || code.startsWith('C')) {
-      i++; // old path
-      const newPath = parts[i++];
-      if (newPath) map.set(newPath, 'modified');
-      continue;
-    }
-    const filePath = parts[i++];
-    if (filePath) {
-      map.set(filePath, code.startsWith('A') ? 'added' : code.startsWith('D') ? 'deleted' : 'modified');
-    }
+  for (const { status, path: filePath } of nameStatusRecords(raw)) {
+    map.set(filePath, status.startsWith('A') ? 'added' : status.startsWith('D') ? 'deleted' : 'modified');
   }
   return map;
 }

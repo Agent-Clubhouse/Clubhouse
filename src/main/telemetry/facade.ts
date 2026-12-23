@@ -98,6 +98,13 @@ function buffer(item: Pending): void {
   if (pending && pending.length < PENDING_BUFFER_CAP) pending.push(item);
 }
 
+/** Send an item at `itemLevel` to the exporter: now, or once it has started. */
+function toExport(itemLevel: TelemetryLevel, send: Pending, span = false): void {
+  const target = exportRuntime(itemLevel, span);
+  if (target) send(target);
+  else if (exportPending(itemLevel, span)) buffer(send);
+}
+
 function bufferedSpan<T>(name: SpanName, opts: FlowOptions, fn: (s: SpanHandle) => T, extras?: FlowExtras<T>): T {
   if (!pending || pending.length >= PENDING_BUFFER_CAP) return fn(NOOP_SPAN);
   const startMs = Date.now();
@@ -179,9 +186,7 @@ export const tel = {
 
   count(name: MetricName, value = 1, attrs?: TelAttr[]): void {
     toLocal((l) => l.count(name, value, attrs));
-    const target = exportRuntime(METRICS[name].level);
-    if (target) target.count(name, value, attrs);
-    else if (exportPending(METRICS[name].level)) buffer((rt) => rt.count(name, value, attrs));
+    toExport(METRICS[name].level, (rt) => rt.count(name, value, attrs));
   },
 
   event(name: EventName, attrs?: TelAttr[], opts?: EventOptions): void {
@@ -192,18 +197,12 @@ export const tel = {
     const { detail: _detail, detailIds: _detailIds, ...sdkOpts } = opts ?? {};
     const exportOpts = opts && Object.keys(sdkOpts).length > 0 ? sdkOpts : undefined;
     // Options only when given, so plain events keep their two-argument call shape.
-    const emit = (rt: TelemetryRuntime): void => (exportOpts ? rt.event(name, attrs, exportOpts) : rt.event(name, attrs));
-    const target = exportRuntime(EVENTS[name].level);
-    if (target) emit(target);
-    else if (exportPending(EVENTS[name].level)) buffer(emit);
+    toExport(EVENTS[name].level, (rt) => (exportOpts ? rt.event(name, attrs, exportOpts) : rt.event(name, attrs)));
   },
 
   exception(error: unknown, opts: ExceptionOptions): void {
     toLocal((l) => l.exception(error, opts));
-    const exLevel = EVENTS['clubhouse.exception'].level;
-    const target = exportRuntime(exLevel);
-    if (target) target.exception(error, opts);
-    else if (exportPending(exLevel)) buffer((rt) => rt.exception(error, opts));
+    toExport(EVENTS['clubhouse.exception'].level, (rt) => rt.exception(error, opts));
   },
 };
 
@@ -213,9 +212,7 @@ export const tel = {
  */
 export function replaySpan(span: ReplaySpan): void {
   toLocal((l) => l.replaySpan(span));
-  const target = exportRuntime(SPANS[span.name].level, true);
-  if (target) target.replaySpan(span);
-  else if (exportPending(SPANS[span.name].level, true)) buffer((rt) => rt.replaySpan(span));
+  toExport(SPANS[span.name].level, (rt) => rt.replaySpan(span), true);
 }
 
 /** Record a root span and its children with explicit times (startup, shutdown). */

@@ -243,20 +243,26 @@ export function countLeftoverTempFiles(filePath: string): number {
   const dir = path.dirname(filePath);
   const base = escapeRegExp(path.basename(filePath));
   const generated = new RegExp(`^\\.${base}(?:\\.bak)?\\.tmp-([1-9]\\d*)-[1-9]\\d*$`);
+  let count = 0;
+  forEachLeftover(dir, (name) => generated.exec(name)?.[1], () => { count++; });
+  return count;
+}
+
+/** Visit each file in `dir` that another process made at least a day ago. `pidOf` reads the maker from a generated name. */
+function forEachLeftover(dir: string, pidOf: (name: string) => string | undefined, visit: (file: string) => void): void {
   let names: string[];
   try { names = fs.readdirSync(dir); }
-  catch { return 0; } // telemetry-exempt: nothing to count when the folder can't be listed
+  catch { return; } // telemetry-exempt: no leftovers to find when the folder can't be listed
   const oldest = Date.now() - LEFTOVER_TEMP_AGE_MS;
-  let count = 0;
   for (const name of names) {
-    const match = generated.exec(name);
-    if (!match || Number(match[1]) === process.pid) continue;
+    const pid = pidOf(name);
+    if (!pid || Number(pid) === process.pid) continue;
     try {
-      const stat = fs.lstatSync(path.join(dir, name));
-      if (stat.isFile() && stat.mtimeMs <= oldest) count++;
-    } catch { /* telemetry-exempt: a file that vanished mid-count is not a leftover */ }
+      const file = path.join(dir, name);
+      const stat = fs.lstatSync(file);
+      if (stat.isFile() && stat.mtimeMs <= oldest) visit(file);
+    } catch { /* telemetry-exempt: a file that vanished is no leftover, and one that can't be removed is harmless; the next launch tries again */ }
   }
-  return count;
 }
 
 /**
@@ -267,27 +273,10 @@ export function countLeftoverTempFiles(filePath: string): number {
 function sweepTempFiles(filePath: string): void {
   const dir = path.dirname(filePath);
   const prefixes = [path.basename(tempPrefix(filePath)), `${path.basename(filePath)}.tmp-`];
-  let names: string[];
-  try {
-    names = fs.readdirSync(dir);
-  } catch {
-    // telemetry-exempt: nothing to sweep when the folder can't be listed
-    return;
-  }
-  const oldest = Date.now() - 24 * 60 * 60 * 1000;
-  for (const name of names) {
+  forEachLeftover(dir, (name) => {
     const prefix = prefixes.find((candidate) => name.startsWith(candidate));
-    if (!prefix) continue;
-    const generated = /^([1-9]\d*)-([1-9]\d*)$/.exec(name.slice(prefix.length));
-    if (!generated || Number(generated[1]) === process.pid) continue;
-    try {
-      const stat = fs.lstatSync(path.join(dir, name));
-      if (!stat.isFile() || stat.mtimeMs > oldest) continue;
-      fs.rmSync(path.join(dir, name), { force: true });
-    } catch {
-      // telemetry-exempt: a leftover temp file is harmless; the next launch tries again
-    }
-  }
+    return prefix ? /^([1-9]\d*)-[1-9]\d*$/.exec(name.slice(prefix.length))?.[1] : undefined;
+  }, (file) => fs.rmSync(file, { force: true }));
 }
 
 export function createSettingsStore<T>(

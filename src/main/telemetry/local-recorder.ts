@@ -38,6 +38,7 @@ import {
   type TelemetryLevel,
 } from '../../shared/telemetry/attributes';
 import { DIAG_WINDOW_BYTES } from '../../shared/telemetry/diag';
+import { observeFlow, outcomeOf } from '../../shared/telemetry/flow';
 import { DEFAULT_SESSION_CAPS, SessionCaps } from './caps';
 import type { DiagRecord, DiagSink } from './diag-sink';
 import { hashId } from './ids';
@@ -180,10 +181,6 @@ interface MetricWindow {
 const newTraceId = (): string => randomBytes(16).toString('hex');
 const newSpanId = (): string => randomBytes(8).toString('hex');
 
-function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
-  return !!value && typeof (value as { then?: unknown }).then === 'function';
-}
-
 export function createLocalRecorder(opts: LocalRecorderOptions): LocalRecorder {
   const now = opts.now ?? Date.now;
   const level = opts.level;
@@ -267,8 +264,13 @@ export function createLocalRecorder(opts: LocalRecorderOptions): LocalRecorder {
       droppedLines++;
       return;
     }
+    queue(line, false);
+  }
+
+  function queue(line: string, isDiag: boolean): void {
     pending.push(line);
-    pendingIsDiag.push(false);
+    pendingIsDiag.push(isDiag);
+    if (isDiag) pendingDiag++;
     if (pending.length >= LOCAL_FLUSH_AT_LINES && !flushQueued) void flushLines();
   }
 
@@ -487,12 +489,6 @@ export function createLocalRecorder(opts: LocalRecorderOptions): LocalRecorder {
     return { ids: { traceId: parent.traceId, spanId: newSpanId() }, parentSpanId: parent.spanId };
   }
 
-  function outcomeOf(c: Classification): Pick<ReplaySpan, 'outcome' | 'errorType'> {
-    if (c === 'ok') return { outcome: 'ok' };
-    if ('error' in c) return { outcome: 'error', errorType: c.error };
-    return { outcome: c.outcome };
-  }
-
   function wrap<T>(name: SpanName, flowOpts: FlowOptions, fn: (s: SpanHandle) => T, extras?: FlowExtras<T>): (s: SpanHandle) => T {
     return (outer) => {
       if (stopped || !levelAllows(spanLevel, SPANS[name].level)) return fn(outer);
@@ -509,17 +505,10 @@ export function createLocalRecorder(opts: LocalRecorderOptions): LocalRecorder {
       const end = (c: Classification): void => {
         activeSpans.delete(ids);
         try {
-          const { outcome, errorType } = flowOpts.signal?.aborted ? { outcome: 'cancelled' as const, errorType: undefined } : outcomeOf(c);
+          const { outcome, errorType } = outcomeOf(c, flowOpts.signal);
           writeSpan(name, ids, parentSpanId, startMs, now(), attrs, outcome, errorType);
         } catch {
           // Recording must never change what the flow returns or throws.
-        }
-      };
-      const classify = (r: Awaited<T>): Classification => {
-        try {
-          return extras?.classify ? extras.classify(r) : 'ok';
-        } catch {
-          return 'ok';
         }
       };
       const onError = (err: unknown): void => {
@@ -530,21 +519,7 @@ export function createLocalRecorder(opts: LocalRecorderOptions): LocalRecorder {
         }
         end({ error: errorTypeOf(err) });
       };
-      return als.run(ids, () => {
-        let result: T;
-        try {
-          result = fn(handle);
-        } catch (err) {
-          onError(err);
-          throw err;
-        }
-        if (isPromiseLike<Awaited<T>>(result)) {
-          Promise.resolve(result).then((r) => end(classify(r)), onError);
-          return result;
-        }
-        end(classify(result as Awaited<T>));
-        return result;
-      });
+      return als.run(ids, () => observeFlow(() => fn(handle), extras, end, onError));
     };
   }
 
@@ -627,10 +602,7 @@ export function createLocalRecorder(opts: LocalRecorderOptions): LocalRecorder {
       diagPriorityBytes.set(key, used + bytes);
     }
     writeHeader();
-    pending.push(line);
-    pendingIsDiag.push(true);
-    pendingDiag++;
-    if (pending.length >= LOCAL_FLUSH_AT_LINES && !flushQueued) void flushLines();
+    queue(line, true);
   }
 
   // --- Metrics ---
@@ -721,6 +693,17 @@ export function createLocalRecorder(opts: LocalRecorderOptions): LocalRecorder {
     writeHeader();
     Object.assign(reportedDrops, total);
     push({ t: 'dropped', ts: iso(now()), ...delta, ...(diagPriority ? { diagPriority } : {}) }, true);
+  }
+
+  /** Write this window's aggregates and drops, so an exit loses none. Never throws: what is queued is flushed either way. */
+  function writeWindow(): void {
+    if (stopped) return;
+    try {
+      writeMetrics();
+      writeDrops();
+    } catch {
+      // Best effort, like every recorder entry point.
+    }
   }
 
   /** Start a new item-cap window, after reporting what the last one dropped. */
@@ -853,38 +836,18 @@ export function createLocalRecorder(opts: LocalRecorderOptions): LocalRecorder {
     },
 
     async flush() {
-      // A final flush writes this window's aggregates and drops too, so an exit loses none.
-      if (!stopped) {
-        try {
-          writeMetrics();
-          writeDrops();
-        } catch {
-          // Flush what is queued either way.
-        }
-      }
+      writeWindow();
       await flushLines();
     },
 
     flushSync() {
-      if (!stopped) {
-        try {
-          writeMetrics();
-          writeDrops();
-        } catch {
-          // Write what is queued either way.
-        }
-      }
+      writeWindow();
       writeOutSync();
     },
 
     async stop() {
       if (stopped) return;
-      try {
-        writeMetrics();
-        writeDrops();
-      } catch {
-        // Stop either way.
-      }
+      writeWindow();
       stopped = true;
       timer.stop();
       await flushLines();
