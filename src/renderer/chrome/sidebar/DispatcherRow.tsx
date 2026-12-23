@@ -1,5 +1,5 @@
 import { useControllerWaiting } from './useNeedsAttention';
-import { useCallback, useId, useLayoutEffect, useRef } from 'react';
+import { useId, useLayoutEffect, useRef } from 'react';
 import type { Agent, AgentDetailedStatus } from '../../../shared/types';
 import type { InspectorControllerHelper, InspectorScribeSummary } from '../../../shared/dispatcher-inspector';
 import { AgentRow } from './AgentRow';
@@ -95,32 +95,33 @@ function FallbackAvatar({ name }: { name: string }) {
   );
 }
 
-/**
- * A Dispatcher group row in AgentRow's layout (status dot, avatar, name, a
- * short note) for the ones that have no agent in this computer's store, so no
- * menu or hover card. Without `onSelect` it is a label, not a target.
- */
-function GroupRow({ testId, label, name, level, dot, avatar, note, noteClass = 'text-ctp-overlay1', active = false, dimmed = false, onSelect }: {
+interface RowProps {
   testId?: string;
+  kind?: 'helper' | 'scribe';
+  state?: HelperOwnershipState;
   label: string;
-  name: string;
   level: { level: number; indent: number };
-  dot: AgentDot;
-  avatar: React.ReactNode;
-  note?: string;
-  noteClass?: string;
   active?: boolean;
   dimmed?: boolean;
   onSelect?: () => void;
+}
+
+/** A row's click target and the tree item inside it. Without `onSelect` it is a label, not a target. */
+function RowShell({ testId, kind, state, label, level, active = false, dimmed, describedBy, onSelect, className, bodyClassName, children }: RowProps & {
+  describedBy?: string;
+  className: string;
+  bodyClassName: string;
+  children: React.ReactNode;
 }) {
-  const noteId = useId();
   return (
     <div
       data-testid={testId}
+      data-kind={kind}
+      data-state={state}
       data-active={active}
       aria-current={active ? 'true' : undefined}
       onClick={onSelect}
-      className={`relative w-full h-[30px] flex-shrink-0 rounded-md flex items-center transition-colors duration-100 ${onSelect ? 'cursor-pointer' : ''} ${
+      className={`relative w-full ${className} flex-shrink-0 rounded-md flex items-center transition-colors duration-100 ${onSelect ? 'cursor-pointer' : ''} ${
         active ? 'bg-surface-0 text-ctp-text' : onSelect ? 'text-ctp-subtext1 hover:bg-surface-0/60 hover:text-ctp-text' : 'text-ctp-subtext1'
       }${dimmed ? ' opacity-60' : ''}`}
     >
@@ -130,19 +131,39 @@ function GroupRow({ testId, label, name, level, dot, avatar, note, noteClass = '
         aria-level={level.level}
         aria-selected={active}
         aria-label={label}
-        aria-describedby={note ? noteId : undefined}
+        aria-describedby={describedBy}
         onKeyDown={onSelect ? (e) => {
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); }
         } : undefined}
         style={{ paddingLeft: level.indent }}
-        className="relative min-w-0 flex-1 h-full pr-1 rounded-md flex items-center gap-2 text-[13px] text-left focus-ring"
+        className={`relative min-w-0 flex-1 rounded-md flex text-left focus-ring ${bodyClassName}`}
       >
-        <StatusDot dot={dot} />
-        {avatar}
-        <span className="truncate font-medium">{name}</span>
-        {note && <span id={noteId} className={`ml-auto flex-shrink-0 text-xs ${noteClass}`}>{note}</span>}
+        {children}
       </div>
     </div>
+  );
+}
+
+/**
+ * A Dispatcher group row in AgentRow's layout (status dot, avatar, name, a
+ * short note) for the ones that have no agent in this computer's store, so no
+ * menu or hover card.
+ */
+function GroupRow({ name, dot, avatar, note, noteClass = 'text-ctp-overlay1', ...row }: RowProps & {
+  name: string;
+  dot: AgentDot;
+  avatar: React.ReactNode;
+  note?: string;
+  noteClass?: string;
+}) {
+  const noteId = useId();
+  return (
+    <RowShell {...row} describedBy={note ? noteId : undefined} className="h-[30px]" bodyClassName="h-full pr-1 items-center gap-2 text-[13px]">
+      <StatusDot dot={dot} />
+      {avatar}
+      <span className="truncate font-medium">{name}</span>
+      {note && <span id={noteId} className={`ml-auto flex-shrink-0 text-xs ${noteClass}`}>{note}</span>}
+    </RowShell>
   );
 }
 
@@ -168,6 +189,16 @@ function PendingRow({ failed, active, onSelect }: { failed: boolean; active: boo
   );
 }
 
+/** The dot of an agent that is running, from its chat. */
+function useRunDot(agentId: string | null | undefined, hold = true): 'working' | 'error' | 'idle' {
+  // The failing dot reads the active run's last turn from the items, so the row holds them (#4463).
+  useHoldChatItems(hold && agentId ? agentId : undefined);
+  const inTurn = useChatStore((s) => !!agentId && !!s.agents[agentId]?.turnStartedAt);
+  // Only the active run's last turn counts (#3242): errors kept from ended runs are history.
+  const failing = useChatStore((s) => !!agentId && activeRunFailing(s.agents[agentId]));
+  return inTurn ? 'working' : failing ? 'error' : 'idle';
+}
+
 /**
  * The controller heading under the Dispatcher. In debug mode (#3188), it
  * opens the controller conversation; otherwise it labels the helper group.
@@ -182,12 +213,8 @@ export function DispatcherWorkRow({ agentId, running, active, onSelect }: {
   onSelect?: () => void;
 }) {
   const waiting = useControllerWaiting();
-  // The failing dot reads the active run's last turn from the items, so the row holds them (#4463).
-  useHoldChatItems(onSelect ? agentId : undefined);
-  const inTurn = useChatStore((s) => !!agentId && !!s.agents[agentId]?.turnStartedAt);
-  // Only the active run's last turn counts (#3242): errors kept from ended runs are history.
-  const failing = useChatStore((s) => !!agentId && activeRunFailing(s.agents[agentId]));
-  const dot: AgentDot = !running ? 'sleeping' : waiting ? 'needs' : inTurn ? 'working' : failing ? 'error' : 'idle';
+  const runDot = useRunDot(agentId, !!onSelect);
+  const dot: AgentDot = !running ? 'sleeping' : waiting ? 'needs' : runDot;
   return (
     <div role="tree" aria-label={onSelect ? `${DISPATCHER_CONTROLLER_NAME} (debug)` : DISPATCHER_CONTROLLER_NAME} data-testid="dispatcher-work-row" className="flex-shrink-0 px-1.5 pb-1">
       <GroupRow
@@ -205,61 +232,29 @@ export function DispatcherWorkRow({ agentId, running, active, onSelect }: {
 }
 
 /** A two-line row under the controller: who it is, then its details in `children`. */
-function ChildRow({ testId, kind, state, label, name, avatarLetter = name, tag, dot, dimmed = false, active, onSelect, children }: {
-  testId: string;
-  kind?: 'helper' | 'scribe';
-  state?: HelperOwnershipState;
-  label: string;
+function ChildRow({ name, avatarLetter = name, tag, dot, children, ...row }: Omit<RowProps, 'level'> & {
   name: string;
   avatarLetter?: string;
   /** What the row is, at the end of its first line. */
   tag?: string;
   dot: AgentDot;
-  dimmed?: boolean;
-  active: boolean;
-  onSelect: () => void;
   children: React.ReactNode;
 }) {
   return (
-    <div
-      data-testid={testId}
-      data-kind={kind}
-      data-state={state}
-      data-active={active}
-      aria-current={active ? 'true' : undefined}
-      onClick={onSelect}
-      className={`relative w-full min-h-[38px] py-1 flex-shrink-0 rounded-md flex items-center cursor-pointer transition-colors duration-100 ${
-        active ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext1 hover:bg-surface-0/60 hover:text-ctp-text'
-      }${dimmed ? ' opacity-60' : ''}`}
-    >
-      <div
-        role="treeitem"
-        tabIndex={0}
-        aria-level={CONTROLLER_CHILD_LEVEL.level}
-        aria-selected={active}
-        aria-label={label}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); }
-        }}
-        style={{ paddingLeft: CONTROLLER_CHILD_LEVEL.indent }}
-        className="relative min-w-0 flex-1 pr-1.5 rounded-md flex flex-col gap-0.5 text-left focus-ring"
-      >
-        <div className="flex items-center gap-1.5 min-w-0 text-[12.5px]">
-          <StatusDot dot={dot} />
-          <FallbackAvatar name={avatarLetter} />
-          <span className="truncate font-medium">{name}</span>
-          {tag && <span className="ml-auto flex-shrink-0 text-[11px] text-ctp-overlay1" data-testid="debug-row-kind">{tag}</span>}
-        </div>
-        {children}
+    <RowShell {...row} level={CONTROLLER_CHILD_LEVEL} className="min-h-[38px] py-1" bodyClassName="pr-1.5 flex-col gap-0.5">
+      <div className="flex items-center gap-1.5 min-w-0 text-[12.5px]">
+        <StatusDot dot={dot} />
+        <FallbackAvatar name={avatarLetter} />
+        <span className="truncate font-medium">{name}</span>
+        {tag && <span className="ml-auto flex-shrink-0 text-[11px] text-ctp-overlay1" data-testid="debug-row-kind">{tag}</span>}
       </div>
-    </div>
+      {children}
+    </RowShell>
   );
 }
 
 /** Nested row layout for scribes in Dispatcher debug mode (#4757). */
-function DebugChildRow({ kindLabel, name, statusText, modelBadge, expiryText, ...row }: {
-  testId: string;
-  kind: 'helper' | 'scribe';
+function DebugChildRow({ kindLabel, name, statusText, modelBadge, expiryText, ...row }: Omit<RowProps, 'label' | 'level'> & {
   kindLabel: 'Helper' | 'Scribe';
   avatarLetter: string;
   name: string;
@@ -267,9 +262,6 @@ function DebugChildRow({ kindLabel, name, statusText, modelBadge, expiryText, ..
   statusText: string;
   modelBadge: string | null;
   expiryText: string | null;
-  dimmed: boolean;
-  active: boolean;
-  onSelect: () => void;
 }) {
   return (
     <ChildRow {...row} name={name} label={`${name}, ${kindLabel}`} tag={kindLabel}>
@@ -288,19 +280,18 @@ function DebugChildRow({ kindLabel, name, statusText, modelBadge, expiryText, ..
   );
 }
 
+function useProviderName(): (id: string | null) => string {
+  const allOrchestrators = useOrchestratorStore((s) => s.allOrchestrators);
+  return (id) => (id ? allOrchestrators.find((o) => o.id === id)?.displayName ?? id : '');
+}
+
 function ControllerHelperRow({ helper, active, providerName, onSelect }: {
   helper: InspectorControllerHelper;
   active: boolean;
   providerName: (id: string | null) => string;
   onSelect: () => void;
 }) {
-  useHoldChatItems(helper.agentId);
-  const inTurn = useChatStore((s) => !!s.agents[helper.agentId]?.turnStartedAt);
-  const failing = useChatStore((s) => activeRunFailing(s.agents[helper.agentId]));
-  const dot: AgentDot = helper.status !== 'running'
-    ? 'sleeping'
-    : inTurn ? 'working' : failing ? 'error' : 'idle';
-  const modelBadge = formatModelBadge(helper.provider, helper.model, helper.effort, providerName);
+  const runDot = useRunDot(helper.agentId);
   return (
     <DebugChildRow
       testId={`dispatcher-debug-helper-${helper.agentId}`}
@@ -308,9 +299,9 @@ function ControllerHelperRow({ helper, active, providerName, onSelect }: {
       kindLabel="Helper"
       avatarLetter="H"
       name={helper.name}
-      dot={dot}
+      dot={helper.status === 'running' ? runDot : 'sleeping'}
       statusText={formatHelperStatus(helper.status)}
-      modelBadge={modelBadge}
+      modelBadge={formatModelBadge(helper.provider, helper.model, helper.effort, providerName)}
       expiryText={null}
       dimmed={helper.status === 'disposed'}
       active={active}
@@ -326,17 +317,12 @@ function ScribeDebugRow({ scribe, active, nowMs, providerName, onSelect }: {
   providerName: (id: string | null) => string;
   onSelect: () => void;
 }) {
-  const liveAgentId = scribe.activeHelperAgentId;
-  useHoldChatItems(liveAgentId ?? undefined);
-  const inTurn = useChatStore((s) => (liveAgentId ? !!s.agents[liveAgentId]?.turnStartedAt : false));
-  const failing = useChatStore((s) => (liveAgentId ? activeRunFailing(s.agents[liveAgentId]) : false));
+  const runDot = useRunDot(scribe.activeHelperAgentId);
   const dot: AgentDot = scribe.running
-    ? (inTurn ? 'working' : failing ? 'error' : 'working')
+    ? (runDot === 'error' ? 'error' : 'working')
     : scribe.status === 'active'
       ? 'idle'
       : 'sleeping';
-  const modelBadge = formatModelBadge(scribe.provider, scribe.model, scribe.effort, providerName);
-  const expiryText = formatExpiryCountdown(scribe.expiresAt, nowMs);
   return (
     <DebugChildRow
       testId={`dispatcher-debug-scribe-${scribe.scribeId}`}
@@ -346,8 +332,8 @@ function ScribeDebugRow({ scribe, active, nowMs, providerName, onSelect }: {
       name={scribe.title}
       dot={dot}
       statusText={formatScribeStatus(scribe.status, scribe.running)}
-      modelBadge={modelBadge}
-      expiryText={expiryText}
+      modelBadge={formatModelBadge(scribe.provider, scribe.model, scribe.effort, providerName)}
+      expiryText={formatExpiryCountdown(scribe.expiresAt, nowMs)}
       dimmed={scribe.status === 'stopped' || scribe.status === 'expired'}
       active={active}
       onSelect={onSelect}
@@ -365,11 +351,7 @@ export function DispatcherDebugChildRows({ scribes, activeTarget, onSelect }: {
   activeTarget: DispatcherDebugTarget | null;
   onSelect: (target: DispatcherDebugTarget) => void;
 }) {
-  const allOrchestrators = useOrchestratorStore((s) => s.allOrchestrators);
-  const providerName = useCallback(
-    (id: string | null) => (id ? allOrchestrators.find((o) => o.id === id)?.displayName ?? id : ''),
-    [allOrchestrators],
-  );
+  const providerName = useProviderName();
   const nowMs = useNow(scribes.some((s) => !!s.expiresAt));
 
   if (scribes.length === 0) return null;
@@ -445,8 +427,7 @@ export function DispatcherHelpersRows({ helpers, debugHelpers = [], activeId, on
   onSelect: (agentId: string) => void;
   onSelectDebugHelper?: (agentId: string) => void;
 }) {
-  const allOrchestrators = useOrchestratorStore((s) => s.allOrchestrators);
-  const providerName = (id: string | null) => id ? allOrchestrators.find((o) => o.id === id)?.displayName ?? id : '';
+  const providerName = useProviderName();
   const liveDebugHelpers = new Map(debugHelpers
     .filter((helper) => !helper.disposedAt && (helper.status === 'running' || helper.status === 'sleeping'))
     .map((helper) => [helper.agentId, helper]));
