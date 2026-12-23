@@ -423,9 +423,7 @@ class CodexChatSession implements ChatDriverSession {
         throw new Error('Codex did not confirm an ephemeral thread');
       }
     } catch (err) {
-      this.closing = true;
-      this.logRedactor.endRun();
-      this.client.kill();
+      this.abortStart();
       throw err;
     }
 
@@ -805,6 +803,13 @@ function isCodexStaleExpectedTurnError(err: RpcError): boolean {
   return false;
 }
 
+const RPC_REFUSALS: Partial<Record<number, ChatNonAdmissionCode>> = {
+  [-32700]: 'rpc_parse_error',
+  [-32600]: 'rpc_invalid_request',
+  [-32601]: 'rpc_method_not_found',
+  [-32602]: 'rpc_invalid_params',
+};
+
 /**
  * Only standard JSON-RPC framing/validation codes (-32700..-32602) and
  * turn/steer stale-expectedTurnId refusals (excluding -32603 internal errors)
@@ -812,24 +817,8 @@ function isCodexStaleExpectedTurnError(err: RpcError): boolean {
  */
 function classifyCodexRpcNonAdmission(err: RpcError, attemptId: string | undefined, steer: boolean): ChatNonAdmissionError | undefined {
   if (err.code === -32603) return undefined;
-  if (steer && isCodexStaleExpectedTurnError(err)) {
-    return new ChatNonAdmissionError(err.message, {
-      stage: 'rpc_pre_admission',
-      code: 'stale_expected_turn',
-      attemptId,
-      rpcCode: err.code,
-      cause: err,
-    });
-  }
-  let code: ChatNonAdmissionCode | undefined;
-  switch (err.code) {
-    case -32700: code = 'rpc_parse_error'; break;
-    case -32600: code = 'rpc_invalid_request'; break;
-    case -32601: code = 'rpc_method_not_found'; break;
-    case -32602: code = 'rpc_invalid_params'; break;
-    default: return undefined;
-  }
-  return new ChatNonAdmissionError(err.message, {
+  const code = steer && isCodexStaleExpectedTurnError(err) ? 'stale_expected_turn' : RPC_REFUSALS[err.code];
+  return code && new ChatNonAdmissionError(err.message, {
     stage: 'rpc_pre_admission',
     code,
     attemptId,

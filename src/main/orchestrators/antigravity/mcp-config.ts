@@ -309,20 +309,16 @@ export function awaitAuthenticatedBridge(
   return new Promise<FenceResult>((resolve, reject) => {
     let settled = false;
     const cleanups: Array<() => void> = [];
-    const finish = (result: FenceResult): void => {
+    const settle = (outcome: () => void): void => {
       if (settled) return;
       settled = true;
       for (const c of cleanups) c();
-      resolve(result);
+      outcome();
     };
+    const finish = (result: FenceResult): void => settle(() => resolve(result));
     // A dependency that throws, now or from a later bridge event, rejects the
     // fence, so the caller fails closed instead of the error going unhandled.
-    const fail = (err: unknown): void => {
-      if (settled) return;
-      settled = true;
-      for (const c of cleanups) c();
-      reject(err);
-    };
+    const fail = (err: unknown): void => settle(() => reject(err));
     const check = (): void => {
       if (deps.getAgentNonce(input.agentId) !== input.expectedNonce) return finish({ ok: false, reason: 'nonce_changed' });
       const conn = deps.getCurrentAgentConnection(input.agentId);
