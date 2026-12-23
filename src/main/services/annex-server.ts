@@ -336,7 +336,6 @@ import { remoteHandoffPolicy } from './remote-handoff-policy-host';
 import { HandoffPolicyError } from './remote-handoff-policy';
 import { dispatchHandoffPolicyRoute } from './remote-handoff-policy-routes';
 import { annexAgentHelperTemplates } from './annex-agent-helper-template-host';
-import { AgentHelperTemplateError } from './annex-agent-helper-template';
 import { AGENT_HELPER_TEMPLATE_LIMITS } from '../../shared/remote-agent-helper-template';
 import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingWitness } from './annex-pairing-recovery';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
@@ -5152,46 +5151,9 @@ async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
   });
 }
 
-/** One ordinary managed agent's future-helper choice. No generic native setting or template application. */
-async function handleAgentHelperTemplateRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const caller = callerOf(ctx), { principal, owner } = caller, current = caller.whileWaiting(() => new AgentHelperTemplateError('agent_helper_template_authorization_revoked'));
-  try {
-    current(); let result: unknown;
-    const operationRoute = ctx.url.startsWith('/api/v1/agent-helper-template/');
-    if (operationRoute && ctx.method === 'GET') result = annexAgentHelperTemplates.status(owner, decodeURIComponent(match[1]), current);
-    else if (!operationRoute && ctx.method === 'GET') result = await annexAgentHelperTemplates.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, current);
-    else {
-      let raw: unknown;
-      try { raw = JSON.parse((await readCappedBody(ctx.req, AGENT_HELPER_TEMPLATE_LIMITS.bodyBytes)).toString('utf8')); }
-      catch (error) { if (isBodyTooLarge(error)) sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'agent_helper_template_invalid' });
-        else sendJson(ctx.res, 400, { error: 'agent_helper_template_invalid' }); return; }
-      current();
-      if (operationRoute) {
-        const peer = findPairedPeer(principal.fingerprint)!;
-        result = await withSettingsSurface(controllerSurface(peer), principal.fingerprint,
-          () => annexAgentHelperTemplates.submit(owner, raw, current, ctx.trackOperation));
-        caller.outliveAnswer();
-      } else {
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !['revision', 'expected', 'value'].includes(k))) throw new AgentHelperTemplateError('agent_helper_template_invalid');
-        result = await annexAgentHelperTemplates.admit(owner, { ...raw, target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }, current);
-      }
-    }
-    current();
-    if (Buffer.byteLength(JSON.stringify(result)) > AGENT_HELPER_TEMPLATE_LIMITS.responseBytes) throw new AgentHelperTemplateError('agent_helper_template_unavailable');
-    sendJson(ctx.res, operationRoute && ctx.method === 'POST' ? 202 : 200, result);
-  } catch (error) {
-    const code = error instanceof AgentHelperTemplateError ? error.code : 'agent_helper_template_unavailable';
-    const status = code === 'agent_helper_template_authorization_revoked' ? 403 : code === 'agent_helper_template_outcome_unknown' || code === 'agent_helper_template_target_unavailable' ? 404
-      : code === 'agent_helper_template_busy' ? 429 : code === 'agent_helper_template_unavailable' ? 503 : 409;
-    if (ctx.method === 'POST') sendJsonAndDrain(ctx.req, ctx.res, status, { error: code }); else sendJson(ctx.res, status, { error: code });
-  }
-}
-
 /**
- * Reviewed, single-submit host operations for the native-picker alternatives (HOST-15): the same
- * authority, pairing and lifetime fences as the helper-template route. A feature supplies how a
+ * Reviewed, single-submit host operations for the native-picker alternatives (HOST-15), all behind
+ * the same authority, pairing and lifetime fences. A feature supplies how a
  * request addresses its operations; the shared engine owns admission, single use and GET-only recovery.
  */
 type HostOperationAction = 'view' | 'review' | 'submit' | 'status';
@@ -5253,12 +5215,19 @@ const agentFileFeature = (file: { prefix: string; bytes: number }, host: Pick<ty
     review: (match: RegExpMatchArray, raw: unknown) => ({ ...bodyRecord(raw, ['revision', 'content']), target: target(match) }),
   };
 };
-const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent-launch-catalog' | 'managed-templates' | 'managed-parts' | 'managed-setup' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
+const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent-launch-catalog' | 'managed-templates' | 'managed-parts' | 'managed-setup' | 'agent-helper-template' | 'agent-icon' | 'folder-settings' | 'checkpoint' | 'agent-instructions' | 'agent-provider-skills' | 'agent-provider-mcp' | 'agent-permissions' | 'group-board' | 'group-scope' | 'group-scope-apply' | 'group-delete', HostOperationFeature> = {
   checkpoint: {
     prefix: CHECKPOINT_ERROR_PREFIX, reviewBytes: CHECKPOINT_LIMITS.bodyBytes, responseBytes: CHECKPOINT_LIMITS.responseBytes,
     operations: checkpoints.operations,
     read: (match, current) => checkpoints.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, current),
     review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'force']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
+  },
+  // One ordinary managed agent's future-helper choice: no other setting, and no template is applied to it.
+  'agent-helper-template': {
+    prefix: 'agent_helper_template', reviewBytes: AGENT_HELPER_TEMPLATE_LIMITS.bodyBytes, responseBytes: AGENT_HELPER_TEMPLATE_LIMITS.responseBytes,
+    operations: annexAgentHelperTemplates,
+    read: (match, current) => annexAgentHelperTemplates.read({ projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) }, current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'expected', 'value']), target: { projectId: decodeURIComponent(match[1]), agentId: decodeURIComponent(match[2]) } }),
   },
   'agent-icon': {
     prefix: AGENT_ICON_ERROR_PREFIX, reviewBytes: AGENT_ICON_LIMITS.bodyBytes, responseBytes: HOST_OPERATION_LIMITS.responseBytes,
@@ -10064,10 +10033,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/helper-routing(\?.*)?$/, handler: handleMobileHelperRoutingRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/dispatcher\/settings$/, handler: handleMobileDispatcherSettingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/actions\/catalog$/, handler: handleHumanActionsRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-template$/, handler: handleAgentHelperTemplateRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-template\/reviews$/, handler: handleAgentHelperTemplateRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/agent-helper-template\/operations$/, handler: handleAgentHelperTemplateRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/agent-helper-template\/operations\/([^/?]+)$/, handler: handleAgentHelperTemplateRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-template$/, handler: hostOperationRoute('agent-helper-template', 'view') },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-template\/reviews$/, handler: hostOperationRoute('agent-helper-template', 'review') },
+  { method: 'POST', pattern: /^\/api\/v1\/agent-helper-template\/operations$/, handler: hostOperationRoute('agent-helper-template', 'submit') },
+  { method: 'GET', pattern: /^\/api\/v1\/agent-helper-template\/operations\/([^/?]+)$/, handler: hostOperationRoute('agent-helper-template', 'status') },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon$/, handler: hostOperationRoute('agent-icon', 'view') },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/icon\/reviews$/, handler: hostOperationRoute('agent-icon', 'review') },
   { method: 'POST', pattern: /^\/api\/v1\/agent-icon\/operations$/, handler: hostOperationRoute('agent-icon', 'submit') },

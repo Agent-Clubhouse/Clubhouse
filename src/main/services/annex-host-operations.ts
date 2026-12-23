@@ -45,7 +45,7 @@ export class AnnexHostOperations<Request, Subject, Summary, Result = never> {
   constructor(
     private readonly prefix: string,
     private readonly adapter: HostOperationAdapter<Request, Subject, Summary, Result>,
-    private readonly options: { onSettled?: (receipt: HostOperationReceipt<Subject, Result>) => void; wall?: () => number; clock?: () => number } = {},
+    private readonly options: { onSettled?: (receipt: HostOperationReceipt<Subject, Result>) => void; limits?: { records: number; perOwner: number }; wall?: () => number; clock?: () => number } = {},
   ) {
     this.time = (options.wall ?? Date.now)(); this.elapsed = (options.clock ?? (() => performance.now()))();
   }
@@ -73,11 +73,12 @@ export class AnnexHostOperations<Request, Subject, Summary, Result = never> {
   async admit(owner: string, raw: unknown, current: () => void): Promise<HostOperationAdmission<Summary>> {
     this.open(); current(); this.prune();
     const request = this.adapter.parse(raw);
-    if (!owner || this.entries.size >= LIMIT.records) return this.fail('busy');
+    const { records, perOwner } = this.options.limits ?? LIMIT;
+    if (!owner || this.entries.size >= records) return this.fail('busy');
     // Every admission and retained receipt the owner holds counts, so one owner cannot take all the slots.
     let held = 0;
     for (const r of this.entries.values()) if (r.owner === owner) held++;
-    if (held >= LIMIT.perOwner) return this.fail('busy');
+    if (held >= perOwner) return this.fail('busy');
     const operation = randomUUID(), entry: Entry<Subject, Summary, Result> = { owner, token: randomBytes(32).toString('hex'), expires: this.now() + LIMIT.admissionMs, preparing: true };
     this.entries.set(operation, entry); // Reserve BEFORE asynchronous host resolution.
     try {
