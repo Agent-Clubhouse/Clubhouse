@@ -332,6 +332,8 @@ describe('PluginMarketplaceDialog', () => {
         version: '0.1.0',
         assetUrl: 'https://example.com/hello-0.1.0.zip',
         sha256: 'abc123',
+        api: 0.9,
+        permissions: ['logging', 'storage'],
       });
     });
 
@@ -398,6 +400,54 @@ describe('PluginMarketplaceDialog', () => {
     const complete = screen.getByTestId('marketplace-plugin-community-tool');
     expect(complete).not.toHaveTextContent('incomplete');
     expect(within(complete).getByRole('button', { name: 'Install' })).toBeEnabled();
+  });
+
+  it.each([['tags', { tags: undefined }, true], ['releases', { releases: undefined }, false], ['its latest release', { latest: '9.9.9' }, false]])('lists and searches the other plugins when an entry leaves out %s', async (_label, change, installable) => {
+    const plugins = sampleResult.registry.plugins.map((p) => (p.id === 'code-review' ? { ...p, ...change } : p));
+    window.clubhouse.marketplace.fetchRegistry = vi.fn(async () => ({ ...sampleResult, registry: { ...sampleResult.registry, plugins } }) as MarketplaceFetchResult);
+    render(<PluginMarketplaceDialog onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText('Hello World')).toBeInTheDocument());
+
+    const row = screen.getByTestId('marketplace-plugin-code-review');
+    const button = within(row).getByRole('button', { name: 'Install' });
+    if (installable) expect(button).toBeEnabled();
+    else {
+      expect(button).toBeDisabled();
+      expect(row).toHaveTextContent("Can't be installed, because its marketplace listing is incomplete.");
+    }
+    fireEvent.change(screen.getByTestId('marketplace-search'), { target: { value: 'starter' } });
+    expect(screen.getByText('Hello World')).toBeInTheDocument();
+    expect(screen.queryByText('Code Review')).toBeNull();
+  });
+
+  describe('preview of a listed plugin', () => {
+    const preview = { api: 0.9, asset: 'https://example.com/hello-0.2.0.zip', sha256: 'fed987', permissions: ['storage', 'terminal'], size: 4096 };
+    async function openWithPreview(change: Record<string, unknown> = {}) {
+      window.clubhouse.marketplace.fetchRegistry = vi.fn(async () => sampleResult);
+      window.clubhouse.marketplace.installPlugin = vi.fn(async () => ({ success: true }));
+      window.clubhouse.marketplace.fetchCustomRegistries = vi.fn(async () => [{
+        marketplace: { id: '_preview', name: 'Preview plugins', url: 'https://example.com/preview.json', enabled: true },
+        registry: { version: 1, updated: '', plugins: [{ ...sampleResult.registry.plugins[0], latest: '0.2.0', releases: { '0.2.0': { ...preview, ...change } } }] },
+        featured: null,
+      }]) as unknown as typeof window.clubhouse.marketplace.fetchCustomRegistries;
+      render(<PluginMarketplaceDialog onClose={vi.fn()} />);
+      return screen.findByRole('button', { name: 'Install preview' });
+    }
+
+    it('sends the API version and permissions its listing gave', async () => {
+      fireEvent.click(await openWithPreview());
+      await waitFor(() => expect(window.clubhouse.marketplace.installPlugin).toHaveBeenCalledWith({
+        pluginId: 'hello-world', version: '0.2.0', assetUrl: preview.asset, sha256: preview.sha256, api: 0.9, permissions: ['storage', 'terminal'],
+      }));
+    });
+
+    it.each([['permissions', { permissions: undefined }], ['API version', { api: undefined }]])('cannot be installed when its listing leaves out its %s', async (_label, change) => {
+      expect(await openWithPreview(change)).toBeDisabled();
+      const row = screen.getByTestId('marketplace-plugin-hello-world');
+      expect(row).toHaveTextContent("Can't be installed, because its marketplace listing is incomplete.");
+      expect(row).not.toHaveTextContent('Uses plugin API');
+      expect(within(row).getByRole('button', { name: 'Install' })).toBeEnabled();
+    });
   });
 
   it('shows error when install fails', async () => {

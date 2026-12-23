@@ -51,6 +51,9 @@ export interface MarketplaceInstallRequest {
   version: string;
   assetUrl: string;
   sha256: string;
+  /** The API version and permissions the person was shown. An install is refused when the listing says otherwise. */
+  api?: number;
+  permissions?: string[];
 }
 
 export interface MarketplaceInstallResult {

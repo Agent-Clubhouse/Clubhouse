@@ -2,7 +2,7 @@ import type { MarketplaceHostTask, MarketplaceHostReply } from '../shared/annex-
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import { subscription } from './subscription';
-import type { PluginUpdatesStatus } from '../shared/marketplace-types';
+import type { MarketplaceInstallRequest, PluginUpdatesStatus } from '../shared/marketplace-types';
 
 export const marketplace = {
   marketplace: {
@@ -13,7 +13,7 @@ export const marketplace = {
   onHostTask: subscription<[task: MarketplaceHostTask]>(IPC.MARKETPLACE.HOST_TASK),
   fetchRegistry: () =>
     ipcRenderer.invoke(IPC.MARKETPLACE.FETCH_REGISTRY),
-  installPlugin: (req: { pluginId: string; version: string; assetUrl: string; sha256: string }) =>
+  installPlugin: (req: MarketplaceInstallRequest) =>
     ipcRenderer.invoke(IPC.MARKETPLACE.INSTALL_PLUGIN, req),
   checkPluginUpdates: () =>
     ipcRenderer.invoke(IPC.MARKETPLACE.CHECK_PLUGIN_UPDATES),

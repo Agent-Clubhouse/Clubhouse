@@ -346,6 +346,56 @@ describe('installPlugin (real filesystem)', () => {
         expectStagingClean();
       });
 
+      it('installs from a complete listing when another marketplace lists the same release incompletely', async () => {
+        const zip = archive();
+        const [plugin] = listing(zip);
+        const incomplete = [{ ...plugin, releases: { '2.0.0': { ...plugin.releases['2.0.0'], permissions: undefined } } }];
+        for (const [first, second] of [[incomplete, listing(zip)], [listing(zip), incomplete]]) {
+          _resetCache();
+          saveMarketplaces([STORE]);
+          serveRegistries(zip, { [OFFICIAL]: first, [STORE.url]: second });
+          await fetchRegistry(); // The other marketplace isn't fetched yet, and is still asked.
+          expect(await installPlugin(request(zip))).toEqual({ success: true });
+        }
+      });
+
+      it.each([
+        ['permissions', { permissions: ['storage', 'logging'] }],
+        ['API version', { api: 0.8 }],
+      ])('refuses a release whose listed %s changed after it was shown', async (_label, change) => {
+        const dir = seedExisting('my-plugin');
+        const zip = makeZip({ 'manifest.json': JSON.stringify({ ...manifest('my-plugin', '2.0.0', change.permissions), engine: { api: change.api ?? 0.9 } }) });
+        const [plugin] = listing(zip);
+        serveRegistries(zip, { [OFFICIAL]: [plugin] });
+        await fetchRegistry();
+        vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * 60_000);
+        serveRegistries(zip, { [OFFICIAL]: [{ ...plugin, releases: { '2.0.0': { ...plugin.releases['2.0.0'], ...change } } }] });
+
+        const result = await installPlugin({ ...request(zip), api: 0.9, permissions: ['storage'] });
+
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('its listing in the official marketplace changed after you opened the marketplace. Reopen the marketplace');
+        expect(downloads()).toEqual([]);
+        expect(readVersion(dir)).toBe('1.0.0');
+        expectStagingClean();
+      });
+
+      it('installs a release listed as it was shown, in any permission order', async () => {
+        const zip = makeZip({ 'manifest.json': JSON.stringify(manifest('my-plugin', '2.0.0', ['storage', 'logging'])) });
+        serve(zip);
+        await listRelease(request(zip), { permissions: ['logging', 'storage'] });
+        expect(await installPlugin({ ...request(zip), api: 0.9, permissions: ['storage', 'logging'] })).toEqual({ success: true });
+      });
+
+      it('installs an official release while another marketplace does not answer', async () => {
+        const zip = archive();
+        saveMarketplaces([STORE]);
+        serveRegistries(zip, { [OFFICIAL]: listing(zip) });
+        const answer = mockFetch.getMockImplementation()!;
+        mockFetch.mockImplementation((url: string) => (url === STORE.url ? new Promise(() => {}) : answer(url)));
+        expect(await installPlugin(request(zip))).toEqual({ success: true });
+      });
+
       it('installs a release listed with no permissions only when its archive asks for none', async () => {
         const asksForNone = makeZip({ 'manifest.json': JSON.stringify(manifest('my-plugin', '2.0.0', [])) });
         serve(asksForNone);

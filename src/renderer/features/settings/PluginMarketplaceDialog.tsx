@@ -4,6 +4,7 @@ import { RemotePluginMarketplaceDialog } from './RemotePluginMarketplaceDialog';
 import { useState, useEffect, useMemo } from 'react';
 import type {
   MarketplacePlugin,
+  MarketplaceRelease,
   MarketplaceFeaturedEntry,
   MarketplaceFetchResult,
   CustomMarketplace,
@@ -50,6 +51,14 @@ function sortPermissionsByRisk(perms: string[]): string[] {
   });
 }
 
+// A registry is unchecked JSON, so an entry can leave out what its type says it has.
+const latestRelease = (plugin: MarketplacePlugin): MarketplaceRelease | undefined => plugin.releases?.[plugin.latest];
+const tagsOf = (plugin: MarketplacePlugin): string[] => (Array.isArray(plugin.tags) ? plugin.tags : []);
+/** Whether a listing says what an install needs to know. An install refuses one that doesn't. */
+const isComplete = (release: MarketplaceRelease | undefined): release is MarketplaceRelease =>
+  typeof release?.api === 'number' && Array.isArray(release.permissions);
+const INCOMPLETE_LISTING = "Can't be installed, because its marketplace listing is incomplete. It needs its latest release, with a plugin API version and a list of permissions.";
+
 type FilterTab = 'all' | 'featured' | 'official';
 
 interface PluginCardProps {
@@ -65,14 +74,12 @@ interface PluginCardProps {
 
 function PluginCard({ plugin, featured, installed, installing, onInstall, betaPlugin, installingBeta, onInstallBeta }: PluginCardProps) {
   const [showPerms, setShowPerms] = useState(false);
-  const release = plugin.releases[plugin.latest];
-  if (!release) return null;
-
-  // A custom registry is unchecked JSON, so a listing can leave these out. An install refuses one that does.
-  const complete = typeof release.api === 'number' && Array.isArray(release.permissions);
-  const permissions = Array.isArray(release.permissions) ? release.permissions : [];
-  const compatible = SUPPORTED_PLUGIN_API_VERSIONS.includes(release.api);
-  const deprecatedRemoval = DEPRECATED_PLUGIN_API_VERSIONS[release.api];
+  const release = latestRelease(plugin);
+  const complete = isComplete(release);
+  const tags = tagsOf(plugin);
+  const permissions = complete ? release.permissions : [];
+  const compatible = complete && SUPPORTED_PLUGIN_API_VERSIONS.includes(release.api);
+  const deprecatedRemoval = complete ? DEPRECATED_PLUGIN_API_VERSIONS[release.api] : undefined;
   const maxRisk = permissions.reduce<PermissionRiskLevel>((max, p) => {
     const r = PERMISSION_RISK_LEVELS[p as PluginPermission] ?? 'safe';
     return RISK_ORDER[r] > RISK_ORDER[max] ? r : max;
@@ -82,8 +89,8 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
     plugin.official ? 'Official' : null,
     plugin.marketplaceName ?? null,
     plugin.latest,
-    `by ${plugin.author}`,
-    formatBytes(release.size),
+    plugin.author ? `by ${plugin.author}` : null,
+    typeof release?.size === 'number' ? formatBytes(release.size) : null,
   ].filter(Boolean).join(' · ');
 
   return (
@@ -95,23 +102,21 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
             <span className="text-xs text-ctp-overlay1">{meta}</span>
           </div>
           <p className="text-xs text-ctp-overlay1 mt-px">{plugin.description}</p>
-          {plugin.tags.length > 0 && (
-            <p className="text-xs text-ctp-overlay0 mt-px">{plugin.tags.join(', ')}</p>
+          {tags.length > 0 && (
+            <p className="text-xs text-ctp-overlay0 mt-px">{tags.join(', ')}</p>
           )}
           {featured && (
             <p className="text-xs text-ctp-subtext1 mt-0.5">{featured.reason}</p>
           )}
           {!complete && (
-            <p className="text-xs text-ctp-error mt-0.5">
-              Can&apos;t be installed, because its marketplace listing is incomplete. It needs both a plugin API version and a list of permissions.
-            </p>
+            <p className="text-xs text-ctp-error mt-0.5">{INCOMPLETE_LISTING}</p>
           )}
           {complete && !compatible && (
             <p className="text-xs text-ctp-error mt-0.5">
               Uses plugin API {release.api}, which this version of Clubhouse can&apos;t load.
             </p>
           )}
-          {complete && compatible && deprecatedRemoval && (
+          {compatible && deprecatedRemoval && (
             <p className="text-xs text-ctp-warning mt-0.5">
               Uses plugin API {release.api}, which stops loading in {deprecatedRemoval}.
             </p>
@@ -120,7 +125,7 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
         <div className="flex flex-col items-end gap-1 shrink-0">
           <Button
             onClick={onInstall}
-            disabled={installed || installing || !complete || !compatible}
+            disabled={installed || installing || !compatible}
             kind={installed ? 'quiet' : 'primary'}
           >
             {installed ? 'Installed' : installing ? 'Installing…' : 'Install'}
@@ -153,14 +158,16 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
         </div>
       )}
       {betaPlugin && (() => {
-        const betaRelease = betaPlugin.releases[betaPlugin.latest];
-        const betaCompatible = betaRelease ? SUPPORTED_PLUGIN_API_VERSIONS.includes(betaRelease.api) : false;
+        const betaRelease = latestRelease(betaPlugin);
+        const betaComplete = isComplete(betaRelease);
+        const betaCompatible = betaComplete && SUPPORTED_PLUGIN_API_VERSIONS.includes(betaRelease.api);
         return (
           <div className="mt-1.5 flex items-center gap-3">
             <p className="flex-1 min-w-0 text-xs text-ctp-subtext1">
               Preview {betaPlugin.latest} is available
               {betaPlugin.marketplaceName ? ` from ${betaPlugin.marketplaceName}` : ''}.
-              {!betaCompatible && betaRelease && (
+              {!betaComplete && <span className="text-ctp-error"> {INCOMPLETE_LISTING}</span>}
+              {betaComplete && !betaCompatible && (
                 <span className="text-ctp-error"> Uses plugin API {betaRelease.api}, which this version can&apos;t load.</span>
               )}
             </p>
@@ -182,7 +189,7 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
 function useInstalls(onInstalled: () => unknown) {
   const [installs, setInstalls] = useState<Record<string, { busy?: boolean; error?: string }>>({});
   const install = async (plugin: MarketplacePluginWithSource) => {
-    const release = plugin.releases[plugin.latest];
+    const release = latestRelease(plugin);
     if (!release) return;
     const show = (state: { busy?: boolean; error?: string }) => setInstalls((prev) => ({ ...prev, [plugin.id]: state }));
     show({ busy: true });
@@ -192,6 +199,8 @@ function useInstalls(onInstalled: () => unknown) {
         version: plugin.latest,
         assetUrl: release.asset,
         sha256: release.sha256,
+        api: release.api,
+        permissions: release.permissions,
       });
       if (result.success) await onInstalled();
       show(result.success ? {} : { error: result.error || 'Install failed' });
@@ -317,12 +326,8 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
     if (search.trim()) {
       const q = search.toLowerCase();
       plugins = plugins.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.description.toLowerCase().includes(q) ||
-          p.author.toLowerCase().includes(q) ||
-          p.tags.some((t) => t.toLowerCase().includes(q)) ||
-          (p.marketplaceName && p.marketplaceName.toLowerCase().includes(q)),
+        (p) => [p.name, p.description, p.author, p.marketplaceName, ...tagsOf(p)]
+          .some((text) => typeof text === 'string' && text.toLowerCase().includes(q)),
       );
     }
 

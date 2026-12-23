@@ -73,6 +73,18 @@ describe('marketplace-handlers', () => {
     expect(result).toEqual({ success: true });
   });
 
+  it('INSTALL_PLUGIN passes on the API version and permissions shown, and refuses malformed ones', async () => {
+    const req = { pluginId: 'p1', version: '1.0', assetUrl: 'https://example.com/p1.zip', sha256: 'abc', api: 0.9, permissions: ['storage'] };
+    const handler = handlers.get(IPC.MARKETPLACE.INSTALL_PLUGIN)!;
+    await handler({}, req);
+    expect(marketplaceService.installPlugin).toHaveBeenCalledWith(req);
+    vi.mocked(marketplaceService.installPlugin).mockClear();
+    for (const change of [{ api: '0.9' }, { api: null }, { permissions: 'storage' }, { permissions: [1] }, { permissions: null }]) {
+      await expect((async () => handler({}, { ...req, ...change }))()).rejects.toThrow(/\.(api|permissions) must be/);
+    }
+    expect(marketplaceService.installPlugin).not.toHaveBeenCalled();
+  });
+
   it('INSTALL_PLUGIN returns a refused manifest as a failed result', async () => {
     const refused = { success: false, error: 'Downloaded plugin manifest has id "p2", expected "p1"' };
     vi.mocked(marketplaceService.installPlugin).mockResolvedValueOnce(refused);

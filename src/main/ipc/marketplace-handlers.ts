@@ -33,6 +33,8 @@ export function registerMarketplaceHandlers(): void {
       if (typeof v.version !== 'string' || !v.version) throw new Error(`${name}.version must be a non-empty string`);
       if (typeof v.assetUrl !== 'string' || !v.assetUrl) throw new Error(`${name}.assetUrl must be a non-empty string`);
       if (typeof v.sha256 !== 'string' || !v.sha256) throw new Error(`${name}.sha256 must be a non-empty string`);
+      if (v.api !== undefined && typeof v.api !== 'number') throw new Error(`${name}.api must be a number`);
+      if (v.permissions !== undefined && !(Array.isArray(v.permissions) && v.permissions.every((p) => typeof p === 'string'))) throw new Error(`${name}.permissions must be a list of strings`);
     },
   })], marketplaceService.installPlugin);
 

@@ -324,14 +324,16 @@ interface ListedRelease {
  * lists that exact artifact. A custom marketplace may list a release under an official plugin's id: that is how it
  * offers its own build of one, and the plugin id alone doesn't say which marketplace a release came from.
  *
- * Throws when the listing leaves out the API version or the permissions. A custom registry is unchecked JSON, and
- * the archive can only be compared with what its listing says. An empty permissions list says it asks for none.
+ * A listing is passed over, with the reason in `refusal`, when it leaves out the API version or the permissions, or
+ * when they aren't the ones `req` says the person was shown. A custom registry is unchecked JSON, and the archive can
+ * only be compared with what its listing says. An empty permissions list says it asks for none.
  */
-function findFetchedRelease(req: MarketplaceInstallRequest, marketplaces: CustomMarketplace[]): ListedRelease | undefined {
+function findFetchedRelease(req: MarketplaceInstallRequest, marketplaces: CustomMarketplace[]): { release?: ListedRelease; refusal?: string } {
   const fetched = [
     { source: 'the official marketplace', registry: freshData(registryCache)?.registry },
     ...marketplaces.map((m) => ({ source: `the marketplace "${m.name}"`, registry: freshData(customRegistryCache.get(m.id)) })),
   ];
+  let refusal: string | undefined;
   for (const { source, registry } of fetched) {
     if (!Array.isArray(registry?.plugins)) continue;
     for (const plugin of registry.plugins) {
@@ -340,35 +342,45 @@ function findFetchedRelease(req: MarketplaceInstallRequest, marketplaces: Custom
       if (typeof release?.asset !== 'string' || typeof release.sha256 !== 'string') continue;
       if (release.asset !== req.assetUrl || release.sha256 !== req.sha256) continue;
       if (typeof release.api !== 'number' || !Array.isArray(release.permissions)) {
-        throw new Error(`${req.pluginId} ${req.version} wasn't installed, because its listing in ${source} is incomplete: it needs both a plugin API version and a list of permissions. Ask the people who run that marketplace to complete it, then try again.`);
+        refusal ??= `its listing in ${source} is incomplete: it needs both a plugin API version and a list of permissions. Ask the people who run that marketplace to complete it, then try again.`;
+        continue;
       }
-      return {
+      if ((req.api !== undefined && req.api !== release.api)
+        || (req.permissions && sortedList(req.permissions) !== sortedList(release.permissions))) {
+        refusal ??= `its listing in ${source} changed after you opened the marketplace. Reopen the marketplace to see what the plugin asks for now, then try again.`;
+        continue;
+      }
+      return { release: {
         assetUrl: release.asset,
         sha256: release.sha256,
         api: release.api,
         // Validation drops these from the manifest, so drop them here too.
         permissions: release.permissions.filter((p) => !(REMOVED_PLUGIN_PERMISSIONS as readonly string[]).includes(p)),
-      };
+      } };
     }
   }
-  return undefined;
+  return { refusal };
 }
 
 /**
- * The listed release `req` names. When no registry fetched in the last few minutes has it, they are
- * fetched. Throws when none lists it.
+ * The listed release `req` names. When no registry fetched in the last few minutes has it, they are fetched, and
+ * the other marketplaces are waited for only when the official one doesn't list it. Throws when none lists it.
  */
 async function resolveListedRelease(req: MarketplaceInstallRequest): Promise<ListedRelease> {
   const marketplaces = (await additionalMarketplaces()).filter((m) => m.enabled);
-  const known = findFetchedRelease(req, marketplaces);
+  const known = findFetchedRelease(req, marketplaces).release;
   if (known) return known;
-  const fetches = await Promise.allSettled([fetchRegistry(), ...marketplaces.map((m) => fetchCustomRegistry(m))]);
-  const listed = findFetchedRelease(req, marketplaces);
-  if (listed) return listed;
+  const others = Promise.allSettled(marketplaces.map((m) => fetchCustomRegistry(m)));
+  const [official] = await Promise.allSettled([fetchRegistry()]);
+  const early = findFetchedRelease(req, marketplaces).release;
+  if (early) return early;
+  const fetches = [official, ...await others];
+  const { release, refusal } = findFetchedRelease(req, marketplaces);
+  if (release) return release;
   const failed = fetches.find((f): f is PromiseRejectedResult => f.status === 'rejected');
-  throw new Error(failed
-    ? `${req.pluginId} ${req.version} wasn't installed, because a plugin marketplace that may list it couldn't be loaded: ${errorText(failed.reason)}. Check your connection, then try again.`
-    : `${req.pluginId} ${req.version} wasn't installed, because no plugin marketplace you use lists this exact release. Reopen the marketplace or check for plugin updates, then try again.`);
+  throw new Error(`${req.pluginId} ${req.version} wasn't installed, because ${refusal ?? (failed
+    ? `a plugin marketplace that may list it couldn't be loaded: ${errorText(failed.reason)}. Check your connection, then try again.`
+    : 'no plugin marketplace you use lists this exact release. Reopen the marketplace or check for plugin updates, then try again.')}`);
 }
 
 const sortedList = (values: readonly string[]): string => JSON.stringify([...values].sort());
