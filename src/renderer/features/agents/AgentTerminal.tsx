@@ -41,12 +41,15 @@ interface Props {
   zoneThemeId?: string;
 }
 
-/** The PTY of an agent on another computer, through the Annex client. */
+/**
+ * The PTY of an agent on another computer, through the Annex client. Input for
+ * another agent, like a paste that ends after the view moved on, is dropped.
+ */
 function satellitePtyIO(agentId: string, satelliteId: string, remoteAgentId: string): TerminalIO {
   const annex = () => useAnnexClientStore.getState();
   return {
-    write: (_id, data) => { void annex().sendPtyInput(satelliteId, remoteAgentId, data); },
-    writeBinary: (_id, data) => { void annex().sendPtyBinary(satelliteId, remoteAgentId, data); },
+    write: (id, data) => { if (id === agentId) void annex().sendPtyInput(satelliteId, remoteAgentId, data); },
+    writeBinary: (id, data) => { if (id === agentId) void annex().sendPtyBinary(satelliteId, remoteAgentId, data); },
     resize: ptyResize,
     getBuffer: () => annex().requestPtyBufferSnapshot(satelliteId, remoteAgentId).then((snapshot) => snapshot.data),
     // The controller's cache of the satellite's screen; queued live chunks are
