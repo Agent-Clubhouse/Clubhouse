@@ -20,10 +20,6 @@ import {
   type RemotePluginAgentDefaultsResponse,
   type RemotePluginManagedPartsReadResponse,
   type RemotePluginManagedPartsSetResponse,
-  type RemoteSourceAgentTemplateDeleteResponse,
-  type RemoteSourceAgentTemplateWriteResponse,
-  type RemoteSourceSkillDeleteResponse,
-  type RemoteSourceSkillWriteResponse,
 } from '../../shared/remote-plugin-agent-config';
 import type { PluginManifest, PluginPermission } from '../../shared/plugin-types';
 import type { ProjectAgentDefaults } from '../../shared/types';
@@ -161,58 +157,37 @@ export async function readPluginManagedPartsForRemote(
   return withinLimit(response, PLUGIN_AGENT_CONFIG_LIMITS.maxResponseBytes, 'managed_parts_too_large');
 }
 
-export async function writeSourceSkillForRemote(
-  deps: PluginAgentConfigHostDeps,
-  project: PluginAgentConfigProjectRef,
-  skillName: string,
-  rawContent: unknown,
-): Promise<RemoteSourceSkillWriteResponse> {
-  if (!isProviderSkillName(skillName)) {
-    throw new AgentConfigParityError('invalid_skill_name', 400);
-  }
-  const content = assertSafeContent(rawContent);
-  await assertSafeSourceEntry(project.path, skillName, 'skill', 'invalid_skill_name');
-  await deps.writeSourceSkillContent(project.path, skillName, content);
-  return { version: 1, projectId: project.id, skillName, saved: true };
+/** Writes and deletes one kind of saved text by name: the name is checked first, then the content, then the place on disk. */
+function sourceEntries<Named extends object>(
+  kind: 'skill' | 'agent template',
+  invalidName: string,
+  named: (name: string) => Named,
+  writer: 'writeSourceSkillContent' | 'writeSourceAgentTemplateContent',
+  remover: 'deleteSourceSkill' | 'deleteSourceAgentTemplate',
+) {
+  const assertName = (name: string): void => {
+    if (!isProviderSkillName(name)) throw new AgentConfigParityError(invalidName, 400);
+  };
+  return {
+    write: async (deps: PluginAgentConfigHostDeps, project: PluginAgentConfigProjectRef, name: string, rawContent: unknown) => {
+      assertName(name);
+      const content = assertSafeContent(rawContent);
+      await assertSafeSourceEntry(project.path, name, kind, invalidName);
+      await deps[writer](project.path, name, content);
+      return { version: 1 as const, projectId: project.id, ...named(name), saved: true as const };
+    },
+    remove: async (deps: PluginAgentConfigHostDeps, project: PluginAgentConfigProjectRef, name: string) => {
+      assertName(name);
+      await assertSafeSourceEntry(project.path, name, kind, invalidName);
+      await deps[remover](project.path, name);
+      return { version: 1 as const, projectId: project.id, ...named(name), deleted: true as const };
+    },
+  };
 }
 
-export async function deleteSourceSkillForRemote(
-  deps: PluginAgentConfigHostDeps,
-  project: PluginAgentConfigProjectRef,
-  skillName: string,
-): Promise<RemoteSourceSkillDeleteResponse> {
-  if (!isProviderSkillName(skillName)) {
-    throw new AgentConfigParityError('invalid_skill_name', 400);
-  }
-  await assertSafeSourceEntry(project.path, skillName, 'skill', 'invalid_skill_name');
-  await deps.deleteSourceSkill(project.path, skillName);
-  return { version: 1, projectId: project.id, skillName, deleted: true };
-}
-
-export async function writeSourceAgentTemplateForRemote(
-  deps: PluginAgentConfigHostDeps,
-  project: PluginAgentConfigProjectRef,
-  agentName: string,
-  rawContent: unknown,
-): Promise<RemoteSourceAgentTemplateWriteResponse> {
-  if (!isProviderSkillName(agentName)) {
-    throw new AgentConfigParityError('invalid_template_name', 400);
-  }
-  const content = assertSafeContent(rawContent);
-  await assertSafeSourceEntry(project.path, agentName, 'agent template', 'invalid_template_name');
-  await deps.writeSourceAgentTemplateContent(project.path, agentName, content);
-  return { version: 1, projectId: project.id, agentName, saved: true };
-}
-
-export async function deleteSourceAgentTemplateForRemote(
-  deps: PluginAgentConfigHostDeps,
-  project: PluginAgentConfigProjectRef,
-  agentName: string,
-): Promise<RemoteSourceAgentTemplateDeleteResponse> {
-  if (!isProviderSkillName(agentName)) {
-    throw new AgentConfigParityError('invalid_template_name', 400);
-  }
-  await assertSafeSourceEntry(project.path, agentName, 'agent template', 'invalid_template_name');
-  await deps.deleteSourceAgentTemplate(project.path, agentName);
-  return { version: 1, projectId: project.id, agentName, deleted: true };
-}
+export const { write: writeSourceSkillForRemote, remove: deleteSourceSkillForRemote } = sourceEntries(
+  'skill', 'invalid_skill_name', (skillName) => ({ skillName }), 'writeSourceSkillContent', 'deleteSourceSkill',
+);
+export const { write: writeSourceAgentTemplateForRemote, remove: deleteSourceAgentTemplateForRemote } = sourceEntries(
+  'agent template', 'invalid_template_name', (agentName) => ({ agentName }), 'writeSourceAgentTemplateContent', 'deleteSourceAgentTemplate',
+);
