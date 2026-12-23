@@ -34,13 +34,7 @@ const API_KEY_ENV_PATTERN = /^(ANTHROPIC_API_KEY|OPENAI_API_KEY|GOOGLE_API_KEY|A
 
 /** Strip API key environment variables from an env object. */
 function stripApiKeyEnvVars(env: Record<string, string>): Record<string, string> {
-  const filtered: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (!API_KEY_ENV_PATTERN.test(key)) {
-      filtered[key] = value;
-    }
-  }
-  return filtered;
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !API_KEY_ENV_PATTERN.test(key)));
 }
 
 /** Monotonically increasing counter to detect stale session handlers. */
@@ -131,7 +125,7 @@ const SPAWN_ROWS = 30;
 
 /**
  * Sensitive directory prefixes that should never be used as a PTY cwd.
- * Checked against the resolved real path (symlinks and ".." already resolved).
+ * Checked without case against the resolved real path (symlinks and ".." already resolved).
  */
 const SENSITIVE_PREFIXES_UNIX = [
   '/etc',
@@ -143,10 +137,7 @@ const SENSITIVE_PREFIXES_UNIX = [
   '/System',
   '/Library',
 ];
-const SENSITIVE_PREFIXES_WIN = [
-  'C:\\Windows',
-  'C:\\WINDOWS',
-];
+const SENSITIVE_PREFIXES_WIN = ['C:\\Windows'];
 
 /**
  * Validate that a directory path is safe to use as a PTY working directory.
@@ -159,14 +150,9 @@ export async function validateSpawnCwd(cwd: string): Promise<string> {
   }
 
   let realCwd: string;
-  try {
-    realCwd = await fsp.realpath(cwd);
-  } catch {
-    throw tagError(new Error(`PTY cwd does not exist or is not accessible: ${cwd}`), 'cwd_invalid');
-  }
-
   let stat: fs.Stats;
   try {
+    realCwd = await fsp.realpath(cwd);
     stat = await fsp.stat(realCwd);
   } catch {
     throw tagError(new Error(`PTY cwd does not exist or is not accessible: ${cwd}`), 'cwd_invalid');
