@@ -4,6 +4,7 @@ import { ANTIGRAVITY_PROVIDER_ID, antigravityHooksSupported } from '../../shared
 import { providerDescriptor } from '../../shared/providers/descriptors';
 import type { AgentDetailedStatus, TerminalPrompt, TerminalPromptKind } from '../../shared/types';
 import { listenerSet } from '../util/listener-set';
+import { isHookWaiting, onAppEvent, type AppEvent } from './app-event-bus';
 
 // Recognition is bounded to the current screen, never scrollback. Patterns are
 // deliberately provider-specific; labels never interpolate any terminal text.
@@ -89,7 +90,7 @@ export function recognizeTerminalActivity(provider: string, screen: string): Ter
 /** agy's screen is read only where its hooks can't run; the other CLIs' prompts everywhere. */
 const readsScreen = (provider: string) => !providerDescriptor(provider)?.terminalActivityFromScreen || !antigravityHooksSupported();
 
-/** No input delivery or approval resolution: this module only tracks visibility. */
+/** Tracks which prompts wait for the person. It never answers one; terminal-input-guard asks it before typing. */
 export class TerminalPromptState {
   private readonly listeners = listenerSet<[agentId: string]>(() => { appLog('core:annex', 'warn', 'Terminal prompt subscriber failed'); });
   readonly onChange = this.listeners.on;
@@ -99,6 +100,14 @@ export class TerminalPromptState {
   private readonly working = new Map<string, number>();
   /** The last screen that looked idle, by hash, and the wait for it to hold still. */
   private readonly settling = new Map<string, { hash: string; timer: ReturnType<typeof setTimeout> }>();
+  /** Agents whose recorded prompt was on their screen, so its leaving the screen means something. */
+  private readonly seen = new Set<string>();
+  /** The wait for a prompt that left the screen to stay gone. */
+  private readonly leaving = new Map<string, ReturnType<typeof setTimeout>>();
+  /** A turn ended: words left on its last screen are output, not a prompt, until they go. */
+  private readonly past = new Map<string, { until: number; kind?: TerminalPromptKind }>();
+  /** Agents whose hooks last reported a question tool, which draws its own picker. */
+  private readonly questions = new Set<string>();
 
   /**
    * A new status to report now: a prompt (with `terminalPrompt`) or Working.
@@ -107,6 +116,11 @@ export class TerminalPromptState {
   observe(agentId: string, provider: string, screen: string, onSettled?: (status: AgentDetailedStatus) => void): AgentDetailedStatus | undefined {
     if (!readsScreen(provider)) return undefined;
     const prompt = recognizeTerminalPrompt(provider, screen);
+    if (this.isPast(agentId, prompt)) return undefined;
+    if (prompt) {
+      this.stay(agentId);
+      this.seen.add(agentId);
+    } else if (this.seen.has(agentId)) this.leave(agentId, provider, screen);
     const activity = prompt ? undefined : recognizeTerminalActivity(provider, screen);
     if (activity === 'idle') {
       this.settle(agentId, screen, onSettled);
@@ -143,14 +157,74 @@ export class TerminalPromptState {
     this.settling.delete(agentId);
   }
 
+  private isPast(agentId: string, prompt: TerminalPrompt | undefined): boolean {
+    const past = this.past.get(agentId);
+    if (!past) return false;
+    const drawing = Date.now() < past.until;
+    if (prompt && (drawing || prompt.kind === past.kind)) {
+      past.kind = prompt.kind;
+      return true;
+    }
+    if (!drawing) this.past.delete(agentId);
+    return false;
+  }
+
+  /**
+   * The prompt is no longer on the screen. One frame can be half drawn, so it
+   * has to stay gone for IDLE_SETTLE_MS. A prompt a narrow screen wraps is still
+   * there. agy has its prompt box to go by instead (fromScreen).
+   */
+  private leave(agentId: string, provider: string, screen: string): void {
+    if (providerDescriptor(provider)?.terminalActivityFromScreen) return;
+    if (recognizeTerminalPrompt(provider, screen.replace(/[\s│┃|]+/g, ' '))) return this.stay(agentId);
+    if (this.leaving.has(agentId)) return;
+    this.leaving.set(agentId, setTimeout(() => this.forgetPrompt(agentId), IDLE_SETTLE_MS));
+  }
+
+  private stay(agentId: string): void {
+    clearTimeout(this.leaving.get(agentId));
+    this.leaving.delete(agentId);
+  }
+
+  private forgetPrompt(agentId: string): void {
+    this.stay(agentId);
+    this.seen.delete(agentId);
+    if (this.prompts.delete(agentId)) this.changed(agentId);
+  }
+
+  /** What an agent's hooks say of its turn: a question waits; a finished turn or a new prompt means the last wait is over. */
+  follow(event: AppEvent): void {
+    if (event.type === 'agent.waiting') {
+      if (event.via !== 'hook' || event.reason !== 'question') return;
+      this.questions.add(event.agentId);
+      this.changed(event.agentId);
+      return;
+    }
+    if (event.type !== 'turn.ended' && !(event.type === 'turn.started' && event.prompt)) return;
+    if (event.via !== 'hook') return;
+    const { agentId } = event;
+    if (event.type === 'turn.ended') {
+      const kind = this.seen.has(agentId) ? this.get(agentId)?.terminalPrompt?.kind : undefined;
+      this.past.set(agentId, { until: Date.now() + IDLE_SETTLE_MS, kind });
+    } else this.past.delete(agentId);
+    this.questions.delete(agentId);
+    this.forgetPrompt(agentId);
+  }
+
   // The prompt box is back, so a prompt that was waiting is over.
   private fromScreen(agentId: string, state: TerminalActivity, timestamp: number): AgentDetailedStatus {
+    this.stay(agentId);
+    this.seen.delete(agentId);
     this.prompts.delete(agentId);
     this.changed(agentId);
     return { state, message: state === 'working' ? 'Working' : 'Idle', timestamp };
   }
 
   hookTimedOut(agentId: string): AgentDetailedStatus {
+    // The CLI draws its own prompt next; until it does, a screen without one says nothing.
+    this.stay(agentId);
+    this.seen.delete(agentId);
+    this.past.delete(agentId);
     return this.set(agentId, { state: 'waiting_input', kind: 'permission', label: LABELS.permission });
   }
 
@@ -166,10 +240,20 @@ export class TerminalPromptState {
 
   get(agentId: string): AgentDetailedStatus | undefined { return this.prompts.get(agentId); }
 
-  // Absence of a screen match, elapsed time and input bytes are not proof that a
-  // prompt was answered. Resumed tool execution, a new approval, exit, or for a
-  // CLI without hooks its prompt box coming back clears it.
+  /** Whether the CLI shows something only an answer in its terminal moves on: a recorded prompt or a question. */
+  isWaiting(agentId: string): boolean {
+    return this.prompts.has(agentId) || (this.questions.has(agentId) && isHookWaiting(agentId));
+  }
+
+  // Elapsed time and input bytes are not proof that a prompt was answered.
+  // Resumed tool execution, a new approval or exit clears it here. So do the
+  // turn ending or a new prompt (follow), the prompt leaving the screen for good
+  // (leave), and for a CLI without hooks its prompt box coming back (fromScreen).
   clear(agentId: string): void {
+    this.stay(agentId);
+    this.seen.delete(agentId);
+    this.past.delete(agentId);
+    this.questions.delete(agentId);
     this.prompts.delete(agentId);
     this.working.delete(agentId);
     this.unsettle(agentId);
@@ -178,3 +262,4 @@ export class TerminalPromptState {
 }
 
 export const terminalPromptState = new TerminalPromptState();
+onAppEvent((event) => terminalPromptState.follow(event));

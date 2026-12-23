@@ -104,6 +104,7 @@ import { registerChatRuntime, unregisterChatRuntime } from '../../agent-runtime'
 import type { McpBinding } from '../types';
 import * as runtimes from '../../agent-runtime';
 import { publishFromHookEvent, resetAppEventBus } from '../../app-event-bus';
+import { terminalPromptState } from '../../terminal-prompt-state';
 import type { AgentRuntime, ChatSessionState } from '../../../../shared/chat';
 
 function makeBinding(overrides: Partial<McpBinding> & { agentId: string; targetId: string; targetKind: McpBinding['targetKind'] }): McpBinding {
@@ -2230,6 +2231,44 @@ describe('AgentTools', () => {
       const result = await promise;
 
       expect(result.quiet).toBe(true);
+    });
+  });
+
+  describe('a terminal agent that is waiting for an answer', () => {
+    const calls = [
+      ['send_message', { message: 'hi', task_id: 'w' }], ['send_file', { content: 'hi', task_id: 'w' }], ['clear_agent', {}], ['compact_agent', {}],
+    ] as const;
+    afterEach(() => { terminalPromptState.clear('agent-2'); remoteCaller.value = undefined; });
+
+    it.each(calls)('%s types nothing and tells the sender', async (tool, args) => {
+      terminalPromptState.hookTimedOut('agent-2');
+      const result = await callTool('agent-1', agentToolName(sourceBinding, tool), args);
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('scrappy-robin is waiting for an answer in its terminal');
+      expect(result.content[0].text).toContain('was not delivered');
+      expect(mockPtyWrite).not.toHaveBeenCalled();
+      // Refused, not held: nothing is typed once the prompt is over.
+      terminalPromptState.clear('agent-2');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(mockPtyWrite).not.toHaveBeenCalled();
+    });
+
+    it.each(calls)('%s from a paired computer is refused for good, so it is not retried', async (tool, args) => {
+      terminalPromptState.hookTimedOut('agent-2');
+      remoteCaller.value = { name: 'Scout', machineName: 'Studio' };
+      expect(await runAgentToolForRemoteCaller(tool, 'agent-2', 'sender@peer', args))
+        .toMatchObject({ isError: true, annexDelivery: { state: 'refused', reason: 'target_waiting_for_answer' } });
+      expect(mockPtyWrite).not.toHaveBeenCalled();
+    });
+
+    it.each(calls.slice(0, 2))('%s does not claim delivery when the prompt appears while typing', async (tool, args) => {
+      mockPtyWrite.mockImplementationOnce(() => { terminalPromptState.hookTimedOut('agent-2'); });
+      const sending = callTool('agent-1', agentToolName(sourceBinding, tool), args);
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await sending;
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('The message was not submitted');
+      expect(mockPtyWrite.mock.calls.map((call) => call[1])).not.toContain('\r');
     });
   });
 

@@ -30,6 +30,7 @@ import { pendingFold, pendingOf, readRuntimeSessionFold } from '../../../../shar
 import { writeLineThenEnter } from '../../agent-runtime/pty-input';
 import { DEFAULT_PASTE_TIMING } from '../../agent-runtime/pty-runtime';
 import { AgentStoppingError, isAgentStoppingError } from '../../agent-runtime/agent-stopping';
+import { isAgentWaitingError } from '../../agent-runtime/terminal-input-guard';
 import { getProvider } from '../../../orchestrators';
 import { agentInputReadiness, sleepAgent, wakeWiredAgent } from './agent-lifecycle';
 import { deliverToDispatcher, isDispatcherTarget, sleepingDispatcherHint, wakeDispatcher, type DispatcherDelivery, type DispatcherDeliveryRequest } from './dispatcher-delivery';
@@ -235,6 +236,12 @@ function sendToDispatcher(delivery: 'queued' | 'prompt', req: DispatcherDelivery
   });
 }
 
+/** The answer when the target's CLI shows its own prompt: nothing was typed, and nothing is kept to send later. */
+function waitingForAnswer(targetName: string, what: string): AgentToolRunResult {
+  return remoteDelivery(errorResult(`${targetName} is waiting for an answer in its terminal, so the ${what} was not delivered and won't be sent later. `
+    + 'Someone needs to answer it there first; then send it again. If its terminal shows no question, submitting any message there clears this.'), 'refused', 'target_waiting_for_answer');
+}
+
 /** The answer when sending threw. */
 function sendFailed({ tool, agentId, targetId, targetName, taskId }: SendCall, err: unknown, logText: string, secrets: string[] = []): McpToolResult {
   const unknown = restartDeliveryUnknown(err);
@@ -242,6 +249,10 @@ function sendFailed({ tool, agentId, targetId, targetName, taskId }: SendCall, e
   if (isAgentStoppingError(err)) {
     appLog('core:mcp', 'info', `${tool}: target is shutting down`, { meta: { sourceAgent: agentId, targetAgent: targetId, taskId } });
     return errorResult(`${targetName} is shutting down, so the ${tool === 'send_file' ? 'file notice' : 'message'} was not delivered.`);
+  }
+  if (isAgentWaitingError(err)) {
+    appLog('core:mcp', 'info', `${tool}: target is waiting for an answer in its terminal`, { meta: { sourceAgent: agentId, targetAgent: targetId, taskId } });
+    return waitingForAnswer(targetName, tool === 'send_file' ? 'file notice' : 'message');
   }
   appLog('core:mcp', 'error', logText, {
     meta: { sourceAgent: agentId, targetAgent: targetId, error: secrets.length ? new LogRedactor([], secrets).text(errorText(err)) : errorText(err) },
@@ -308,7 +319,9 @@ export function registerAgentTools(): void {
       '3. If UNIDIRECTIONAL: poll read_output and search for your task_id marker. Output may contain ' +
       'unrelated content — filter by the marker. Allow time for the agent to process.\n\n' +
       'Use check_connectivity to determine the connection direction if unsure.\n\n' +
-      'A sleeping Dispatcher is woken to take the message, if you have permission to wake it.',
+      'A sleeping Dispatcher is woken to take the message, if you have permission to wake it.\n\n' +
+      'An agent in the Terminal view that is waiting for an answer there gets nothing: the call fails and says so. ' +
+      'Send it again once someone has answered.',
     inputSchema: objectSchema({
       message: stringField('The message to send to the agent.'),
       task_id: stringField('Optional correlation ID. If provided, the message is prefixed with [TASK:<task_id>] ' +
@@ -684,6 +697,7 @@ export function registerAgentTools(): void {
         appLog('core:mcp', 'info', `${command}_agent: /${command} sent`, { meta: { sourceAgent: agentId, targetAgent: targetId } });
         return textResult(`Sent /${command} to agent ${targetId}.`);
       } catch (err) {
+        if (isAgentWaitingError(err)) return waitingForAnswer(senderOf(agentId, targetId).targetName, `/${command} command`);
         return errorResult(`Failed to send /${command}: ${errorText(err)}`);
       }
     }, { grant: { actions: ['agent.reset'], target: 'bound' } });
@@ -717,6 +731,7 @@ export function registerAgentTools(): void {
     } catch (error) {
       const unknown = restartDeliveryUnknown(error);
       if (unknown) return unknown;
+      if (isAgentWaitingError(error)) return waitingForAnswer(targetName, 'message');
       throw error;
     }
   }, { grant: [{ actions: ['agent.wake'], target: 'bound' }, { actions: ['agent.message'], target: 'bound', ifArgs: ['message'] }] });

@@ -29,6 +29,7 @@ import type {
 import { writeChunkedBracketedPaste, submitAfterPaste, sleep } from './pty-input';
 import { AgentStoppingError } from './agent-stopping';
 import { isSubmitUnconfirmedError, withoutSubmitConfirmation } from './submit-unconfirmed';
+import { guardTerminalInput } from './terminal-input-guard';
 import { runAgentWork } from '../launch-gate';
 
 export { DEFAULT_PASTE_TIMING };
@@ -70,7 +71,7 @@ export class PtyAgentRuntime implements AgentRuntime {
   /** The screen tracker supplies CLI input waits; hooks supply the turn. Unknown may be mid-turn. */
   getTurnState(): ChatSessionState | 'unknown' {
     if (!this.isRunning()) return 'sleeping';
-    if (terminalPromptState.get(this.agentId)) return 'waiting_input';
+    if (terminalPromptState.isWaiting(this.agentId)) return 'waiting_input';
     if (permissionQueue.listPendingForAgent(this.agentId).length) return 'waiting_permission';
     const turn = hookTurnState(this.agentId);
     return turn === 'working' ? 'running' : turn;
@@ -115,18 +116,16 @@ export class PtyAgentRuntime implements AgentRuntime {
     const contexts = prepareFederationInputs(this.agentId, inputs);
     const text = contentToText(content);
     const timing = withoutSubmitConfirmation(this.timing(), text);
+    // What a person wrote may be the answer itself.
+    const beforeInput = opts.source === 'user' ? opts.beforeInput : guardTerminalInput(this.agentId, opts.beforeInput);
     try {
     if (text.includes('\n')) {
-      if (opts.beforeInput) await writeChunkedBracketedPaste(this.agentId, text, timing.chunkSize, timing.chunkDelayMs, timing.postEndMarkerDelayMs, opts.beforeInput);
-      else await writeChunkedBracketedPaste(this.agentId, text, timing.chunkSize, timing.chunkDelayMs, timing.postEndMarkerDelayMs);
+      await writeChunkedBracketedPaste(this.agentId, text, timing.chunkSize, timing.chunkDelayMs, timing.postEndMarkerDelayMs, beforeInput);
     } else {
-      opts.beforeInput?.();
+      beforeInput?.();
       ptyManager.write(this.agentId, text);
     }
-    if (opts.submit !== false) {
-      if (opts.beforeInput) await submitAfterPaste(this.agentId, timing, opts.beforeInput);
-      else await submitAfterPaste(this.agentId, timing);
-    }
+    if (opts.submit !== false) await submitAfterPaste(this.agentId, timing, beforeInput);
     for (const context of contexts) context?.accepted('prompt');
     return { delivery: 'prompt' };
     } catch (error) {
@@ -176,9 +175,10 @@ export class PtyAgentRuntime implements AgentRuntime {
   }
 
   private async slashCommand(command: string, assertAuthorized?: () => void): Promise<void> {
-    assertAuthorized?.();
+    const check = guardTerminalInput(this.agentId, assertAuthorized);
+    check();
     ptyManager.write(this.agentId, command);
-    assertAuthorized?.();
+    check();
     ptyManager.write(this.agentId, '\r');
   }
 

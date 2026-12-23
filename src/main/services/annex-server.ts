@@ -245,6 +245,7 @@ import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, type ChatEvent, type ChatSes
 import { deliverWithRuntime } from './deliver-with-runtime';
 import { injectPtyText } from './agent-runtime/pty-input';
 import { AgentStoppingError } from './agent-runtime/agent-stopping';
+import { isAgentWaitingError } from './agent-runtime/terminal-input-guard';
 import { spawnAgent, killAgent, getAvailableOrchestrators, isHeadlessAgent, resolveOrchestrator } from './agent-system';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
@@ -6401,7 +6402,13 @@ async function handleGroupProjectInjectRoute(ctx: AnnexRouteContext): Promise<vo
       const runtime = getAgentRuntime(agentId);
       if (runtime?.kind === 'pty') {
         const timing = getProvider(reg.orchestrator)?.getPasteSubmitTiming() ?? { initialDelayMs: 350, retryDelayMs: 300, finalCheckDelayMs: 250, chunkSize: 512, chunkDelayMs: 30 };
-        await injectPtyText(agentId, message, timing);
+        try { await injectPtyText(agentId, message, timing); }
+        catch (err) {
+          // telemetry-exempt: an expected refusal, answered with its reason; anything else goes to answerFailure
+          if (!isAgentWaitingError(err)) throw err;
+          sendJson(ctx.res, 409, { error: err.code, message: err.message });
+          return;
+        }
       } else if (runtime) {
         await deliverWithRuntime(runtime, message, {
           asleep: 'refuse', busy: 'send', options: { source: 'annex', stillAllowed },

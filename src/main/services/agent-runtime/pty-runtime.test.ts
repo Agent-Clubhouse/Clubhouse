@@ -26,12 +26,21 @@ beforeEach(() => { vi.clearAllMocks(); registry.provider = 'copilot-cli'; });
 describe('PtyAgentRuntime', () => {
   const rt = new PtyAgentRuntime('a1');
 
-  it('reports a CLI input wait without changing terminal input delivery', async () => {
+  it('reports a CLI input wait, refuses automatic text and commands during it, and lets a person type', async () => {
     terminalPromptState.hookTimedOut('a1');
     try {
       expect(rt.getState()).toBe('waiting_input');
-      await rt.sendMessage('hello', { source: 'mcp' });
-      expect(pty.write).toHaveBeenCalledWith('a1', 'hello');
+      for (const source of ['mcp', 'action', 'group_project', 'mission'] as const) {
+        await expect(rt.sendMessage('hello', { source })).rejects.toMatchObject({ code: 'agent_waiting_for_answer' });
+      }
+      await expect(rt.clearContext()).rejects.toMatchObject({ code: 'agent_waiting_for_answer' });
+      await expect(rt.compact()).rejects.toMatchObject({ code: 'agent_waiting_for_answer' });
+      expect(pty.write).not.toHaveBeenCalled();
+      expect(input.submitAfterPaste).not.toHaveBeenCalled();
+      expect(registry.markConversationStart).not.toHaveBeenCalled();
+      await rt.sendMessage('1', { source: 'user' });
+      expect(pty.write).toHaveBeenCalledExactlyOnceWith('a1', '1');
+      expect(input.submitAfterPaste).toHaveBeenCalledOnce();
       expect(rt.getState()).toBe('waiting_input');
     } finally { terminalPromptState.clear('a1'); }
   });
@@ -89,7 +98,7 @@ describe('PtyAgentRuntime', () => {
     const result = await rt.sendMessage('hello', { source: 'mcp' });
     expect(pty.write).toHaveBeenCalledWith('a1', 'hello');
     expect(input.writeChunkedBracketedPaste).not.toHaveBeenCalled();
-    expect(input.submitAfterPaste).toHaveBeenCalledWith('a1', timing);
+    expect(input.submitAfterPaste).toHaveBeenCalledWith('a1', timing, expect.any(Function));
     expect(result).toEqual({ delivery: 'prompt' });
     expect(pty.processIdentity).not.toHaveBeenCalled();
   });
@@ -111,7 +120,7 @@ describe('PtyAgentRuntime', () => {
 
   it('pastes multi-line text with chunking and the post-paste delay', async () => {
     await rt.sendMessage('line 1\nline 2', { source: 'shoulder_tap' });
-    expect(input.writeChunkedBracketedPaste).toHaveBeenCalledWith('a1', 'line 1\nline 2', 256, 40, 200);
+    expect(input.writeChunkedBracketedPaste).toHaveBeenCalledWith('a1', 'line 1\nline 2', 256, 40, 200, expect.any(Function));
   });
 
   it('refuses to write into a terminal that is shutting down', async () => {
