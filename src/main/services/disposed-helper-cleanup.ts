@@ -42,7 +42,8 @@ const DONE_FILE = 'disposed-helpers-cleaned.json';
 interface ProjectRows {
   projectPath: string;
   key: string;
-  readable: boolean;
+  /** Every agent of the project is in `agents`: not so for one read from its backup, or with a row that can't be used. */
+  complete: boolean;
   agents: readonly DurableAgentConfig[];
 }
 
@@ -65,8 +66,7 @@ async function readProjects(extra: string[] = []): Promise<{ rows: ProjectRows[]
     const key = await agentConfig.projectKey(projectPath);
     if (seen.has(key)) continue;
     seen.add(key);
-    const { agents, readable } = await agentConfig.peekDurableConfigsChecked(projectPath);
-    rows.push({ projectPath, key, readable, agents });
+    rows.push({ projectPath, key, ...await agentConfig.peekDurableConfigsComplete(projectPath) });
   }
   return { rows, listFailed };
 }
@@ -111,8 +111,8 @@ export async function removeDisposedHelpersOf(projectPath: string, orchestratorI
 }
 
 async function removeDisposedHelpersOfInner(projectPath: string, orchestratorId: string): Promise<number> {
-  const home = await agentConfig.peekDurableConfigsChecked(projectPath);
-  if (!home.readable || home.agents.some((a) => a.id === orchestratorId)) return 0;
+  const home = await agentConfig.peekDurableConfigsComplete(projectPath);
+  if (!home.complete || home.agents.some((a) => a.id === orchestratorId)) return 0;
   await endDisposedHelperConnections();
   let removed = 0;
   const queue: Array<{ key: string; id: string }> = [{ key: await agentConfig.projectKey(projectPath), id: orchestratorId }];
@@ -123,9 +123,9 @@ async function removeDisposedHelpersOfInner(projectPath: string, orchestratorId:
     if (seen.has(tag)) continue;
     seen.add(tag);
     const { rows, listFailed } = await readProjects([projectPath]);
-    const needed = neededByLiveAgents(rows.flatMap((row) => row.agents), !listFailed && rows.every((row) => row.readable));
+    const needed = neededByLiveAgents(rows.flatMap((row) => row.agents), !listFailed && rows.every((row) => row.complete));
     for (const row of rows) {
-      if (!row.readable) continue;
+      if (!row.complete) continue;
       const ids: string[] = [];
       for (const config of row.agents) {
         if (isDisposedAgent(config) && !needed.has(config) && config.parentAgentId === parent.id && await parentKey(row, config) === parent.key) ids.push(config.id);
@@ -152,18 +152,18 @@ export async function removeOrphanedDisposedHelpers(): Promise<{ removed: number
   for (;;) {
     const { rows, listFailed } = await readProjects();
     // No project list is no projects seen, not a clean install.
-    const complete = !listFailed && rows.every((r) => r.readable);
+    const complete = !listFailed && rows.every((r) => r.complete);
     const byKey = new Map(rows.map((r) => [r.key, r]));
     const needed = neededByLiveAgents(rows.flatMap((r) => r.agents), complete);
     let removedThisPass = 0;
     for (const row of rows) {
-      if (!row.readable) continue;
+      if (!row.complete) continue;
       const ids: string[] = [];
       for (const config of row.agents) {
         if (!isDisposedAgent(config) || needed.has(config)) continue;
         if (config.parentAgentId) {
           const parentProject = byKey.get(await parentKey(row, config));
-          if (!parentProject || !parentProject.readable) continue;
+          if (!parentProject || !parentProject.complete) continue;
           if (parentProject.agents.some((a) => a.id === config.parentAgentId)) continue;
         }
         ids.push(config.id);
@@ -236,9 +236,8 @@ async function endDisposedHelperConnectionsInner(): Promise<number> {
 export async function archiveOldDisposedHelpers(now = Date.now()): Promise<number> {
   const { rows, listFailed } = await readStores();
   if (listFailed) return 0;
-  const reads = await Promise.all(rows.map((row) => agentConfig.peekDurableConfigsComplete(row.projectPath)));
   let archived = 0;
-  for (const [projectPath, ids] of archivableHelpers(rows, reads.every((read) => read.complete), now)) {
+  for (const [projectPath, ids] of archivableHelpers(rows, rows.every((row) => row.complete), now)) {
     archived += (await archive(projectPath, ids, 'old')).length;
   }
   return archived;

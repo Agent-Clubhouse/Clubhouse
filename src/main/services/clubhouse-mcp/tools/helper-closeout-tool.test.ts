@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   registryGet: vi.fn(),
   getDurableConfig: vi.fn(),
   listHelpersEverywhere: vi.fn(),
-  peekDurableConfigsChecked: vi.fn(),
+  peekDurableConfigsComplete: vi.fn(),
   takeDisposedRows: vi.fn(),
   projectKey: vi.fn(),
   projectList: vi.fn(),
@@ -36,7 +36,7 @@ vi.mock('../../agent-registry', () => ({
 
 vi.mock('../../agent-config', () => ({
   getDurableConfig: mocks.getDurableConfig,
-  peekDurableConfigsChecked: mocks.peekDurableConfigsChecked,
+  peekDurableConfigsComplete: mocks.peekDurableConfigsComplete,
   takeDisposedRows: mocks.takeDisposedRows,
   projectKey: mocks.projectKey,
 }));
@@ -316,8 +316,8 @@ describe('write_helper_closeout MCP tool (#5937 Phase 2)', () => {
     const disposedRow: DurableAgentConfig = { ...helperConfig, disposedAt: new Date(NOW).toISOString() };
     mocks.projectList.mockResolvedValue([{ id: 'proj-1', name: 'Test', path: '/proj' }]);
     mocks.projectKey.mockResolvedValue('/proj');
-    mocks.peekDurableConfigsChecked.mockResolvedValue({
-      readable: true,
+    mocks.peekDurableConfigsComplete.mockResolvedValue({
+      complete: true,
       agents: [disposedRow], // orch-1 is already deleted
     });
     mocks.takeDisposedRows.mockResolvedValue(['helper-1']);

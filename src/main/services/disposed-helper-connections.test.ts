@@ -25,7 +25,7 @@ vi.mock('./annex-peers', async (original) => ({
 vi.mock('./agent-config', () => ({
   projectKey: async (p: string) => p,
   peekDurableConfigs: async (p: string) => W.rows[p] ?? [],
-  peekDurableConfigsChecked: async (p: string) => ({ agents: W.rows[p] ?? [], readable: true }),
+  peekDurableConfigsComplete: async (p: string) => ({ agents: W.rows[p] ?? [], complete: true }),
   onAgentConfigChanged: () => () => {},
 }));
 W.base = fs.mkdtempSync(path.join(os.tmpdir(), 'disposed-connections-'));

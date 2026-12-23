@@ -87,6 +87,10 @@ describe('archiving deleted helpers', () => {
     const { entries, whole } = await readHelperArchive(project);
     expect(entries.map((entry) => entry.agent.id)).toEqual(['h1']);
     expect(whole).toBe(true);
+    // Only the line before a mark was cut short; one further up is damage.
+    const text = fs.readFileSync(helperArchivePath(project), 'utf-8');
+    fs.writeFileSync(helperArchivePath(project), `damaged\n${text}`);
+    expect((await readHelperArchive(project)).whole).toBe(false);
   });
 
   it('knows its helpers’ ids and sessions, also after more are added, and refuses to say while a line can’t be used', async () => {

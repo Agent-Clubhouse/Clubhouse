@@ -55,6 +55,8 @@ function parseArchive(text: string): { entries: ArchivedHelper[]; whole: boolean
       // telemetry-exempt: told to the caller below, unless it is a line that was never finished.
     }
     if (!unfinished) whole = false;
+    // Only a mark that was itself cut short says that the line before it was, too.
+    unfinished = CUT.startsWith(line);
   }
   return { entries: entries.reverse(), whole };
 }

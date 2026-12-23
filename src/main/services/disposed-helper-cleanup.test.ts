@@ -8,6 +8,8 @@ import type { DurableAgentConfig } from '../../shared/types';
 const W = vi.hoisted(() => ({
   agents: new Map<string, DurableAgentConfig[]>(),
   unreadable: new Set<string>(),
+  /** Read, but not all of it: from the backup, or with a row that can't be used. */
+  partial: new Set<string>(),
   registered: [] as string[],
   listFails: false,
   /** Project paths whose archive can't be written. */
@@ -30,10 +32,9 @@ vi.mock('./connection-grants', () => ({ forgetConnectionAgent: vi.fn(), forgetCo
 vi.mock('./connection-grants-store', () => ({ listAllConnectionDirections: () => [] }));
 vi.mock('./agent-config', () => ({
   projectKey: async (p: string) => p.replace(/[\\/]+$/, ''),
-  peekDurableConfigsChecked: async (p: string) => (W.unreadable.has(p)
-    ? { agents: [], readable: false }
-    : { agents: W.agents.get(p.replace(/[\\/]+$/, '')) ?? [], readable: true }),
-  peekDurableConfigsComplete: async (p: string) => ({ agents: W.agents.get(p) ?? [], complete: !W.unreadable.has(p) }),
+  peekDurableConfigsComplete: async (p: string) => (W.unreadable.has(p)
+    ? { agents: [], complete: false }
+    : { agents: W.agents.get(p.replace(/[\\/]+$/, '')) ?? [], complete: !W.partial.has(p) }),
 }));
 vi.mock('./dispatcher/dispatcher-paths', () => ({ getDispatcherHelpersPath: () => W.dispatcherHelpers }));
 vi.mock('./disposed-helper-archive', async (original) => ({
@@ -63,6 +64,7 @@ const ids = (p: string) => (W.agents.get(p) ?? []).map((a) => a.id);
 beforeEach(() => {
   W.agents.clear();
   W.unreadable.clear();
+  W.partial.clear();
   W.registered = [A, B];
   W.removed = [];
   W.listFails = false;
@@ -156,6 +158,20 @@ describe('removeOrphanedDisposedHelpers (#3186)', () => {
     W.agents.set(B, [row('x', { parentAgentId: 'lead', parentProjectPath: A, disposedAt: DISPOSED })]);
     W.unreadable.add(A);
     expect(await removeOrphanedDisposedHelpers()).toEqual({ removed: 0, complete: false });
+  });
+
+  it('leaves what a project that was only partly read may still need', async () => {
+    // A's missing row could be `lead`, and one of a live helper that names `led` as its orchestrator.
+    W.agents.set(A, [row('old', { disposedAt: DISPOSED })]);
+    W.agents.set(B, [
+      row('x', { parentAgentId: 'lead', parentProjectPath: A, disposedAt: DISPOSED }),
+      row('led', { orchestration: { allowed: true } as never, disposedAt: DISPOSED }),
+      row('free', { disposedAt: DISPOSED }),
+    ]);
+    W.partial.add(A);
+    expect(await removeOrphanedDisposedHelpers()).toEqual({ removed: 1, complete: false });
+    expect(ids(A)).toEqual(['old']);
+    expect(ids(B)).toEqual(['x', 'led']);
   });
 
   it('isn\'t complete when the project list can\'t be read, so the one-time pass runs again', async () => {
