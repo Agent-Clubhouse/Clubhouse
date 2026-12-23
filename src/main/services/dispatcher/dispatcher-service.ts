@@ -417,6 +417,14 @@ async function applyBehavior(targets: BehaviorTarget[], { live }: { live: boolea
   return applied;
 }
 
+/** Queued, so the caller never waits on a CLI. applyBehavior logs its own failures and never throws. */
+function applyBehaviorLater(wanted: () => boolean = () => true): void {
+  const queuedIn = generation;
+  void enqueue(async () => {
+    if (queuedIn === generation && wanted()) await applyBehavior(behaviorTargets(), { live: true });
+  });
+}
+
 /** A model left out and 'default' both mean the CLI's default. */
 function savedModel(config: DurableAgentConfig): string {
   return config.model && config.model !== 'default' ? config.model : 'default';
@@ -540,11 +548,7 @@ export async function setDispatcherBehavior(level: DispatcherBehavior): Promise<
   const changed = await saveDispatcherBehavior(level);
   if (changed) {
     emitChanged();
-    const queuedIn = generation;
-    // applyBehavior logs its own failures and never throws.
-    void enqueue(async () => {
-      if (queuedIn === generation) await applyBehavior(behaviorTargets(), { live: true });
-    });
+    applyBehaviorLater();
   }
   return getDispatcherState();
 }
@@ -675,11 +679,7 @@ export async function setDispatcherModels(input: unknown): Promise<DispatcherSta
     if (update.byHand) {
       switchToPicksLater(written);
     } else {
-      const queuedIn = generation;
-      // applyBehavior logs its own failures and never throws.
-      void enqueue(async () => {
-        if (queuedIn === generation) await applyBehavior(behaviorTargets(), { live: true });
-      });
+      applyBehaviorLater();
     }
     return getDispatcherState();
   }
@@ -783,10 +783,7 @@ export async function completeDispatcherSetup(
     meta: { provider: input.provider, behavior: input.behavior, preset: input.personality.preset, image: input.image === undefined ? 'kept' : input.image ? 'new' : 'removed' },
   });
   // Give both agents their models for the saved level, on the provider just chosen.
-  const queuedIn = generation;
-  void enqueue(async () => {
-    if (queuedIn === generation) await applyBehavior(behaviorTargets(), { live: true });
-  });
+  applyBehaviorLater();
   emitChanged();
   return getDispatcherState();
 }
@@ -887,18 +884,18 @@ async function ensureCreated(): Promise<DurableAgentConfig> {
   // On by default means this can run at first launch: wait for what the probe finds, so it isn't pinned to a CLI the user doesn't have.
   await whenDefaultsDetected();
   const orchestrator = defaultDispatcherOrchestrator();
-  const created = await agentConfig.createDurable(
-    dir,
-    DISPATCHER_NAME,
-    AGENT_COLORS[0].id,
-    undefined, // the CLI's default model
-    false,
-    orchestrator,
-    true, // free agent mode
-  );
-  await agentConfig.updateDurableConfig(dir, created.id, { idleSleep: 'never', runtimeMode: 'chat' });
+  const created = await createAgent(dir, DISPATCHER_NAME, AGENT_COLORS[0].id, undefined, orchestrator);
   await markCreatedWithSetup();
   appLog(NS, 'info', 'Dispatcher created', { meta: { agentId: created.id, orchestrator } });
+  return created;
+}
+
+/** A new agent in free agent mode, with chat on and idle sleep off. Without a model it runs the CLI's default. */
+async function createAgent(
+  dir: string, name: string, color: string, model: string | undefined, orchestrator: OrchestratorId | undefined,
+): Promise<DurableAgentConfig> {
+  const created = await agentConfig.createDurable(dir, name, color, model, false, orchestrator, true);
+  await agentConfig.updateDurableConfig(dir, created.id, { idleSleep: 'never', runtimeMode: 'chat' });
   return (await agentConfig.getDurableConfig(dir, created.id)) ?? created;
 }
 
@@ -938,19 +935,11 @@ async function ensureChat(coordinator: DurableAgentConfig): Promise<DurableAgent
   await fsp.mkdir(dir, { recursive: true });
   const existing = await readConfig(dir);
   if (existing) return mirror(coordinator, existing, dir);
-  const created = await agentConfig.createDurable(
-    dir,
-    coordinator.name,
-    coordinator.color,
-    coordinator.model,
-    false,
-    coordinator.orchestrator ?? defaultDispatcherOrchestrator(),
-    true, // free agent mode
+  const created = await createAgent(
+    dir, coordinator.name, coordinator.color, coordinator.model, coordinator.orchestrator ?? defaultDispatcherOrchestrator(),
   );
-  await agentConfig.updateDurableConfig(dir, created.id, { idleSleep: 'never', runtimeMode: 'chat' });
   appLog(NS, 'info', 'Dispatcher chat created', { meta: { agentId: created.id, dispatcherId: coordinator.id } });
-  const fresh = (await agentConfig.getDurableConfig(dir, created.id)) ?? created;
-  return mirror(coordinator, fresh, dir);
+  return mirror(coordinator, created, dir);
 }
 
 /**
@@ -1135,10 +1124,7 @@ function watchChanges(): void {
   onRequestsChanged(() => emitChanged()),
   // A change to the Auto mapping can fix or break Behavior's models: check again, and apply at once.
   onHelperRoutingChanged(() => {
-    const queuedIn = generation;
-    void enqueue(async () => {
-      if (queuedIn === generation && isDispatcherEnabled()) await applyBehavior(behaviorTargets(), { live: true });
-    });
+    applyBehaviorLater(isDispatcherEnabled);
   })];
   stopWatching = () => { for (const unsubscribe of unsubscribers) unsubscribe(); };
 }
