@@ -173,7 +173,9 @@ async function refreshSnapshotOnDisplayChange(projectPath: string): Promise<void
     broadcastSnapshotRefresh(agentIds && { projectPath, agentIds });
   } catch (err) {
     // telemetry-exempt: logged; phones catch up at the next snapshot
-    logFailure('core:annex', 'Snapshot refresh after an agent config change failed', err, { projectPath });
+    appLog('core:annex', 'warn', 'Snapshot refresh after an agent config change failed', {
+      meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
+    });
   }
 }
 
