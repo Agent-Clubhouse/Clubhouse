@@ -34,7 +34,7 @@ import { appLog } from '../log-service';
 import { mcpCallAccess } from '../clubhouse-mcp/mcp-call-gate';
 import { holdsGrant } from '../clubhouse-mcp/grant-check';
 import { deliverHelperUpdate } from '../clubhouse-mcp/tools/helper-delivery';
-import { isDispatcherCoordinatorId } from '../clubhouse-mcp/dispatcher-gate';
+import { isDispatcherCoordinatorId as isDispatcherAgentId } from '../clubhouse-mcp/dispatcher-gate';
 import { isDispatcherEnabled } from '../dispatcher/dispatcher-settings';
 import {
   enqueueForOwner, inboxNow, listPending, markReported, pendingForOwner, removePending, wasReported,
@@ -64,11 +64,6 @@ export interface HelperOwner {
 const dispatcherService = () => import('../dispatcher/dispatcher-service');
 const dispatcherDelivery = () => import('../clubhouse-mcp/tools/dispatcher-delivery');
 
-/** The Dispatcher's agent, asleep or awake, by the gate's lookup. */
-function isDispatcherAgentId(agentId: string): boolean {
-  return isDispatcherCoordinatorId(agentId);
-}
-
 function projectPathOf(agentId: string): string | undefined {
   return agentRegistry.get(agentId)?.projectPath ?? knownAgent(agentId)?.projectPath;
 }
@@ -82,10 +77,8 @@ function isRunning(agentId: string): boolean {
  * to call Clubhouse tools and message its helpers. A sleeping one is checked
  * when it wakes: its items wait for it.
  */
-function canAnswer(owner: { id: string }, projectPath: string): boolean {
-  if (isDispatcherAgentId(owner.id)) return true;
-  if (!isRunning(owner.id)) return true;
-  return canAnswerNow(owner.id, projectPath);
+function canAnswer(ownerId: string, projectPath: string): boolean {
+  return !isRunning(ownerId) || canAnswerNow(ownerId, projectPath);
 }
 
 /**
@@ -152,7 +145,7 @@ export async function resolveFrom(projectPath: string, helper: DurableAgentConfi
     const found = await findParent(path, current).catch((): null => null);
     if (!found) break;
     const parent = found.config;
-    if (!isDisposedAgent(parent) && !skip.has(parent.id) && canAnswer(parent, found.projectPath)) {
+    if (!isDisposedAgent(parent) && !skip.has(parent.id) && canAnswer(parent.id, found.projectPath)) {
       return { ownerId: parent.id, ownerName: parent.name, ...(depth > 0 && { viaChain: true as const }) };
     }
     path = found.projectPath;
