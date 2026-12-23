@@ -25,13 +25,12 @@ import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { errorText } from '../../shared/error-text';
 import { isRecord } from '../../shared/records';
+import { copyFields, isString, oneOf, optional, text, whole, type Check } from '../../shared/shapes';
 import { serialQueue } from '../util/serial-queue';
 
 const LEDGER_FILENAME = 'group-project-delivery-ledger.json';
 const SIDECAR_FILENAME = 'group-project-delivery-ledger.compacted.ndjson';
 const LEDGER_VERSION = 1 as const;
-const VALID_STATES = new Set<DeliveryAttemptState>(['reserved', 'confirmed', 'uncertain', 'replaced_unsent']);
-const VALID_KINDS = new Set<GroupProjectMemberKind>(['durable', 'helper', 'quick']);
 
 /** Maximum retained settled non-uncertain attempts ('confirmed' | 'replaced_unsent'). */
 export const MAX_SETTLED_ATTEMPTS = 2_000;
@@ -357,6 +356,25 @@ function sanitizePostSeqs(postIds: readonly string[], postSeqs?: Record<string, 
   return count > 0 ? result : undefined;
 }
 
+const isSeq = whole(0);
+const isState = oneOf<DeliveryAttemptState>('reserved', 'confirmed', 'uncertain', 'replaced_unsent');
+const isNamed = (value: unknown): value is string => isString(value) && value.trim() !== '';
+const BOARD_FIELDS = { groupProjectId: isNamed, boardIncarnation: isValidBoardIncarnation };
+const AGENT_FIELDS = { machineId: isValidLocalMachineId, agentId: isNamed };
+const RECIPIENT_FIELDS = { ...AGENT_FIELDS, kind: oneOf<GroupProjectMemberKind>('durable', 'helper', 'quick') };
+const DETAIL_FIELDS = {
+  runtimeGeneration: optional(whole(1)), queuedMessageId: optional(isString), retryOfAttemptId: optional(isNamed),
+  createdAt: text(Infinity, 1), settledAt: optional(isString), reason: optional(isString),
+};
+
+/** A copy of these fields, in the order written. The first that doesn't fit is named in the refusal. */
+function checkedFields<T extends object>(raw: Record<string, unknown>, fields: { [K in keyof T]-?: Check<unknown> }, where: string, of = ''): T {
+  for (const name of Object.keys(fields) as Array<keyof T & string>) {
+    if (!fields[name](raw[name])) throw new DeliveryLedgerUnavailableError(`Invalid ${of}${name} in ${where}.`);
+  }
+  return copyFields<T>(fields, raw as unknown as T);
+}
+
 /** Valid post ids without repeats, in canonical order. */
 function validatePostIds(raw: unknown, name: string, where: string): string[] {
   if (!Array.isArray(raw)) throw new DeliveryLedgerUnavailableError(`Invalid ${name}s in ${where}.`);
@@ -372,7 +390,7 @@ function validateSeqs(raw: unknown, name: string, where: string): Record<string,
   if (!isRecord(raw)) throw new DeliveryLedgerUnavailableError(`Invalid ${name} in ${where}.`);
   const seqs: Record<string, number> = {};
   for (const [k, v] of Object.entries(raw)) {
-    if (!isValidPostId(k) || typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) {
+    if (!isValidPostId(k) || !isSeq(v)) {
       throw new DeliveryLedgerUnavailableError(`Invalid ${name} entry in ${where}.`);
     }
     seqs[k] = v;
@@ -383,68 +401,35 @@ function validateSeqs(raw: unknown, name: string, where: string): Record<string,
 function validateRecord(raw: unknown): DeliveryAttemptRecord {
   if (!isRecord(raw)) throw new DeliveryLedgerUnavailableError('Invalid delivery ledger record.');
   if (raw.version !== LEDGER_VERSION) throw new DeliveryLedgerUnavailableError('Unsupported delivery ledger record version.');
-  if (typeof raw.attemptId !== 'string' || !raw.attemptId.trim()) throw new DeliveryLedgerUnavailableError('Invalid delivery attempt id.');
-  if (typeof raw.groupProjectId !== 'string' || !raw.groupProjectId.trim()) throw new DeliveryLedgerUnavailableError('Invalid groupProjectId in delivery ledger.');
-  if (!isValidBoardIncarnation(raw.boardIncarnation)) throw new DeliveryLedgerUnavailableError('Invalid boardIncarnation in delivery ledger.');
+  if (!isNamed(raw.attemptId)) throw new DeliveryLedgerUnavailableError('Invalid delivery attempt id.');
+  const board = checkedFields<Pick<RecipientKey, keyof typeof BOARD_FIELDS>>(raw, BOARD_FIELDS, 'delivery ledger');
   if (!isRecord(raw.recipient)) throw new DeliveryLedgerUnavailableError('Invalid recipient in delivery ledger.');
-  if (!isValidLocalMachineId(raw.recipient.machineId)) throw new DeliveryLedgerUnavailableError('Invalid recipient machineId in delivery ledger.');
-  if (typeof raw.recipient.agentId !== 'string' || !raw.recipient.agentId.trim()) throw new DeliveryLedgerUnavailableError('Invalid recipient agentId in delivery ledger.');
-  if (!VALID_KINDS.has(raw.recipient.kind as GroupProjectMemberKind)) throw new DeliveryLedgerUnavailableError('Invalid recipient kind in delivery ledger.');
+  const recipient = checkedFields<DeliveryAttemptRecipient>(raw.recipient, RECIPIENT_FIELDS, 'delivery ledger', 'recipient ');
   const postIds = validatePostIds(raw.postIds, 'postId', 'delivery ledger');
   if (postIds.length === 0) throw new DeliveryLedgerUnavailableError('Invalid postIds in delivery ledger.');
-  if (!VALID_STATES.has(raw.state as DeliveryAttemptState)) throw new DeliveryLedgerUnavailableError('Invalid attempt state in delivery ledger.');
-  if (raw.runtimeGeneration !== undefined && (typeof raw.runtimeGeneration !== 'number' || !Number.isSafeInteger(raw.runtimeGeneration) || raw.runtimeGeneration < 1)) {
-    throw new DeliveryLedgerUnavailableError('Invalid runtimeGeneration in delivery ledger.');
-  }
-  if (raw.queuedMessageId !== undefined && typeof raw.queuedMessageId !== 'string') throw new DeliveryLedgerUnavailableError('Invalid queuedMessageId in delivery ledger.');
-  if (raw.retryOfAttemptId !== undefined && (typeof raw.retryOfAttemptId !== 'string' || !raw.retryOfAttemptId.trim())) {
-    throw new DeliveryLedgerUnavailableError('Invalid retryOfAttemptId in delivery ledger.');
-  }
-  if (typeof raw.createdAt !== 'string' || !raw.createdAt) throw new DeliveryLedgerUnavailableError('Invalid createdAt in delivery ledger.');
-  if (raw.settledAt !== undefined && typeof raw.settledAt !== 'string') throw new DeliveryLedgerUnavailableError('Invalid settledAt in delivery ledger.');
-  if (raw.reason !== undefined && typeof raw.reason !== 'string') throw new DeliveryLedgerUnavailableError('Invalid reason in delivery ledger.');
-
+  if (!isState(raw.state)) throw new DeliveryLedgerUnavailableError('Invalid attempt state in delivery ledger.');
+  const details = checkedFields<Pick<DeliveryAttemptRecord, keyof typeof DETAIL_FIELDS>>(raw, DETAIL_FIELDS, 'delivery ledger');
   const postSeqs = validateSeqs(raw.postSeqs, 'postSeqs', 'delivery ledger');
 
   return {
     version: LEDGER_VERSION,
     attemptId: raw.attemptId,
-    groupProjectId: raw.groupProjectId,
-    boardIncarnation: raw.boardIncarnation,
-    recipient: {
-      machineId: raw.recipient.machineId,
-      agentId: raw.recipient.agentId,
-      kind: raw.recipient.kind as GroupProjectMemberKind,
-    },
+    ...board,
+    recipient,
     postIds,
     ...(postSeqs ? { postSeqs } : {}),
-    state: raw.state as DeliveryAttemptState,
-    ...(typeof raw.runtimeGeneration === 'number' ? { runtimeGeneration: raw.runtimeGeneration } : {}),
-    ...(typeof raw.queuedMessageId === 'string' ? { queuedMessageId: raw.queuedMessageId } : {}),
-    ...(typeof raw.retryOfAttemptId === 'string' ? { retryOfAttemptId: raw.retryOfAttemptId } : {}),
-    createdAt: raw.createdAt,
-    ...(typeof raw.settledAt === 'string' ? { settledAt: raw.settledAt } : {}),
-    ...(typeof raw.reason === 'string' ? { reason: raw.reason } : {}),
+    state: raw.state,
+    ...details,
   };
 }
 
 function validateCompactedSummary(raw: unknown): CompactedRecipientSummary {
   if (!isRecord(raw)) throw new DeliveryLedgerUnavailableError('Invalid compacted summary in delivery ledger.');
-  if (typeof raw.groupProjectId !== 'string' || !raw.groupProjectId.trim()) throw new DeliveryLedgerUnavailableError('Invalid groupProjectId in compacted summary.');
-  if (!isValidBoardIncarnation(raw.boardIncarnation)) throw new DeliveryLedgerUnavailableError('Invalid boardIncarnation in compacted summary.');
-  if (!isValidLocalMachineId(raw.machineId)) throw new DeliveryLedgerUnavailableError('Invalid machineId in compacted summary.');
-  if (typeof raw.agentId !== 'string' || !raw.agentId.trim()) throw new DeliveryLedgerUnavailableError('Invalid agentId in compacted summary.');
+  const recipient = checkedFields<RecipientKey>(raw, { ...BOARD_FIELDS, ...AGENT_FIELDS }, 'compacted summary');
   const confirmedPostIds = validatePostIds(raw.confirmedPostIds, 'confirmedPostId', 'compacted summary');
   const unfencedSeqs = validateSeqs(raw.unfencedSeqs, 'unfencedSeqs', 'compacted summary');
 
-  return {
-    groupProjectId: raw.groupProjectId,
-    boardIncarnation: raw.boardIncarnation,
-    machineId: raw.machineId,
-    agentId: raw.agentId,
-    confirmedPostIds,
-    ...(unfencedSeqs ? { unfencedSeqs } : {}),
-  };
+  return { ...recipient, confirmedPostIds, ...(unfencedSeqs ? { unfencedSeqs } : {}) };
 }
 
 function validateLedger(raw: unknown): PersistedDeliveryLedger {
@@ -490,7 +475,7 @@ function validateSidecarRecord(raw: unknown): CompactedSidecarRecord {
     };
   }
   if (raw.kind === 'clear_group') {
-    if (typeof raw.groupProjectId !== 'string' || !raw.groupProjectId.trim()) {
+    if (!isNamed(raw.groupProjectId)) {
       throw new DeliveryLedgerUnavailableError('Invalid groupProjectId in delivery sidecar clear_group record.');
     }
     return { version: LEDGER_VERSION, kind: 'clear_group', groupProjectId: raw.groupProjectId };
