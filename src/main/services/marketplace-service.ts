@@ -166,9 +166,7 @@ async function fetchCustomRegistryNow(marketplace: CustomMarketplace, span: Span
   // Try to fetch featured.json from the same directory
   let featured: MarketplaceFeatured | null = null;
   try {
-    const baseUrl = marketplace.url.replace(/\/[^/]*$/, '');
-    const featuredUrl = `${baseUrl}/featured.json`;
-    const featuredRes = await fetchCustomMarketplaceFile(featuredUrl);
+    const featuredRes = await fetchCustomMarketplaceFile(marketplace.url.replace(/\/[^/]*$/, '/featured.json'));
     if (featuredRes.ok) {
       featured = await featuredRes.json();
     }
@@ -246,10 +244,6 @@ function resolvePluginInstallDir(pluginsDir: string, pluginId: string): string {
     throw new Error(`Plugin path escapes plugins directory: ${pluginId}`);
   }
   return pluginDir;
-}
-
-function isErrnoCode(err: unknown, code: string): boolean {
-  return typeof err === 'object' && err !== null && (err as NodeJS.ErrnoException).code === code;
 }
 
 type InstallStage = Parameters<typeof ATTR.installFailureStage>[0];
@@ -366,7 +360,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
   try {
     pluginDir = resolvePluginInstallDir(pluginsDir, pluginId);
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = errorText(err);
     appLog('marketplace', 'error', `Refusing to install plugin: ${message}`);
     return { success: false, error: message };
   }
@@ -476,7 +470,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
       if (installedPluginIdentity(pluginId) !== execution.expected.installedIdentity) return { success: false, disposition: 'not-committed', error: 'stale_installed_plugin' };
       let hadPrevious = false; let published = false;
       try {
-        try { fs.renameSync(pluginDir, backupDir); hadPrevious = true; } catch (error) { if (!isErrnoCode(error, 'ENOENT')) throw error; }
+        try { fs.renameSync(pluginDir, backupDir); hadPrevious = true; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
         execution.check();
         if (inspectPluginInstall(extractDir).identity !== approved.identity) throw new Error('reviewed_artifact_bytes_mismatch');
         fs.renameSync(extractDir, pluginDir); published = true;
@@ -500,7 +494,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
       await fsp.rename(pluginDir, backupDir);
       hadPrevious = true;
     } catch (err: unknown) {
-      if (!isErrnoCode(err, 'ENOENT')) throw err;
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
     try {
       await fsp.rename(extractDir, pluginDir);
@@ -509,8 +503,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
         try {
           await fsp.rename(backupDir, pluginDir);
         } catch (restoreErr: unknown) {
-          const restoreMsg = restoreErr instanceof Error ? restoreErr.message : String(restoreErr);
-          appLog('marketplace', 'error', `Failed to restore previous install of ${pluginId} from ${backupDir}: ${restoreMsg}`);
+          appLog('marketplace', 'error', `Failed to restore previous install of ${pluginId} from ${backupDir}: ${errorText(restoreErr)}`);
           // Leave the staging directory (and the backup in it) for manual recovery.
           preserveStaging = true;
           track.stage = 'restore';
@@ -522,7 +515,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
     appLog('marketplace', 'info', `Plugin ${pluginId} installed successfully`);
     return { success: true };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = errorText(err);
     appLog('marketplace', 'error', `Failed to install ${pluginId}: ${message}`);
     return { success: false, error: message };
   } finally {
