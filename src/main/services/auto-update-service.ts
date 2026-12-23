@@ -913,7 +913,7 @@ async function downloadUpdate(
     await fsp.unlink(destPath);
   } catch (err) {
     // telemetry-exempt: best-effort cache check; logged locally and the download continues.
-    if (!isMissingFileError(err)) appLog('update:download', 'warn', 'Could not prepare update installer path', fsFailure(precheckOp, err));
+    if (rawFsErrorCode(err) !== 'ENOENT') appLog('update:download', 'warn', 'Could not prepare update installer path', fsFailure(precheckOp, err));
   }
 
   setState('downloading', {
@@ -933,7 +933,7 @@ async function downloadUpdate(
           await fsp.unlink(destPath);
         } catch (err) {
           // telemetry-exempt: best-effort retry cleanup; logged locally and the retry continues.
-          if (!isMissingFileError(err)) appLog('update:download', 'warn', 'Could not prepare update installer path', fsFailure('retry-installer-unlink', err));
+          if (rawFsErrorCode(err) !== 'ENOENT') appLog('update:download', 'warn', 'Could not prepare update installer path', fsFailure('retry-installer-unlink', err));
         }
         showProgress(0);
         await downloadFile(appendTelemetryParams(artifact.url), destPath, artifact.size, showProgress);
