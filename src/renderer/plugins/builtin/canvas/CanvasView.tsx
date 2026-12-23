@@ -37,7 +37,7 @@ interface ResizeState {
   direction: ResizeDirection;
 }
 
-interface CanvasViewComponentProps {
+export interface CanvasViewComponentProps {
   view: CanvasView;
   api: PluginAPI;
   isZoomed?: boolean;

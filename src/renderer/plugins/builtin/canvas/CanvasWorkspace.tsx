@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState, useEffect, useLayoutEffect } from 'react';
-import type { CanvasView, CanvasViewType, ZoneCanvasView, AgentCanvasView as AgentCanvasViewType, Viewport, Position, Size, CanvasViewAttention } from './canvas-types';
+import type { CanvasView, CanvasViewType, ZoneCanvasView, AgentCanvasView as AgentCanvasViewType, Viewport, Position, Size } from './canvas-types';
 import { GRID_SIZE } from './canvas-types';
 import type { ResizeDirection } from './ResizeHandles';
 import { snapSize, snapPosition, screenToCanvas, viewportToCenterView, findAgentCard } from './canvas-operations';
@@ -8,7 +8,7 @@ import { ZoneCard } from './ZoneCard';
 import { ZoneDeleteDialog } from './ZoneDeleteDialog';
 import { ZoneThemeProvider } from './ZoneThemeProvider';
 import { useZoneContainment, getViewThemeOverride } from './zone-containment';
-import { CanvasViewComponent } from './CanvasView';
+import { CanvasViewComponent, type CanvasViewComponentProps } from './CanvasView';
 import { CanvasControls } from './CanvasControls';
 import { CanvasContextMenu } from './CanvasContextMenu';
 import { CanvasAttentionIndicators } from './CanvasAttentionIndicators';
@@ -108,17 +108,9 @@ interface CanvasWorkspaceProps {
   navigationFocus?: { viewId: string; onRevealed: (viewport: Viewport) => void };
 }
 
-interface CanvasViewCardProps {
-  view: CanvasView;
-  api: PluginAPI;
-  isZoomed: boolean;
-  isSelected: boolean;
-  isMultiSelected: boolean;
-  dragOffset?: { dx: number; dy: number };
-  attention: CanvasViewAttention | null;
-  allViews: CanvasView[];
-  zoneThemeId?: string;
-  onStartWireDrag: (view: AgentCanvasViewType) => void;
+/** The card's props, with the handlers below taking the view's id so they stay the same for every card. */
+interface CanvasViewCardProps extends Omit<CanvasViewComponentProps,
+  'onClose' | 'onFocus' | 'onSelect' | 'onToggleSelect' | 'onCenterView' | 'onZoomView' | 'onDragEnd' | 'onResizeEnd' | 'onUpdate' | 'onViewContextMenu'> {
   onRemoveView: (viewId: string) => void;
   onFocusView: (viewId: string) => void;
   onSelectView: (viewId: string | null) => void;
@@ -126,28 +118,14 @@ interface CanvasViewCardProps {
   onToggleSelectView: (viewId: string) => void;
   onCenterView: (viewId: string) => void;
   onZoomView: (viewId: string) => void;
-  onDragStart: (viewId: string, mouseX: number, mouseY: number) => void;
-  onDragMove?: (viewId: string, position: Position) => void;
   onDragEnd: (viewId: string, position: Position) => void;
   onResizeEnd: (viewId: string, size: Size, position: Position) => void;
   onUpdateView: (viewId: string, updates: Partial<CanvasView>) => void;
-  onCreateAgentCard?: (parentView: AgentCanvasViewType, agentId: string) => void;
-  onFocusAgentCard: (pickerView: AgentCanvasViewType, agentId: string) => boolean;
   onViewContextMenu: (viewId: string, event: React.MouseEvent) => void;
-  isLayoutCenter: boolean;
 }
 
 const CanvasViewCard = React.memo(function CanvasViewCard({
   view,
-  api,
-  isZoomed,
-  isSelected,
-  isMultiSelected,
-  dragOffset,
-  attention,
-  allViews,
-  zoneThemeId,
-  onStartWireDrag,
   onRemoveView,
   onFocusView,
   onSelectView,
@@ -155,15 +133,11 @@ const CanvasViewCard = React.memo(function CanvasViewCard({
   onToggleSelectView,
   onCenterView,
   onZoomView,
-  onDragStart,
-  onDragMove,
   onDragEnd,
   onResizeEnd,
   onUpdateView,
-  onCreateAgentCard,
-  onFocusAgentCard,
   onViewContextMenu,
-  isLayoutCenter,
+  ...cardProps
 }: CanvasViewCardProps) {
   const onClose = useCallback(() => onRemoveView(view.id), [onRemoveView, view.id]);
   const onFocus = useCallback(() => onFocusView(view.id), [onFocusView, view.id]);
@@ -180,33 +154,20 @@ const CanvasViewCard = React.memo(function CanvasViewCard({
   const onContextMenu = useCallback((event: React.MouseEvent) => onViewContextMenu(view.id, event), [onViewContextMenu, view.id]);
 
   return (
-    <ZoneThemeProvider themeId={zoneThemeId}>
+    <ZoneThemeProvider themeId={cardProps.zoneThemeId}>
       <CanvasViewComponent
+        {...cardProps}
         view={view}
-        api={api}
-        isZoomed={isZoomed}
-        isSelected={isSelected}
-        isMultiSelected={isMultiSelected}
-        dragOffset={dragOffset}
-        attention={attention}
-        allViews={allViews}
-        zoneThemeId={zoneThemeId}
-        onStartWireDrag={onStartWireDrag}
         onClose={onClose}
         onFocus={onFocus}
         onSelect={onSelect}
         onToggleSelect={onToggleSelect}
         onCenterView={onCenter}
         onZoomView={onZoom}
-        onDragStart={onDragStart}
-        onDragMove={onDragMove}
         onDragEnd={onDragEndForView}
         onResizeEnd={onResizeEndForView}
         onUpdate={onUpdate}
-        onCreateAgentCard={onCreateAgentCard}
-        onFocusAgentCard={onFocusAgentCard}
         onViewContextMenu={onContextMenu}
-        isLayoutCenter={isLayoutCenter}
       />
     </ZoneThemeProvider>
   );
