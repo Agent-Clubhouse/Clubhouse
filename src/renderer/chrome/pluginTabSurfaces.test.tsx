@@ -72,14 +72,12 @@ describe('legacy tab adapter', () => {
     expect(legacyPluginTabs({ legacy: entry }, ['legacy'], ['legacy'])).toEqual([{ id: 'legacy', label: 'Legacy', icon: undefined, mode: 'project', layout: 'full' }]);
     expect(legacyPluginTabs({ legacy: entry }, [], [])).toEqual([]);
   });
-  it('assigns every shipped builtin tab to exactly one native destination', () => {
-    const homes: Record<string, string> = { files: 'files', git: 'changes', terminal: 'terminal', browser: 'browser', canvas: 'left-nav' };
+  it('leaves the only shipped builtin tab, Canvas, to the left navigation', () => {
     const tabs = [filesManifest, gitManifest, terminalManifest, browserManifest, canvasManifest, groupprojectManifest, stickynoteManifest].map(manifest => ({ manifest })).filter(plugin => plugin.manifest.contributes?.tab);
-    expect(tabs.map(plugin => plugin.manifest.id).sort()).toEqual(Object.keys(homes).sort());
+    expect(tabs.map(plugin => plugin.manifest.id)).toEqual(['canvas']);
     for (const plugin of tabs) {
       const entry = { manifest: plugin.manifest, source: 'builtin' as const, status: 'activated' as const, pluginPath: '' };
       expect(legacyPluginTabs({ [plugin.manifest.id]: entry }, [plugin.manifest.id], [plugin.manifest.id])).toEqual([]);
-      expect(homes[plugin.manifest.id]).toBeTruthy();
     }
   });
 });

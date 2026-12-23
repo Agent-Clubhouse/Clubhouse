@@ -12,15 +12,6 @@ export const WATCH_NOISE_DIRS: readonly string[] = [
 const GLOB_SPECIAL = /[*?{}[\]()\\]/;
 
 /**
- * Whether a project-relative file path lies inside a folder the watchers drop
- * (any directory segment, not the file's own name).
- */
-export function isInsideWatchNoiseDir(relativePath: string): boolean {
-  const segments = relativePath.replace(/\\/g, '/').split('/');
-  return segments.slice(0, -1).some((segment) => WATCH_NOISE_DIRS.includes(segment));
-}
-
-/**
  * Whether a file inside a dropped folder can be watched by naming it exactly.
  * A path with glob syntax in it would be read as a pattern, so it is skipped.
  */

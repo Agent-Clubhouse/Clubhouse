@@ -2,8 +2,6 @@ import type { PluginManifest } from '../../../../shared/plugin-types';
 
 const BROWSER_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`;
 
-export { BROWSER_ICON };
-
 export const manifest: PluginManifest = {
   id: 'browser',
   name: 'Browser',
@@ -14,7 +12,6 @@ export const manifest: PluginManifest = {
   scope: 'dual',
   permissions: ['commands', 'storage', 'canvas', 'widgets', 'projects'],
   contributes: {
-    tab: { label: 'Browser', title: 'Browser', icon: BROWSER_ICON, layout: 'sidebar-content' },
     canvasWidgets: [
       {
         id: 'webview',
@@ -40,10 +37,6 @@ export const manifest: PluginManifest = {
         default: false,
       },
     ],
-    commands: [
-      { id: 'reload', title: 'Reload Page' },
-      { id: 'devtools', title: 'Toggle DevTools' },
-    ],
     help: {
       topics: [
         {
@@ -52,7 +45,7 @@ export const manifest: PluginManifest = {
           content: [
             '## Browser',
             '',
-            'The Browser tab provides an embedded web browser for testing web applications and inspecting local files.',
+            'The Browser canvas widget is an embedded web browser for testing web applications and inspecting local files.',
             '',
             '### Supported protocols',
             '- **HTTPS** \u2014 Always enabled. Enter any https:// URL to load.',

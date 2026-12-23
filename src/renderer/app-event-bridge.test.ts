@@ -237,13 +237,6 @@ vi.mock('./stores/toastStore', () => ({
   ),
 }));
 
-vi.mock('./plugins/builtin/files/state', () => ({
-  fileState: {
-    openTab: vi.fn(),
-    navigateToMatch: vi.fn(),
-  },
-}));
-
 const mockCheckAndNotify = vi.hoisted(() => vi.fn());
 vi.mock('./stores/notificationStore', () => ({
   useNotificationStore: Object.assign(
@@ -325,7 +318,6 @@ import { useQuickAgentStore } from './stores/quickAgentStore';
 import { useProjectStore } from './stores/projectStore';
 import { useUIStore } from './stores/uiStore';
 import { useToastStore } from './stores/toastStore';
-import { fileState } from './plugins/builtin/files/state';
 import { pluginEventBus } from './plugins/plugin-events';
 import { usePendingPermissionStore } from './stores/pendingPermissionStore';
 import { useAgentDetailsStore } from './features/agents/details/detailsStore';
@@ -1395,8 +1387,6 @@ describe('handleProtocolAction', () => {
     expect(useFilePreviewStore.getState().target).toBeNull();
     expect(setActiveProject).not.toHaveBeenCalled();
     expect(setExplorerTab).not.toHaveBeenCalled();
-    expect(fileState.openTab).not.toHaveBeenCalled();
-    expect(fileState.navigateToMatch).not.toHaveBeenCalled();
   });
 
   it('in Chrome, previews the resolved file when no agent panel is active', () => {
@@ -1409,8 +1399,6 @@ describe('handleProtocolAction', () => {
     expect(useFilePreviewStore.getState().target).toEqual({ path: '/tmp/alpha/src/a.ts', line: 12, col: 5 });
     expect(useAgentPanelStore.getState().panels).toEqual({});
     expect(setExplorerTab).not.toHaveBeenCalled();
-    expect(fileState.openTab).not.toHaveBeenCalled();
-    expect(fileState.navigateToMatch).not.toHaveBeenCalled();
   });
 
   it('in Chrome, adds a folder and opens its agent view', async () => {

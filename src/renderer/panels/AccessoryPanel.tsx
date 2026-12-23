@@ -1,16 +1,7 @@
 import { useEffect, useState } from 'react';
-import { useUIStore } from '../stores/uiStore';
-import { usePluginStore } from '../plugins/plugin-store';
-import { useProjectStore } from '../stores/projectStore';
 import { useUpdateStore } from '../stores/updateStore';
-import { useRemoteProjectStore, isRemoteProjectId, parseNamespacedId } from '../stores/remoteProjectStore';
-import { PluginAPIProvider } from '../plugins/plugin-context';
-import { createPluginAPI } from '../plugins/plugin-api-factory';
-import { getActiveContext } from '../plugins/plugin-loader';
-import { PluginErrorBoundary } from './PluginContentView';
 import { SettingsSubPage } from '../../shared/types';
 import { useFeedbackStore } from '../stores/feedbackStore';
-
 
 export interface SettingsCategory {
   label: string;
@@ -87,67 +78,4 @@ export function isSettingsPageActive(current: SettingsSubPage, page: SettingsSub
     || (page === 'plugins' && current === 'plugin-detail')
     || (page === 'annex' && current === 'annex-control')
     || (page === 'helpers' && current === 'managed-orchestration');
-}
-
-function PluginSidebarPanel({ pluginId }: { pluginId: string }) {
-  const mod = usePluginStore((s) => s.modules[pluginId]);
-  const entry = usePluginStore((s) => s.plugins[pluginId]);
-  const _contextRevision = usePluginStore((s) => s.contextRevision);
-  const activeProjectId = useProjectStore((s) => s.activeProjectId);
-
-  if (!mod?.SidebarPanel) return null;
-
-  const ctx = getActiveContext(pluginId, activeProjectId || undefined);
-  if (!ctx) return null;
-
-  const api = createPluginAPI(ctx, undefined, entry?.manifest);
-  const SidebarPanel = mod.SidebarPanel;
-
-  return (
-    <PluginErrorBoundary key={pluginId} pluginId={pluginId}>
-      <PluginAPIProvider api={api}>
-        <SidebarPanel api={api} />
-      </PluginAPIProvider>
-    </PluginErrorBoundary>
-  );
-}
-
-/** The active plugin tab's SidebarPanel, shown by the sidebar (spec #2023). */
-export function AccessoryPanel() {
-  const explorerTab = useUIStore((s) => s.explorerTab);
-  const activePluginId = explorerTab.startsWith('plugin:') ? explorerTab.slice('plugin:'.length) : null;
-  const activePluginEntry = usePluginStore((s) => activePluginId ? s.plugins[activePluginId] : undefined);
-  const activeProjectId = useProjectStore((s) => s.activeProjectId);
-  const pluginMatchState = useRemoteProjectStore((s) => s.pluginMatchState);
-  const isRemoteProject = activeProjectId ? isRemoteProjectId(activeProjectId) : false;
-
-  // Plugin tabs with sidebar layout
-  if (activePluginId) {
-    // Security gate: block sidebar rendering for non-annex-enabled plugins on remote projects.
-    // Only enforce once satellite snapshot has loaded (matches !== undefined).
-    if (isRemoteProject && activeProjectId) {
-      const parsed = parseNamespacedId(activeProjectId);
-      if (parsed) {
-        const matches = pluginMatchState[parsed.satelliteId];
-        if (matches !== undefined) {
-          const match = matches.find((p) => p.id === activePluginId);
-          if (!match?.annexEnabled) {
-            return null;
-          }
-        }
-      }
-    }
-
-    const layout = activePluginEntry?.manifest.contributes?.tab?.layout ?? 'sidebar-content';
-
-    if (layout === 'sidebar-content') {
-      return (
-        <div className="flex flex-col h-full min-h-0 overflow-hidden" data-testid="accessory-plugin-panel">
-          <PluginSidebarPanel pluginId={activePluginId} />
-        </div>
-      );
-    }
-  }
-
-  return null;
 }

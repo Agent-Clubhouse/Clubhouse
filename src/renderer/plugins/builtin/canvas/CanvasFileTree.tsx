@@ -56,6 +56,6 @@ export function CanvasFileTree({
   }, [api, isAppMode, projectPath, fileLoader]);
 
   return React.createElement(FileTreeView, {
-    host: 'card', loadDir, selectedPath, showHidden, onSelectFile,
+    loadDir, selectedPath, showHidden, onSelectFile,
   });
 }

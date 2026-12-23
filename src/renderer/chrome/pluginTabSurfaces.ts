@@ -5,14 +5,13 @@ import { usePluginStore } from '../plugins/plugin-store';
 
 export interface LegacyPluginTab { id: string; label: string; icon?: string; mode: PluginRenderMode; layout: 'sidebar-content' | 'full' }
 const EMPTY_IDS: readonly string[] = [];
-const NATIVE_TABS = new Set(['files', 'git', 'terminal', 'browser', 'canvas', 'group-project']);
 
 /** Navigation adapter only: legacy manifests and SDK versions remain unchanged. */
 export function legacyPluginTabs(plugins: Record<string, PluginRegistryEntry>, projectEnabled: readonly string[], appEnabled: readonly string[]): LegacyPluginTab[] {
   return Object.values(plugins).flatMap(entry => {
     const { manifest, status, source } = entry;
     const tab = manifest.contributes?.tab;
-    if (!tab || status !== 'activated' || (source === 'builtin' && NATIVE_TABS.has(manifest.id))) return [];
+    if (!tab || status !== 'activated' || (source === 'builtin' && manifest.id === 'canvas')) return [];
     const project = manifest.scope !== 'app' && projectEnabled.includes(manifest.id);
     const app = manifest.scope !== 'project' && appEnabled.includes(manifest.id);
     if (!project && !app) return [];

@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../canvas/MonacoDiffEditor', () => ({
@@ -9,11 +9,7 @@ vi.mock('../canvas/MonacoDiffEditor', () => ({
 }));
 
 import { GitDiffPane, useWorkingTreeDiff, type GitDiffData, type WorkingTreeDiffInput } from './GitDiffPane';
-import { MainPanel } from './main';
-import { gitStateFor } from './state';
 import type { RemoteGitOps } from './remote-git';
-import { createMockAPI } from '../../testing';
-import type { GitInfo } from '../../../../shared/types';
 
 afterEach(() => {
   cleanup();
@@ -71,6 +67,19 @@ describe('useWorkingTreeDiff', () => {
     expect(result.current).toEqual({ diff: null, loading: false });
   });
 
+  it('shows only the newest of two overlapping re-reads', async () => {
+    const { git, replies } = deferredGit();
+    const input: WorkingTreeDiffInput = { git, filePath: 'a.ts', staged: false, revision: 1 };
+    const { result, rerender } = renderDiff(input);
+    await act(async () => { replies[0].resolve(data('first')); });
+    rerender({ ...input, revision: 2 });
+    rerender({ ...input, revision: 3 });
+    await act(async () => { replies[1].resolve(data('stale')); });
+    expect(result.current).toEqual({ diff: data('first'), loading: false });
+    await act(async () => { replies[2].resolve(data('latest')); });
+    expect(result.current).toEqual({ diff: data('latest'), loading: false });
+  });
+
   it('keeps what is shown while the status does not list the file', async () => {
     const { git, diff, replies } = deferredGit();
     const input: WorkingTreeDiffInput = { git, filePath: 'a.ts', staged: false, revision: 1 };
@@ -106,25 +115,5 @@ describe('GitDiffPane', () => {
     expect(screen.getByText('nothing')).toBeInTheDocument();
     view.rerender(<GitDiffPane loading={false} diff={data('a')} filePath="a.ts" {...views} />);
     expect(await screen.findByTestId('mock-monaco-diff')).toHaveTextContent('a-old>a-new');
-  });
-});
-
-describe('Git tab commit file diff', () => {
-  it('stays on screen when a status poll lands', async () => {
-    const state = gitStateFor(JSON.stringify(['commit-diff', undefined, '/commit-diff', undefined]));
-    const info: GitInfo = { hasGit: true, branch: 'main', branches: ['main'], status: [], log: [], remote: 'origin', ahead: 0, behind: 0, stashCount: 0, hasConflicts: false };
-    vi.spyOn(window.clubhouse.git, 'commitDiff').mockResolvedValue(data('c') as never);
-    state.reset();
-    state.setGitInfo(info);
-    state.setSelectedCommit('abc1234');
-    state.setSelectedCommitFiles([{ path: 'src/a.ts', status: 'M' }] as never);
-    const api = createMockAPI({ context: { mode: 'project', projectId: 'commit-diff', projectPath: '/commit-diff' } });
-    render(<MainPanel api={api} />);
-
-    fireEvent.click(screen.getByRole('button', { name: /a\.ts/ }));
-    expect(await screen.findByTestId('mock-monaco-diff')).toHaveTextContent('c-old>c-new');
-    await act(async () => { state.setGitInfo({ ...info }); });
-    expect(screen.getByTestId('mock-monaco-diff')).toBeInTheDocument();
-    state.reset();
   });
 });

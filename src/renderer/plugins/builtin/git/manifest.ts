@@ -12,8 +12,6 @@ export const manifest: PluginManifest = {
   scope: 'project',
   permissions: ['git', 'files', 'commands', 'notifications', 'storage', 'canvas', 'projects', 'annex'],
   contributes: {
-    tab: { label: 'Git', title: 'Git', icon: GIT_ICON, layout: 'sidebar-content' },
-    commands: [{ id: 'refresh', title: 'Refresh Git Status', defaultBinding: 'Meta+Shift+G' }],
     canvasWidgets: [
       {
         id: 'git-status',
@@ -23,33 +21,6 @@ export const manifest: PluginManifest = {
         metadataKeys: ['projectId', 'worktreePath', 'agentId', 'worktreeId'],
       },
     ],
-    help: {
-      topics: [
-        {
-          id: 'git-overview',
-          title: 'Git Integration',
-          content: [
-            '## Git Integration',
-            '',
-            'The Git tab provides a full git interface for your project.',
-            '',
-            '### Working changes',
-            'View staged, unstaged, and untracked files. Right-click for stage/unstage/discard actions.',
-            '',
-            '### Commit',
-            'Stage files and write a commit message to commit directly from the sidebar.',
-            '',
-            '### Branches',
-            'Switch between branches or create new ones.',
-            '',
-            '### History',
-            'Browse commit log with file-level diffs for each commit.',
-            '',
-            '### Keyboard shortcuts',
-            '- **Cmd+Shift+G** — Refresh git status',
-          ].join('\n'),
-        },
-      ],
-    },
+    help: {},
   },
 };

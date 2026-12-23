@@ -512,6 +512,15 @@ describe('connection Open navigation', () => {
     expect(usePluginStore.getState().appEnabled).toBe(before);
   });
 
+  it('offers no view for the built-in Browser, which has only its canvas widget', () => {
+    usePluginStore.getState().registerPlugin(browserManifest, 'builtin', '/builtin/browser', 'activated');
+    usePluginStore.getState().enableApp('browser');
+    render(<ConnectionOpenAction targetId="browser" targetKind="plugin" name="Browser plugin" projectId="nav-one" />);
+    const open = screen.getByRole('button', { name: 'Open' });
+    expect(open).toBeDisabled();
+    expect(open).toHaveAccessibleDescription('This plugin has no standalone navigation view.');
+  });
+
   it('opens the enabled project Canvas plugin with scoped Chrome intent', () => {
     usePluginStore.getState().registerPlugin(canvasManifest, 'builtin', '/builtin/canvas', 'activated');
     usePluginStore.getState().enableForProject('nav-two', 'canvas');

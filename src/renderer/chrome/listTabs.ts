@@ -3,10 +3,9 @@ import { useAgentSettingsTarget } from '../features/agents/agentSettingsPages';
 
 /**
  * Chrome keeps the tree beside panel tools and full views. Settings, Help and
- * agent settings supply their own navigators. The legacy list mode remains a
- * telemetry-compatible type, but no retired title tab can select it.
+ * agent settings supply their own navigators.
  */
-export type SidebarMode = 'tree' | 'list' | 'settings' | 'help' | 'agent-settings';
+export type SidebarMode = 'tree' | 'settings' | 'help' | 'agent-settings';
 
 export function useSidebarMode(): SidebarMode {
   const explorerTab = useUIStore((s) => s.explorerTab);

@@ -7,7 +7,7 @@ type Snapshot = { paused: boolean; revision: number };
 interface Capability { permission?: () => boolean | void; watch(glob: string, callback: (events: FileEvent[]) => void): { dispose(): void }; subscribe(listener: () => void): () => void; snapshot(): Snapshot; retry(): void }
 const empty: Snapshot = { paused: false, revision: 0 };
 export function remoteWatchCapability(files: object): Capability | undefined { return (files as { [WATCH]?: Capability })[WATCH]; }
-/** Only trusted Files API construction/rebinding forwards this private capability. */
+/** Only trusted Files API construction forwards this private capability. */
 export function copyRemoteWatchCapability<T extends object>(source: object, target: T): T {
   const capability = remoteWatchCapability(source);
   if (capability) Object.defineProperty(target, WATCH, { value: capability, enumerable: false });

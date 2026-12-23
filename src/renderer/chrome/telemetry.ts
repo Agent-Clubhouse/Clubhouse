@@ -34,9 +34,6 @@ export type ChromeFeature = Parameters<typeof ATTR.uiFeature>[0];
 export type ChromeAction = Parameters<typeof ATTR.uiAction>[0];
 
 const BUILTIN_VIEWS: Record<string, TelemetryView> = {
-  'plugin:terminal': 'terminal',
-  'plugin:files': 'files',
-  'plugin:git': 'git',
   'plugin:canvas': 'canvas',
   'plugin:app:canvas': 'canvas',
 };

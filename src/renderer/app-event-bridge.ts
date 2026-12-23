@@ -839,7 +839,7 @@ let previousCleanup: (() => void) | null = null;
 export function handleProtocolAction(action: ResolvedProtocolAction): void {
   switch (action.kind) {
     case 'open-file': {
-      // The Dispatcher's folder has no project or Files tab to open it in (#2538).
+      // The Dispatcher's folder has no project or Files panel to open it in (#2538).
       if (isDispatcherProjectId(action.projectId)) {
         useToastStore.getState().addToast(`${action.relativePath} is in the Dispatcher’s folder, which doesn’t open in Files.`, 'error');
         break;

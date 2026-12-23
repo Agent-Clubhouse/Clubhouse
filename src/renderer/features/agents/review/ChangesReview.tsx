@@ -1,8 +1,7 @@
 import { useOperationReceipt } from '../../../utils/use-operation-receipt';
 /**
  * The Changes review (#2032, "Git, rethought"): an agent's branch against its
- * merge base with main, as a view beside Chat and Terminal. It replaces the
- * Git tab in the new layout.
+ * merge base with main, as a view beside Chat and Terminal.
  *
  * The list on the left holds uncommitted files with stage checkboxes and a
  * commit box (which can hand the message to the agent), the branch's own
@@ -160,8 +159,8 @@ function sameStatus(a: GitInfo | null, b: GitInfo | null): boolean {
 }
 
 /**
- * The folder's git status, from the poll shared with the Git tab and Git canvas
- * cards on it (#5457). The returned function reads again for all of them.
+ * The folder's git status, from the poll shared with the Git canvas cards on it
+ * (#5457). The returned function reads again for all of them.
  */
 function useSharedStatus(cwd: string, projectId: string | undefined, agentId: string | undefined, refreshKey: unknown): [GitInfo | null, () => void] {
   const target = useMemo(() => createGitTarget(cwd, projectId, agentId), [cwd, projectId, agentId]);
@@ -222,7 +221,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
   const [reloads, setReloads] = useState(0);
   const refresh = useCallback(() => { reloadInfo(); reloadLog(); reloadPr(); onChanged(); setReloads((n) => n + 1); }, [reloadInfo, reloadLog, reloadPr, onChanged]);
 
-  // The Git tab reported clubhouse.view = git; the review reports its own view while it shows.
+  // The review reports its own clubhouse.view while it shows.
   useEffect(() => holdChromeView('changes'), []);
 
   const run = async (key: string, op: (current: () => boolean) => Promise<GitOpResult>, after?: (r: GitOpResult) => void) => {

@@ -70,11 +70,6 @@ function createFakeMonaco() {
           getSelections: vi.fn(() => null),
           setSelections: vi.fn(),
           getPosition: () => ({ lineNumber: 1, column: 1 }),
-          setPosition: vi.fn(),
-          getScrollTop: () => 0,
-          getScrollLeft: () => 0,
-          setScrollTop: vi.fn(),
-          setScrollLeft: vi.fn(),
           revealLineInCenter: () => {},
           setSelection: () => {},
           focus: () => {},
@@ -102,7 +97,7 @@ vi.mock('../../../stores/themeStore', () => ({
   useThemeStore: (sel: (s: { themeId: string; theme: { id: string } }) => string) => sel({ themeId: fake.themeId, theme: { id: fake.themeId } }),
 }));
 
-import { MonacoEditor, disposeAllModels, isModelDirty, getModelContent, updateSavedContent } from './MonacoEditor';
+import { MonacoEditor, disposeAllModels, isModelDirty, getModelContent } from './MonacoEditor';
 
 const SAVE = KeyMod.CtrlCmd | KeyCode.KeyS;
 
@@ -260,16 +255,6 @@ describe('MonacoEditor remount', () => {
     expect(isModelDirty('a.ts')).toBe(false);
   });
 
-  it('takes the disk content for an untouched tab whose baseline a disk change moved', async () => {
-    const first = await renderEditor();
-    // The file watcher moves the baseline of a background tab as the file changes.
-    updateSavedContent('a.ts', 'from disk');
-
-    await remount(first.unmount, 'from disk');
-    expect(getModelContent('a.ts')).toBe('from disk');
-    expect(isModelDirty('a.ts')).toBe(false);
-  });
-
   it('still applies an external value change', async () => {
     const { rerender, onSave, onDirtyChange } = await renderEditor();
     rerender(
@@ -306,25 +291,6 @@ describe('MonacoEditor new content on a showing editor', () => {
     expect(model.getValue()).toBe('changed\ntwo\nthree\nfour');
     expect(current).toEqual(selections);
   });
-
-  it('applies it without saving or restoring scroll state', async () => {
-    const onDirtyChange = vi.fn();
-    const onScrollStateChange = vi.fn();
-    const scroll = { scrollTop: 40, scrollLeft: 2, cursorLine: 5, cursorColumn: 3 };
-    const props = { language: 'typescript', filePath: 'a.ts', onSave: vi.fn(), onDirtyChange, onScrollStateChange };
-    const { rerender } = render(<MonacoEditor value="original" initialScrollState={scroll} {...props} />);
-    await waitFor(() => expect(fake.editors.length).toBe(1));
-    fake.editors[0].setScrollTop.mockClear();
-
-    // A new scroll state object arrives with it, as it does after any tab update.
-    rerender(<MonacoEditor value="from disk" initialScrollState={{ ...scroll }} {...props} />);
-    await act(() => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); }));
-
-    expect(getModelContent('a.ts')).toBe('from disk');
-    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
-    expect(onScrollStateChange).not.toHaveBeenCalled();
-    expect(fake.editors[0].setScrollTop).not.toHaveBeenCalled();
-  });
 });
 
 describe('MonacoEditor async initialization', () => {
@@ -338,7 +304,6 @@ describe('MonacoEditor async initialization', () => {
     await waitFor(() => expect(fake.release).not.toBeNull());
 
     fake.themeId = 'theme-b';
-    const scroll = { scrollTop: 40, scrollLeft: 2, cursorLine: 5, cursorColumn: 3 };
     rerender(
       <MonacoEditor
         value="new"
@@ -346,7 +311,6 @@ describe('MonacoEditor async initialization', () => {
         filePath="a.ts"
         onSave={onSave}
         onDirtyChange={onDirtyChange}
-        initialScrollState={scroll}
       />,
     );
 
@@ -356,7 +320,5 @@ describe('MonacoEditor async initialization', () => {
     expect(fake.createdModels).toEqual([{ value: 'new', language: 'typescript' }]);
     const ed = fake.editors[0];
     expect(ed.options.theme).toBe('clubhouse-theme-b');
-    expect(ed.setScrollTop).toHaveBeenCalledWith(40);
-    expect(ed.setPosition).toHaveBeenCalledWith({ lineNumber: 5, column: 3 });
   });
 });

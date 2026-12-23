@@ -50,7 +50,7 @@ export interface ProjectTreeProps {
   onNewAgent?: (projectId: string) => void;
   onSelectAgent: (agent: Agent) => void;
   onOpenTerminal?: (agent: Agent) => void;
-  /** Projects with the Terminal tab enabled; the hover card offers Open terminal only there. */
+  /** Projects with the Terminal plugin enabled; the hover card offers Open terminal only there. */
   terminalProjectIds?: ReadonlySet<string>;
   onSelectCompleted: (projectId: string, completedId: string) => void;
   onDismissCompleted: (projectId: string, completedId: string) => void;

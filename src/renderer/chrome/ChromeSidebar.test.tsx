@@ -9,11 +9,6 @@ async function renderSidebar(ui: React.ReactElement) {
   return view;
 }
 
-vi.mock('../panels/AccessoryPanel', async (orig) => ({
-  ...(await orig<typeof import('../panels/AccessoryPanel')>()),
-  AccessoryPanel: () => <div data-testid="accessory-panel" />,
-}));
-
 vi.mock('./sidebar/ChromeAgentDialogs', () => ({ ChromeAgentDialogs: () => null }));
 
 import { ChromeSidebar } from './ChromeSidebar';
@@ -858,8 +853,6 @@ describe('ChromeSidebar', () => {
       act(() => { useUIStore.setState({ explorerTab: 'plugin:files' }); });
       await renderSidebar(<ChromeSidebar />);
       expect(screen.getByTestId('project-tree')).toBeTruthy();
-      expect(screen.queryByTestId('sidebar-list')).toBeNull();
-      expect(screen.queryByTestId('accessory-panel')).toBeNull();
       expect(screen.getByTestId('needs-you')).toBeTruthy();
     });
 
@@ -867,7 +860,7 @@ describe('ChromeSidebar', () => {
       registerTab('canvas', 'Canvas', 'full');
       act(() => { useUIStore.setState({ explorerTab: 'plugin:canvas' }); });
       await renderSidebar(<ChromeSidebar />);
-      expect(screen.queryByTestId('sidebar-list')).toBeNull();
+      expect(screen.getByTestId('project-tree')).toBeTruthy();
       expect(screen.getByTestId('needs-you')).toBeTruthy();
     });
 

@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useCallback, useState } from 'react';
 import { loadMonaco, ensureThemes, applyMonacoTheme, monacoThemeName } from './monaco-theme';
 import { useThemeStore } from '../../../stores/themeStore';
-import type { ScrollState } from './state';
 import { revealLocation, type EditorLocation } from './reveal-location';
 
 // ── Model Cache ──────────────────────────────────────────────────────
@@ -34,7 +33,7 @@ export function getOrCreateModel(
     return existing;
   }
 
-  // Files passes a checkout-qualified key (`<checkout>/<path>`), so models of
+  // Callers pass a checkout-qualified key (`<checkout>/<path>`), so models of
   // the same relative path in two checkouts get different URIs.
   const uri = monaco.Uri.parse(`file:///${filePath.replace(/^\/+/, '')}`);
   // Check if a model already exists at this URI (e.g., from a previous session)
@@ -67,39 +66,11 @@ function differs(cached: CachedModel, text: string): boolean {
   return cached.model.getValue() !== asModelText(cached.model, text);
 }
 
-export function disposeModel(filePath: string): void {
-  const cached = modelCache.get(filePath);
-  if (cached) {
-    cached.model.dispose();
-    modelCache.delete(filePath);
-  }
-}
-
 export function disposeAllModels(): void {
   for (const [, cached] of modelCache) {
     cached.model.dispose();
   }
   modelCache.clear();
-}
-
-/**
- * Dispose every model without unsaved edits. Files calls this when the scope
- * changes, since a worktree outside the project reuses the same relative paths
- * as the root and a cached model would show the other checkout's content.
- */
-export function disposeCleanModels(): void {
-  for (const [filePath, cached] of modelCache) {
-    if (differs(cached, cached.savedContent)) continue;
-    cached.model.dispose();
-    modelCache.delete(filePath);
-  }
-}
-
-export function updateSavedContent(filePath: string, content: string): void {
-  const cached = modelCache.get(filePath);
-  if (cached) {
-    cached.savedContent = content;
-  }
 }
 
 /** Commit a successful save as both the dirty baseline and the synced disk value. */
@@ -121,8 +92,8 @@ interface SaveContent {
   normalizeTo?: 'LF' | 'CRLF';
 }
 
-/** Both save commands need the disk form, including characters hidden by Monaco. */
-export function getSaveContent(filePath: string): SaveContent | null {
+/** The disk form of the draft, including characters hidden by Monaco. */
+function getSaveContent(filePath: string): SaveContent | null {
   const cached = modelCache.get(filePath);
   if (!cached) return null;
   const { model, savedContent } = cached;
@@ -147,13 +118,9 @@ export function getSaveContent(filePath: string): SaveContent | null {
   return { content: bom + draft, normalizeTo: model.getEOL() === '\n' ? 'LF' : 'CRLF' };
 }
 
-export function isModelDirty(filePath: string, options?: { ignorePendingReload: boolean }): boolean {
+export function isModelDirty(filePath: string): boolean {
   const cached = modelCache.get(filePath);
-  if (!cached || !differs(cached, cached.savedContent)) return false;
-  // A detached model still has the last applied text while its disk baseline
-  // advances. The watcher must distinguish that lag from edits to the model.
-  if (!options?.ignorePendingReload || cached.syncedValue === cached.savedContent) return true;
-  return differs(cached, cached.syncedValue);
+  return !!cached && differs(cached, cached.savedContent);
 }
 
 // ── Editor Component ─────────────────────────────────────────────────
@@ -168,12 +135,8 @@ interface MonacoEditorProps {
   onSave: (content: string, normalizeTo?: SaveContent['normalizeTo']) => boolean | void | Promise<boolean | void>;
   onDirtyChange: (dirty: boolean) => void;
   filePath: string;
-  initialScrollState?: ScrollState | null;
-  onScrollStateChange?: (state: ScrollState) => void;
   /** When set, go to this place and highlight it (also once the editor is ready, if it isn't yet) */
   scrollTo?: EditorLocation | null;
-  /** Called once `scrollTo` has been applied, so a later remount doesn't apply it again */
-  onScrolledTo?: () => void;
   /** Called when the cursor position changes (line, column) */
   onCursorChange?: (line: number, column: number) => void;
   /** Optional panel host controls. Programmatic reveals never count as a user selection. */
@@ -186,24 +149,20 @@ interface MonacoEditorProps {
 
 export function MonacoEditor({
   value, language, onSave, onDirtyChange, filePath,
-  initialScrollState, onScrollStateChange, scrollTo, onScrolledTo, onCursorChange,
-  onLineSelection, onUserEdit, changedLines, canFocusEditor,
+  scrollTo, onCursorChange, onLineSelection, onUserEdit, changedLines, canFocusEditor,
 }: MonacoEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<any>(null);
   const monacoRef = useRef<any>(null);
   const onSaveRef = useRef(onSave);
   const onDirtyChangeRef = useRef(onDirtyChange);
-  const onScrollStateChangeRef = useRef(onScrollStateChange);
   const onCursorChangeRef = useRef(onCursorChange);
   const filePathRef = useRef(filePath);
   // Latest props for the async editor creation — props can change while Monaco is loading
-  const latestPropsRef = useRef({ filePath, value, language, initialScrollState });
-  latestPropsRef.current = { filePath, value, language, initialScrollState };
+  const latestPropsRef = useRef({ filePath, value, language });
+  latestPropsRef.current = { filePath, value, language };
   const scrollToRef = useRef(scrollTo);
   scrollToRef.current = scrollTo;
-  const onScrolledToRef = useRef(onScrolledTo);
-  onScrolledToRef.current = onScrolledTo;
   const wordWrapRef = useRef<'off' | 'on'>('off');
   // The applied theme, not the selection: they differ while a plugin theme is unregistered.
   const themeId = useThemeStore((s) => s.theme.id);
@@ -219,26 +178,11 @@ export function MonacoEditor({
 
   onSaveRef.current = onSave;
   onDirtyChangeRef.current = onDirtyChange;
-  onScrollStateChangeRef.current = onScrollStateChange;
   onCursorChangeRef.current = onCursorChange;
 
   const checkDirty = useCallback(() => {
     const dirty = isModelDirty(filePathRef.current);
     onDirtyChangeRef.current(dirty);
-  }, []);
-
-  // Save scroll/cursor state for current file
-  const saveScrollState = useCallback(() => {
-    if (!editorRef.current || !onScrollStateChangeRef.current) return;
-    const position = editorRef.current.getPosition();
-    const scrollTop = editorRef.current.getScrollTop();
-    const scrollLeft = editorRef.current.getScrollLeft();
-    onScrollStateChangeRef.current({
-      scrollTop,
-      scrollLeft,
-      cursorLine: position?.lineNumber ?? 1,
-      cursorColumn: position?.column ?? 1,
-    });
   }, []);
 
   // Create editor once, swap models on filePath change
@@ -368,30 +312,17 @@ export function MonacoEditor({
         });
       });
 
-      // Track cursor/scroll for state preservation and status bar
+      // Track the cursor for the status bar
       cursorChangeDisposableRef.current = editor.onDidChangeCursorPosition(() => {
-        saveScrollState();
         const pos = editor.getPosition();
         if (pos && onCursorChangeRef.current) {
           onCursorChangeRef.current(pos.lineNumber, pos.column);
         }
       });
 
-      // Restore scroll state if provided
-      const scrollState = latest.initialScrollState;
-      if (scrollState) {
-        editor.setScrollTop(scrollState.scrollTop);
-        editor.setScrollLeft(scrollState.scrollLeft);
-        editor.setPosition({
-          lineNumber: scrollState.cursorLine,
-          column: scrollState.cursorColumn,
-        });
-      }
-      // A place asked for while Monaco was loading wins over the restored one.
       if (scrollToRef.current) {
         revealLocation(editor, scrollToRef.current);
         if (hostCallbacks.current.canFocusEditor?.() !== false) editor.focus();
-        onScrolledToRef.current?.();
       }
       checkDirty();
       setLoading(false);
@@ -404,8 +335,6 @@ export function MonacoEditor({
 
     return () => {
       disposed = true;
-      // Save scroll state before unmounting
-      saveScrollState();
       contentChangeDisposableRef.current?.dispose();
       cursorChangeDisposableRef.current?.dispose();
       selectionDisposableRef.current?.dispose();
@@ -417,37 +346,18 @@ export function MonacoEditor({
   // Only recreate editor on mount/unmount — model swapping handles file changes
   }, []);
 
-  // Swap model when filePath changes (tab switch). Not on a new value or scroll
-  // state: this saves the scroll state and reports dirtiness, which hands the
-  // editor a new scroll state, so running on those would never stop. The sync
-  // effect below applies a new value.
+  // Swap model when filePath changes (tab switch). Not on a new value: the sync
+  // effect below applies that.
   useEffect(() => {
     if (!editorRef.current || !monacoRef.current) return;
 
-    // Save scroll state for the previous file
-    saveScrollState();
-
     filePathRef.current = filePath;
     const m = monacoRef.current;
-    const { value, initialScrollState } = latestPropsRef.current;
+    const { value } = latestPropsRef.current;
     const cached = getOrCreateModel(m, filePath, value, language);
 
     // Swap the model
     editorRef.current.setModel(cached.model);
-
-    // Restore scroll state
-    if (initialScrollState) {
-      // Use requestAnimationFrame to ensure the model is fully loaded
-      requestAnimationFrame(() => {
-        if (!editorRef.current) return;
-        editorRef.current.setScrollTop(initialScrollState.scrollTop);
-        editorRef.current.setScrollLeft(initialScrollState.scrollLeft);
-        editorRef.current.setPosition({
-          lineNumber: initialScrollState.cursorLine,
-          column: initialScrollState.cursorColumn,
-        });
-      });
-    }
 
     // Re-attach content change listener for the new model
     contentChangeDisposableRef.current?.dispose();
@@ -458,7 +368,7 @@ export function MonacoEditor({
 
     // Check initial dirty state
     checkDirty();
-  }, [filePath, language, checkDirty, saveScrollState]);
+  }, [filePath, language, checkDirty]);
 
   // React to theme changes
   useEffect(() => {
@@ -475,8 +385,7 @@ export function MonacoEditor({
     if (cached.model.getValue() !== value) {
       // Unsaved edits stay, measured from now on against the new content.
       // syncedValue stays behind so a later remount can take that content once
-      // they are gone. Edits differ from both: a disk change moves savedContent
-      // under an untouched model, and not every save moves syncedValue.
+      // they are gone. Edits differ from both, since savedContent may be ahead.
       if (differs(cached, cached.syncedValue) && differs(cached, cached.savedContent)) {
         cached.savedContent = value;
         onDirtyChangeRef.current(differs(cached, value));
@@ -494,12 +403,11 @@ export function MonacoEditor({
     cached.syncedValue = value;
   }, [value, filePath]);
 
-  // Go to a place when asked (search results, file chips in chat)
+  // Go to a place when asked (file chips in chat)
   useEffect(() => {
     if (!scrollTo || !editorRef.current) return;
     revealLocation(editorRef.current, scrollTo);
     if (hostCallbacks.current.canFocusEditor?.() !== false) editorRef.current.focus();
-    onScrolledToRef.current?.();
   }, [scrollTo]);
 
   useEffect(() => {

@@ -89,7 +89,7 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onSelec
 }
 
 /**
- * The 30px form of Needs you, used while a tab's list or Settings fills the
+ * The 30px form of Needs you, used while Settings or Help fills the
  * sidebar, so blocked agents stay visible (spec §2). Clicking it opens the
  * first waiting agent.
  */

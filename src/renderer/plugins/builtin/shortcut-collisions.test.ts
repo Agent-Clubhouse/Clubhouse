@@ -44,8 +44,8 @@ describe('global default shortcuts and editing keys', () => {
         .map((c) => ({ id: `${manifest.id}:${c.id}`, binding: c.defaultBinding! }))),
   ];
 
-  it('include the app and plugin globals', () => {
-    expect(globals.map((g) => g.id)).toEqual(expect.arrayContaining(['command-palette', 'terminal:restart', 'files:close-tab']));
+  it('include the app globals', () => {
+    expect(globals.map((g) => g.id)).toEqual(expect.arrayContaining(['command-palette']));
   });
 
   it.each(KEY_PLATFORMS)('claim no editing key on %s', (platform) => {

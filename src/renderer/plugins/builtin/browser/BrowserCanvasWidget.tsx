@@ -56,7 +56,6 @@ export function BrowserCanvasWidget({ widgetId, api, metadata, onUpdateMetadata,
     src: webviewSrc,
     initialAddress: url || '',
     onNavigate: handleNavigated,
-    requireDomReady: true,
     registration: { widgetId, registerWebview, unregisterWebview },
   });
 

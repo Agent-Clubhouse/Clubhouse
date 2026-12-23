@@ -237,7 +237,7 @@ export function useAgentPanelEditBridge(scope: AgentPanelScope | null): void {
       seen.add(signature);
       for (const edit of editedFiles(item)) emit(edit.path, edit.lines, edit.fragment);
     };
-    // Live events only: transcript hydration must never move the person's Files tab.
+    // Live events only: transcript hydration must never move the person's Files panel.
     const offChat = target.satelliteId
       ? onRemoteChatEvent((satelliteId, event) => { if (satelliteId === target.satelliteId) receive(event); })
       : window.clubhouse.chat.onEvent(receive);

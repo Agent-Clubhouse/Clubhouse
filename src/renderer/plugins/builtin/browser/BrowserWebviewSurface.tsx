@@ -1,7 +1,6 @@
-// The Browser's webview behaviour, shared by the project tab (main.ts) and the
-// canvas card (BrowserCanvasWidget.tsx). Each host keeps its own toolbar, error
-// banner and empty state; navigation, the guest's handlers and the <webview>
-// element live here.
+// The webview behaviour of the Browser canvas card (BrowserCanvasWidget.tsx).
+// The card keeps its toolbar, error banner and empty state; navigation, the
+// guest's handlers and the <webview> element live here.
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import type { PluginAPI } from '../../../../shared/plugin-types';
@@ -47,15 +46,12 @@ export interface WebviewRegistration {
 
 export interface BrowserWebviewOptions {
   protocolSettings: ProtocolSettings;
-  /** The address the host renders in the webview, or '' / undefined for none. */
+  /** The address the card renders in the webview, or '' / undefined for none. */
   src: string | undefined;
   initialAddress?: string;
   /** Called with the normalized URL once it passes validation. */
   onNavigate: (url: string) => void;
-  /** Ignore Back, Forward, Reload and DevTools until the guest has fired dom-ready. */
-  requireDomReady?: boolean;
-  registration?: WebviewRegistration;
-  onPageTitle?: (title: string) => void;
+  registration: WebviewRegistration;
 }
 
 export function useBrowserWebview({
@@ -63,9 +59,7 @@ export function useBrowserWebview({
   src,
   initialAddress = '',
   onNavigate,
-  requireDomReady = false,
-  registration,
-  onPageTitle,
+  registration: { widgetId, registerWebview, unregisterWebview },
 }: BrowserWebviewOptions) {
   const [addressBar, setAddressBar] = useState(initialAddress);
   const [error, setError] = useState<string | null>(null);
@@ -75,9 +69,6 @@ export function useBrowserWebview({
   // Re-run the dom-ready effect when the <webview> element appears or goes
   // (e.g. a URL is entered after mount), not on every change of address.
   const isRendered = !!src;
-  const widgetId = registration?.widgetId;
-  const registerWebview = registration?.registerWebview;
-  const unregisterWebview = registration?.unregisterWebview;
 
   useEffect(() => {
     const wv = webviewRef.current as ElectronWebviewElement | null;
@@ -85,15 +76,11 @@ export function useBrowserWebview({
 
     isDomReady.current = false;
 
-    const register = (webContentsId: number) => {
-      if (widgetId !== undefined) registerWebview?.(widgetId, webContentsId);
-    };
-
     const handleDomReady = () => {
       isDomReady.current = true;
       const wcId = wv.getWebContentsId?.();
       if (wcId != null) {
-        register(wcId);
+        registerWebview(widgetId, wcId);
       }
     };
 
@@ -105,7 +92,7 @@ export function useBrowserWebview({
       const existingWcId = wv.getWebContentsId?.();
       if (existingWcId != null) {
         isDomReady.current = true;
-        register(existingWcId);
+        registerWebview(widgetId, existingWcId);
       }
     } catch {
       // getWebContentsId throws if dom-ready hasn't fired yet — the
@@ -115,21 +102,9 @@ export function useBrowserWebview({
     return () => {
       wv.removeEventListener('dom-ready', handleDomReady);
       isDomReady.current = false;
-      if (widgetId !== undefined) unregisterWebview?.(widgetId);
+      unregisterWebview(widgetId);
     };
   }, [widgetId, isRendered, registerWebview, unregisterWebview]);
-
-  useEffect(() => {
-    const wv = webviewRef.current;
-    if (!wv || !onPageTitle) return;
-    const handleTitleUpdate = (e: Event) => {
-      onPageTitle((e as Event & { title?: string }).title || '');
-    };
-    wv.addEventListener('page-title-updated', handleTitleUpdate);
-    return () => {
-      wv.removeEventListener('page-title-updated', handleTitleUpdate);
-    };
-  }, [src, onPageTitle]);
 
   const navigateTo = useCallback((rawUrl: string) => {
     const url = normalizeAddress(rawUrl);
@@ -152,11 +127,11 @@ export function useBrowserWebview({
     }
   }, [addressBar, navigateTo]);
 
-  /** The guest, if it can take a command now. */
+  /** The guest, once it has fired dom-ready and can take a command. */
   const commandTarget = useCallback((): ElectronWebviewElement | null => {
-    if (requireDomReady && !isDomReady.current) return null;
+    if (!isDomReady.current) return null;
     return webviewRef.current as ElectronWebviewElement | null;
-  }, [requireDomReady]);
+  }, []);
 
   const goBack = useCallback(() => {
     commandTarget()?.goBack?.();
@@ -185,7 +160,6 @@ export function useBrowserWebview({
     addressBar,
     setAddressBar,
     error,
-    navigateTo,
     handleKeyDown,
     goBack,
     goForward,
@@ -194,7 +168,7 @@ export function useBrowserWebview({
   };
 }
 
-/** The guest page itself. The host decides whether to render it and what surrounds it. */
+/** The guest page itself. The card decides whether to render it and what surrounds it. */
 export function BrowserWebview({ webviewRef, src }: { webviewRef: React.RefObject<HTMLWebViewElement | null>; src: string }) {
   return (
     <webview

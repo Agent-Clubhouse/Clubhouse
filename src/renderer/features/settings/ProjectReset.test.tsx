@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ProjectSettings } from './ProjectSettings';
-import { installUnsavedFilesGuard } from '../files/unsavedFilesGuard';
-import { fileState } from '../../plugins/builtin/files/state';
+import { registerUnsavedDraftSource } from '../files/unsavedFilesGuard';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useToastStore } from '../../stores/toastStore';
@@ -51,9 +50,9 @@ describe('Reset project result', () => {
   });
 
   it('asks about unsaved files before deleting anything, and only once', async () => {
-    const remove = installUnsavedFilesGuard();
+    let drafts = ['draft.ts'];
+    const remove = registerUnsavedDraftSource({ names: () => drafts, discard: () => { drafts = []; } });
     try {
-      fileState.setTabDirty(fileState.openTab('draft.ts').id, true);
       await confirmReset();
       await act(async () => { fireEvent.click(screen.getByTestId('plugin-dialog-cancel')); });
       expect(window.clubhouse.project.resetProject).not.toHaveBeenCalled();
@@ -66,7 +65,6 @@ describe('Reset project result', () => {
       expect(screen.queryByTestId('plugin-dialog')).toBeNull();
     } finally {
       remove();
-      fileState.reset();
     }
   });
 

@@ -84,7 +84,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
 
   const target = useMemo(() => {
     if (isRemote && projectId) {
-      if (worktreeId) return createGitTarget('__remote__', projectId, undefined, false, worktreeId);
+      if (worktreeId) return createGitTarget('__remote__', projectId, undefined, worktreeId);
       if (worktreePath && !metadata.agentId) return null;
       return effectivePath ? createGitTarget(effectivePath, projectId, metadata.agentId as string | undefined) : null;
     }
@@ -168,7 +168,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
   const isCompact = size.width < 500;
 
   const fileSections = (
-    <GitStatusPane host="card" staged={staged} unstaged={unstaged} untracked={untracked} collapsedSections={collapsedSections} selectedFile={selectedFile} onSelect={setSelectedFile} onToggle={toggleSection} />
+    <GitStatusPane staged={staged} unstaged={unstaged} untracked={untracked} collapsedSections={collapsedSections} selectedFile={selectedFile} onSelect={setSelectedFile} onToggle={toggleSection} />
   );
 
   return (
@@ -234,7 +234,6 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
               diff={diffData}
               filePath={selectedFile}
               loadingView={diffLoadingView}
-              editorFallback={diffLoadingView}
               emptyView={(
                 <div className="flex items-center justify-center h-full text-ctp-overlay1 text-xs">
                   {selectedFile ? 'Loading…' : 'Select a file to see its diff'}

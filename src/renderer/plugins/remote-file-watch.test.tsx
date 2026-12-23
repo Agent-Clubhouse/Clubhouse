@@ -1,7 +1,7 @@
 import { createFilesAPI } from './plugin-api-files';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { remoteFiles, rebindRemoteFiles } from './remote-files';
+import { remoteFiles } from './remote-files';
 import { useRemoteWatchStatus, copyRemoteWatchCapability, remoteWatchCapability } from './remote-file-watch';
 import { useAnnexClientStore } from '../stores/annexClientStore';
 import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
@@ -33,7 +33,7 @@ it('retains public Disposable and passes only the intended root, agent and relat
   emit({ watch: id, state: 'active', events: [{ type: 'modified', path: 'src/a.txt' }] }); expect(callback).toHaveBeenCalledExactlyOnceWith([{ type: 'modified', path: '/host/worktree/src/a.txt' }]);
   expect(Object.keys(disposables[0])).toEqual(['dispose']);
 });
-it('keeps capability non-enumerable and preserves its permission only through trusted copying/rebinding', () => {
+it('keeps capability non-enumerable and preserves its permission only through trusted copying', () => {
   const permission = vi.fn(() => { throw new Error('files.watch denied'); });
   const source = remoteFiles('host', 'project', '/host/root', undefined, permission);
   const spread = { ...source }; expect(remoteWatchCapability(spread)).toBeUndefined();
@@ -41,8 +41,7 @@ it('keeps capability non-enumerable and preserves its permission only through tr
   expect(Object.getOwnPropertyDescriptor(source, symbol)?.enumerable).toBe(false);
   const original = copyRemoteWatchCapability(source, spread);
   expect(Object.getOwnPropertyDescriptor(original, symbol)?.enumerable).toBe(false);
-  const rebound = rebindRemoteFiles(original, 'host', 'project', '/host/worktree', 'agent');
-  expect(() => rebound.watch('**/*', vi.fn())).toThrow('files.watch denied'); expect(permission).toHaveBeenCalledOnce(); expect(start).not.toHaveBeenCalled();
+  expect(() => remoteWatchCapability(original)!.watch('**/*', vi.fn())).toThrow('files.watch denied'); expect(permission).toHaveBeenCalledOnce(); expect(start).not.toHaveBeenCalled();
 });
 it('an API without an admitted permission factory pauses honestly and never attempts host admission', () => {
   const api = remoteFiles('host', 'project'), { result } = renderHook(() => useRemoteWatchStatus(api));
@@ -75,10 +74,9 @@ it('disposed begin resolving late is stopped again and cannot deliver to a remou
   expect(oldCallback).not.toHaveBeenCalled(); expect(nextCallback).not.toHaveBeenCalled(); expect(stop.mock.calls.filter(call => call[0] === id)).toHaveLength(2); expect(callbacks.size).toBe(1);
 });
 
-it('preserves the admitted manifest capability on the actual dataDir API wrapper and scope rebinding', async () => {
+it('preserves the admitted manifest capability on the actual dataDir API wrapper', async () => {
   const context = { pluginId: 'watch-fixture', pluginPath: '/unused', scope: 'project', projectId: 'remote||host||project', projectPath: '__remote__', subscriptions: [], settings: {} };
   const api = createFilesAPI(context as never, { permissions: ['files.watch'] } as never);
   expect(remoteWatchCapability(api)).toBeDefined(); expect(remoteWatchCapability({ ...api })).toBeUndefined();
-  const rebound = rebindRemoteFiles(api, 'host', 'project', '/host/worktree', 'agent');
-  disposables.push(rebound.watch('**/*', vi.fn())); expect(start).toHaveBeenCalledWith('host', expect.any(String), expect.objectContaining({ target: { projectId: 'project', agentId: 'agent', root: '/host/worktree' } })); await act(async () => {});
+  disposables.push(api.watch('**/*', vi.fn())); expect(start).toHaveBeenCalledWith('host', expect.any(String), expect.objectContaining({ target: { projectId: 'project' } })); await act(async () => {});
 });

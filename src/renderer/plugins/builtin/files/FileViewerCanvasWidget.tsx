@@ -46,7 +46,7 @@ export function clearCanvasFileDrafts(): void {
   drafts.clear();
 }
 
-// Guarded with the Files tab's drafts, whether or not the card is mounted.
+// Guarded with the other unsaved drafts, whether or not the card is mounted.
 registerUnsavedDraftSource({
   // A draft's key ends with its file's path.
   names: () => [...drafts.keys()].map((key) => key.slice(key.lastIndexOf('\u0000') + 1)),
