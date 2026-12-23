@@ -276,6 +276,8 @@ test('base template, a new skill, a skill from another agent, an MCP server, and
   const claudeB = await readText(path.join(worktreeB, 'CLAUDE.md'));
   expect(claudeB).toContain(identityLine(AGENT_B));
   await expect.poll(() => readText(skillFile(worktreeB))).toContain(SKILL_LINE);
+  // Written last, after the skills.
+  await expect.poll(() => readText(path.join(worktreeB, '.mcp.json'))).toContain(`"${MCP_KEY}"`);
   const mcpJson = JSON.parse(await readText(path.join(worktreeB, '.mcp.json')) || '{}') as {
     mcpServers?: Record<string, { command?: string; args?: string[]; env?: Record<string, unknown> }>;
   };
