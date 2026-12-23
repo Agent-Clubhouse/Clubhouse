@@ -8,7 +8,7 @@ import type {
 } from '../../../shared/managed-agents-types';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
-import { useManagedPlugins } from './managedApi';
+import { useManagedPlugins, type useSetupProjection } from './managedApi';
 
 function formatBytes(n: number): string {
   return n.toLocaleString('en-US');
@@ -68,6 +68,21 @@ export function AntigravityBudgetBanner({ budget, testId = 'antigravity-budget-b
         </ul>
       )}
     </div>
+  );
+}
+
+/** What a draft's projection has to say: Antigravity's budget, then why its plugins are blocked. */
+export function ProjectionProblems({ projection: { value, showBudget }, className, testId }: {
+  projection: ReturnType<typeof useSetupProjection>;
+  /** The space above the budget. */
+  className: string;
+  testId: string;
+}) {
+  return (
+    <>
+      {showBudget && <div className={className}><AntigravityBudgetBanner budget={value?.antigravityBudget} testId={testId} /></div>}
+      {value?.blocked && <div className="mt-2"><PluginProjectionDiagnostics projection={value.pluginProjection} /></div>}
+    </>
   );
 }
 

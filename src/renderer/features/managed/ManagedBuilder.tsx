@@ -12,7 +12,6 @@ import {
   type ManagedSettingsRow,
   type ManagedTemplateSettings,
 } from '../../../shared/managed-agents-types';
-import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { Toggle } from '../../components/Toggle';
 import { BlockList, type BuilderAgent } from './BlockList';
 import { LibraryPanel, PartToggleList } from './LibraryPanel';
@@ -20,7 +19,7 @@ import { PartDialog } from './PartDialog';
 import { AntigravityBudgetBanner, PluginProjectionDiagnostics, PluginSelectionSection } from './PluginBuilderSection';
 import { ProjectPartsSection } from './ProjectParts';
 import { DroppedEnvNote } from './parts-ui';
-import { errorText, isRefusal, managed, unwrap, useManagedParts, useSetupProjectionPreview } from './managedApi';
+import { errorText, isRefusal, managed, unwrap, useManagedParts, useSetupProjection } from './managedApi';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
 
 export type BuilderTab = 'instructions' | 'skills' | 'mcp' | 'plugins' | 'preview';
@@ -172,30 +171,21 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
   const targetProvider = target.kind === 'draft'
     ? (target.preview?.settings.orchestrator ?? target.provider)
     : target.agent.providerId;
-  const isAntigravity = !!providerDescriptor(targetProvider)?.hasManagedInstructionsByteBudget;
   const activePlugins = target.kind === 'agent' && pluginDraft !== null ? pluginDraft : (setup?.plugins ?? []);
   const pluginDraftDirty = target.kind === 'agent' && pluginDraft !== null
     && JSON.stringify(pluginDraft) !== JSON.stringify(setup?.plugins ?? []);
   const previewSetupInput: SetupDraft | null = setup
     ? (target.kind === 'agent' && pluginDraft !== null ? { ...setup, plugins: pluginDraft } : setup)
     : null;
-  const hasPlugins = activePlugins.length > 0;
-  const shouldPreviewProjection = !!previewSetupInput && (tab === 'plugins' || isAntigravity || hasPlugins);
-  const projectionPreview = useSetupProjectionPreview(
-    shouldPreviewProjection && previewSetupInput
-      ? {
-          setup: previewSetupInput,
-          ...(targetProvider && { provider: targetProvider }),
-          ...(projectPath && { projectPath }),
-          ...(agent && { agentId: agent.agentId }),
-          ...(!agent && agentName && { agentName }),
-        }
-      : null,
-    shouldPreviewProjection,
-  );
-  const pluginSaveBlocked = !!(
-    projectionPreview.value?.blocked
-    || (isAntigravity && projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits)
+  const projection = useSetupProjection(
+    previewSetupInput && {
+      setup: previewSetupInput,
+      ...(targetProvider && { provider: targetProvider }),
+      ...(projectPath && { projectPath }),
+      ...(agent && { agentId: agent.agentId }),
+      ...(!agent && agentName && { agentName }),
+    },
+    tab === 'plugins',
   );
 
   if (!setup) {
@@ -303,9 +293,7 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
       {(error || actionError) && <p role="alert" className="text-xs text-ctp-error">{error ?? actionError}</p>}
       {saveFailure?.showing === 'edit' && error && <p className="text-xs text-ctp-warning">These values may not be saved.</p>}
       {(tab === 'instructions' || tab === 'skills' || tab === 'mcp') && repoParts(tab === 'instructions' ? 'block' : tab === 'skills' ? 'skill' : 'mcp')}
-      {tab === 'instructions' && (isAntigravity || (projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits)) && (
-        <AntigravityBudgetBanner budget={projectionPreview.value?.antigravityBudget} />
-      )}
+      {tab === 'instructions' && projection.showBudget && <AntigravityBudgetBanner budget={projection.value?.antigravityBudget} />}
       {tab === 'instructions' && (
         <div className="flex flex-col gap-4 min-w-0">
           <BlockList
@@ -372,12 +360,12 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
         <PluginSelectionSection
           selections={activePlugins}
           onChange={updatePlugins}
-          projection={projectionPreview.value?.pluginProjection}
-          antigravityBudget={projectionPreview.value?.antigravityBudget}
-          showAntigravityBudget={isAntigravity || !!(projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits)}
+          projection={projection.value?.pluginProjection}
+          antigravityBudget={projection.value?.antigravityBudget}
+          showAntigravityBudget={projection.showBudget}
           draftDirty={pluginDraftDirty}
           saving={savingPlugins}
-          canSave={!pluginSaveBlocked}
+          canSave={!projection.blocked}
           onSave={target.kind === 'agent' ? () => void commitPluginDraft() : undefined}
           onDiscard={target.kind === 'agent' ? discardPluginDraft : undefined}
         />

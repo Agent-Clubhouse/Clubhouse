@@ -18,6 +18,7 @@ import type {
   ManagedTemplate,
   ProjectPartsInventory,
 } from '../../../shared/managed-agents-types';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { onManagedStatusChanged, readManagedStatus } from './managedStatusBatch';
 
 const MESSAGES: Record<ManagedErrorCode, string> = {
@@ -122,22 +123,28 @@ export function useManagedPlugins(enabled = true) {
   return useLive<InertManagedPartSummary[]>(() => unwrap(managed().listPlugins()), [], enabled);
 }
 
-/** Live canonical plugin projection and Antigravity 24,000-byte UTF-8 budget preview (#6004). */
-export function useSetupProjectionPreview(
+/**
+ * How a setup's plugins project onto its CLI, and what is left of Antigravity's
+ * 24,000-byte UTF-8 instruction budget (#6004), read again as the setup changes.
+ * Only a setup with plugins or for Antigravity has anything to check, unless `always`.
+ */
+export function useSetupProjection(
   input: { setup: Omit<ManagedAgentSetup, 'version'>; provider?: string; projectPath?: string; agentId?: string; agentName?: string } | null,
-  enabled = true,
+  always = false,
 ) {
-  const key = input ? JSON.stringify(input) : '';
-  return useLive<ManagedSetupProjectionPreview | null>(
+  const hasBudget = !!providerDescriptor(input?.provider)?.hasManagedInstructionsByteBudget;
+  const wanted = !!input && (always || hasBudget || (input.setup.plugins?.length ?? 0) > 0);
+  const { value } = useLive<ManagedSetupProjectionPreview | null>(
     () => {
-      if (!input) return Promise.resolve(null);
       const api = managed();
-      if (typeof api?.previewSetup !== 'function') return Promise.resolve(null);
+      if (!input || typeof api?.previewSetup !== 'function') return Promise.resolve(null);
       return unwrap(api.previewSetup(input));
     },
-    [key],
-    enabled && !!input,
+    [wanted ? JSON.stringify(input) : ''],
+    wanted,
   );
+  const overBudget = !!value?.antigravityBudget && !value.antigravityBudget.fits;
+  return { value, showBudget: hasBudget || overBudget, blocked: !!value?.blocked || (hasBudget && overBudget) };
 }
 
 /** What a project's repository offers under .clubhouse/parts/, read again whenever parts change. */

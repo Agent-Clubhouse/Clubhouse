@@ -1,7 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Agent, Project } from '../../../shared/types';
 import { CLUBHOUSE_MCP_PART_ID, isListed, type ManagedTemplate, type ManagedTemplateSettings } from '../../../shared/managed-agents-types';
-import { providerDescriptor } from '../../../shared/providers/descriptors';
 import {
   DEFAULT_MAX_HELPERS, MAX_HELPER_LIMIT, ORCHESTRATION_DEFAULTS,
   type OrchestrationAccess, type OrchestrationControl, type OrchestrationPolicyConfig,
@@ -13,8 +12,8 @@ import { Toggle } from '../../components/Toggle';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { AccessSelect as AccessLevelSelect, accessHelp, useDefaultAccess } from '../../features/agents/AccessSelect';
 import { ManagedBuilder, type SetupDraft } from '../../features/managed/ManagedBuilder';
-import { AntigravityBudgetBanner, PluginProjectionDiagnostics } from '../../features/managed/PluginBuilderSection';
-import { managed, unwrap, useManagedTemplates, useSetupProjectionPreview } from '../../features/managed/managedApi';
+import { ProjectionProblems } from '../../features/managed/PluginBuilderSection';
+import { managed, unwrap, useManagedTemplates, useSetupProjection } from '../../features/managed/managedApi';
 import { settingsAccess } from '../../features/managed/create-managed-agent';
 import {
   EffortSelect, HelperSelectionHelp, HELPER_TEMPLATE_HELP, HelperSelectionSelect, HelperTemplateSelect, IDLE_SLEEP_HELP, IdleSleepSelect,
@@ -460,16 +459,10 @@ export function BuilderStep({ name, projectName, projectPath, seed, draft, onDra
   const contextOptions = useContextWindowOptions(true, projectPath, resolvedOrchestrator, model === 'default' ? undefined : model);
   const { show: showDispatcher } = useDispatcherConnection();
   const settings = builderSettings(draft, seed, { orchestrator: resolvedOrchestrator, supportsPermissions, defaultAccess, limit });
-  const isAntigravity = !!providerDescriptor(resolvedOrchestrator)?.hasManagedInstructionsByteBudget;
-  const shouldCheckProjection = isAntigravity || (setup.plugins?.length ?? 0) > 0;
-  const projectionPreview = useSetupProjectionPreview(
-    shouldCheckProjection ? { setup, provider: resolvedOrchestrator, projectPath, agentName: name } : null,
-    shouldCheckProjection,
-  );
-  const projectionBlocked = !!(projectionPreview.value?.blocked || (isAntigravity && projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits));
+  const projection = useSetupProjection({ setup, provider: resolvedOrchestrator, projectPath, agentName: name });
 
   const create = () => {
-    if (busy || !canCreate || limitProblem || projectionBlocked) return;
+    if (busy || !canCreate || limitProblem || projection.blocked) return;
     onCreate(setup, settings);
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -642,16 +635,7 @@ export function BuilderStep({ name, projectName, projectPath, seed, draft, onDra
         )}
       </div>
       <ErrorLine error={error} />
-      {(isAntigravity || (projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits)) && (
-        <div className="mt-3">
-          <AntigravityBudgetBanner budget={projectionPreview.value?.antigravityBudget} testId="new-agent-antigravity-budget" />
-        </div>
-      )}
-      {projectionPreview.value?.blocked && (
-        <div className="mt-2">
-          <PluginProjectionDiagnostics projection={projectionPreview.value.pluginProjection} />
-        </div>
-      )}
+      <ProjectionProblems projection={projection} className="mt-3" testId="new-agent-antigravity-budget" />
       <div className="mt-[18px] flex items-center gap-2">
         <button type="button" onClick={onBack} disabled={busy} className={footerLinkClass}>Back</button>
         <span className="ml-auto text-xs text-ctp-overlay1">{IS_MAC ? '⌘↵' : 'Ctrl+Enter'}</span>
@@ -660,7 +644,7 @@ export function BuilderStep({ name, projectName, projectPath, seed, draft, onDra
           kind="primary"
           data-testid="new-agent-builder-create"
           onClick={create}
-          disabled={busy || !canCreate || !!limitProblem || projectionBlocked}
+          disabled={busy || !canCreate || !!limitProblem || projection.blocked}
           aria-busy={busy || undefined}
           className="focus-ring"
         >
