@@ -18,6 +18,19 @@ export function readThen<T>(read: () => Promise<T>, show: (value: T) => void, fa
 }
 
 /**
+ * Shows a value main broadcasts: `read` once, then each one `follow` hears. A
+ * broadcast that lands before the read is newer, so it is kept. Returns the clean-up.
+ */
+export function readAndFollow<T>(
+  follow: (heard: (value: T) => void) => () => void, read: () => Promise<T>, show: (value: T) => void, fail?: (err: unknown) => void,
+): () => void {
+  let dropRead = () => {};
+  const unfollow = follow((value) => { dropRead(); show(value); });
+  dropRead = readThen(read, show, fail);
+  return () => { dropRead(); unfollow(); };
+}
+
+/**
  * What `read` answers, asked while `active` and again whenever `deps` change.
  * `empty` shows until the first answer, while inactive and, unless `failed` says
  * otherwise, after a failure; a re-read keeps the last answer up until the new

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { DispatcherState } from '../../../shared/dispatcher-types';
+import { readAndFollow } from '../../hooks/useRead';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 
 export interface DispatcherRead {
@@ -21,29 +22,13 @@ export function useDispatcherRead(): DispatcherRead {
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
 
-  useEffect(() => {
-    let cancelled = false;
-    let changed = false;
-    const unsubscribe = window.clubhouse.dispatcher.onChanged((next) => {
-      changed = true;
-      setState(next);
-      setError(null);
-    });
-    window.clubhouse.dispatcher.get().then((next) => {
-      // A broadcast that lands before the read is newer, so keep it.
-      if (!cancelled && !changed) {
-        setState(next);
-        setError(null);
-      }
-    }).catch((err: unknown) => {
-      // telemetry-exempt: shown by the page that reads it, with Retry.
-      if (!cancelled && !changed) setError(ipcErrorMessage(err));
-    });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [attempt]);
+  useEffect(() => readAndFollow(
+    (heard) => window.clubhouse.dispatcher.onChanged(heard),
+    () => window.clubhouse.dispatcher.get(),
+    (next) => { setState(next); setError(null); },
+    // Shown by the page that reads it, with Retry.
+    (err) => setError(ipcErrorMessage(err)),
+  ), [attempt]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   return { state, error, retry };
