@@ -32,8 +32,8 @@ import * as annexServer from '../services/annex-server';
 import * as annexPeers from '../services/annex-peers';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { assertDesktopChatAnswer } from '../../shared/desktop-mobile-commands';
-import { stringArg, numberArg, objectArg, arrayArg, booleanArg, nullableArg, digestSinceArg, withHostSender, withHostValidatedArgs } from './validation';
-import { assertHumanWindow, handle, personOnly } from './handle';
+import { stringArg, numberArg, objectArg, arrayArg, booleanArg, nullableArg, digestSinceArg, withHostSender } from './validation';
+import { assertHumanWindow, handle, handleNoArgs, handleWithEvent, personOnly } from './handle';
 import { agentFileRules, reviewedOperationHandler, withReadProof } from './reviewed-operation-handler';
 import type { GroupProjectCreateOptions } from '../../shared/group-project-types';
 import { parseHostAvailabilityTarget, parseHostAvailabilityChange } from '../../shared/host-availability';
@@ -86,37 +86,51 @@ const person = {
   groups: personOnly('group_parity_human_window_required'),
 };
 
+/**
+ * Runs what a person at a window asked for. `signal` aborts when that window closes, and `current` refuses
+ * once it closed or its page is no longer the main frame.
+ */
+async function whileWindowIsOpen<T>(event: Electron.IpcMainInvokeEvent, refusal: string, run: (signal: AbortSignal, current: () => void) => Promise<T>): Promise<T> {
+  const frame = event.senderFrame, controller = new AbortController();
+  const current = () => {
+    if (controller.signal.aborted || !BrowserWindow.fromWebContents(event.sender) || !frame || frame !== event.sender.mainFrame) throw new Error(refusal);
+  };
+  current();
+  const retire = () => controller.abort();
+  event.sender.once('destroyed', retire);
+  try { return await run(controller.signal, current); }
+  finally { event.sender.off('destroyed', retire); }
+}
+
+/** Calls `leave` whenever the page is left: the window closes, or its main frame opens another document. Returns how to stop. */
+function onPageLeave(sender: Electron.WebContents, leave: () => void): () => void {
+  const navigate = (_event: Electron.Event, _url: string, isSameDocument: boolean, isMainFrame: boolean) => { if (isMainFrame && !isSameDocument) leave(); };
+  sender.once('destroyed', leave);
+  sender.on('did-start-navigation', navigate);
+  return () => { sender.off('destroyed', leave); sender.off('did-start-navigation', navigate); };
+}
+
 export function registerAnnexClientHandlers(): void {
-  ipcMain.handle(IPC.ANNEX_CLIENT.UPDATE_RECOVERY, withHostValidatedArgs([host, objectArg<UpdateRecoveryAction>({ optional: true })], async (event, fingerprint, action) => {
-    assertHumanWindow(event, 'Update recovery requires a local Clubhouse window.');
-    if (action !== undefined && !isUpdateRecoveryAction(action)) throw new Error('Invalid update recovery action.');
-    const controller = new AbortController();
-    const retired = () => controller.abort();
-    event.sender.once('destroyed', retired);
-    try { return await annexClient.requestUpdateRecovery(fingerprint, action, controller.signal); }
-    finally { event.sender.off('destroyed', retired); }
-  }, IPC.ANNEX_CLIENT.UPDATE_RECOVERY));
+  handleWithEvent(IPC.ANNEX_CLIENT.UPDATE_RECOVERY, [host, objectArg<UpdateRecoveryAction>({ optional: true })], (event, fingerprint, action) =>
+    whileWindowIsOpen(event, 'Update recovery requires a local Clubhouse window.', async (signal) => {
+      if (action !== undefined && !isUpdateRecoveryAction(action)) throw new Error('Invalid update recovery action.');
+      return annexClient.requestUpdateRecovery(fingerprint, action, signal);
+    }));
   handle(IPC.ANNEX_CLIENT.PROJECT_MANAGEMENT, [host, stringArg(), objectArg()], (machine, operation, input) => {
     if (!['add', 'preview', 'close', 'settings', 'update', 'defaults', 'save-defaults', 'reset-preview', 'reset', 'imports', 'cancel-import'].includes(operation)) throw new Error('Unknown project operation');
     return annexClient.requestProjectManagement(machine, operation as ProjectManagementOperation, input as Record<string, unknown>);
   });
   handle(IPC.ANNEX_CLIENT.GET_APP_SETTINGS, [host], annexClient.requestAppSettings);
-  ipcMain.handle(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, withHostValidatedArgs([host, objectArg()], async (event, fingerprint, input) => {
-    assertHumanWindow(event, 'App settings require a local Clubhouse window.');
-    const patch = parseRemoteAppSettingsPatch(input);
-    if (!patch) throw new Error('Invalid app settings patch.');
-    const controller = new AbortController();
-    const retired = () => controller.abort();
-    event.sender.once('destroyed', retired);
-    try { return await annexClient.requestAppSettings(fingerprint, patch, controller.signal); }
-    finally { event.sender.off('destroyed', retired); }
-  }, IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS));
+  handleWithEvent(IPC.ANNEX_CLIENT.PATCH_APP_SETTINGS, [host, objectArg()], (event, fingerprint, input) =>
+    whileWindowIsOpen(event, 'App settings require a local Clubhouse window.', async (signal) => {
+      const patch = parseRemoteAppSettingsPatch(input);
+      if (!patch) throw new Error('Invalid app settings patch.');
+      return annexClient.requestAppSettings(fingerprint, patch, signal);
+    }));
 
   // A saved loopback address on a port Annex listens on now reaches this machine (#3608).
   annexClient.setOwnListenerPortsProvider(annexServer.liveListenerPorts);
-  ipcMain.handle(IPC.ANNEX_CLIENT.GET_SATELLITES, withHostSender(() => {
-    return annexClient.getSatellites();
-  }, IPC.ANNEX_CLIENT.GET_SATELLITES));
+  handleNoArgs(IPC.ANNEX_CLIENT.GET_SATELLITES, () => annexClient.getSatellites());
 
   // The second argument (a bearer token) is still accepted for older callers and ignored:
   // satellites authenticate this machine by its pinned certificate.
@@ -132,13 +146,8 @@ export function registerAnnexClientHandlers(): void {
     annexClient.retry(fingerprint);
   });
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.SCAN, withHostSender(() => {
-    annexClient.scan();
-  }, IPC.ANNEX_CLIENT.SCAN));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.GET_DISCOVERED, withHostSender(() => {
-    return annexClient.getDiscoveredServices();
-  }, IPC.ANNEX_CLIENT.GET_DISCOVERED));
+  handleNoArgs(IPC.ANNEX_CLIENT.SCAN, () => { annexClient.scan(); });
+  handleNoArgs(IPC.ANNEX_CLIENT.GET_DISCOVERED, () => annexClient.getDiscoveredServices());
 
   handle(IPC.ANNEX_CLIENT.PAIR_WITH, [host, stringArg()], async (fingerprint, pin) => {
     const result = await annexClient.pairWithService(fingerprint, pin);
@@ -272,12 +281,12 @@ export function registerAnnexClientHandlers(): void {
   handle(IPC.ANNEX_CLIENT.SET_SATELLITE_HOST, [host, stringArg({ minLength: 0, maxLength: 300 })], annexClient.setSatelliteHost);
 
   // Forget all satellites (disconnect all + remove all peers + clear state)
-  ipcMain.handle(IPC.ANNEX_CLIENT.FORGET_ALL_SATELLITES, withHostSender(() => {
+  handleNoArgs(IPC.ANNEX_CLIENT.FORGET_ALL_SATELLITES, () => {
     const forgotten = annexPeers.listPeers().filter((p) => p.role !== 'controller').map((p) => p.fingerprint);
     annexClient.forgetAllSatellites();
     // Members also had connections to this machine: cut those too.
     for (const fingerprint of forgotten) noLongerController(fingerprint);
-  }, IPC.ANNEX_CLIENT.FORGET_ALL_SATELLITES));
+  });
 
   handle(IPC.ANNEX_CLIENT.FILE_OPERATION, [host, stringArg(), objectArg<RemoteFileRequest>()], annexClient.requestFileOperation);
 
@@ -329,7 +338,7 @@ export function registerAnnexClientHandlers(): void {
         payload: { agentId, base64, mimeType },
       }));
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, withHostValidatedArgs(
+  handleWithEvent(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL,
     [host, stringArg(), stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
     async (event, satelliteId, sessionId, projectId, agentId, worktreeId) => {
       if (worktreeId !== undefined) {
@@ -348,15 +357,14 @@ export function registerAnnexClientHandlers(): void {
           annexClient.sendToSatellite,
         );
       }
-    }, IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL,
-  ));
+    });
   handle(IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL,
     [host, stringArg()],
     async (satelliteId, sessionId) => { await requestRemoteShell(satelliteId, 'pty:close', { sessionId }, annexClient.sendToSatellite); });
 
   handle(IPC.ANNEX_CLIENT.OPERATION_RECEIPT, [host, stringArg()], annexClient.requestOperationReceipt);
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.GIT_OPERATION, withHostValidatedArgs(
+  handleWithEvent(IPC.ANNEX_CLIENT.GIT_OPERATION,
     [host, stringArg(), objectArg()],
     async (event, satelliteId, projectId, params) => {
       const gitParams = params as GitOperationParams;
@@ -372,8 +380,7 @@ export function registerAnnexClientHandlers(): void {
         }
       }
       return annexClient.requestGitOperation(satelliteId, projectId, gitParams);
-    }, IPC.ANNEX_CLIENT.GIT_OPERATION,
-  ));
+    });
 
   handle(IPC.ANNEX_CLIENT.SESSION_RESUME, [host, stringArg(), stringArg(), stringArg({ optional: true })], annexClient.requestSessionResume);
   handle(IPC.ANNEX_CLIENT.SESSION_LIST, [host, stringArg(), stringArg(), stringArg({ optional: true })], annexClient.requestSessionList);
@@ -591,18 +598,16 @@ export function registerAnnexClientHandlers(): void {
   handle(IPC.ANNEX_CLIENT.GP_SET_POLLING, [host, stringArg(), booleanArg()], annexClient.requestGroupProjectSetPolling);
 
   // Group Project proxy: lead and admin on a satellite's group project (#3360)
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_GET_ROLES, withHostValidatedArgs(
+  handleWithEvent(IPC.ANNEX_CLIENT.GP_GET_ROLES,
     [host, stringArg()],
-    async (event, satelliteId, groupProjectId) => annexClient.requestGroupProjectRoles(satelliteId, groupProjectId, humanRoleWindow(event)), IPC.ANNEX_CLIENT.GP_GET_ROLES,
-  ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.GP_SET_ROLE, withHostValidatedArgs(
+    async (event, satelliteId, groupProjectId) => annexClient.requestGroupProjectRoles(satelliteId, groupProjectId, humanRoleWindow(event)));
+  handleWithEvent(IPC.ANNEX_CLIENT.GP_SET_ROLE,
     [host, stringArg(), stringArg(), stringArg(), stringArg(), stringArg()],
     async (event, satelliteId, groupProjectId, agentId, role, mode, revision) => {
       if (role !== 'lead' && role !== 'admin') throw new Error('Role must be lead or admin.');
       if (mode !== 'allow' && mode !== 'ask' && mode !== 'off') throw new Error('Mode must be allow, ask or off.');
       return annexClient.requestGroupProjectSetRole(satelliteId, groupProjectId, agentId, role, mode, revision, humanRoleWindow(event));
-    }, IPC.ANNEX_CLIENT.GP_SET_ROLE,
-  ));
+    });
   // Group Project parity: membership writes and cross-host creation (#4677)
   person.groups(IPC.ANNEX_CLIENT.GP_ADD_MEMBER,
     [host, stringArg({ maxLength: 200 }), stringArg({ maxLength: 300 })],
@@ -649,60 +654,38 @@ export function registerAnnexClientHandlers(): void {
         : await annexClient.requestGroupParityCreateOnHost(satelliteId, host, name);
     return res.outcome;
   });
-  bindOperationIpc<Parameters<typeof ipcMain.handle>[1]>('host-availability', (channel, handler) => ipcMain.handle(channel, handler), withHostSender(async (event, rawTarget: unknown, rawChange?: unknown) => {
-    const frame = event.senderFrame;
-    const controller = new AbortController();
-    const retired = () => controller.abort();
-    const current = () => {
-      if (controller.signal.aborted || !BrowserWindow.fromWebContents(event.sender) || !frame || frame !== event.sender.mainFrame) throw new Error('availability_human_window_required');
-    };
-    current();
-    const target = parseHostAvailabilityTarget(rawTarget);
-    const change = rawChange === undefined ? undefined : parseHostAvailabilityChange(rawChange);
-    if (!target || change === null) throw new Error('invalid_availability_change');
-    event.sender.once('destroyed', retired);
-    try {
-      if (target.kind === 'remote') return change ? await annexClient.patchHostAvailability(target.fingerprint, change, controller.signal)
-        : await annexClient.requestHostAvailability(target.fingerprint, controller.signal);
+  bindOperationIpc<Parameters<typeof ipcMain.handle>[1]>('host-availability', (channel, handler) => ipcMain.handle(channel, handler), withHostSender((event, rawTarget: unknown, rawChange?: unknown) =>
+    whileWindowIsOpen(event as Electron.IpcMainInvokeEvent, 'availability_human_window_required', async (signal, current) => {
+      const target = parseHostAvailabilityTarget(rawTarget);
+      const change = rawChange === undefined ? undefined : parseHostAvailabilityChange(rawChange);
+      if (!target || change === null) throw new Error('invalid_availability_change');
+      if (target.kind === 'remote') return change ? annexClient.patchHostAvailability(target.fingerprint, change, signal)
+        : annexClient.requestHostAvailability(target.fingerprint, signal);
       const host = await import('../services/host-availability-host');
       current();
-      if (change) return await withSettingsSurface('ui', undefined, () => host.changeHostAvailability(change, current));
+      if (change) return withSettingsSurface('ui', undefined, () => host.changeHostAvailability(change, current));
       const result = host.hostAvailability.read(); current(); return result;
-    } finally { event.sender.off('destroyed', retired); }
-  }, IPC.ANNEX_CLIENT.HOST_AVAILABILITY), IPC.ANNEX_CLIENT.HOST_AVAILABILITY);
+    }), IPC.ANNEX_CLIENT.HOST_AVAILABILITY), IPC.ANNEX_CLIENT.HOST_AVAILABILITY);
 
   ipcMain.handle(IPC.ANNEX_CLIENT.STARTUP_STATUS, withHostSender(async (event, fingerprint: unknown) => {
     if (typeof fingerprint !== 'string' || !fingerprint || fingerprint.length > 256) throw new Error('invalid_startup_target');
-    const frame = event.senderFrame, controller = new AbortController();
-    const current = () => {
-      if (controller.signal.aborted || !BrowserWindow.fromWebContents(event.sender) || !frame || frame !== event.sender.mainFrame) throw new Error('startup_human_window_required');
-    };
-    current();
-    const retired = () => controller.abort();
-    event.sender.once('destroyed', retired);
-    try {
+    return whileWindowIsOpen(event as Electron.IpcMainInvokeEvent, 'startup_human_window_required', async (signal, current) => {
       const { probeStartupStatus } = await import('../services/annex-startup-probe');
       current();
-      const result = await probeStartupStatus(fingerprint, current, controller.signal);
+      const result = await probeStartupStatus(fingerprint, current, signal);
       current(); return result;
-    } finally { event.sender.off('destroyed', retired); }
+    });
   }, IPC.ANNEX_CLIENT.STARTUP_STATUS));
 
-  const relationshipHuman = (event: Electron.IpcMainInvokeEvent) => {
-    assertHumanWindow(event, 'Relationship controls require the application main-frame human UI.');
-  };
-  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW, withHostValidatedArgs([host, objectArg()], (event, host, selection) => {
-    relationshipHuman(event); return annexClient.requestRelationshipView(host, parseRelationshipSelection(selection));
-  }, IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW));
-  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT, withHostValidatedArgs([host, objectArg(), stringArg({ maxLength: 8192 }), objectArg()], (event, host, selection, readToken, action) => {
-    relationshipHuman(event); return annexClient.requestRelationshipAdmit(host, parseRelationshipSelection(selection), readToken, parseRelationshipAction(action));
-  }, IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT));
-  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT, withHostValidatedArgs([host, objectArg()], (event, host, admission) => {
-    relationshipHuman(event); return annexClient.requestRelationshipSubmit(host, parseRelationshipAdmission(admission));
-  }, IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT));
-  ipcMain.handle(IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS, withHostValidatedArgs([host, objectArg()], (event, host, admission) => {
-    relationshipHuman(event); return annexClient.requestRelationshipStatus(host, parseRelationshipAdmission(admission));
-  }, IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS));
+  const relationships = personOnly('Relationship controls require the application main-frame human UI.');
+  relationships(IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW, [host, objectArg()], (host, selection) =>
+    annexClient.requestRelationshipView(host, parseRelationshipSelection(selection)));
+  relationships(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT, [host, objectArg(), stringArg({ maxLength: 8192 }), objectArg()], (host, selection, readToken, action) =>
+    annexClient.requestRelationshipAdmit(host, parseRelationshipSelection(selection), readToken, parseRelationshipAction(action)));
+  relationships(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT, [host, objectArg()], (host, admission) =>
+    annexClient.requestRelationshipSubmit(host, parseRelationshipAdmission(admission)));
+  relationships(IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS, [host, objectArg()], (host, admission) =>
+    annexClient.requestRelationshipStatus(host, parseRelationshipAdmission(admission)));
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, withHostSender(async (event, host: string, action: string, raw: unknown) => {
     assertHumanWindow(event, 'agent_helper_template_human_window_required');
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
@@ -746,17 +729,14 @@ export function registerAnnexClientHandlers(): void {
       if (!window || window.isDestroyed() || BrowserWindow.fromWebContents(event.sender) !== window
         || controller.signal.aborted || !frame || frame !== event.sender.mainFrame) throw new Error('pairing_recovery_human_window_required');
     };
-    const navigate = (_event: Electron.Event, _url: string, isSameDocument: boolean, isMainFrame: boolean) => { if (isMainFrame && !isSameDocument) retire(); };
-    const retire = () => controller.abort();
     current(); stringArg({ minLength: 1, maxLength: 256 })(fingerprint, 'fingerprint');
     const request = parsePairingRecoveryRequest(raw);
     if (!request) throw new Error('invalid_pairing_recovery_request');
-    event.sender.once('destroyed', retire);
-    event.sender.on('did-start-navigation', navigate);
+    const stopWatching = onPageLeave(event.sender, () => controller.abort());
     try {
       const result = await annexClient.requestPairingRecovery(fingerprint as string, request, controller.signal);
       current(); return result;
-    } finally { event.sender.off('destroyed', retire); event.sender.off('did-start-navigation', navigate); }
+    } finally { stopWatching(); }
   }, IPC.ANNEX_CLIENT.PAIRING_RECOVERY));
 
   const terminalDropWindows = new WeakSet<Electron.WebContents>();
@@ -767,10 +747,7 @@ export function registerAnnexClientHandlers(): void {
     if (!terminalDropWindows.has(event.sender)) {
       terminalDropWindows.add(event.sender);
       const id = event.sender.id;
-      const navigate = (_event: Electron.Event, _url: string, isSameDocument: boolean, isMainFrame: boolean) => { if (isMainFrame && !isSameDocument) retire(); };
-      const retire = () => annexClient.retireTerminalDropWindow(id);
-      event.sender.once('destroyed', retire);
-      event.sender.on('did-start-navigation', navigate);
+      onPageLeave(event.sender, () => annexClient.retireTerminalDropWindow(id));
     }
     return event.sender.id;
   };
@@ -796,9 +773,7 @@ export function registerAnnexClientHandlers(): void {
     const sender = event.sender, id = sender.id;
     if (!fileWatchWindows.has(sender)) {
       fileWatchWindows.add(sender);
-      const navigate = (_event: Electron.Event, _url: string, isSameDocument: boolean, isMainFrame: boolean) => { if (isMainFrame && !isSameDocument) retire(); };
-      const retire = () => annexClient.retireRemoteFileWatchWindow(id);
-      sender.once('destroyed', retire); sender.on('did-start-navigation', navigate);
+      onPageLeave(sender, () => annexClient.retireRemoteFileWatchWindow(id));
     }
     return { id, current: () => !sender.isDestroyed() && !window.isDestroyed() && BrowserWindow.fromWebContents(sender) === window && sender.mainFrame === frame };
   };
@@ -840,13 +815,13 @@ export function registerAnnexClientHandlers(): void {
     otherRead: (action, raw, host, document) => action === 'inventory' && isAgentFileTarget(raw) ? annexClient.requestAgentProviderSkillsInventory(host, raw, document) : undefined,
     read: annexClient.requestAgentProviderSkills, review: annexClient.reviewAgentProviderSkills, submit: annexClient.submitAgentProviderSkills, outcome: annexClient.requestAgentProviderSkillsOutcome,
   }));
-  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_HOOKS, withHostValidatedArgs(
+  handleWithEvent(IPC.ANNEX_CLIENT.MANAGED_HOOKS,
     [stringArg({ maxLength: 256 }), objectArg<ManagedSetupTarget>({ validate: isManagedSetupTarget }), objectArg<RemoteHookRequest>({ validate: isRemoteHookRequest })],
     async (event, host, target, request) => {
       const document = instructionDocument(event);
       const result = await annexClient.requestManagedHooks(host, target, request, document);
       document.current(); return result;
-    }, IPC.ANNEX_CLIENT.MANAGED_HOOKS));
+    });
   ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_SETUP, reviewedOperationHandler(IPC.ANNEX_CLIENT.MANAGED_SETUP, openDocument, {
     prefix: 'managed_setup', isTarget: isManagedSetupTarget, changeKeys: ['target', 'revision', 'setup', 'readProof'], isChange: withReadProof(isManagedSetupChange),
     read: annexClient.requestManagedSetup, review: annexClient.reviewManagedSetup, submit: annexClient.submitManagedSetup, outcome: annexClient.requestManagedSetupOutcome,

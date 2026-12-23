@@ -259,11 +259,11 @@ describe('annex-client-handlers', () => {
       expect(annexClient.requestRelationshipSubmit).not.toHaveBeenCalled();
       expect(annexClient.requestRelationshipStatus).not.toHaveBeenCalled();
     });
-    it('rejects missing app windows and strict unsupported wire shapes without a request', () => {
+    it('rejects missing app windows and strict unsupported wire shapes without a request', async () => {
       vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(null);
       expect(() => handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_VIEW)!(event, 'selected-host', selection)).toThrow(HOST_SENDER_REFUSED_ERROR);
-      expect(() => handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT)!(event, 'selected-host', selection, 'original-read', { ...action, source: 'helper' })).toThrow('invalid_relationship_action');
-      expect(() => handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT)!(event, 'selected-host', { ...admission, replay: true })).toThrow('invalid_relationship_admission');
+      await expect(handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT)!(event, 'selected-host', selection, 'original-read', { ...action, source: 'helper' })).rejects.toThrow('invalid_relationship_action');
+      await expect(handlers.get(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT)!(event, 'selected-host', { ...admission, replay: true })).rejects.toThrow('invalid_relationship_admission');
       expect(annexClient.requestRelationshipView).not.toHaveBeenCalled(); expect(annexClient.requestRelationshipSubmit).not.toHaveBeenCalled();
     });
   });
