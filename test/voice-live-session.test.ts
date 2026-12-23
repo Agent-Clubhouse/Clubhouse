@@ -200,11 +200,9 @@ describe('attach and events', () => {
     expect(events[2]).toMatchObject({ delegationId: 'item_9tA2', target: 'client' });
 
     const commentaryId = session.appendCommentary('item_9tA2', 'Checking with the Dispatcher.');
-    session.appendThinking('item_9tA2', '');
-    await waitFor(() => fake.received.length >= 2);
+    await waitFor(() => fake.received.length >= 1);
     expect(fake.received).toEqual([
       { type: 'session.commentary.append', event_id: commentaryId, delegation_id: 'item_9tA2', content: 'Checking with the Dispatcher.' },
-      { type: 'session.thinking.append', event_id: expect.any(String), delegation_id: 'item_9tA2', content: '' },
     ]);
     await session.close();
   });

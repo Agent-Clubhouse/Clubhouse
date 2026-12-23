@@ -326,12 +326,10 @@ export class LiveSession {
 
   /** Spoken progress or a result for a delegation (`session.commentary.append`). */
   appendCommentary(delegationId: string, content: string): string {
-    return this.appendText('session.commentary.append', delegationId, content);
-  }
-
-  /** Silent progress for a delegation (`session.thinking.append`). */
-  appendThinking(delegationId: string, content: string): string {
-    return this.appendText('session.thinking.append', delegationId, content);
+    if (!isLiveId(delegationId)) throw new LiveSessionError('bad_delegation', 'That delegation id is not valid.');
+    const eventId = `ch_c_${++this.eventCounter}`;
+    this.send({ type: 'session.commentary.append', event_id: eventId, delegation_id: delegationId, content: cutText(content, COMMENTARY_MAX_CHARS) });
+    return eventId;
   }
 
   /**
@@ -380,13 +378,6 @@ export class LiveSession {
       this.finish(this.closedWith ?? { reason: 'close_requested' });
     }
     return this.closedWith ?? { reason: 'close_requested' };
-  }
-
-  private appendText(type: 'session.commentary.append' | 'session.thinking.append', delegationId: string, content: string): string {
-    if (!isLiveId(delegationId)) throw new LiveSessionError('bad_delegation', 'That delegation id is not valid.');
-    const eventId = `ch_${type === 'session.commentary.append' ? 'c' : 't'}_${++this.eventCounter}`;
-    this.send({ type, event_id: eventId, delegation_id: delegationId, content: cutText(content, COMMENTARY_MAX_CHARS) });
-    return eventId;
   }
 
   private receive(data: Buffer | ArrayBuffer | Buffer[]): void {
