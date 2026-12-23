@@ -312,10 +312,7 @@ function evaluateLocalAgentFromCache(
     nearLimitPercent: options.nearLimitPercent,
   });
 
-  if (result.kind === 'unknown') {
-    tracker.recordUnknown(machine.id, agent.id, agent.provider, now);
-    return;
-  }
+  if (result.kind === 'unknown') return;
 
   // Update hysteresis recovery independently for every readable window, leaving unknown windows untouched.
   const readableWindows = extractReadableWindows(agent.provider, quota, now, {
@@ -671,10 +668,7 @@ export function observeRemoteProviderQuotas(
         nearLimitPercent: options.nearLimitPercent,
       });
 
-      if (result.kind === 'unknown') {
-        tracker.recordUnknown(machineId, agent.id, provider, now);
-        continue;
-      }
+      if (result.kind === 'unknown') continue;
 
       const readableWindows = extractReadableWindows(provider, quota, now, { ...(model && { model }) });
       if (readableWindows.length > 0) {
@@ -828,26 +822,6 @@ export function flushQuotaStallAlerts(): Promise<void> {
   );
   deliveryChain = run.catch((): void => undefined);
   return run;
-}
-
-/** Read-only snapshot of active (non-expired) durable-agent quota alerts, including pending coalesced alerts. */
-export function getActiveQuotaStallAlerts(now: number = deps.now()): QuotaStallAlert[] {
-  const byKey = new Map<string, QuotaStallAlert>();
-  for (const alert of tracker.getActive(now)) {
-    byKey.set(quotaAlertKey(alert.machine.id, alert.agent.id, alert.provider, alert.limitingWindow), alert);
-  }
-  for (const [key, entry] of pending) {
-    const resetMs = entry.alert.resetsAt ? Date.parse(entry.alert.resetsAt) : null;
-    if (resetMs !== null && Number.isFinite(resetMs) && resetMs <= now) continue;
-    const prev = byKey.get(key);
-    if (!prev || entry.alert.state === 'exhausted') byKey.set(key, entry.alert);
-  }
-  return [...byKey.values()];
-}
-
-/** Stop monitoring and discard any pending coalesced deliveries (fencing in-flight batches). */
-export function stopQuotaStallMonitor(): void {
-  stopHandle?.();
 }
 
 /**

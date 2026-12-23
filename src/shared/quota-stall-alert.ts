@@ -488,70 +488,6 @@ export class QuotaAlertTracker {
     }
   }
 
-  /**
-   * Observe a single healthy window reading for an agent/provider. Re-arms
-   * tracked alerts when the window rolled over or usage dropped below clearPercent.
-   */
-  recordHealthy(
-    machineId: string,
-    agentId: string,
-    provider: string,
-    limitingWindow: QuotaWindowName | null,
-    usedPercent: number | null,
-    resetsAt: string | null,
-    now: number,
-  ): void {
-    if (limitingWindow !== null && usedPercent !== null) {
-      this.recordWindowReadings(machineId, agentId, provider, [
-        { windowName: limitingWindow, usedPercent, resetsAt, limitReached: false },
-      ], now);
-      return;
-    }
-    this.prune(now);
-    const prefix = `${machineId.toLowerCase()}|${agentId}|${provider}|`;
-    const nextResetMs = parseMs(resetsAt);
-    for (const [key, entry] of [...this.entries]) {
-      if (!key.startsWith(prefix)) continue;
-      if (entry.resetsAtMs !== null && now >= entry.resetsAtMs) {
-        this.entries.delete(key);
-        continue;
-      }
-      const sameWindow = entry.alert.limitingWindow === limitingWindow || entry.alert.limitingWindow === null;
-      if (!sameWindow) continue;
-      if (entry.resetsAtMs !== null && nextResetMs !== null && !sameReset(entry.resetsAtMs, nextResetMs)) {
-        this.entries.delete(key);
-        continue;
-      }
-      if (usedPercent !== null && usedPercent < this.clearPercent) {
-        this.entries.delete(key);
-      }
-    }
-  }
-
-  /**
-   * Observe an unknown quota reading. Never alerts and never clears an active
-   * runtime stall prematurely; only prunes expired windows.
-   */
-  recordUnknown(machineId: string, agentId: string, provider: string, now: number): void {
-    const prefix = `${machineId.toLowerCase()}|${agentId}|${provider}|`;
-    for (const [key, entry] of [...this.entries]) {
-      if (!key.startsWith(prefix)) continue;
-      if (entry.resetsAtMs !== null && now >= entry.resetsAtMs) this.entries.delete(key);
-    }
-  }
-
-  /** Active (non-expired) alerts currently tracked. */
-  getActive(now: number): QuotaStallAlert[] {
-    this.prune(now);
-    return [...this.entries.values()]
-      .filter((entry) =>
-        entry.resetsAtMs !== null
-          ? entry.resetsAtMs > now
-          : now - entry.alertedAt < this.unknownResetCooldownMs,
-      )
-      .map((entry) => entry.alert);
-  }
-
   prune(now: number): void {
     for (const [key, entry] of [...this.entries]) {
       const expiredReset = entry.resetsAtMs !== null && now >= entry.resetsAtMs;
@@ -559,10 +495,6 @@ export class QuotaAlertTracker {
       const tooOld = now - entry.alertedAt >= QUOTA_ALERT_RETENTION_MS;
       if (expiredReset || expiredUnknown || tooOld) this.entries.delete(key);
     }
-  }
-
-  clear(): void {
-    this.entries.clear();
   }
 }
 
