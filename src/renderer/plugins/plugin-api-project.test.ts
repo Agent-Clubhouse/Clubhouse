@@ -126,6 +126,45 @@ describe('createProjectAPI', () => {
       expect(mockReadTree).toHaveBeenCalledWith('/project/root/.');
     });
   });
+
+  describe('paths outside the project', () => {
+    const outside = ['../other/file.txt', 'src/../../other/file.txt', '..', '/project/other/file.txt', '/project/root-2/file.txt'];
+    const calls: Array<[string, (api: ReturnType<typeof createProjectAPI>, path: string) => Promise<unknown>]> = [
+      ['readFile', (api, path) => api.readFile(path)],
+      ['writeFile', (api, path) => api.writeFile(path, 'x')],
+      ['deleteFile', (api, path) => api.deleteFile(path)],
+      ['fileExists', (api, path) => api.fileExists(path)],
+      ['listDirectory', (api, path) => api.listDirectory(path)],
+    ];
+
+    it.each(calls)('%s refuses them without touching a file', async (_name, call) => {
+      for (const path of outside) await expect(call(createProjectAPI(ctx), path)).rejects.toThrow('Path traversal is not allowed');
+      for (const mock of [mockRead, mockWrite, mockDelete, mockReadTree]) expect(mock).not.toHaveBeenCalled();
+    });
+
+    it('still takes nested paths, names that start with dots, and full paths inside the project', async () => {
+      mockRead.mockResolvedValue('content');
+      const api = createProjectAPI(ctx);
+      for (const path of ['src/a.ts', '.clubhouse/settings.json', '..notes/a..b.md', '/project/root/src/b.ts']) await api.readFile(path);
+      expect(mockRead.mock.calls.map(([path]) => path)).toEqual([
+        '/project/root/src/a.ts', '/project/root/.clubhouse/settings.json', '/project/root/..notes/a..b.md', '/project/root/src/b.ts',
+      ]);
+    });
+
+    it('lists the folders the canvas file tree asks for', async () => {
+      mockReadTree.mockResolvedValue([]);
+      const api = createProjectAPI(ctx);
+      for (const path of ['.', 'src', 'src/deep']) await api.listDirectory(path);
+      expect(mockReadTree.mock.calls.map(([path]) => path)).toEqual(['/project/root/.', '/project/root/src', '/project/root/src/deep']);
+    });
+
+    it('uses the separators of a Windows project', async () => {
+      const api = createProjectAPI({ ...ctx, projectPath: 'C:\\work\\app' });
+      await api.writeFile('src/a.ts', 'x');
+      expect(mockWrite).toHaveBeenCalledWith('C:\\work\\app\\src\\a.ts', 'x');
+      await expect(api.writeFile('..\\other\\a.ts', 'x')).rejects.toThrow('Path traversal is not allowed');
+    });
+  });
 });
 
 describe('createProjectsAPI', () => {
