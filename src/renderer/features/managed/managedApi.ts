@@ -60,6 +60,29 @@ export function errorText(err: unknown): string {
 }
 
 export const managed = () => window.clubhouse.managed;
+
+/**
+ * One request at a time from a dialog or section: `busy` while it runs, then
+ * its error in words. `failed` handles the error itself, before busy ends.
+ */
+export function useManagedAction() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (work: () => Promise<unknown>, failed?: (err: unknown) => Promise<void>): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    try {
+      await work();
+    } catch (err) {
+      // telemetry-exempt: shown to the person beside the control.
+      if (failed) await failed(err);
+      else setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, error, setError, run };
+}
 const onManagedChanged = (reload: () => void) => managed().onChanged(reload);
 
 /**

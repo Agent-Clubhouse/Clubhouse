@@ -10,7 +10,7 @@ import {
   type ProjectPartReview,
   type ProjectPartsInventory,
 } from '../../../shared/managed-agents-types';
-import { errorText, isRefusal, managed, ManagedUiError, partKindLabel, unwrap, useProjectParts } from './managedApi';
+import { errorText, isRefusal, managed, ManagedUiError, partKindLabel, unwrap, useManagedAction, useProjectParts } from './managedApi';
 import { DroppedEnvNote } from './parts-ui';
 import { lineDiff, partAsText } from './stale-edit';
 
@@ -138,8 +138,7 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
   onReread: (item: ProjectPartItem) => void;
 }) {
   const [review, setReview] = useState<ProjectPartReview | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, error, setError, run } = useManagedAction();
   const [name, setName] = useState('');
   const [reuse, setReuse] = useState<string>('');
   // A write may have been applied and the current state couldn't be read, so nothing more is offered.
@@ -157,11 +156,6 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
   const diff = useMemo(() => (review && change
     ? lineDiff(partAsText({ name: change.name, description: '', content: change.content }), partAsText({ name: change.name, description: '', content: review.content }))
     : []), [review, change]);
-  const run = async (fn: () => Promise<void>, failed?: (err: unknown) => Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    try { await fn(); } catch (err) { /* telemetry-exempt: shown to the person */ if (failed) await failed(err); else setError(errorText(err)); } finally { setBusy(false); }
-  };
   const hash = review?.item.hash ?? '';
   // Read this project's part again, and nothing else, so a person's next choice pins what is there now. Resubmits nothing.
   const readAgain = (action: 'add' | 'update') => async (err: unknown) => {

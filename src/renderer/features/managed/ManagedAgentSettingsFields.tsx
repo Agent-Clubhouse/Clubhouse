@@ -11,7 +11,7 @@ import type { DurableAgentConfig } from '../../../shared/types';
 import { normalizeIdleSleep } from '../../../shared/idle-sleep';
 import type { ManagedTemplateSettings } from '../../../shared/managed-agents-types';
 import { Field, selectClass } from '../agents/agentSettingsUi';
-import { errorText, managed, unwrap } from './managedApi';
+import { managed, unwrap, useManagedAction } from './managedApi';
 import {
   EffortSelect, HELPER_TEMPLATE_HELP, HelperTemplateSelect, IDLE_SLEEP_HELP, IdleSleepSelect, effortHelp, useModelEfforts,
 } from './settings-fields';
@@ -22,8 +22,7 @@ import {
  */
 function useLiveSetting(projectPath: string, agentId: string) {
   const [config, setConfig] = useState<DurableAgentConfig | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, run } = useManagedAction();
   const [nonce, setNonce] = useState(0);
   useEffect(() => {
     let cancelled = false;
@@ -37,17 +36,9 @@ function useLiveSetting(projectPath: string, agentId: string) {
     return () => { cancelled = true; off(); };
   }, [projectPath, agentId, nonce]);
   const save = async (settings: ManagedTemplateSettings) => {
-    setSaving(true);
-    setError(null);
-    try {
-      await unwrap(managed().applySettings(projectPath, agentId, settings));
-    } catch (err) {
-      // telemetry-exempt: shown under the row, which goes back to the saved value.
-      setError(errorText(err));
-    } finally {
-      setSaving(false);
-      setNonce((n) => n + 1);
-    }
+    await run(() => unwrap(managed().applySettings(projectPath, agentId, settings)));
+    // An error shows under the row, which goes back to the saved value.
+    setNonce((n) => n + 1);
   };
   return { config, saving, error, save };
 }

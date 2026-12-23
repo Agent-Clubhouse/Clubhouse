@@ -8,7 +8,7 @@ import { formatAgo } from '../agents/states/format';
 import { SettingsPage, settingsError, settingsHelp, settingsInput } from '../settings/SettingsLayout';
 import { PartDialog } from './PartDialog';
 import { PartLibraryTabs, PluginLibrarySection } from './PluginLibrarySection';
-import { errorText, managed, partKindLabel, unwrap, useManagedParts } from './managedApi';
+import { errorText, managed, partKindLabel, unwrap, useManagedAction, useManagedParts } from './managedApi';
 import { failedOutcome } from './partWriteOutcome';
 import { AgentDot, DroppedEnvNote } from './parts-ui';
 
@@ -239,21 +239,12 @@ function PartDetail({ part, onEdit, onFork, onDelete, readLibrary, onLibrary }: 
  */
 export function DeletePartDialog({ part, gone, onClose }: { part: ManagedPartSummary; gone?: boolean; onClose: (deleted: boolean) => void }) {
   const [mode, setMode] = useState<'copy' | 'remove'>('copy');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useManagedAction();
   const inUse = part.usedBy.length > 0;
-  const confirm = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await unwrap(managed().deletePart(part.id, part.revision, inUse ? mode : 'remove'));
-      onClose(true);
-    } catch (err) {
-      // telemetry-exempt: shown in the dialog.
-      setError(errorText(err));
-      setBusy(false);
-    }
-  };
+  const confirm = () => run(async () => {
+    await unwrap(managed().deletePart(part.id, part.revision, inUse ? mode : 'remove'));
+    onClose(true);
+  });
   const n = part.usedBy.length;
   const over = !!gone && !!error;
   return (

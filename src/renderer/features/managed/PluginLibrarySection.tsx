@@ -19,7 +19,7 @@ import { Modal } from '../../components/Modal';
 import { TabList } from '../../components/TabList';
 import { formatAgo } from '../agents/states/format';
 import { settingsError, settingsHelp, settingsInput } from '../settings/SettingsLayout';
-import { errorText, managed, unwrap, useManagedPlugins } from './managedApi';
+import { errorText, managed, unwrap, useManagedAction, useManagedPlugins } from './managedApi';
 import { PluginImpactDialog } from './ImpactDialog';
 import { AgentDot, DroppedEnvNote } from './parts-ui';
 
@@ -90,8 +90,7 @@ export function PluginInspectionDetail({ plugin, onKeepMine }: { plugin: InertMa
   const [detail, setDetail] = useState<ManagedPluginInspection | null>(null);
   const [ownerIndex, setOwnerIndex] = useState(0);
   const [governance, setGovernance] = useState<ManagedPluginMcpGovernanceStatus[]>([]);
-  const [governanceError, setGovernanceError] = useState<string | null>(null);
-  const [governanceBusy, setGovernanceBusy] = useState(false);
+  const { busy: governanceBusy, error: governanceError, setError: setGovernanceError, run: runGovernance } = useManagedAction();
   const owner = detail?.usedBy[ownerIndex];
   const ownerProjectPath = owner?.projectPath, ownerAgentId = owner?.agentId;
 
@@ -111,8 +110,7 @@ export function PluginInspectionDetail({ plugin, onKeepMine }: { plugin: InertMa
 
   const updateGovernance = async (key: string, revoke: boolean) => {
     if (!ownerProjectPath || !ownerAgentId) return;
-    setGovernanceBusy(true); setGovernanceError(null);
-    try {
+    await runGovernance(async () => {
       const prior = governance.find(row => row.constituentKey === key);
       let next: ManagedPluginMcpGovernanceStatus;
       if (revoke && prior?.recordId) {
@@ -123,8 +121,7 @@ export function PluginInspectionDetail({ plugin, onKeepMine }: { plugin: InertMa
         next = await unwrap(managed().reviewPluginMcp(ownerProjectPath, ownerAgentId, plugin.id, key, proposal.recordId, proposal.digest));
       }
       setGovernance(rows => [...rows.filter(row => row.constituentKey !== key), next]);
-    } catch (err) { /* telemetry-exempt: shown in the governance review */ setGovernanceError(errorText(err)); }
-    finally { setGovernanceBusy(false); }
+    });
   };
 
   const [error, setError] = useState<string | null>(null);
@@ -495,35 +492,26 @@ export function PluginLibrarySection() {
   const [selected, setSelected] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [impact, setImpact] = useState<ManagedPluginImpactPreview | null>(null);
-  const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+  const { busy, error: lifecycleError, run } = useManagedAction();
   const [notice, setNotice] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const review = async (request: ManagedPluginLifecycleRequest) => {
-    setBusy(true); setLifecycleError(null); setNotice(null);
-    try { setImpact(await unwrap(managed().previewPluginImpact(request))); }
-    catch (err) { /* telemetry-exempt: shown in library */ setLifecycleError(errorText(err)); }
-    finally { setBusy(false); }
+    setNotice(null);
+    await run(async () => setImpact(await unwrap(managed().previewPluginImpact(request))));
   };
   const commit = async () => {
     if (!impact?.confirmationToken) return;
-    setBusy(true); setLifecycleError(null);
-    try {
-      const receipt = await unwrap(managed().commitPluginImpact(impact.pluginId, impact.confirmationToken, impact.targetPlanDigest));
+    const { pluginId, confirmationToken, targetPlanDigest } = impact;
+    await run(async () => {
+      const receipt = await unwrap(managed().commitPluginImpact(pluginId, confirmationToken, targetPlanDigest));
       setNotice(`Plugin ${receipt.operation} committed at revision ${receipt.revision}. ${receipt.status === 'partial' ? `Cleanup failed for ${receipt.consumers.filter(consumer => consumer.status === 'failed').map(consumer => consumer.id).join(', ')}; inspect these setups before retrying.` : 'Running agents keep their launch setup until their next start.'}`);
       setImpact(null); reload();
-    } catch (err) { /* telemetry-exempt: shown in review */ setLifecycleError(errorText(err)); }
-    finally { setBusy(false); }
+    });
   };
-  const keepMine = async (plugin: InertManagedPartSummary, target: ManagedPluginForkTarget, name: string) => {
-    setBusy(true); setLifecycleError(null);
-    try {
-      const receipt = await unwrap(managed().forkPlugin(plugin.id, target, name));
-      setNotice(receipt.status === 'partial' ? `Independent copy ${receipt.forkId} was created, but assignment failed. Inspect it before retrying.` : 'Independent copy assigned. Other consumers keep the shared plugin.');
-      reload();
-    } catch (err) { /* telemetry-exempt: shown in library */ setLifecycleError(errorText(err)); }
-    finally { setBusy(false); }
-  };
-
+  const keepMine = (plugin: InertManagedPartSummary, target: ManagedPluginForkTarget, name: string) => run(async () => {
+    const receipt = await unwrap(managed().forkPlugin(plugin.id, target, name));
+    setNotice(receipt.status === 'partial' ? `Independent copy ${receipt.forkId} was created, but assignment failed. Inspect it before retrying.` : 'Independent copy assigned. Other consumers keep the shared plugin.');
+    reload();
+  });
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
