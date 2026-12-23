@@ -2,17 +2,15 @@ import { isValidPluginId } from './manifest-validator';
 import { isProviderSkillName } from './remote-agent-provider-skills';
 import { isSafeRemoteConfigId } from './remote-durable-config';
 import type { McpServerEntry, ProjectConfigBreakdown, ProvenancedConfigItem } from './types';
-import { isRecord } from './records';
-import { either, isString, listOf, oneOf, openRecord, optional, type Check, type Checked } from './shapes';
+import { either, isString, listOf, mapOf, oneOf, openRecord, optional, type Check, type Checked } from './shapes';
 
 export const AGENT_CONFIG_PARITY_LIMITS = {
   maxResponseBytes: 512 * 1024,
   maxKnownPluginIds: 200,
 } as const;
 
-const isTextByName = (v: unknown): v is Record<string, string> => isRecord(v) && Object.values(v).every(isString);
 const isMcpServerEntry: Check<McpServerEntry> = openRecord({
-  name: isString, command: isString, scope: oneOf('project'), args: optional(listOf(isString)), env: optional(isTextByName),
+  name: isString, command: isString, scope: oneOf('project'), args: optional(listOf(isString)), env: optional(mapOf(isString)),
 });
 const isMcpServers = openRecord({ version: oneOf(1), projectId: isString, agentId: isString, servers: listOf(isMcpServerEntry) });
 export type RemoteMcpServersResponse = Checked<typeof isMcpServers>;
