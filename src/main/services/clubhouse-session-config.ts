@@ -17,6 +17,7 @@ import {
   isEnvReference,
 } from './clubhouse-mcp/injection';
 import {
+  cutRanges,
   parseJsonc,
   toPlain,
   type JsoncMember,
@@ -487,14 +488,6 @@ function skipJsoncTrivia(text: string, pos: number, limit: number): number {
     break;
   }
   return i;
-}
-
-function cutRanges(text: string, ranges: Array<[number, number]>): string {
-  let out = text;
-  for (const [a, b] of [...ranges].sort((x, y) => y[0] - x[0])) {
-    out = out.slice(0, a) + out.slice(b);
-  }
-  return out;
 }
 
 /** CRLF-safe span removal for one member of a JSONC object, preserving surrounding comments. */

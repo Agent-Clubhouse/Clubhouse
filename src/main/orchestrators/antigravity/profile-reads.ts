@@ -132,6 +132,13 @@ export function memberOf(node: JsoncNode, key: string): JsoncMember | undefined 
   return found.length > 1 ? 'duplicate' : found[0];
 }
 
+/** `text` without these ranges, which don't overlap. */
+export function cutRanges(text: string, ranges: Array<[number, number]>): string {
+  let out = text;
+  for (const [a, b] of [...ranges].sort((x, y) => y[0] - x[0])) out = out.slice(0, a) + out.slice(b);
+  return out;
+}
+
 /** Plain JS value of a node (for small, already allowlisted reads). */
 export function toPlain(node: JsoncNode): unknown {
   if (node.kind === 'value') return node.value;
