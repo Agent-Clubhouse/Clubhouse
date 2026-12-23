@@ -1749,8 +1749,6 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
 
     case 'hook:event':
     case 'agent:status':
-    case 'structured:event': // satellites on versions before structured mode was removed
-    case 'agent:spawned':
     case 'agent:woken':
     case 'agent:completed':
     case 'canvas:mutation:error':
@@ -1758,9 +1756,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
     case 'permission:response':
     case 'theme:changed':
       broadcastSatelliteEvent(sat.id, type, msg.payload);
-      if (type === 'hook:event' || type === 'agent:status' || type === 'agent:woken' || type === 'agent:completed' || type === 'permission:request') {
-        publishRemoteAgentEvent(sat.fingerprint, type, msg.payload);
-      }
+      publishRemoteAgentEvent(sat.fingerprint, type, msg.payload);
       break;
 
     case 'canvas:state':
@@ -1776,7 +1772,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
       break;
 
     default:
-      // Forward any unknown message types
+      // Everything else, known or not, only goes on to the windows.
       broadcastSatelliteEvent(sat.id, type, msg.payload);
       break;
   }
