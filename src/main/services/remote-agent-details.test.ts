@@ -420,7 +420,8 @@ describe('host selected-agent Details projections', () => {
     expect(m.transcript).not.toHaveBeenCalled();
   });
   it('returns only touching connections and related actions, never private definitions or unrelated records', async () => {
-    bindingManager.bind('a1', { targetId: 'b', targetKind: 'agent', label: 'Peer', instructions: { '*': 'PRIVATE_INSTRUCTIONS' } });
+    bindingManager.bind('a1', { targetId: 'b', targetKind: 'agent', label: 'Peer' });
+    bindingManager.setInstructions('a1', 'b', { '*': 'PRIVATE_INSTRUCTIONS' });
     bindingManager.bind('x', { targetId: 'y', targetKind: 'agent', label: 'UNRELATED_WIRE' });
     const action = (id: string, target: string) => ({ id, name: id, owner: { kind: 'agent', agentId: 'owner' }, enabled: true, trigger: { kind: 'once', at: Date.now() }, steps: [{ kind: 'message', agentId: target, message: 'PRIVATE_ACTION_MESSAGE' }] });
     m.actions.mockReturnValue([action('related', 'a1'), action('UNRELATED_ACTION', 'other')]);
