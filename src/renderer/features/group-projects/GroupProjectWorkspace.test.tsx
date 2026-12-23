@@ -51,9 +51,8 @@ const api = () => window.clubhouse.groupProject;
 
 function mount(props: Partial<React.ComponentProps<typeof GroupProjectWorkspace>> = {}) {
   const onBack = vi.fn();
-  const onSectionChange = vi.fn();
-  render(<GroupProjectWorkspace groupId={GP} onBack={onBack} onSectionChange={onSectionChange} {...props} />);
-  return { onBack, onSectionChange };
+  render(<GroupProjectWorkspace groupId={GP} onBack={onBack} {...props} />);
+  return { onBack };
 }
 
 beforeEach(() => {
@@ -99,11 +98,12 @@ describe('GroupProjectWorkspace routing', () => {
     expect(await screen.findByTestId('group-project-section-board')).toBeInTheDocument();
   });
 
-  it('follows a route that changes, and tells the opener when the person picks another section', async () => {
-    const { onSectionChange } = mount({ section: 'members' });
+  it('opens on the section asked for, and shows another when the person picks it', async () => {
+    mount({ section: 'members' });
+    expect(screen.getByTestId('group-project-section-members')).toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: 'Details' }));
     expect(await screen.findByLabelText('Name')).toBeInTheDocument();
-    expect(onSectionChange).toHaveBeenCalledWith('details');
+    expect(screen.getByTestId('group-project-section-details')).toBeInTheDocument();
   });
 
   it('names where the person came from, and Back returns there', async () => {
@@ -119,11 +119,11 @@ describe('GroupProjectWorkspace routing', () => {
 
   it('opens Permissions from the compatible Delivery route without a legacy migration action', async () => {
     useGroupProjectStore.setState({ projects: [{ ...hostGroup, metadata: { pollingEnabled: true, grants: { deliver: 'off' } } }] });
-    const { onSectionChange } = mount({ section: 'delivery' });
+    mount({ section: 'delivery' });
     expect(screen.getByRole('status', { name: 'Post notifications' })).toHaveTextContent('Post notifications: Off');
     expect(screen.queryByRole('button', { name: 'Use post notifications' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Open Permissions' }));
-    expect(onSectionChange).toHaveBeenCalledWith('permissions');
+    expect(screen.getByTestId('group-project-section-permissions')).toBeInTheDocument();
     expect(await screen.findByLabelText('Tell members about new posts')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Use post notifications' })).not.toBeInTheDocument();
   });

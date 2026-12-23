@@ -28,7 +28,7 @@ import { withSwitchLock } from '../../managed-agents/auto-migrate';
 import { previewManagedSetup } from '../../managed-agents/delivery';
 import { discoverManagedAssets } from '../../managed-agents/discovery';
 import { prepareManagedAssetImport, type ManagedAssetImportRequest } from '../../managed-agents/imports';
-import { checkTemplateSettings, ManagedError, ManagedPartCreationError } from '../../managed-agents/service';
+import { applyPushedSettings, checkTemplateSettings, ManagedError, ManagedPartCreationError } from '../../managed-agents/service';
 import { withAgentActivity } from '../../agent-transition';
 import { resolveOrchestrator } from '../../agent-system';
 import { accessForNewAgent, agentAccess, getDefaultAccess, getPermissionMode } from '../../free-agent-settings';
@@ -924,20 +924,9 @@ export function registerManagedTools(): void {
           settingsFor.set(JSON.stringify([target.projectPath, agent.id]), settings);
         },
       }));
-      let applied = 0;
-      const settled: Array<{ projectPath: string; agentId: string }> = [];
-      for (const r of results) {
-        if (r.failed) { failed.push({ agentId: r.agentId, message: r.failed }); continue; }
-        if (!r.changed) continue;
-        try {
-          await asDispatcher(callerId, () => applyManagedSettings(r.projectPath, r.agentId, r.settings, undefined, authorization.guard(r.projectPath, r.agentId, r.settings)));
-          applied++;
-          if (Object.keys(r.settings).length > 0) settled.push({ projectPath: r.projectPath, agentId: r.agentId });
-        } catch (err) {
-          // telemetry-exempt: reported to the Dispatcher per agent in the result
-          failed.push({ agentId: r.agentId, message: err instanceof Error ? err.message : String(err) });
-        }
-      }
+      const { failed: notApplied, settled, applied } = await applyPushedSettings(results, (r) =>
+        asDispatcher(callerId, () => applyManagedSettings(r.projectPath, r.agentId, r.settings, undefined, authorization.guard(r.projectPath, r.agentId, r.settings))));
+      failed.push(...notApplied);
       await asDispatcher(callerId, () => svc().settleTemplatePush(id, settled));
       const skipped = results.filter((r) => !r.failed && !r.changed).map((r) => r.agentId);
       return jsonResult({ status: 'pushed', applied, ...(skipped.length > 0 && { skipped }), failed,

@@ -80,6 +80,7 @@ import { copiesRemoved, findPersonaCopies, PERSONA_BUILTIN_BLOCK, removePersonaC
 import type { ManagedRestartReceipt } from './activation-receipts';
 import { replaceAsciiControl } from '../../../shared/ascii-control';
 import { pickTruthy } from '../../../shared/records';
+import { errorText } from '../../../shared/error-text';
 
 export class ManagedError extends Error {
   /**
@@ -338,7 +339,7 @@ async function auditManaged(key: string, targetId?: string): Promise<void> {
     await auditChanged('app', key, targetId);
   } catch (err) {
     // telemetry-exempt: the change it describes has happened, and the log says the record is missing
-    appLog('core:managed', 'warn', 'Could not record a managed agents write', { meta: { key, error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:managed', 'warn', 'Could not record a managed agents write', { meta: { key, error: errorText(err) } });
   }
 }
 
@@ -348,7 +349,7 @@ async function auditManagedSetting(key: string, before: unknown, after: unknown)
     await auditChanges('app', 'managed', undefined, { [key]: before }, { [key]: after }, { [key]: 'value' });
   } catch (err) {
     // telemetry-exempt: the change it describes has happened, and the log says the record is missing
-    appLog('core:managed', 'warn', 'Could not record a managed setting change', { meta: { key, error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:managed', 'warn', 'Could not record a managed setting change', { meta: { key, error: errorText(err) } });
   }
 }
 
@@ -588,7 +589,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       }
     } catch (err) {
       // telemetry-exempt: logged; removal keeps one copy of each persona.
-      appLog('core:managed', 'warn', 'Could not tell where a block with persona copies is used; removal keeps one copy', { meta: { partId: blockId, error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:managed', 'warn', 'Could not tell where a block with persona copies is used; removal keeps one copy', { meta: { partId: blockId, error: errorText(err) } });
       return new Map(personaIds.map((p) => [p, 'one']));
     }
     return keep;
@@ -623,15 +624,23 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     return labelerFor((tid) => names.get(tid));
   }
 
-  /** What a push of `next` changes: the edit for every agent, and per agent what earlier pushes left it without. */
-  async function pushPlan(id: string, current: ManagedTemplate, next: Pick<ManagedTemplate, 'setup' | 'settings'>, live: Record<string, CatalogEntry>, label: SettingLabeler) {
+  /** A template edit read and checked for a push: the changes it makes for every agent, and per agent with what earlier pushes left it without. */
+  async function openPush(id: string, edited: Pick<ManagedTemplate, 'setup' | 'settings'>) {
+    // Removing the Clubhouse part is no change: it stays in every template.
+    // Refused whole when a setting isn't one the setting takes, before anything is compared or written.
+    const next = { ...withClubhousePartIn(edited), settings: checkTemplateSettings(edited.settings) };
+    const current = await api.getTemplate(id);
+    if (current.setup.plugins?.length && edited.setup.plugins === undefined) throw new ManagedError('invalid', 'Explicitly preserve template plugin selections.');
+    const plugins = await checkedPluginSelections(next.setup.plugins, current.source?.projectId);
+    const live = await liveEntries();
+    const label = await templateLabeler();
     const nameOf = (pid: string) => live[pid]?.name ?? pid;
     const diff = diffTemplates(current, next, nameOf, label);
     const changes = withEffortFollowingModel(diff, next.settings, label);
     const byAgent = actorOf() !== undefined;
     const missed = ((await state.read()).unapplied?.[id] ?? []).filter((m) => !byAgent || m.byAgent);
     const edit = { current, next, diff, changes, nameOf, label };
-    return { changes, byAgent, forAgent: (agent: DurableAgentConfig, projectPath: string) => planAgentPush(edit, missed, agent, projectPath) };
+    return { current, next, plugins, live, changes, byAgent, forAgent: (agent: DurableAgentConfig, projectPath: string) => planAgentPush(edit, missed, agent, projectPath) };
   }
 
   /**
@@ -657,7 +666,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       }
     } catch (err) {
       // telemetry-exempt: logged; nothing is dropped, and a later push looks again.
-      appLog('core:managed', 'warn', 'Could not tell which template push retries are for agents that are gone', { meta: { templateId: id, error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:managed', 'warn', 'Could not tell which template push retries are for agents that are gone', { meta: { templateId: id, error: errorText(err) } });
       return [];
     }
     return gone;
@@ -801,7 +810,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       } catch (err) {
         // telemetry-exempt: logged below with the other unreadable projects; the retired parts stay installed.
         incomplete = true;
-        appLog('core:managed', 'warn', 'Could not read a project\'s agents while adopting retired built-ins', { meta: { error: err instanceof Error ? err.message : String(err) } });
+        appLog('core:managed', 'warn', 'Could not read a project\'s agents while adopting retired built-ins', { meta: { error: errorText(err) } });
       }
     }
     if (incomplete) appLog('core:managed', 'warn', 'Some projects or their agents could not be read; retired built-ins stay installed until they can', { meta: { projects: registered.projects.length } });
@@ -1250,7 +1259,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     },
 
     /** A custom library part a person chose for a repository part with the same content: track that repository copy from now on. */
-    async linkProjectPart(id: string, link: { projectId: string; key: string }, hash: string, precondition?: SettingsCommitPrecondition): Promise<void> {
+    async linkProjectPart(id: string, link: { projectId: string; key: string }, hash: string): Promise<void> {
       const entry = await entryOf(id);
       if (entry.source.kind === 'builtin') throw new ManagedError('builtin_read_only', 'A built-in part can\'t follow a repository copy. Add the copy as its own part.');
       if (entry.source.kind === 'project') throw new ManagedError('invalid', 'It already follows its own repository part.');
@@ -1259,14 +1268,14 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         if (was && (was.projectId !== link.projectId || was.key !== link.key)) throw new ManagedError('invalid', 'It already follows another repository part.');
         s.parts[id] = { ...(s.parts[id] ?? {}), projectLink: link, projectHash: hash };
         delete s.parts[id].projectKeptHash;
-      }, precondition);
+      });
       changed();
     },
 
     /** Keep mine: the library's version stays, and this repository copy doesn't ask again. */
-    async keepProjectVersion(id: string, hash: string, precondition?: SettingsCommitPrecondition): Promise<void> {
+    async keepProjectVersion(id: string, hash: string): Promise<void> {
       await entryOf(id);
-      await state.update((s) => { s.parts[id] = { ...(s.parts[id] ?? {}), projectKeptHash: hash }; }, precondition);
+      await state.update((s) => { s.parts[id] = { ...(s.parts[id] ?? {}), projectKeptHash: hash }; });
       changed();
     },
 
@@ -1276,7 +1285,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      * Delete a part. In use, `copy` gives each agent its own copy and `remove`
      * takes it out of them. Templates drop it either way.
      */
-    async deletePart(input: { id: string; expectedRevision: number; mode: 'copy' | 'remove' }, precondition?: ManagedPartWritePrecondition): Promise<void> {
+    async deletePart(input: { id: string; expectedRevision: number; mode: 'copy' | 'remove' }): Promise<void> {
       const entry = await entryOf(input.id);
       if (entry.source.kind === 'builtin') throw new ManagedError('builtin_read_only');
       if (entry.headRevision !== input.expectedRevision) throw new ManagedError('stale');
@@ -1286,7 +1295,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       const s0 = await state.read();
       const description = s0.parts[entry.id]?.description;
       const listedBy = Object.values(s0.templates).filter((t) => listOf(t.setup, entry.kind as ManagedPartKind).includes(entry.id));
-      await catalog.deleteAsset({ assetId: entry.id, expectedRevision: input.expectedRevision }, precondition?.catalog).catch(mapCatalogError);
+      await catalog.deleteAsset({ assetId: entry.id, expectedRevision: input.expectedRevision }).catch(mapCatalogError);
       let updated = 0;
       let unusedCopy: string | undefined;
       try {
@@ -1311,7 +1320,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         });
       } catch (err) {
         // telemetry-exempt: logged here and rethrown with what is done and what is left.
-        appLog('core:managed', 'warn', 'Library part deletion is incomplete after catalog commit', { meta: { partId: entry.id, updated, users: users.length, error: err instanceof Error ? err.message : String(err) } });
+        appLog('core:managed', 'warn', 'Library part deletion is incomplete after catalog commit', { meta: { partId: entry.id, updated, users: users.length, error: errorText(err) } });
         const names = users.map(({ agent }) => agent.name);
         throw new ManagedPartDeletionError({
           name: entry.name,
@@ -1438,12 +1447,12 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      * Switch to plain (`plain.ts`, D98) calls this, then brings back the
      * earlier files the person chose.
      */
-    async unmanage(projectPath: string, agentId: string, precondition?: import('../agent-config').ManagedSetupCommitPrecondition): Promise<void> {
+    async unmanage(projectPath: string, agentId: string): Promise<void> {
       const agent = await deps.getAgent(projectPath, agentId);
       const wasManaged = !!agent?.managed;
       pluginMcps.retirePluginMcpTarget(projectPath, agentId);
       pluginHooks.retireHookTarget(projectPath, agentId);
-      await deps.setManagedSetup(projectPath, agentId, null, precondition);
+      await deps.setManagedSetup(projectPath, agentId, null);
       if (agent && wasManaged) await deps.onUnmanaged?.(projectPath, agent);
       changed();
     },
@@ -1557,25 +1566,25 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     },
 
     /** A project template's repository hashes: updated from one (`projectHash`), or one the person kept theirs over (`keptHash`). */
-    async setTemplateProjectHash(id: string, hashes: { projectHash?: string; keptHash?: string; applied?: readonly PushedAgent[] }, precondition?: SettingsCommitPrecondition): Promise<void> {
+    async setTemplateProjectHash(id: string, hashes: { projectHash?: string; keptHash?: string; applied?: readonly PushedAgent[] }): Promise<void> {
       await state.update((s) => {
         const t = s.templates[id];
         if (!t?.source) throw new ManagedError('not_found', 'It isn\'t a template from a project.');
         if (hashes.projectHash) { t.projectHash = hashes.projectHash; delete t.projectKeptHash; }
         if (hashes.keptHash) t.projectKeptHash = hashes.keptHash;
         if (hashes.applied?.length) replaceMissed(s, id, hashes.applied, actorOf() !== undefined);
-      }, precondition);
+      });
       changed();
     },
 
-    async deleteTemplate(id: string, precondition?: SettingsCommitPrecondition): Promise<void> {
+    async deleteTemplate(id: string): Promise<void> {
       if (BUILTIN_TEMPLATES.has(id)) throw new ManagedError('builtin_read_only');
       await state.update((s) => {
         if (!s.templates[id]) throw new ManagedError('not_found');
         delete s.templates[id];
         forgetTemplateMisses(s, id);
         if (s.defaultHelperTemplateId === id) delete s.defaultHelperTemplateId;
-      }, precondition);
+      });
       await auditManaged('managed.template.deleted', id);
       changed();
     },
@@ -1588,7 +1597,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     },
 
     /** Save an agent's whole setup and settings as a new template. */
-    async templateFromAgent(projectPath: string, agentId: string, name: string, description = '', precondition?: SettingsCommitPrecondition): Promise<ManagedTemplate> {
+    async templateFromAgent(projectPath: string, agentId: string, name: string, description = ''): Promise<ManagedTemplate> {
       const agent = await deps.getAgent(projectPath, agentId);
       if (!agent?.managed) throw new ManagedError('not_managed');
       const input = {
@@ -1596,43 +1605,31 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         setup: { plugins: agent.managed.plugins ?? [], blocks: agent.managed.blocks, skills: agent.managed.skills, mcps: agent.managed.mcps },
         settings: settingsOf(agent, projectPath),
       };
-      return api.saveTemplate(input, undefined, precondition);
+      return api.saveTemplate(input);
     },
 
     /** The changes an edit makes to a template, and the agents made from it. */
     async previewTemplatePush(id: string, edited: Pick<ManagedTemplate, 'setup' | 'settings'>): Promise<{ changes: ManagedTemplateChange[]; targets: ManagedTemplatePushTarget[] }> {
-      // Removing the Clubhouse part is no change: it stays in every template.
-      // Refused whole when a setting isn't one the setting takes, before anything is compared or written.
-      const next = { ...withClubhousePartIn(edited), settings: checkTemplateSettings(edited.settings) };
-      const current = await api.getTemplate(id);
-      if (current.setup.plugins?.length && edited.setup.plugins === undefined) throw new ManagedError('invalid', 'Explicitly preserve template plugin selections.');
-      await checkedPluginSelections(next.setup.plugins, current.source?.projectId);
-      const live = await liveEntries();
-      const label = await templateLabeler();
-      const plan = await pushPlan(id, current, next, live, label);
+      const plan = await openPush(id, edited);
       const shown = new Map(plan.changes.map((c) => [changeKey(c), c]));
       const agents = (await managedAgents()).filter(({ agent }) => agent.managed?.templateId === id);
       const targets = agents.map(({ projectPath, agent }) => {
-        const { changes } = plan.forAgent(agent, projectPath);
-        const appliesHere = (c: ManagedTemplateChange) => pushApplies(c, agent, changes, next.settings, label, projectPath);
-        const applicable = changes.filter(appliesHere);
-        const skipped = changes.filter((c) => !appliesHere(c));
+        const { changes, applicable } = plan.forAgent(agent, projectPath);
+        const skipped = changes.filter((c) => !applicable.includes(c));
         // A change this agent missed earlier is listed too, though the edit no longer holds it.
         for (const c of applicable) if (!shown.has(changeKey(c))) shown.set(changeKey(c), c);
         return {
           projectPath, agentId: agent.id, agentName: agent.name, color: agent.color, running: deps.isRunning(agent.id),
           applicable: applicable.length, total: changes.length,
-          ...(skipped.length > 0 && { note: skipped.map((c) => describeSkipped(c, agent, changes, next.settings)).join(', ') }),
+          ...(skipped.length > 0 && { note: skipped.map((c) => describeSkipped(c, agent, changes, plan.next.settings)).join(', ') }),
         };
       });
       return { changes: [...shown.values()], targets };
     },
 
     /** What a push of this edit would change for one agent, for a caller that checks permission per agent. */
-    async pushChangesFor(id: string, edited: Pick<ManagedTemplate, 'setup' | 'settings'>) {
-      const next = { ...withClubhousePartIn(edited), settings: checkTemplateSettings(edited.settings) };
-      const plan = await pushPlan(id, await api.getTemplate(id), next, await liveEntries(), await templateLabeler());
-      return plan.forAgent;
+    async pushChangesFor(id: string, edited: Pick<ManagedTemplate, 'setup' | 'settings'>): Promise<(agent: DurableAgentConfig, projectPath: string) => AgentPush> {
+      return (await openPush(id, edited)).forAgent;
     },
 
     /** The caller put these agents' pushed settings on them: nothing is left to retry. Never fails the push. */
@@ -1644,7 +1641,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         await state.update((s) => replaceMissed(s, id, applied, byAgent));
       } catch (err) {
         // Left listed, a change the agent already has is not offered again.
-        appLog('core:managed', 'warn', 'Could not clear what a template push left to retry', { meta: { templateId: id, error: err instanceof Error ? err.message : String(err) } });
+        appLog('core:managed', 'warn', 'Could not clear what a template push left to retry', { meta: { templateId: id, error: errorText(err) } });
       }
     },
 
@@ -1659,11 +1656,8 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      */
     async pushTemplate(id: string, edited: Pick<ManagedTemplate, 'setup' | 'settings'>, agents: Array<{ projectPath: string; agentId: string }>, opts?: { precondition?: (target: { projectPath: string; agentId: string }, settings: ManagedTemplateSettings) => import('../agent-config').ManagedSetupCommitPrecondition; deferred?: readonly PushedAgent[]; checkTemplateWrite?: () => void; templatePrecondition?: SettingsCommitPrecondition; checkSettingsAccess?: (target: { projectPath: string; agentId: string }, agent: DurableAgentConfig, settings: ManagedTemplateSettings) => void }): Promise<TemplatePushResult[]> {
       // Checked before any agent is written, so a bad setting never leaves agents half-updated.
-      const next = { ...withClubhousePartIn(edited), settings: checkTemplateSettings(edited.settings) };
-      const current = await api.getTemplate(id);
-      if (current.setup.plugins?.length && edited.setup.plugins === undefined) throw new ManagedError('invalid', 'Explicitly preserve template plugin selections.');
-      const nextPlugins = await checkedPluginSelections(next.setup.plugins, current.source?.projectId);
-      const live = await liveEntries();
+      const plan = await openPush(id, edited);
+      const { current, next, plugins, live } = plan;
       // Every part the edit names must still exist, as its kind.
       for (const kind of KINDS) {
         for (const pid of listOf(next.setup, kind)) {
@@ -1672,79 +1666,74 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       }
       // Validate the complete proposed template (blocked plugins, skill clashes, and Antigravity 24,000-byte UTF-8 budget)
       // BEFORE mutating any consumer or saving the template, even when targets is empty (#6004).
-      await refuseBlockedSetup({ ...next.setup, plugins: nextPlugins }, live, next.settings.orchestrator, {
+      await refuseBlockedSetup({ ...next.setup, plugins }, live, next.settings.orchestrator, {
         projectId: current.source?.projectId,
         estimatedBudget: true,
       });
-      const label = await templateLabeler();
-      const plan = await pushPlan(id, current, next, live, label);
-      const anyApplies = (changes: ManagedTemplateChange[], agent: DurableAgentConfig, projectPath: string) => changes.some((c) => pushApplies(c, agent, changes, next.settings, label, projectPath));
+      /** An agent made from this template as it is now, and what the push does for it. Null for any other agent. */
+      const consumer = async (target: PushedAgent) => {
+        const agent = await deps.getAgent(target.projectPath, target.agentId);
+        if (!agent?.managed || agent.managed.templateId !== id) return null;
+        return { agent, setup: agent.managed, own: plan.forAgent(agent, target.projectPath) };
+      };
       // Authorize every resulting consumer policy before any setup or template
       // mutation. A null reset can expose a consumer's own higher default.
       if (opts?.checkSettingsAccess) {
         for (const target of agents) {
-          const agent = await deps.getAgent(target.projectPath, target.agentId);
-          if (!agent?.managed || agent.managed.templateId !== id) continue;
-          const { changes, before } = plan.forAgent(agent, target.projectPath);
-          if (!anyApplies(changes, agent, target.projectPath)) continue;
-          opts.checkSettingsAccess(target, agent, pushSettings(agent, before, next.settings, changes));
+          const found = await consumer(target);
+          if (found && found.own.applicable.length > 0) opts.checkSettingsAccess(target, found.agent, found.own.settings);
         }
       }
       for (const target of agents) {
-        const agent = await deps.getAgent(target.projectPath, target.agentId);
-        if (!agent?.managed || agent.managed.templateId !== id) continue;
-        const { changes, before } = plan.forAgent(agent, target.projectPath);
-        const applicable = changes.filter(change => pushApplies(change, agent, changes, next.settings, label, target.projectPath));
+        const found = await consumer(target);
+        if (!found) continue;
+        const { agent, setup, own: { applicable, settings } } = found;
         if (!applicable.some(change => change.kind === 'setting' && change.key === 'plugins')) continue;
-        const settings = pushSettings(agent, before, next.settings, changes);
         const providerId = settings.orchestrator ?? await deps.resolveProvider?.(target.projectPath, agent.orchestrator) ?? agent.orchestrator;
         const project = (await deps.listProjects()).find(item => item.path === target.projectPath);
-        await api.checkSetup(withPushed(agent.managed, applicable, nextPlugins), { providerId, projectId: project?.id,
+        await api.checkSetup(withPushed(setup, applicable, plugins), { providerId, projectId: project?.id,
           renderInstructions: text => replaceManagedWildcards(text, buildWildcardContext(agent, target.projectPath)) });
       }
       opts?.checkTemplateWrite?.();
       const settingsOut: TemplatePushResult[] = [];
       const reached: PushedAgent[] = [];
       const unapplied: MissedPush[] = [];
-      const keep = (target: PushedAgent, missed: Pick<MissedPush, 'changes' | 'grants'>) => {
+      const keep = (target: PushedAgent, { missed }: AgentPush) => {
         if (missed.changes.length > 0) unapplied.push({ projectPath: target.projectPath, agentId: target.agentId, ...(plan.byAgent && { byAgent: true as const }), ...missed });
       };
       for (const target of agents) {
-        const agent = await deps.getAgent(target.projectPath, target.agentId);
-        if (!agent?.managed || agent.managed.templateId !== id) continue;
+        const found = await consumer(target);
+        if (!found) continue;
         reached.push(target);
-        const own = plan.forAgent(agent, target.projectPath);
-        const { changes } = own;
+        // Worked out before the write, which may update this same agent object.
+        const { own } = found;
         // Nothing applies (it already has every change): skipped, and not saved again.
-        if (!anyApplies(changes, agent, target.projectPath)) {
+        if (own.applicable.length === 0) {
           settingsOut.push({ ...target, settings: {}, changed: false });
           continue;
         }
-        const setup = withPushed(agent.managed, changes, nextPlugins);
-        const settings = pushSettings(agent, own.before, next.settings, changes);
-        // Read before the write, which may update this same agent object.
-        const missed = missedFrom(own, agent, target.projectPath, next.settings, label);
+        const { settings } = own;
         try {
           // Through saveSetup, so each agent's result is checked (skill folders, missing parts, Antigravity budget).
           const precondition = opts?.precondition?.(target, settings);
-          await api.saveSetup(target.projectPath, target.agentId, setup, {
+          await api.saveSetup(target.projectPath, target.agentId, withPushed(found.setup, own.changes, plugins), {
             ...(precondition && { precondition }),
             ...(settings.orchestrator && { providerIdOverride: settings.orchestrator }),
           });
           settingsOut.push({ ...target, settings, changed: true });
-          if (Object.keys(settings).length > 0) keep(target, missed);
+          if (Object.keys(settings).length > 0) keep(target, own);
         } catch (err) {
           if (err instanceof Error && err.name === 'ManagedParityRevokedError') throw err;
           // telemetry-exempt: reported to the caller per agent, and shown in the push dialog.
-          settingsOut.push({ ...target, settings: {}, changed: false, failed: err instanceof Error ? err.message : String(err) });
-          keep(target, missed);
+          settingsOut.push({ ...target, settings: {}, changed: false, failed: errorText(err) });
+          keep(target, own);
         }
       }
       for (const target of opts?.deferred ?? []) {
-        const agent = await deps.getAgent(target.projectPath, target.agentId);
-        if (!agent?.managed || agent.managed.templateId !== id) continue;
+        const found = await consumer(target);
+        if (!found) continue;
         reached.push(target);
-        keep(target, missedFrom(plan.forAgent(agent, target.projectPath), agent, target.projectPath, next.settings, label));
+        keep(target, found.own);
       }
       // A built-in is never saved over, so pushing it again still has the whole edit.
       if (!BUILTIN_TEMPLATES.has(id)) {
@@ -1841,7 +1830,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      * removal would now take out a different number of copies than it said
      * (`expectedRemoved`), for example because where the block is used changed.
      */
-    async removePersonaCopies(input: { projectPath: string; agentId: string; id: string; expectedRevision: number; expectedRemoved: number }, precondition?: ManagedPartWritePrecondition): Promise<ManagedPersonaCopiesRemoval> {
+    async removePersonaCopies(input: { projectPath: string; agentId: string; id: string; expectedRevision: number; expectedRemoved: number }): Promise<ManagedPersonaCopiesRemoval> {
       const agent = await deps.getAgent(input.projectPath, input.agentId);
       if (!agent?.managed?.blocks.includes(input.id)) throw new ManagedError('not_found');
       const entry = await entryOf(input.id);
@@ -1850,7 +1839,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       if (!plan) throw new ManagedError('invalid', 'This block has no duplicate persona copies now.');
       if (plan.summary.removed !== input.expectedRemoved) throw new ManagedError('stale', 'What this would remove changed since it was offered. Check the offer again.');
       const next = { id: entry.id, expectedRevision: entry.headRevision, content: { kind: 'block' as const, content: plan.next } };
-      const saved = await api.updatePart(next, precondition);
+      const saved = await api.updatePart(next);
       appLog('core:managed', 'info', 'Removed duplicate persona copies from a block', { meta: { partId: entry.id, removed: plan.summary.removed, bytesSaved: plan.summary.bytesSaved, fromRevision: entry.headRevision, revision: saved.revision } });
       return { blockId: entry.id, fromRevision: entry.headRevision, revision: saved.revision, removed: plan.summary.removed, bytesSaved: plan.summary.bytesSaved };
     },
@@ -1860,12 +1849,12 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      * Undo for Remove duplicate copies. Revisions are never deleted, so the
      * one undone stays in the history too.
      */
-    async restorePartRevision(input: { id: string; revision: number; expectedRevision: number }, precondition?: ManagedPartWritePrecondition): Promise<ManagedPartSummary> {
+    async restorePartRevision(input: { id: string; revision: number; expectedRevision: number }): Promise<ManagedPartSummary> {
       const entry = await entryOf(input.id);
       if (!entry.revisions.some((r) => r.revision === input.revision)) throw new ManagedError('not_found');
       const payload = await catalog.readRevision(entry.id, input.revision).catch(mapCatalogError);
       const next = { id: entry.id, expectedRevision: input.expectedRevision, content: payloadToContent(entry.kind as ManagedPartKind, payload).content };
-      return api.updatePart(next, precondition);
+      return api.updatePart(next);
     },
 
     /** Read a part's head content, for delivery. */
@@ -1939,6 +1928,30 @@ export interface TemplatePushResult {
   /** Whether the push changed this agent. False when nothing applied, or it failed. */
   changed: boolean;
   failed?: string;
+}
+
+/**
+ * Apply a push's settings to the agents it changed. `settled` are the ones whose
+ * settings are now on them, for settleTemplatePush. Each agent that failed, in
+ * the push or here, is reported with the reason, and the others still get theirs.
+ */
+export async function applyPushedSettings(results: readonly TemplatePushResult[], apply: (result: TemplatePushResult) => Promise<void>): Promise<{ failed: Array<{ agentId: string; message: string }>; settled: PushedAgent[]; applied: number }> {
+  const failed: Array<{ agentId: string; message: string }> = [];
+  const settled: PushedAgent[] = [];
+  let applied = 0;
+  for (const r of results) {
+    if (r.failed) { failed.push({ agentId: r.agentId, message: r.failed }); continue; }
+    if (!r.changed) continue;
+    try {
+      await apply(r);
+      applied++;
+      if (Object.keys(r.settings).length > 0) settled.push({ projectPath: r.projectPath, agentId: r.agentId });
+    } catch (err) {
+      // telemetry-exempt: reported to the caller per agent
+      failed.push({ agentId: r.agentId, message: errorText(err) });
+    }
+  }
+  return { failed, settled, applied };
 }
 
 /** A fixed row or a Helper control row: well-formed, but never kept in a template. */
@@ -2102,8 +2115,16 @@ function withPushed(setup: ManagedAgentSetup, changes: ManagedTemplateChange[], 
 
 const changeKey = (c: ManagedTemplateChange): string => c.kind === 'setting' ? `setting:${c.key}` : c.kind === 'order' ? 'order' : `part:${c.part}:${c.id}`;
 
-/** What a push does for one agent. `before` holds the settings its removals are read from. */
-interface AgentPush { changes: ManagedTemplateChange[]; before: ManagedTemplateSettings }
+/** What a push does for one agent, worked out from the agent as it was read. */
+interface AgentPush {
+  changes: ManagedTemplateChange[];
+  /** Those of `changes` that would change this agent. */
+  applicable: ManagedTemplateChange[];
+  /** The settings patch for the caller to apply. */
+  settings: ManagedTemplateSettings;
+  /** What the agent is without if this push does not reach it. */
+  missed: Pick<MissedPush, 'changes' | 'grants'>;
+}
 
 interface PushEdit {
   current: Pick<ManagedTemplate, 'settings'>;
@@ -2128,7 +2149,13 @@ function stillWanted(missed: MissedChange, entry: MissedPush, { next, nameOf, la
 
 /** The edit's changes, plus what this agent is still without from earlier pushes and still lacks. */
 function planAgentPush(edit: PushEdit, missed: readonly MissedPush[], agent: DurableAgentConfig, projectPath: string): AgentPush {
-  const { current, next, diff, changes, label } = edit;
+  const { current, next, diff, label } = edit;
+  const appliesIn = (all: ManagedTemplateChange[]) => all.filter((c) => pushApplies(c, agent, all, next.settings, label, projectPath));
+  // `before` holds the settings a removal is read from.
+  const push = (changes: ManagedTemplateChange[], before: ManagedTemplateSettings): AgentPush => {
+    const applicable = appliesIn(changes);
+    return { changes, applicable, settings: pushSettings(agent, before, next.settings, changes), missed: missedFrom(applicable, before, next.settings) };
+  };
   const mine = missed.filter((m) => m.projectPath === projectPath && m.agentId === agent.id);
   const edited = new Set(diff.map(changeKey));
   const again = new Map<string, ManagedTemplateChange>();
@@ -2138,27 +2165,25 @@ function planAgentPush(edit: PushEdit, missed: readonly MissedPush[], agent: Dur
       if (change && !edited.has(changeKey(change))) again.set(changeKey(change), change);
     }
   }
-  if (again.size === 0) return { changes, before: current.settings };
+  if (again.size === 0) return push(edit.changes, current.settings);
   const all = withEffortFollowingModel([...diff, ...again.values()], next.settings, label);
-  const always = new Set(changes.map(changeKey));
+  const always = new Set(edit.changes.map(changeKey));
+  const lacks = appliesIn(all);
   const grants = mine.flatMap((m) => m.grants ?? []);
-  return {
-    changes: all.filter((c) => always.has(changeKey(c)) || pushApplies(c, agent, all, next.settings, label, projectPath)),
-    before: grants.length > 0 ? { ...current.settings, grants: [...(current.settings.grants ?? []), ...grants] } : current.settings,
-  };
+  return push(all.filter((c) => always.has(changeKey(c)) || lacks.includes(c)),
+    grants.length > 0 ? { ...current.settings, grants: [...(current.settings.grants ?? []), ...grants] } : current.settings);
 }
 
-/** What the agent is without if this push does not reach it. */
-function missedFrom(own: AgentPush, agent: DurableAgentConfig, projectPath: string, next: ManagedTemplateSettings, label: SettingLabeler): Pick<MissedPush, 'changes' | 'grants'> {
+function missedFrom(applicable: ManagedTemplateChange[], before: ManagedTemplateSettings, next: ManagedTemplateSettings): AgentPush['missed'] {
   const values = flattenSettings(next);
   const changes: MissedChange[] = [];
   const grants: TemplateGrant[] = [];
-  for (const c of own.changes) {
+  for (const c of applicable) {
     // What follows a model change is worked out again from that change; order is never pushed.
-    if (c.kind === 'order' || (c.kind === 'setting' && c.followsModel) || !pushApplies(c, agent, own.changes, next, label, projectPath)) continue;
+    if (c.kind === 'order' || (c.kind === 'setting' && c.followsModel)) continue;
     if (c.kind !== 'setting') { changes.push({ part: c.part, id: c.id, add: c.kind === 'add' }); continue; }
     changes.push({ key: c.key, from: c.from, value: c.key === 'plugins' ? JSON.parse(c.to) : values[c.key] ?? null });
-    const gone = c.key.startsWith('grants.') && values[c.key] === undefined ? grantByKey(own.before, c.key) : undefined;
+    const gone = c.key.startsWith('grants.') && values[c.key] === undefined ? grantByKey(before, c.key) : undefined;
     if (gone) grants.push(gone);
   }
   return { changes, ...(grants.length > 0 && { grants }) };
@@ -2191,7 +2216,7 @@ export function diffTemplates(
   return changes;
 }
 
-function applies(change: ManagedTemplateChange, agent: DurableAgentConfig, label: SettingLabeler = (_key, value) => settingLabel(value), projectPath?: string): boolean {
+function applies(change: ManagedTemplateChange, agent: DurableAgentConfig, label: SettingLabeler, projectPath: string): boolean {
   const setup = agent.managed!;
   if (change.kind === 'add') return !listOf(setup, change.part).includes(change.id);
   if (change.kind === 'remove') return listOf(setup, change.part).includes(change.id);
@@ -2247,7 +2272,7 @@ export function checkTemplateSettings(raw: unknown): ManagedTemplateSettings {
       validateOrchestrationPatch(s.orchestration);
     } catch (err) {
       // telemetry-exempt: refused to the caller with the reason.
-      bad(`orchestration is invalid (${err instanceof Error ? err.message : String(err)})`);
+      bad(`orchestration is invalid (${errorText(err)})`);
     }
   }
   return templateSettingsToKeep(s as ManagedTemplateSettings);
@@ -2299,7 +2324,7 @@ function withEffortFollowingModel(changes: ManagedTemplateChange[], next: Manage
   return [...changes, { kind: 'setting', key: 'effort', from: 'reset by the new model', to: label('effort', next.effort), followsModel: true }];
 }
 
-function pushApplies(change: ManagedTemplateChange, agent: DurableAgentConfig, changes: ManagedTemplateChange[], next: ManagedTemplateSettings, label: SettingLabeler, projectPath?: string): boolean {
+function pushApplies(change: ManagedTemplateChange, agent: DurableAgentConfig, changes: ManagedTemplateChange[], next: ManagedTemplateSettings, label: SettingLabeler, projectPath: string): boolean {
   if (change.kind !== 'setting' || !isModelBound(change.key)) return applies(change, agent, label, projectPath);
   const key = change.key;
   const o = modelBoundOutcome(key, agent, changes, next);

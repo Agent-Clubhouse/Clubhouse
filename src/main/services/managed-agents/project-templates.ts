@@ -37,9 +37,7 @@ import {
 import type { CatalogEntry } from '../../../shared/asset-catalog-types';
 import { entries, missing, readFile, refuseDuplicateKeys, safeName, SourceError, sourceProblem } from './discovery';
 import { addedParts, projectPartKey, readRepoParts, registeredProject, type PartMeta, type ProjectRef } from './project-parts';
-import { builtinPart, checkTemplateSettings, freeName, ManagedError, type ManagedAgentsService } from './service';
-import type { ManagedSetupCommitPrecondition } from '../agent-config';
-import type { SettingsCommitPrecondition } from '../settings-store';
+import { applyPushedSettings, builtinPart, checkTemplateSettings, freeName, ManagedError, type ManagedAgentsService } from './service';
 import { isRecord } from '../../../shared/records';
 
 const TEMPLATES = `${PROJECT_PARTS_FOLDER}/templates`;
@@ -347,7 +345,6 @@ export async function addProjectTemplate(
   key: string,
   hash: string,
   choice: { name: string; approvePermissions: boolean },
-  precondition?: SettingsCommitPrecondition,
 ): Promise<ManagedTemplate> {
   const r = await resolve(service, projectPath, key, choice.approvePermissions);
   if (r.hash !== hash) throw new ManagedError('stale', 'It changed in the repository since you reviewed it. Review it again.');
@@ -358,15 +355,9 @@ export async function addProjectTemplate(
   const made = await service.saveTemplate(
     { name, description: r.file.description ?? '', setup: r.next.setup, settings: r.next.settings },
     { source: { kind: 'project', projectId: r.project.id, key }, projectHash: r.hash },
-    precondition,
   );
   appLog('core:managed', 'info', 'Project template added', { meta: { templateId: made.id, permissions: choice.approvePermissions } });
   return made;
-}
-
-export interface UpdateProjectTemplateCommitPrecondition {
-  setupPrecondition: ManagedSetupCommitPrecondition;
-  templatePrecondition: SettingsCommitPrecondition;
 }
 
 /**
@@ -382,7 +373,6 @@ export async function updateProjectTemplate(
   hash: string,
   choice: { approvePermissions: boolean; targets: Array<Pick<ManagedTemplatePushTarget, 'projectPath' | 'agentId'>> },
   applySettings: ApplySettings = defaultApplySettings,
-  commitPrecondition?: UpdateProjectTemplateCommitPrecondition,
 ): Promise<{ failed: Array<{ agentId: string; message: string }> }> {
   const template = (await service.listTemplates()).find((t) => t.id === templateId);
   if (!template?.source) throw new ManagedError('not_found', 'It isn\'t a template from a project.');
@@ -390,21 +380,9 @@ export async function updateProjectTemplate(
   if (r.current?.id !== templateId) throw new ManagedError('not_found', 'It isn\'t a template from this project.');
   if (r.hash !== hash) throw new ManagedError('stale', 'It changed in the repository since you reviewed it. Review it again.');
   refuseUnresolved(r.refs);
-  const results = await service.pushTemplate(templateId, r.next, choice.targets, commitPrecondition && {
-    precondition: () => commitPrecondition.setupPrecondition,
-    checkTemplateWrite: () => commitPrecondition.templatePrecondition.check(),
-    templatePrecondition: commitPrecondition.templatePrecondition,
-  });
-  const failed: Array<{ agentId: string; message: string }> = [];
-  const applied: Array<{ projectPath: string; agentId: string }> = [];
-  for (const t of results) {
-    if (t.failed) { failed.push({ agentId: t.agentId, message: t.failed }); continue; }
-    try {
-      await applySettings(t.projectPath, t.agentId, t.settings);
-      if (Object.keys(t.settings).length > 0) applied.push({ projectPath: t.projectPath, agentId: t.agentId });
-    } catch (err) { /* telemetry-exempt: reported per agent to the person */ failed.push({ agentId: t.agentId, message: err instanceof Error ? err.message : String(err) }); }
-  }
-  await service.setTemplateProjectHash(templateId, { projectHash: r.hash, ...(applied.length > 0 && { applied }) });
+  const results = await service.pushTemplate(templateId, r.next, choice.targets);
+  const { failed, settled } = await applyPushedSettings(results, (t) => applySettings(t.projectPath, t.agentId, t.settings));
+  await service.setTemplateProjectHash(templateId, { projectHash: r.hash, applied: settled });
   return { failed };
 }
 
@@ -414,11 +392,10 @@ export async function keepProjectTemplate(
   projectPath: string,
   templateId: string,
   hash: string,
-  precondition?: SettingsCommitPrecondition,
 ): Promise<void> {
   const project = await registeredProject(projectPath);
   const template = (await service.listTemplates()).find((t) => t.id === templateId);
   if (!template?.source || template.source.projectId !== project.id) throw new ManagedError('not_found', 'It isn\'t a template from this project.');
-  await service.setTemplateProjectHash(templateId, { keptHash: hash }, precondition);
+  await service.setTemplateProjectHash(templateId, { keptHash: hash });
 }
 

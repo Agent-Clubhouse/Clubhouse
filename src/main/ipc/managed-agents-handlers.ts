@@ -39,7 +39,7 @@ import { prepareManagedAssetImport } from '../services/managed-agents/imports';
 import { readPluginCandidate } from '../services/managed-agents/plugin-import';
 import { compatibilityReceipt } from '../services/managed-agents/compatibility';
 import { blockingErrorMessage } from '../services/managed-agents/projection';
-import { checkTemplateSettings, ManagedError } from '../services/managed-agents/service';
+import { applyPushedSettings, checkTemplateSettings, ManagedError } from '../services/managed-agents/service';
 import { executableBits } from '../services/managed-agents/file-modes';
 import { addProjectPart, keepProjectPart, projectPartsInventory, reviewProjectPart, updateProjectPart } from '../services/managed-agents/project-parts';
 import { addProjectTemplate, allProjectTemplates, keepProjectTemplate, reviewProjectTemplate, updateProjectTemplate } from '../services/managed-agents/project-templates';
@@ -260,16 +260,8 @@ export function registerManagedAgentsHandlers(): void {
     [idArg(), nextArg(), arrayArg(objectArg<{ projectPath: string; agentId: string }>())],
     async (id, next, targets): Promise<{ failed: Array<{ agentId: string; message: string }> }> => {
       const results = await s().pushTemplate(id, next, targets);
-      const failed: Array<{ agentId: string; message: string }> = [];
-      const applied: Array<{ projectPath: string; agentId: string }> = [];
-      for (const t of results) {
-        if (t.failed) { failed.push({ agentId: t.agentId, message: t.failed }); continue; }
-        try {
-          await applyManagedSettings(t.projectPath, t.agentId, t.settings);
-          if (Object.keys(t.settings).length > 0) applied.push({ projectPath: t.projectPath, agentId: t.agentId });
-        } catch (err) { failed.push({ agentId: t.agentId, message: err instanceof Error ? err.message : String(err) }); }
-      }
-      await s().settleTemplatePush(id, applied);
+      const { failed, settled } = await applyPushedSettings(results, (t) => applyManagedSettings(t.projectPath, t.agentId, t.settings));
+      await s().settleTemplatePush(id, settled);
       return { failed };
     });
   call(IPC.MANAGED.GET_DEFAULT_HELPER_TEMPLATE, [], () => s().defaultHelperTemplateId());

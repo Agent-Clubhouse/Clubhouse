@@ -292,7 +292,6 @@ export async function switchToPlain(
   projectPath: string,
   agentId: string,
   choice: ManagedPlainChoice,
-  precondition?: import('../agent-config').ManagedSetupCommitPrecondition,
 ): Promise<void> {
   const state = await readState(deps, projectPath, agentId);
   const { agent, provider, worktree, preview } = state;
@@ -303,8 +302,7 @@ export async function switchToPlain(
   if (choice.restoreInstructions && !preview.instructions.before) throw new ManagedError('invalid', `Clubhouse kept no instructions file from before ${agent.name} was managed.`);
   if (choice.restoreMcp && !preview.mcp?.before) throw new ManagedError('invalid', preview.mcp?.note ?? `Clubhouse kept no MCP file from before ${agent.name} was managed.`);
 
-  if (precondition) await deps.service.unmanage(projectPath, agentId, precondition);
-  else await deps.service.unmanage(projectPath, agentId);
+  await deps.service.unmanage(projectPath, agentId);
 
   const failures: string[] = [];
   // The skill folders are the person's now: Clubhouse's list of what it wrote comes out.
