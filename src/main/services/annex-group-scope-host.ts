@@ -11,6 +11,8 @@
  * or get from the app's own windows, so this route neither adds an effect nor reveals one.
  */
 import { HostOperationError } from './annex-host-operations';
+import { limitedReads, type Guarded } from './annex-reviewed-changes';
+import { networkMemberMayReach } from './annex-group-scope-apply-host';
 import { groupProjectHost, GroupProjectHostError } from './group-project-host';
 import type { GroupProjectScope } from '../../shared/group-project-types';
 import {
@@ -43,19 +45,10 @@ const defaults = {
   record: (id: string) => groupProjectHost.boardRecordWitness(id),
   /** Changes whenever the group project's membership is changed. */
   membership: (id: string) => membershipRevision(id),
-  /**
-   * The roster gate (group-project-roster.ts): only a Network member asking about a Network-reach group
-   * project this computer holds (not a copy). One answer for every refusal.
-   */
-  allowed: async (asker: string, id: string): Promise<boolean> => {
-    if (!asker || !groupProjectHost.isNetworkMember(asker.toLowerCase()) || !groupProjectHost.selfMachine()) return false;
-    const project = await groupProjectHost.get(id).catch((): null => null);
-    return !!project && !groupProjectHost.isReplica(project) && project.scope?.reach === 'network';
-  },
+  /** The roster gate (group-project-roster.ts). One answer for every refusal. */
+  allowed: networkMemberMayReach,
 };
 export type GroupScopeHostDeps = typeof defaults;
-/** Main-only carrier. Neither the assertion nor the host witness belongs in a DTO. */
-export interface GuardedGroupScopeAnswer { data: GroupScopePreview; assertRecoveryCurrent(): void }
 
 function hostRefusal(error: unknown): never {
   if (error instanceof HostOperationError) throw error;
@@ -68,22 +61,14 @@ function hostRefusal(error: unknown): never {
 
 export function createAnnexGroupScope(overrides: Partial<GroupScopeHostDeps> = {}) {
   const deps = { ...defaults, ...overrides };
-  /** Previews in flight per asker. A read keeps nothing afterwards, so the cap is on concurrency, like the per-owner admission cap. */
-  const inFlight = new Map<string, number>();
-  let total = 0;
-  async function read(target: GroupScopeTarget, scope: GroupProjectScope, owner: string, asker: string, current: () => void): Promise<GuardedGroupScopeAnswer> {
-    const key = asker.toLowerCase();
-    if (key) {
-      // Counted before the roster gate, so a refused asker is bounded too and the code says nothing about the group.
-      if ((inFlight.get(key) ?? 0) >= GROUP_SCOPE_LIMITS.perAsker || total >= GROUP_SCOPE_LIMITS.inFlight) return reject('busy');
-      inFlight.set(key, (inFlight.get(key) ?? 0) + 1); total++;
-    }
-    try { return await run(target, scope, owner, asker, current); }
-    finally {
-      if (key) { total--; const left = (inFlight.get(key) ?? 1) - 1; if (left > 0) inFlight.set(key, left); else inFlight.delete(key); }
-    }
+  /** A read keeps nothing afterwards, so the cap is on concurrency, like the per-owner admission cap. */
+  const limited = limitedReads(GROUP_SCOPE_LIMITS, () => reject('busy'));
+  async function read(target: GroupScopeTarget, scope: GroupProjectScope, owner: string, asker: string, current: () => void): Promise<Guarded<GroupScopePreview>> {
+    const key = asker.toLowerCase(), preview = () => run(target, scope, owner, asker, current);
+    // Counted before the roster gate, so a refused asker is bounded too and the code says nothing about the group.
+    return key ? limited(key, preview) : preview();
   }
-  async function run(target: GroupScopeTarget, scope: GroupProjectScope, owner: string, asker: string, current: () => void): Promise<GuardedGroupScopeAnswer> {
+  async function run(target: GroupScopeTarget, scope: GroupProjectScope, owner: string, asker: string, current: () => void): Promise<Guarded<GroupScopePreview>> {
     if (!owner) return reject('authorization_revoked');
     current();
     if (!isGroupScopeTarget(target) || !isGroupScopeValue(scope)) return reject('invalid');
