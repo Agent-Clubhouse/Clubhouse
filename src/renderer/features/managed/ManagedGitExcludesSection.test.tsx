@@ -39,6 +39,7 @@ describe('ManagedGitExcludesSection (D97)', () => {
     await waitFor(() => expect(section.textContent).toContain('/CLAUDE.md'));
     rerender(<ManagedGitExcludesSection projectPath="/q" />);
     await waitFor(() => expect(section.textContent).not.toContain('/CLAUDE.md'));
+    expect(section.textContent).not.toContain('Git ignores nothing');
     answer({ ok: true, value: ['/AGENTS.md'] });
     await waitFor(() => expect(section.textContent).toContain('/AGENTS.md'));
   });

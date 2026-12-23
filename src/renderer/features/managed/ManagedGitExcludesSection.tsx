@@ -24,7 +24,7 @@ export function ManagedGitExcludesSection({ projectPath }: { projectPath: string
             </p>
           ) : (
             <p className={settingsHelp}>
-              {error ? 'Couldn\'t read which files git ignores for managed agents.' : 'Git ignores nothing for managed agents in this project right now.'}{' '}
+              {error ? 'Couldn\'t read which files git ignores for managed agents. ' : names && 'Git ignores nothing for managed agents in this project right now. '}
               While a managed agent needs them, git ignores the files Clubhouse writes for it (its instructions file, its MCP file and Claude Code&apos;s <code className={CODE_CLASS}>.claude/settings.local.json</code>) for the whole repository.
             </p>
           )}
