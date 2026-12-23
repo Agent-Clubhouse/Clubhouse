@@ -16,12 +16,12 @@ const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** Refuses the history a bundle would send because of a session config file in one of its commits, and says what to do. */
 class HandoffSessionConfigHistoryError extends HandoffSnapshotError {
-  constructor(file: string, private readonly problem: string) {
+  constructor(file: string, private readonly commit: string, private readonly problem: string) {
     super('unsafe_entry', file);
     this.message += ` ${this.instruction}`;
   }
   get instruction(): string {
-    return `A commit that isn't on origin yet has a "${this.file}" ${this.problem}. Amend or drop that commit, then prepare the handoff again.`;
+    return `Commit ${this.commit.slice(0, 10)}, which isn't on origin yet, has a "${this.file}" ${this.problem}. Amend or drop that commit, then prepare the handoff again. Removing the file in a later commit isn't enough, because the handoff sends the earlier one too.`;
   }
 }
 
@@ -29,23 +29,27 @@ class HandoffSessionConfigHistoryError extends HandoffSnapshotError {
  * Refuses commits with session config that Clubhouse generated or that can't be
  * classified, as the push before a delete does. Only commits that aren't on
  * origin are read, and only those that touch such a file: what origin has is
- * already shared and can't be amended.
+ * already shared and can't be amended. Oldest first, so a refusal names the
+ * commit that brought the file in and not a merge of it.
  */
 async function assertNoSessionConfigInHistory(repository: HandoffHistoryRepository): Promise<void> {
-  const raw = await repository.read(['log', '-m', '--full-history', '--format=', '--raw', '-z', '--no-renames', '--root', '--no-abbrev',
+  const raw = await repository.read(['log', '-m', '--full-history', '--topo-order', '--reverse', '--format=%H', '--raw', '-z', '--no-renames', '--root', '--no-abbrev',
     repository.repo.base, '--not', '--remotes=origin', '--', ...SESSION_CONFIG_LIST_SPECS]);
   if (!raw) throw new HandoffSnapshotError('git_failed');
   const records = raw.toString('utf8').split('\0');
   const checked = new Set<string>();
+  let commit = '';
   for (let index = 0; index < records.length; index++) {
     const header = records[index].trim();
     if (!header) continue;
+    if (COMMIT.test(header)) { commit = header; continue; }
     const match = /^:[0-7]{6} ([0-7]{6}) [0-9a-f]+ ([0-9a-f]{40}|[0-9a-f]{64}) [AMDT]$/.exec(header);
     if (!match || index + 1 >= records.length) throw new HandoffSnapshotError('unsupported_repository');
     const name = records[++index]; const [, mode, oid] = match;
-    if (mode === '000000' || !isSessionConfigPath(name) || checked.has(`${oid} ${name}`)) continue;
+    // A link's blob is only the path it points to, so there is no config in it.
+    if (mode === '000000' || mode === '120000' || !isSessionConfigPath(name) || checked.has(`${oid} ${name}`)) continue;
     checked.add(`${oid} ${name}`);
-    const unreadable = () => new HandoffSessionConfigHistoryError(name, "that Clubhouse can't check for session config it generated");
+    const unreadable = () => new HandoffSessionConfigHistoryError(name, commit, "that Clubhouse can't check for session config it generated");
     if (mode !== '100644' && mode !== '100755') throw unreadable();
     const size = Number((await repository.read(['cat-file', '-s', oid]))?.toString('ascii').trim() || NaN);
     if (!Number.isSafeInteger(size)) throw new HandoffSnapshotError('git_failed');
@@ -54,7 +58,7 @@ async function assertNoSessionConfigInHistory(repository: HandoffHistoryReposito
     if (!content) throw new HandoffSnapshotError('git_failed');
     const side = filterSessionConfigSide(name, content);
     if (side.kind === 'refuse') throw unreadable();
-    if (side.kind !== 'unchanged') throw new HandoffSessionConfigHistoryError(name, 'with session config that Clubhouse generated');
+    if (side.kind !== 'unchanged') throw new HandoffSessionConfigHistoryError(name, commit, 'with session config that Clubhouse generated');
   }
 }
 

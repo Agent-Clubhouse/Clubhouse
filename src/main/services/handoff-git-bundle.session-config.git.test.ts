@@ -52,12 +52,14 @@ describe('a bundle and the session config in its history', () => {
     ['a file it can’t read', '{ "mcpServers": ', "that Clubhouse can't check"],
   ])('refuses %s in an earlier commit, says what to do, and writes no bundle', async (_what, content, problem) => {
     passThrough(content);
-    const head = git('rev-parse', 'HEAD');
+    const head = git('rev-parse', 'HEAD'); const added = git('rev-parse', 'HEAD~1');
     const { error, files } = await bundle();
     expect(error).toBeInstanceOf(HandoffSnapshotError);
     expect(error).toMatchObject({ code: 'unsafe_entry', file: '.mcp.json' });
     expect(error!.instruction).toContain(problem);
+    expect(error!.instruction).toContain(`Commit ${added.slice(0, 10)}`);
     expect(error!.instruction).toContain('Amend or drop that commit');
+    expect(error!.instruction).toContain("Removing the file in a later commit isn't enough");
     expect(error!.message).toContain(error!.instruction);
     expect(files).toEqual(['files', 'manifest.json']);
     expect(git('rev-parse', 'HEAD')).toBe(head);
@@ -72,6 +74,15 @@ describe('a bundle and the session config in its history', () => {
     expect((await bundle()).error).toMatchObject({ code: 'unsafe_entry', file: '.mcp.json' });
   }, 30_000);
 
+  it('names the commit that added it, not the merge that brought it in', async () => {
+    const main = git('symbolic-ref', '--short', 'HEAD');
+    git('checkout', '-q', '-b', 'side'); write(json({ clubhouse: GENERATED })); commit('Add');
+    const added = git('rev-parse', 'HEAD');
+    git('checkout', '-q', main); fs.writeFileSync(path.join(repo, 'more.txt'), 'more'); commit('More');
+    git('merge', '-q', '--no-ff', '-m', 'Merge', 'side');
+    expect((await bundle()).error!.instruction).toContain(`Commit ${added.slice(0, 10)}`);
+  }, 30_000);
+
   it('sends history that holds only the user’s own entries', async () => {
     write(json({ mine: MINE })); commit('Mine');
     const { result, error } = await bundle();
@@ -79,6 +90,13 @@ describe('a bundle and the session config in its history', () => {
     const clone = path.join(root, 'receiver.git');
     execFileSync('git', ['clone', '-q', '--bare', path.join(result!.root, 'bundle.bin'), clone]);
     expect(JSON.parse(execFileSync('git', ['show', 'HEAD:.mcp.json'], { cwd: clone, encoding: 'utf-8' }))).toEqual({ mcpServers: { mine: MINE } });
+  }, 30_000);
+
+  it.skipIf(process.platform === 'win32')('sends a link the user committed at a config path', async () => {
+    fs.writeFileSync(path.join(repo, 'shared.json'), json({ mine: MINE })); fs.symlinkSync('shared.json', path.join(repo, '.mcp.json')); commit('Link');
+    const { result, error } = await bundle();
+    expect(error).toBeUndefined();
+    expect(result!.manifest.bundle).toBeDefined();
   }, 30_000);
 
   it('doesn’t hold back commits origin already has, but still checks the ones after them', async () => {
