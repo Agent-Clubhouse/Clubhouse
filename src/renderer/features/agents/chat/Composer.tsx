@@ -1,4 +1,4 @@
-import { CompactControlTrigger, ControlPopover, ControlDetails, ControlSelection, controlOptionClass } from './CompactControl';
+import { CompactControlTrigger, ControlPopover, ControlDetails, ControlOption } from './CompactControl';
 /**
  * The composer stays live while a turn runs. Enter steers when the driver can
  * steer, otherwise "Stop and send" (interrupt, then prompt); Cmd+Enter (Ctrl+Enter
@@ -195,15 +195,7 @@ export function LevelPill({ level, capabilities, levelNames, onChange, compact }
           <div className="px-2 py-1.5 text-[11.5px] font-semibold text-ctp-overlay1">Access</div>
           {levels.map((l) => {
             return (
-              <button
-                key={l}
-                type="button"
-                role="menuitemradio"
-                aria-checked={l === current}
-                onClick={() => { setOpen(false); if (l !== current) onChange(l); }}
-                className={controlOptionClass(l === current)}
-              >
-                <ControlSelection selected={l === current} />
+              <ControlOption key={l} selected={l === current} onClick={() => { setOpen(false); if (l !== current) onChange(l); }}>
                 <span className="flex flex-col">
                   <span>{LEVEL_LABELS[l]}</span>
                   <span className="text-[11px] text-ctp-overlay1">{LEVEL_DESCRIPTIONS[l]}</span>
@@ -212,7 +204,7 @@ export function LevelPill({ level, capabilities, levelNames, onChange, compact }
                   )}
                 </span>
                 {l === 'full_access' && <span className="ml-auto text-[11px] text-ctp-error">no prompts</span>}
-              </button>
+              </ControlOption>
             );
           })}
         </ControlPopover>
@@ -299,21 +291,13 @@ function ModelPill({ models, efforts, model, modelUnknown, effort, effortIsDefau
           {canChange && models.map((m) => {
             const selected = m.id === current?.id;
             return (
-              <button
-                key={m.id}
-                type="button"
-                role="menuitemradio"
-                aria-checked={selected}
-                onClick={() => { setOpen(false); if (!selected) onChange(m.id, keptEffort); }}
-                className={controlOptionClass(selected)}
-              >
-                <ControlSelection selected={selected} />
+              <ControlOption key={m.id} selected={selected} onClick={() => { setOpen(false); if (!selected) onChange(m.id, keptEffort); }}>
                 <span className="flex flex-col min-w-0">
                   <span className="truncate">{m.label}</span>
                   {m.description && <span className="text-[11px] text-ctp-overlay1 truncate">{m.description}</span>}
                 </span>
                 {m.costHint && <span className="ml-auto text-[11px] text-ctp-overlay1 whitespace-nowrap">{m.costHint}</span>}
-              </button>
+              </ControlOption>
             );
           })}
           <ControlDetails label="Current model details"><p>{fullName}</p></ControlDetails>
@@ -397,36 +381,24 @@ function EffortPill({ efforts, model, effort, effortIsDefault, effortReported = 
         <ControlPopover label="Effort" role="menu" summary={note || 'Choose reasoning effort for this session.'} trigger={trigger} onClose={() => setOpen(false)} testId="chat-effort-menu">
           <div className="px-2 py-1.5 text-[11.5px] font-semibold text-ctp-overlay1">Effort</div>
           {capabilities?.effortDefault && (
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-checked={onDefault}
-              onClick={() => { setOpen(false); if (!onDefault) apply(null); }}
-              className={controlOptionClass(onDefault)}
-              data-testid="chat-effort-default"
-            >
-              <ControlSelection selected={onDefault} />
+            <ControlOption selected={onDefault} onClick={() => { setOpen(false); if (!onDefault) apply(null); }} data-testid="chat-effort-default">
               <span className="flex flex-col">
                 <span>Default</span>
                 <span className="text-[11px] text-ctp-overlay1">The model&apos;s own default</span>
               </span>
-            </button>
+            </ControlOption>
           )}
           {efforts.map((e) => (
-            <button
+            <ControlOption
               key={e}
-              type="button"
-              role="menuitemradio"
-              aria-checked={e === chosen}
+              selected={e === chosen}
               // Choosing the level the default resolved to pins it, so it isn't a no-op.
               onClick={() => { setOpen(false); if (e !== chosen) apply(e); }}
-              className={controlOptionClass(e === chosen)}
             >
-              <ControlSelection selected={e === chosen} />
               <span>{effortWord(e)}</span>
               {/* The level the default resolved to, marked the same for every provider (#2181). */}
               {effortIsDefault && e === effort && <span className="ml-auto text-[11px] text-ctp-overlay1">default</span>}
-            </button>
+            </ControlOption>
           ))}
           <ControlDetails label="Reported effort details"><p>{label}</p></ControlDetails>
         </ControlPopover>
