@@ -123,9 +123,7 @@ export function reenableConnectionDirection(from: AgentAddress, to: AgentAddress
   const peers = directionPeers(saved);
   if (peers.length === 0 || connectionDirectionActive(saved)) return saved;
   rebindRecord('connection', directionKey(saved.from, saved.to), peers);
-  for (const listener of [...listeners]) {
-    try { listener(saved.from, saved.to); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-  }
+  tellListeners([saved]);
   return saved;
 }
 
@@ -150,6 +148,19 @@ export function reenableRemoteConnection(agentId: string, machine: string, remot
 
 type Listener = (from: AgentAddress, to: AgentAddress) => void;
 const listeners = new Set<Listener>();
+
+function tellListeners(changed: readonly Pick<ConnectionDirection, 'from' | 'to'>[], onFailure?: () => void): void {
+  for (const d of changed) {
+    for (const listener of [...listeners]) {
+      try {
+        listener(d.from, d.to);
+      } catch {
+        // telemetry-exempt: one listener failing must not stop the others, and its details are never logged
+        onFailure?.();
+      }
+    }
+  }
+}
 
 /**
  * The saved entries, and those touching each agent, kept until the store
@@ -281,13 +292,7 @@ async function updateDirection(from: AgentAddress, to: AgentAddress, fn: (curren
   }, precondition);
   precondition?.committed?.(next ? [next] : []);
   if (!changed) return next;
-  for (const listener of [...listeners]) {
-    try {
-      listener(from, to);
-    } catch {
-      // telemetry-exempt: one listener failing must not stop the others
-    }
-  }
+  tellListeners([{ from, to }]);
   return next;
 }
 
@@ -352,15 +357,7 @@ export async function setConnectionDirections(
     written = next;
     return { ...file, version: CONNECTION_GRANTS_VERSION, directions: [...list.filter((d) => !keys.has(directionKey(d.from, d.to))), ...next] };
   }, options.precondition);
-  for (const d of written) {
-    for (const listener of [...listeners]) {
-      try {
-        listener(d.from, d.to);
-      } catch {
-        // telemetry-exempt: one listener failing must not stop the others
-      }
-    }
-  }
+  tellListeners(written);
   return written;
 }
 
@@ -375,13 +372,7 @@ export async function rollBackConnectionDirections(written: readonly ConnectionD
       return !current || !written.some((d) => JSON.stringify(d) === JSON.stringify(current));
     }),
   }));
-  for (const d of written) {
-    for (const listener of [...listeners]) {
-      try { listener(d.from, d.to); } catch {
-        // telemetry-exempt: one listener failing must not stop the others
-      }
-    }
-  }
+  tellListeners(written);
 }
 
 /**
@@ -462,16 +453,9 @@ export async function linkConnectionDirections(
   if (precondition) await update(apply, precondition);
   else await update(apply);
   precondition?.committed?.(written);
-  for (const d of written) {
-    for (const listener of [...listeners]) {
-      try {
-        listener(d.from, d.to);
-      } catch {
-        // telemetry-exempt: the fixed appLog warning reports failure without exposing listener details
-        appLog('core:mcp', 'warn', 'Could not notify a connection-permissions listener after saving grants');
-      }
-    }
-  }
+  tellListeners(written, () => {
+    appLog('core:mcp', 'warn', 'Could not notify a connection-permissions listener after saving grants');
+  });
   return written;
 }
 
@@ -520,9 +504,7 @@ export async function updateAgentNetworkLinks(
     }
     return { ...file, version: CONNECTION_GRANTS_VERSION, directions };
   });
-  for (const d of written) for (const listener of [...listeners]) {
-    try { listener(d.from, d.to); } catch { /* telemetry-exempt: other listeners still run */ }
-  }
+  tellListeners(written);
   return written;
 }
 
@@ -594,9 +576,7 @@ export async function linkCardDirections(changes: readonly DirectionToolsChange[
     return { ...file, version: CONNECTION_GRANTS_VERSION, directions };
   }, precondition);
   precondition?.committed?.(written);
-  for (const d of written) for (const listener of [...listeners]) {
-    try { listener(d.from, d.to); } catch { /* telemetry-exempt: other listeners still run */ }
-  }
+  tellListeners(written);
   return written;
 }
 
@@ -686,15 +666,7 @@ export async function runConnectionMigration(
     const replaced = new Set(written.map((d) => directionKey(d.from, d.to)));
     return { ...file, version: CONNECTION_GRANTS_VERSION, directions: [...list.filter((d) => !replaced.has(directionKey(d.from, d.to))), ...written], migrations: [...done, name] };
   });
-  for (const d of written ?? []) {
-    for (const listener of [...listeners]) {
-      try {
-        listener(d.from, d.to);
-      } catch {
-        // telemetry-exempt: one listener failing must not stop the others
-      }
-    }
-  }
+  tellListeners(written ?? []);
   return written;
 }
 
