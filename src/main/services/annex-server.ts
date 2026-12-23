@@ -922,49 +922,23 @@ function unsubscribeEventBus(): void {
 const detailedStatusCache = new Map<string, AgentDetailedStatus>();
 const STALE_THRESHOLD_MS = 30_000;
 
-function hookEventToDetailedStatus(event: AgentHookEvent): AgentDetailedStatus {
-  const KIND_STATE_MAP: Record<HookEventKind, AgentDetailedState> = {
-    pre_tool: 'working',
-    post_tool: 'idle',
-    tool_error: 'tool_error',
-    stop: 'idle',
-    notification: 'idle',
-    permission_request: 'needs_permission',
-    permission_resolved: 'idle',
-  };
+/** What each hook event says an agent is doing. */
+const HOOK_STATUS: Record<HookEventKind, { state: AgentDetailedState; message(event: AgentHookEvent): string }> = {
+  pre_tool: { state: 'working', message: (event) => event.toolVerb || 'Working' },
+  post_tool: { state: 'idle', message: () => 'Thinking' },
+  tool_error: { state: 'tool_error', message: (event) => event.toolName ? `${event.toolName} failed` : 'Tool failed' },
+  stop: { state: 'idle', message: () => 'Idle' },
+  notification: { state: 'idle', message: (event) => event.message || 'Notification' },
+  permission_request: { state: 'needs_permission', message: (event) => event.permissionReason || 'Needs permission' },
+  permission_resolved: { state: 'idle', message: () => 'Thinking' },
+};
 
+function hookEventToDetailedStatus(event: AgentHookEvent): AgentDetailedStatus {
   if (event.terminalState) {
     return { state: event.terminalState, message: event.terminalState === 'working' ? 'Working' : 'Idle', timestamp: event.timestamp };
   }
-
-  const state = KIND_STATE_MAP[event.kind] || 'idle';
-  let message = 'Idle';
-
-  switch (event.kind) {
-    case 'pre_tool':
-      message = event.toolVerb || 'Working';
-      break;
-    case 'post_tool':
-      message = 'Thinking';
-      break;
-    case 'tool_error':
-      message = event.toolName ? `${event.toolName} failed` : 'Tool failed';
-      break;
-    case 'stop':
-      message = 'Idle';
-      break;
-    case 'notification':
-      message = event.message || 'Notification';
-      break;
-    case 'permission_request':
-      message = event.permissionReason || 'Needs permission';
-      break;
-    case 'permission_resolved':
-      message = 'Thinking';
-      break;
-  }
-
-  return { state, message, toolName: event.toolName, timestamp: event.timestamp };
+  const { state, message } = HOOK_STATUS[event.kind] ?? HOOK_STATUS.stop;
+  return { state, message: message(event), toolName: event.toolName, timestamp: event.timestamp };
 }
 
 /**
