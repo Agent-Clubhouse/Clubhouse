@@ -1250,7 +1250,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     },
 
     /** A custom library part a person chose for a repository part with the same content: track that repository copy from now on. */
-    async linkProjectPart(id: string, link: { projectId: string; key: string }, hash: string, precondition?: SettingsCommitPrecondition): Promise<void> {
+    async linkProjectPart(id: string, link: { projectId: string; key: string }, hash: string): Promise<void> {
       const entry = await entryOf(id);
       if (entry.source.kind === 'builtin') throw new ManagedError('builtin_read_only', 'A built-in part can\'t follow a repository copy. Add the copy as its own part.');
       if (entry.source.kind === 'project') throw new ManagedError('invalid', 'It already follows its own repository part.');
@@ -1259,14 +1259,14 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         if (was && (was.projectId !== link.projectId || was.key !== link.key)) throw new ManagedError('invalid', 'It already follows another repository part.');
         s.parts[id] = { ...(s.parts[id] ?? {}), projectLink: link, projectHash: hash };
         delete s.parts[id].projectKeptHash;
-      }, precondition);
+      });
       changed();
     },
 
     /** Keep mine: the library's version stays, and this repository copy doesn't ask again. */
-    async keepProjectVersion(id: string, hash: string, precondition?: SettingsCommitPrecondition): Promise<void> {
+    async keepProjectVersion(id: string, hash: string): Promise<void> {
       await entryOf(id);
-      await state.update((s) => { s.parts[id] = { ...(s.parts[id] ?? {}), projectKeptHash: hash }; }, precondition);
+      await state.update((s) => { s.parts[id] = { ...(s.parts[id] ?? {}), projectKeptHash: hash }; });
       changed();
     },
 
@@ -1276,7 +1276,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      * Delete a part. In use, `copy` gives each agent its own copy and `remove`
      * takes it out of them. Templates drop it either way.
      */
-    async deletePart(input: { id: string; expectedRevision: number; mode: 'copy' | 'remove' }, precondition?: ManagedPartWritePrecondition): Promise<void> {
+    async deletePart(input: { id: string; expectedRevision: number; mode: 'copy' | 'remove' }): Promise<void> {
       const entry = await entryOf(input.id);
       if (entry.source.kind === 'builtin') throw new ManagedError('builtin_read_only');
       if (entry.headRevision !== input.expectedRevision) throw new ManagedError('stale');
@@ -1286,7 +1286,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       const s0 = await state.read();
       const description = s0.parts[entry.id]?.description;
       const listedBy = Object.values(s0.templates).filter((t) => listOf(t.setup, entry.kind as ManagedPartKind).includes(entry.id));
-      await catalog.deleteAsset({ assetId: entry.id, expectedRevision: input.expectedRevision }, precondition?.catalog).catch(mapCatalogError);
+      await catalog.deleteAsset({ assetId: entry.id, expectedRevision: input.expectedRevision }).catch(mapCatalogError);
       let updated = 0;
       let unusedCopy: string | undefined;
       try {
@@ -1438,12 +1438,12 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      * Switch to plain (`plain.ts`, D98) calls this, then brings back the
      * earlier files the person chose.
      */
-    async unmanage(projectPath: string, agentId: string, precondition?: import('../agent-config').ManagedSetupCommitPrecondition): Promise<void> {
+    async unmanage(projectPath: string, agentId: string): Promise<void> {
       const agent = await deps.getAgent(projectPath, agentId);
       const wasManaged = !!agent?.managed;
       pluginMcps.retirePluginMcpTarget(projectPath, agentId);
       pluginHooks.retireHookTarget(projectPath, agentId);
-      await deps.setManagedSetup(projectPath, agentId, null, precondition);
+      await deps.setManagedSetup(projectPath, agentId, null);
       if (agent && wasManaged) await deps.onUnmanaged?.(projectPath, agent);
       changed();
     },
@@ -1557,25 +1557,25 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     },
 
     /** A project template's repository hashes: updated from one (`projectHash`), or one the person kept theirs over (`keptHash`). */
-    async setTemplateProjectHash(id: string, hashes: { projectHash?: string; keptHash?: string; applied?: readonly PushedAgent[] }, precondition?: SettingsCommitPrecondition): Promise<void> {
+    async setTemplateProjectHash(id: string, hashes: { projectHash?: string; keptHash?: string; applied?: readonly PushedAgent[] }): Promise<void> {
       await state.update((s) => {
         const t = s.templates[id];
         if (!t?.source) throw new ManagedError('not_found', 'It isn\'t a template from a project.');
         if (hashes.projectHash) { t.projectHash = hashes.projectHash; delete t.projectKeptHash; }
         if (hashes.keptHash) t.projectKeptHash = hashes.keptHash;
         if (hashes.applied?.length) replaceMissed(s, id, hashes.applied, actorOf() !== undefined);
-      }, precondition);
+      });
       changed();
     },
 
-    async deleteTemplate(id: string, precondition?: SettingsCommitPrecondition): Promise<void> {
+    async deleteTemplate(id: string): Promise<void> {
       if (BUILTIN_TEMPLATES.has(id)) throw new ManagedError('builtin_read_only');
       await state.update((s) => {
         if (!s.templates[id]) throw new ManagedError('not_found');
         delete s.templates[id];
         forgetTemplateMisses(s, id);
         if (s.defaultHelperTemplateId === id) delete s.defaultHelperTemplateId;
-      }, precondition);
+      });
       await auditManaged('managed.template.deleted', id);
       changed();
     },
@@ -1588,7 +1588,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     },
 
     /** Save an agent's whole setup and settings as a new template. */
-    async templateFromAgent(projectPath: string, agentId: string, name: string, description = '', precondition?: SettingsCommitPrecondition): Promise<ManagedTemplate> {
+    async templateFromAgent(projectPath: string, agentId: string, name: string, description = ''): Promise<ManagedTemplate> {
       const agent = await deps.getAgent(projectPath, agentId);
       if (!agent?.managed) throw new ManagedError('not_managed');
       const input = {
@@ -1596,7 +1596,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         setup: { plugins: agent.managed.plugins ?? [], blocks: agent.managed.blocks, skills: agent.managed.skills, mcps: agent.managed.mcps },
         settings: settingsOf(agent, projectPath),
       };
-      return api.saveTemplate(input, undefined, precondition);
+      return api.saveTemplate(input);
     },
 
     /** The changes an edit makes to a template, and the agents made from it. */
@@ -1841,7 +1841,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      * removal would now take out a different number of copies than it said
      * (`expectedRemoved`), for example because where the block is used changed.
      */
-    async removePersonaCopies(input: { projectPath: string; agentId: string; id: string; expectedRevision: number; expectedRemoved: number }, precondition?: ManagedPartWritePrecondition): Promise<ManagedPersonaCopiesRemoval> {
+    async removePersonaCopies(input: { projectPath: string; agentId: string; id: string; expectedRevision: number; expectedRemoved: number }): Promise<ManagedPersonaCopiesRemoval> {
       const agent = await deps.getAgent(input.projectPath, input.agentId);
       if (!agent?.managed?.blocks.includes(input.id)) throw new ManagedError('not_found');
       const entry = await entryOf(input.id);
@@ -1850,7 +1850,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       if (!plan) throw new ManagedError('invalid', 'This block has no duplicate persona copies now.');
       if (plan.summary.removed !== input.expectedRemoved) throw new ManagedError('stale', 'What this would remove changed since it was offered. Check the offer again.');
       const next = { id: entry.id, expectedRevision: entry.headRevision, content: { kind: 'block' as const, content: plan.next } };
-      const saved = await api.updatePart(next, precondition);
+      const saved = await api.updatePart(next);
       appLog('core:managed', 'info', 'Removed duplicate persona copies from a block', { meta: { partId: entry.id, removed: plan.summary.removed, bytesSaved: plan.summary.bytesSaved, fromRevision: entry.headRevision, revision: saved.revision } });
       return { blockId: entry.id, fromRevision: entry.headRevision, revision: saved.revision, removed: plan.summary.removed, bytesSaved: plan.summary.bytesSaved };
     },
@@ -1860,12 +1860,12 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      * Undo for Remove duplicate copies. Revisions are never deleted, so the
      * one undone stays in the history too.
      */
-    async restorePartRevision(input: { id: string; revision: number; expectedRevision: number }, precondition?: ManagedPartWritePrecondition): Promise<ManagedPartSummary> {
+    async restorePartRevision(input: { id: string; revision: number; expectedRevision: number }): Promise<ManagedPartSummary> {
       const entry = await entryOf(input.id);
       if (!entry.revisions.some((r) => r.revision === input.revision)) throw new ManagedError('not_found');
       const payload = await catalog.readRevision(entry.id, input.revision).catch(mapCatalogError);
       const next = { id: entry.id, expectedRevision: input.expectedRevision, content: payloadToContent(entry.kind as ManagedPartKind, payload).content };
-      return api.updatePart(next, precondition);
+      return api.updatePart(next);
     },
 
     /** Read a part's head content, for delivery. */
