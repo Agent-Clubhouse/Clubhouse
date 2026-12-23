@@ -125,11 +125,18 @@ describe('later fix candidates', () => {
     expect(look([fix(12), { day: 3, title: 'Other (#13)' }])).toMatchObject({ status: 'unknown', unknownReason: 'bad_dates', candidates: [] });
   });
 
-  it('takes every commit with the pull request\'s number for its own work, except a revert', () => {
+  it('takes commits next to each other with the pull request\'s number for its own work, except a revert', () => {
     const second = fix(1, { title: 'Fix the thing (#10)', pullRequest: 10, files: ['src/a.ts', 'src/c.ts'] });
     expect(look([second])).toMatchObject({ status: 'checked', changes: [{ commit: LANDED }, { commit: sha(3) }], candidates: [] });
     expect(look([second, fix(3, { files: ['src/c.ts'] })]).candidates).toMatchObject([{ pullRequest: 11, follows: sha(3) }]);
     expect(look([fix(1, { title: 'Revert add the thing (#10)', pullRequest: 10 })])).toMatchObject({ changes: [{ commit: LANDED }], candidates: [{ reasons: ['reverts_it', 'same_files_and_fix_title'] }] });
+  });
+
+  it('takes a later commit that only mentions the number for a candidate like any other', () => {
+    const other: Later = { day: 1, title: 'Something else (#12)', pullRequest: 12, files: ['src/x.ts'] };
+    const crash = fix(3, { title: 'Fix crash from the widget change (#10)', pullRequest: 10 });
+    expect(look([other, crash])).toMatchObject({ status: 'checked', changes: [{ commit: LANDED }], candidates: [{ commit: sha(4), titleWord: 'fix' }], candidateCount: 1 });
+    expect(look([other, { ...crash, title: 'Tidy up (#10)' }])).toMatchObject({ status: 'checked', candidates: [] });
   });
 
   it('is pending until 7 days have passed, with what was found so far', () => {

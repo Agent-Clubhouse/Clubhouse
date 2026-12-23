@@ -116,8 +116,8 @@ fetched.
 - **What counts as the helper's work.** The pull requests its record links in the
   project's own repository, and the hand-off's `landingCommit`. Failing both, the
   merge commit that brought in its HEAD. Only commits on the default branch after
-  the helper was created count. Every commit that carries one of its pull request
-  numbers is its work.
+  the helper was created count. Commits next to each other that carry its pull
+  request's number are all its work.
 - **`reverts_it`**: the later change says it reverts this one, by commit, number or
   title. The stronger signal, so it is listed first and counted separately.
 - **`same_files_and_fix_title`**: it touches a file the helper's change touched,
@@ -151,6 +151,9 @@ One later change can be a candidate for several helpers.
 | `only_common_files` | The change touched only files that are left out |
 | `over_limit` | Past a limit: 5,000 commits or 32 MB per project, 20 projects, 1,000 helpers, or the time allowed |
 | `git_failed` | Git reported an error |
+
+A wrong but believable commit date, on the branch's tip or on the fix itself, can
+still read as `checked`.
 
 Each group in the roll-up has the counts in `laterFixCandidates`:
 `checkedWithCandidates`, `checkedWithReverts` and `checkedWithBusyFiles` are all out

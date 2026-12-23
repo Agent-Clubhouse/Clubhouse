@@ -85,6 +85,14 @@ describe('later fixes from a real repository', () => {
     expect((await find([record('one', 20)], { dir })).get('one')).toMatchObject({ status: 'checked', candidates: [{ pullRequest: 22 }] });
   });
 
+  it('doesn\'t take an upstream for origin when origin\'s address has a space', async () => {
+    const dir = path.join(root, 'spaced');
+    fs.cpSync(repo, dir, { recursive: true });
+    execFileSync('git', ['remote', 'set-url', 'origin', '/some folder/widgets.git'], { cwd: dir });
+    execFileSync('git', ['remote', 'add', 'upstream', 'https://github.com/acme/widgets.git'], { cwd: dir });
+    expect((await find([record('one', 10)], { dir })).get('one')).toMatchObject({ status: 'unknown', unknownReason: 'other_repository' });
+  });
+
   it('doesn\'t take the cut end of a shallow clone for a change of every file', async () => {
     const dir = path.join(root, 'shallow');
     fs.cpSync(repo, dir, { recursive: true });

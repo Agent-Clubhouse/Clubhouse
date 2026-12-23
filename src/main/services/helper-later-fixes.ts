@@ -109,6 +109,20 @@ const withoutNumber = (title: string) => title.replace(/\s*\(#\d+\)\s*$/, '').tr
 
 const isRevert = (commit: MainlineCommit) => /^revert/i.test(commit.title);
 
+/**
+ * The commits next to the one at `index` that carry its pull request number: a
+ * rebase puts them on the main line together. One further on only mentions it.
+ */
+function samePull(commits: readonly MainlineCommit[], index: number): { first: number; last: number } {
+  const { pullRequest } = commits[index];
+  const same = (at: number) => pullRequest !== null && commits[at]?.pullRequest === pullRequest && !isRevert(commits[at]);
+  let first = index;
+  let last = index;
+  while (same(first - 1)) first--;
+  while (same(last + 1)) last++;
+  return { first, last };
+}
+
 /** Whether a commit undoes `landed`, undoes something else it names, or neither. */
 function revertOf(commit: MainlineCommit, landed: MainlineCommit, repo: string | null): 'this' | 'other' | null {
   if (commit.revertedShas.some((sha) => landed.sha.startsWith(sha))) return 'this';
@@ -154,6 +168,7 @@ function candidatesFor(
   const touched = [...new Set(landed.files.map((file) => file.path))];
   const tracked = new Set(touched.filter((file) => !isCommon(file)));
   const found: FoundLater = { candidates: [], onlyCommonFiles: tracked.size === 0, busyFiles: touched.filter((file) => isCommon(file) === 'busy'), badDates: false };
+  const { last } = samePull(commits, index);
   for (let i = index + 1; i < commits.length; i++) {
     const commit = commits[i];
     // Dates can be out of order, so only stop where nothing further on is dated within the 7 days.
@@ -165,8 +180,8 @@ function candidatesFor(
       tracked.add(path);
     }
     const reverts = revertOf(commit, landed, repo);
-    // Another commit of the same pull request is the same work, not a fix to it.
-    if (reverts === 'other' || (!reverts && landed.pullRequest !== null && commit.pullRequest === landed.pullRequest)) continue;
+    // Up to `last` it is the same work, not a fix to it.
+    if (reverts === 'other' || i <= last) continue;
     const titleWord = shared.length > 0 ? fixTitleWord(commit.title) : null;
     if (!reverts && !titleWord) continue;
     // Its date says it is too late, but its place in the history doesn't. (Before the 7 days are over, anything here is in time.)
@@ -241,12 +256,10 @@ export function laterFixesIn(
     }
     if (landed.size === 0) { results.set(record.evalId, unknown(reason ?? missing)); continue; }
 
-    // Every commit that carries one of its pull request numbers is its work, but not a revert of it.
-    const pulls = new Set([...landed].flatMap((index) => commits[index].pullRequest ?? []));
-    const first = Math.min(...landed);
-    commits.forEach((commit, index) => {
-      if (index > first && commit.pullRequest !== null && pulls.has(commit.pullRequest) && !isRevert(commit)) landed.add(index);
-    });
+    for (const index of [...landed]) {
+      const { first, last } = samePull(commits, index);
+      for (let i = first; i <= last; i++) landed.add(i);
+    }
     if (onlyLast) reason ??= 'single_commit';
     const own = [...landed].sort((a, b) => a - b);
     const ownShas = new Set(own.map((index) => commits[index].sha));
@@ -328,7 +341,7 @@ async function defaultBranchRef(dir: string, deadline: number): Promise<string |
 async function githubRepo(dir: string, deadline: number): Promise<string | null> {
   const remotes = new Map<string, string>();
   for (const line of (await ask(dir, ['remote', '-v'], deadline) ?? '').split('\n')) {
-    const match = /^(\S+)\t(\S+) \(fetch\)/.exec(line);
+    const match = /^(\S+)\t(.+) \(fetch\)/.exec(line);
     if (match) remotes.set(match[1], match[2]);
   }
   const url = remotes.get('origin') ?? (remotes.size === 1 ? [...remotes.values()][0] : undefined);
