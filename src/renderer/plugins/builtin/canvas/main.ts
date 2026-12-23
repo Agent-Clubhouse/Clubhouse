@@ -3,7 +3,7 @@ import React, { useEffect, useCallback, useMemo, useRef, useState } from 'react'
 import type { PluginContext, PluginAPI, PluginModule, CanvasWidgetFilter } from '../../../../shared/plugin-types';
 import type { CanvasMutation } from '../../../../shared/types';
 import type { CanvasView, CanvasViewType, AgentCanvasView, Position, Size } from './canvas-types';
-import { createCanvasStore, type CanvasSaveToken, type DeletedCanvas } from './canvas-store';
+import { createCanvasStore, type CanvasSaveToken, type CanvasState, type DeletedCanvas } from './canvas-store';
 import { withCanvasPersistenceTimeout } from './canvas-persistence-timeout';
 import { canPlaceAgentCard, queueAgentCard, takeAgentCards, subscribeAgentCards, placeAgentCard, canvasOfView, type PendingAgentCard } from './agent-card-queue';
 import { agentCardFields, findAgentCard } from './canvas-operations';
@@ -145,23 +145,23 @@ export function activate(ctx: PluginContext, api: PluginAPI): void {
   // race where one scope's teardown deletes commands the other scope still needs.
   if (api.context.mode !== 'app') return;
 
-  const addAgentCmd = api.commands.register('add-agent-view', () => {
-    const store = getStore();
-    store.getState().addView('agent', { x: 200, y: 200 });
-  });
-  ctx.subscriptions.push(addAgentCmd);
+  const commands: Record<string, (canvas: CanvasState) => void> = {
+    'add-agent-view': (canvas) => { canvas.addView('agent', { x: 200, y: 200 }); },
+    'add-file-view': (canvas) => { canvas.addPluginView('files', 'plugin:files:file-viewer', 'File Viewer', { x: 300, y: 300 }, undefined, { width: 560, height: 480 }); },
+    'add-git-diff-view': (canvas) => { canvas.addPluginView('git', 'plugin:git:git-status', 'Git Status', { x: 250, y: 250 }); },
+    'add-terminal-view': (canvas) => { canvas.addPluginView('terminal', 'plugin:terminal:shell', 'Terminal', { x: 300, y: 200 }, undefined, { width: 480, height: 360 }); },
+    'add-anchor-view': (canvas) => { canvas.addView('anchor', { x: 250, y: 250 }); },
+    'reset-viewport': (canvas) => canvas.setViewport({ panX: 0, panY: 0, zoom: 1 }),
+  };
+  for (const [id, run] of Object.entries(commands)) {
+    ctx.subscriptions.push(api.commands.register(id, () => run(getStore().getState())));
+  }
+}
 
-  const addFileCmd = api.commands.register('add-file-view', () => {
-    const store = getStore();
-    store.getState().addPluginView('files', 'plugin:files:file-viewer', 'File Viewer', { x: 300, y: 300 }, undefined, { width: 560, height: 480 });
-  });
-  ctx.subscriptions.push(addFileCmd);
+export function deactivate(): void {
+  // subscriptions auto-disposed
+}
 
-  const addGitDiffCmd = api.commands.register('add-git-diff-view', () => {
-    const store = getStore();
-    store.getState().addPluginView('git', 'plugin:git:git-status', 'Git Status', { x: 250, y: 250 });
-  });
-  ctx.subscriptions.push(addGitDiffCmd);
 /** What the paired computer last sent for the canvases shown here: its app's, or a project's. */
 const latestRemoteCanvases = (state: ReturnType<typeof useRemoteProjectStore.getState>, appHostId: string | null, projectId: string | undefined): RemoteCanvasState | undefined =>
   (appHostId ? state.remoteAppCanvasState[appHostId] : projectId ? state.remoteCanvasState[projectId] : undefined);
@@ -169,30 +169,6 @@ const latestRemoteCanvases = (state: ReturnType<typeof useRemoteProjectStore.get
 function showRemoteCanvases(store: ReturnType<typeof createCanvasStore>, snapshot: RemoteCanvasState, appHostId: string | null, projectId: string | undefined): void {
   store.getState().hydrateFromRemote(snapshot.canvases, snapshot.activeCanvasId, snapshot.wireDefinitions, snapshot.zoneWireDefinitions,
     { hostId: appHostId ?? parseNamespacedId(projectId!)!.satelliteId, snapshot });
-}
-
-
-  const addTerminalCmd = api.commands.register('add-terminal-view', () => {
-    const store = getStore();
-    store.getState().addPluginView('terminal', 'plugin:terminal:shell', 'Terminal', { x: 300, y: 200 }, undefined, { width: 480, height: 360 });
-  });
-  ctx.subscriptions.push(addTerminalCmd);
-
-  const addAnchorCmd = api.commands.register('add-anchor-view', () => {
-    const store = getStore();
-    store.getState().addView('anchor', { x: 250, y: 250 });
-  });
-  ctx.subscriptions.push(addAnchorCmd);
-
-  const resetCmd = api.commands.register('reset-viewport', () => {
-    const store = getStore();
-    store.getState().setViewport({ panX: 0, panY: 0, zoom: 1 });
-  });
-  ctx.subscriptions.push(resetCmd);
-}
-
-export function deactivate(): void {
-  // subscriptions auto-disposed
 }
 
 export function MainPanel({ api }: { api: PluginAPI }) {
@@ -585,11 +561,6 @@ export function MainPanel({ api }: { api: PluginAPI }) {
 
   // ── Workspace callbacks ────────────────────────────────────────
 
-  // Viewport and selection are always local (controller navigation state)
-  const handleViewportChange = useCallback((vp: typeof viewport) => {
-    store.getState().setViewport(vp);
-  }, [store]);
-
   // Changes made on this canvas and, for a paired computer's canvas, sent there too.
   const edits = useMemo(() => {
     const change = (mutation: CanvasMutation) => {
@@ -680,18 +651,6 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     flushSave();
   }, [hydrated, loaded, originMatchesContext, activeCanvasId, agentCardTick, store, placeQueuedAgentCard, scheduleSave, flushSave]);
 
-  const handleToggleSelectView = useCallback((viewId: string) => {
-    store.getState().toggleSelectView(viewId);
-  }, [store]);
-
-  const handleSetSelectedViewIds = useCallback((ids: string[]) => {
-    store.getState().setSelectedViewIds(ids);
-  }, [store]);
-
-  const handleClearSelection = useCallback(() => {
-    store.getState().clearSelection();
-  }, [store]);
-
   const handleRemoveZone = useCallback((zoneId: string, removeContents: boolean) => {
     remoteForward({ type: 'removeZone', zoneId, removeContents });
     // Unbind any MCP wires and remove wire definitions for zone contents
@@ -739,6 +698,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     && activeCanvasId === navigationHandoff?.target.canvasId
     ? navigationHandoff?.popoutWindowId : undefined);
   const activeCanvas = canvases.find((c) => c.id === activeCanvasId);
+  const actions = store.getState();
 
   return React.createElement('div', { className: 'flex flex-col h-full w-full', 'data-testid': 'canvas-panel' },
     React.createElement(CanvasTabBar, {
@@ -776,14 +736,12 @@ export function MainPanel({ api }: { api: PluginAPI }) {
             selectedViewId,
             selectedViewIds,
             wireDefinitions,
-            onAddWireDefinition: (entry: McpBindingEntry) => {
-              // Group-project privileged-tool access is governed by the project's
-              // admin role (see shared/group-project-admin.ts), not by a per-wire
-              // default — so new wires start clean and the role sets the baseline.
-              store.getState().addWireDefinition(entry);
-            },
-            onRemoveWireDefinition: (agentId: string, targetId: string) => store.getState().removeWireDefinition(agentId, targetId),
-            onUpdateWireDefinition: (agentId: string, targetId: string, updates: Partial<McpBindingEntry>) => store.getState().updateWireDefinition(agentId, targetId, updates),
+            // Group-project privileged-tool access is governed by the project's
+            // admin role (see shared/group-project-admin.ts), not by a per-wire
+            // default — so new wires start clean and the role sets the baseline.
+            onAddWireDefinition: actions.addWireDefinition,
+            onRemoveWireDefinition: actions.removeWireDefinition,
+            onUpdateWireDefinition: actions.updateWireDefinition,
             zoneWireDefinitions,
             zoneSessionKey: `${activeCanvasId}:${hydrationSeq}`,
             navigationBaseline: reconciledNavigation === navigationHandoff ? undefined : navigationHandoff?.state,
@@ -791,25 +749,26 @@ export function MainPanel({ api }: { api: PluginAPI }) {
               viewId: navigationHandoff.target.viewId,
               onRevealed: () => completeCanvasNavigationReveal(store, navigationHandoff),
             } : undefined,
-            onAddZoneWireDefinition: (wire) => store.getState().addZoneWireDefinition(wire),
-            onRemoveZoneWireDefinition: (wireId: string) => store.getState().removeZoneWireDefinition(wireId),
+            onAddZoneWireDefinition: actions.addZoneWireDefinition,
+            onRemoveZoneWireDefinition: actions.removeZoneWireDefinition,
             api,
-            onViewportChange: handleViewportChange,
+            // Viewport and selection are always local (controller navigation state)
+            onViewportChange: actions.setViewport,
             ...edits,
             onRemoveView: handleRemoveView,
             onCreateAgentCard: handleCreateAgentCard,
-            onToggleSelectView: handleToggleSelectView,
-            onSetSelectedViewIds: handleSetSelectedViewIds,
-            onClearSelection: handleClearSelection,
+            onToggleSelectView: actions.toggleSelectView,
+            onSetSelectedViewIds: actions.setSelectedViewIds,
+            onClearSelection: actions.clearSelection,
             onRemoveZone: handleRemoveZone,
             minimapAutoHide,
-            onMinimapAutoHideChange: (value: boolean) => store.getState().setMinimapAutoHide(value),
+            onMinimapAutoHideChange: actions.setMinimapAutoHide,
             elkAlgorithm,
             elkDirection,
-            onElkAlgorithmChange: (value: 'layered' | 'radial' | 'force' | 'mrtree') => store.getState().setElkAlgorithm(value),
-            onElkDirectionChange: (value: 'RIGHT' | 'DOWN' | 'LEFT' | 'UP') => store.getState().setElkDirection(value),
+            onElkAlgorithmChange: actions.setElkAlgorithm,
+            onElkDirectionChange: actions.setElkDirection,
             layoutCenterId,
-            onSetLayoutCenterId: (value: string | null) => store.getState().setLayoutCenterId(value),
+            onSetLayoutCenterId: actions.setLayoutCenterId,
             bidirectionalWires,
             createBidirectionalWires,
           }),
