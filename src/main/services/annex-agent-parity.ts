@@ -33,7 +33,7 @@ import {
 } from '../../shared/remote-agent-parity';
 import * as agentConfig from './agent-config';
 import { answerWith, refuse, whileAuthorized, type ParityAccess } from './annex-parity-access';
-import { bodyFields, idFrom, invalidBody, invalidId, invalidQuery, queryValues } from './annex-parity-input';
+import { bodyFields, emptyBody, idFrom, invalidBody, invalidId, invalidQuery, queryValues } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 import { AgentNotFoundError, OrchestratorNotFoundError } from './agent-errors';
 import { GrantUndoError, readAgentGrants, resetAgentGrants, setAgentGrant, undoAgentGrantChange } from './agent-grants-service';
@@ -148,10 +148,6 @@ const KNOWN_RESTORE_REFUSAL_MESSAGES = new Set([
 const refuseSaying = (status: number, error: string, message: string): ParityReply => refuse(status, error, redactSecretValues(message));
 
 const MAX_REMOVE_DISPOSED_MANY = 5000;
-
-function emptyBody(raw: unknown): void {
-  if (raw !== undefined) bodyFields(raw, []);
-}
 
 function optionalFlag(value: string | undefined): boolean | undefined {
   if (value === undefined || value === 'true' || value === 'false') return value === undefined ? undefined : value === 'true';

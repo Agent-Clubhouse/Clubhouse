@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { whileAuthorized } from './annex-parity-access';
-import { bodyFields, cappedOk, decodeParityId, idFrom, queryValues } from './annex-parity-input';
+import { bodyFields, cappedOk, countFrom, decodeParityId, emptyBody, idFrom, pageFrom, pageOf, queryValues } from './annex-parity-input';
 
 /** What a route answers that reads its input with `read`. */
 const answer = (read: () => unknown) => whileAuthorized(() => true, async () => ({ status: 200, body: read() }));
@@ -28,6 +28,34 @@ describe('annex-parity-input', () => {
     expect(await read('a=&toString=1')).toEqual({ status: 200, body: { a: '', toString: '1' } });
     expect(await read('')).toEqual({ status: 200, body: {} });
     for (const query of ['a=1&a=1', 'b=1', 'a=1&__proto__=1']) expect(await read(query)).toEqual(refused('invalid_query'));
+  });
+
+  it('takes no body, or an empty one', async () => {
+    for (const raw of [undefined, {}]) expect((await answer(() => emptyBody(raw))).status).toBe(200);
+    const unreadable: unknown[] = [null, [], '', { a: 1 }];
+    for (const raw of unreadable) expect(await answer(() => emptyBody(raw))).toEqual(refused('invalid_body'));
+  });
+
+  it('reads a whole number as it is normally written', async () => {
+    for (const [raw, count] of [['0', 0], ['10', 10], ['100000000', 100_000_000], ['9007199254740991', Number.MAX_SAFE_INTEGER]] as const) {
+      expect((await answer(() => countFrom(raw))).body).toBe(count);
+    }
+    expect((await answer(() => countFrom(undefined, 0))).body).toBe(0);
+    for (const raw of [undefined, '', '01', '-1', '1.5', '1e3', ' 1', '1\n', '9007199254740992']) expect(await answer(() => countFrom(raw))).toEqual(refused('invalid_query'));
+    expect(await answer(() => countFrom('', 5))).toEqual(refused('invalid_query'));
+  });
+
+  it('pages from the start and as far as allowed, unless told', async () => {
+    expect((await answer(() => pageFrom({}, 50))).body).toEqual({ offset: 0, limit: 50 });
+    expect((await answer(() => pageFrom({ offset: '3', limit: '50' }, 50))).body).toEqual({ offset: 3, limit: 50 });
+    for (const limit of ['0', '51']) expect(await answer(() => pageFrom({ limit }, 50))).toEqual(refused('invalid_query'));
+  });
+
+  it('says where the next page starts, if there is one', () => {
+    const all = ['a', 'b', 'c'];
+    expect(pageOf(all, { offset: 0, limit: 2 })).toEqual({ items: ['a', 'b'], total: 3, offset: 0, next: 2 });
+    expect(pageOf(all, { offset: 1, limit: 2 })).toEqual({ items: ['b', 'c'], total: 3, offset: 1, next: null });
+    expect(pageOf(all, { offset: 9, limit: 2 })).toEqual({ items: [], total: 3, offset: 9, next: null });
   });
 
   it('measures an answer in bytes, not characters', () => {

@@ -33,7 +33,7 @@ import {
 } from '../../shared/remote-goobers-parity';
 import { createDiagRedactor } from '../telemetry/diag-redaction';
 import { isRecord } from '../../shared/records';
-import { answerWith, refuse, revoked, whileAuthorized, type ParityAccess } from './annex-parity-access';
+import { answerWith, changing, refuse, whileAuthorized, type ParityAccess } from './annex-parity-access';
 import { cappedOk } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 
@@ -112,7 +112,7 @@ function getDefaultDeps(): AnnexGoobersParityDeps {
   };
 }
 
-const outcomeUnknown = (): ParityReply => ({ status: 409, body: { error: 'goobers_write_outcome_unknown', committed: true }, committed: true });
+const OUTCOME_UNKNOWN: ParityReply = { status: 409, body: { error: 'goobers_write_outcome_unknown', committed: true }, committed: true };
 
 function trimSanitizedPath(clean: string): string {
   if (clean === '<home>' || clean === '<home>/' || clean === '<home>\\') {
@@ -354,43 +354,36 @@ export function createAnnexGoobersParityHost(deps: AnnexGoobersParityDeps = getD
   });
 
   /**
-   * A route that changes something. The service calls `begin` right before the change: until then an
-   * ended pairing stops it, and from then on a failure or an ended pairing means the outcome is unknown.
-   * `notDone`: the service says it made no change after all.
+   * A route that changes something. The service calls `begin` right before it does. `undone` is for
+   * when it says it made no change after all.
    */
-  function change(run: (begin: () => void) => Promise<{ body: unknown; notDone?: boolean }>) {
+  function change(run: (begin: () => void, undone: () => void) => Promise<unknown>) {
     return (body: unknown, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => {
       if (!isEmptyControlBody(body)) return refuse(400, 'invalid_body');
       await requirePlatform(access);
-      let committed = false;
-      try {
-        const { body: answer, notDone } = await run(() => { access.check(); committed = true; });
-        if (notDone) committed = false;
-        if (!authorized()) return committed ? outcomeUnknown() : revoked();
-        const reply = ok(answer);
-        return committed ? { ...reply, committed: true } : reply;
-      } catch (err) {
-        // telemetry-exempt: a change that began reports outcome_unknown; anything before it is thrown on.
-        if (committed) return outcomeUnknown();
-        throw err;
-      }
+      let begun = false;
+      return changing(access, { made: () => begun, unknown: OUTCOME_UNKNOWN }, async (check) => (
+        ok(await run(() => { check(); begun = true; }, () => { begun = false; }))
+      ));
     });
   }
 
   const connect = change(async (begin) => {
     const result = await deps.connect(begin);
-    return { body: isRemoteGoobersErrorEnvelope(result) ? sanitizeErrorEnvelope(result) : sanitizeConnectionState(result) };
+    return isRemoteGoobersErrorEnvelope(result) ? sanitizeErrorEnvelope(result) : sanitizeConnectionState(result);
   });
 
-  const disconnect = change(async (begin) => {
+  const disconnect = change(async (begin, undone) => {
     const result = await deps.disconnect(begin);
-    return isRemoteGoobersErrorEnvelope(result) ? { body: sanitizeErrorEnvelope(result), notDone: true } : { body: { ok: true } };
+    if (!isRemoteGoobersErrorEnvelope(result)) return { ok: true };
+    undone();
+    return sanitizeErrorEnvelope(result);
   });
 
   const daemonChange = (run: (begin: () => void) => Promise<RemoteGoobersDaemonStartResult | RemoteGoobersDaemonStopResult>) =>
     change(async (begin) => {
       const result = await run(begin);
-      return { body: { ...result, ...(result.error !== undefined && { error: sanitizeText(result.error) }) } };
+      return { ...result, ...(result.error !== undefined && { error: sanitizeText(result.error) }) };
     });
   const daemonStart = daemonChange((begin) => deps.daemonStart(begin));
   const daemonStop = daemonChange((begin) => deps.daemonStop(begin));

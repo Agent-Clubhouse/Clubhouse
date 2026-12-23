@@ -521,6 +521,8 @@ describe('annex-dispatcher-parity host: access that ends halfway', () => {
     paired = true;
     expect(await setup((assertCurrent) => { paired = false; assertCurrent(); })).toEqual(REVOKED);
     paired = true;
+    expect(await setup((assertCurrent) => { assertCurrent(); paired = false; assertCurrent(); })).toEqual(REVOKED);
+    paired = true;
     expect(await setup((assertCurrent) => { assertCurrent(); throw new Error('token=sk-secret1234567890123456'); })).toEqual({
       status: 409, body: { error: 'setup_complete_refused', message: expect.not.stringContaining('sk-secret') },
     });

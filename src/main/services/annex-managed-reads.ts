@@ -46,7 +46,7 @@ import { isSecretEnvName } from './asset-catalog/validation';
 import type { previewManagedSetup } from './managed-agents/delivery';
 import type { ManagedAgentsService } from './managed-agents/service';
 import { answerWith, refuse, whileAuthorized, type ParityAccess } from './annex-parity-access';
-import { bodyFields, cappedOk, idFrom, invalidBody, invalidQuery, queryValues } from './annex-parity-input';
+import { bodyFields, cappedOk, idFrom, invalidBody, invalidQuery, pageFrom, pageOf, queryValues } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 
 export type ManagedReadsReply = ParityReply;
@@ -107,11 +107,6 @@ function managedRefusal(err: unknown): ParityReply | undefined {
       : code === 'stale' || code === 'in_use' || code === 'name_taken' ? 409
         : code === 'failed' ? 500 : 400;
   return refuse(status, code);
-}
-
-function countFrom(raw: string | undefined, otherwise: number): number {
-  if (raw === undefined) return otherwise;
-  return /^(0|[1-9][0-9]{0,7})$/.test(raw) ? Number(raw) : invalidQuery();
 }
 
 function redactUrl(url: string | undefined): string | undefined {
@@ -311,16 +306,12 @@ export function createAnnexManagedReadsHost(deps: AnnexManagedReadsDeps = getDef
   const libraryAndProjects = (step: Step) => step(() => Promise.all([deps.getService(), deps.listProjects()]));
 
   const listParts = (params: URLSearchParams, authorized: () => boolean) => read(authorized, async (step) => {
-    const { kind, ...page } = queryValues(params, ['kind', 'offset', 'limit']);
+    const { kind, ...where } = queryValues(params, ['kind', 'offset', 'limit']);
     if (!isManagedPartKind(kind)) return invalidQuery();
-    const offset = countFrom(page.offset, 0);
-    const limit = countFrom(page.limit, MANAGED_PARTS_MAX_LIMIT);
-    if (limit < 1 || limit > MANAGED_PARTS_MAX_LIMIT) return invalidQuery();
+    const page = pageFrom(where, MANAGED_PARTS_MAX_LIMIT);
     const [service, projects] = await libraryAndProjects(step);
-    const all = await step(() => service.listParts(kind as ManagedPartKind));
-    const parts = all.slice(offset, offset + limit).map((p) => sanitizePartSummary(p, projects));
-    const next = offset + parts.length < all.length ? offset + parts.length : null;
-    return { kind, parts, total: all.length, offset, next };
+    const { items, ...rest } = pageOf(await step(() => service.listParts(kind as ManagedPartKind)), page);
+    return { kind, parts: items.map((p) => sanitizePartSummary(p, projects)), ...rest };
   });
 
   const getPart = (partIdRaw: string, authorized: () => boolean) => read(authorized, async (step) => {
