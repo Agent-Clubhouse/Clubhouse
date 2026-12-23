@@ -63,7 +63,7 @@ it.each([{ offset: 1 }, { offset: -25 }, { offset: 4100 }, { offset: 25 }, { off
 it('projects a real started engine without management/history refresh/storage mutation', () => {
   const remoteDelivery = vi.fn(), run: ActionRun = { id: 'PRIVATE_RUN_ID', actionId: action(0).id, owner: { kind: 'agent', agentId: 'selected' }, trigger: { kind: 'manual', at }, chain: ['PRIVATE_CHAIN'], startedAt: at, outcome: 'done', reason: 'PRIVATE_REASON', steps: [] };
   const history = { list: vi.fn((id?: string) => id === action(0).id ? [run] : []), put: vi.fn(), prune: vi.fn(), remove: vi.fn() };
-  const storage = { load: vi.fn(() => ({ actions: [action(0)], state: { nextAt: {}, waits: [] } })), saveActions: vi.fn(), saveState: vi.fn() };
+  const storage = { load: vi.fn(() => ({ actions: [action(0)], state: { nextAt: {}, waits: [] } })), save: vi.fn(), saveState: vi.fn() };
   const steps = { run: vi.fn() };
   const engine = new ActionsEngine({ clock: { now: () => at + 1, setTimeout: vi.fn(() => 1), clearTimeout: vi.fn() }, storage, history, steps,
     facts: { remoteDelivery, agentExists: () => true, isRunning: () => false, agentName: () => 'Selected', agentProjectId: () => 'p', projectName: () => 'Project', projectIdForPath: () => 'p', repoOwner: () => ({}) }, rights: { checkStep: () => null, checkSource: () => null, maxActions: () => null } });
@@ -71,7 +71,7 @@ it('projects a real started engine without management/history refresh/storage mu
   try {
     const page = readSelectedActionRelationshipPage(engine, { agentId: 'selected', projectId: 'p', dispatcher: false }, { offset: 0, authorized: () => true, target: { current: () => true }, sourceCurrent: () => true, names, receipts: [] });
     expect(page).toMatchObject({ state: 'recorded', rows: [{ lastRun: { outcome: 'done', startedAt: at } }, {}, {}] });
-    expect(mutableHistory).not.toHaveBeenCalled(); expect(remoteDelivery).not.toHaveBeenCalled(); expect(history.put).not.toHaveBeenCalled(); expect(storage.load).not.toHaveBeenCalled(); expect(storage.saveActions).not.toHaveBeenCalled(); expect(storage.saveState).not.toHaveBeenCalled(); expect(steps.run).not.toHaveBeenCalled(); expect(JSON.stringify(page)).not.toContain('PRIVATE_');
+    expect(mutableHistory).not.toHaveBeenCalled(); expect(remoteDelivery).not.toHaveBeenCalled(); expect(history.put).not.toHaveBeenCalled(); expect(storage.load).not.toHaveBeenCalled(); expect(storage.save).not.toHaveBeenCalled(); expect(storage.saveState).not.toHaveBeenCalled(); expect(steps.run).not.toHaveBeenCalled(); expect(JSON.stringify(page)).not.toContain('PRIVATE_');
   } finally { engine.stop(); }
 });
 it('uses stable identity ordering for equal creation times and redacts before bounding existing display fields', () => {

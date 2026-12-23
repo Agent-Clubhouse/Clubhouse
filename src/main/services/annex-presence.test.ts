@@ -68,7 +68,7 @@ describe('Annex presence', () => {
     let seq = 0;
     const engine = new ActionsEngine({
       clock: { now: Date.now, setTimeout, clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) },
-      storage: { load: () => ({ actions: [action], state }), saveActions: vi.fn(), saveState: (next) => { state = next; } },
+      storage: { load: () => ({ actions: [action], state }), save: (_actions, next) => { state = next; }, saveState: (next) => { state = next; } },
       history: { put: (run) => { runs.set(run.id, run); }, list: () => [...runs.values()] },
       facts: {
         deviceOnline: (id) => presence.online(id), agentExists: () => false, isRunning: () => false,

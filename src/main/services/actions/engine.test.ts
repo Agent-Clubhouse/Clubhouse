@@ -80,7 +80,7 @@ interface Setup {
   writes?: StorageWrite[];
 }
 
-type StorageWrite = { kind: 'save'; actions: Action[]; state: EngineState } | { kind: 'saveActions' } | { kind: 'saveState' };
+type StorageWrite = { kind: 'save'; actions: Action[]; state: EngineState } | { kind: 'saveState' };
 
 function setup(opts: Setup = {}) {
   const clock = new FakeClock(opts.start ?? START);
@@ -120,13 +120,12 @@ function setup(opts: Setup = {}) {
     clock,
     storage: {
       load: () => ({ actions: saved.actions, state: saved.state }),
-      saveActions: (a) => { saved.actions = a; opts.writes?.push({ kind: 'saveActions' }); },
       saveState: (s) => { saved.state = s; opts.writes?.push({ kind: 'saveState' }); },
-      ...(opts.writes && { save: (actions: Action[], state: EngineState) => {
+      save: (actions, state) => {
         saved.actions = actions;
         saved.state = state;
         opts.writes?.push({ kind: 'save', ...structuredClone({ actions, state }) });
-      } }),
+      },
     },
     history: {
       flush: opts.historyFlush,

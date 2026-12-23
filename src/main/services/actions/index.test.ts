@@ -146,7 +146,7 @@ vi.mock('../agent-grants-service', async () => {
 vi.mock('./actions-store', () => ({
   createActionsStorage: () => ({
     load: () => ({ actions: h.saved.actions, state: h.saved.state }),
-    saveActions: (a: unknown[]) => { h.saved.actions = a; },
+    save: (actions: unknown[], state: unknown) => { h.saved.actions = actions; h.saved.state = state; },
     saveState: (s: unknown) => { h.saved.state = s; },
   }),
   createRunHistory: () => ({

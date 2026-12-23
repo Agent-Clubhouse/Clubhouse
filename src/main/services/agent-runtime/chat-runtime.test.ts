@@ -3642,7 +3642,7 @@ describe('held message diagnostics (#3297)', () => {
     let state: EngineState = { nextAt: {}, waits: [] };
     const engine = new ActionsEngine({
       clock: { now: Date.now, setTimeout, clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) },
-      storage: { load: () => ({ actions, state }), saveActions: (value) => { actions = value; }, saveState: (value) => { state = value; } },
+      storage: { load: () => ({ actions, state }), save: (nextActions, nextState) => { actions = nextActions; state = nextState; }, saveState: (value) => { state = value; } },
       history: { put: (run) => { history.set(run.id, structuredClone(run)); }, list: () => [...history.values()] },
       facts: { agentExists: () => true, isRunning: () => true, agentName: () => 'Target', agentProjectId: () => 'p', projectName: () => 'Project', projectIdForPath: () => 'p', repoOwner: () => ({}) },
       rights: { checkSource: () => null, checkStep: () => null, maxActions: () => null },

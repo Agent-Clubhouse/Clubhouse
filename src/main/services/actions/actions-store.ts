@@ -23,6 +23,20 @@ import { backupUnreadableSettings, createSettingsStore } from '../settings-store
 import type { EngineState, EngineStorage, PersistedWait, RunHistory } from './engine';
 import { isRecord } from '../../../shared/records';
 
+/** A saved time or duration, in milliseconds. */
+function isMs(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+/** The named fields that hold text. */
+function textFields<K extends string>(raw: Record<string, unknown>, names: readonly K[]): Partial<Record<K, string>> {
+  return Object.fromEntries(names.filter((name) => typeof raw[name] === 'string').map((name) => [name, raw[name]])) as Partial<Record<K, string>>;
+}
+
+function isGroupsOwn({ owner }: Pick<ActionRun, 'owner'>, groupProjectId: string): boolean {
+  return owner?.kind === 'group_project' && owner.groupProjectId === groupProjectId;
+}
+
 interface StoredActions {
   version: 1;
   actions: Action[];
@@ -73,8 +87,7 @@ export function sanitizeActions(raw: unknown): Action[] {
       ...(valid.value.endsAt !== undefined && { endsAt: valid.value.endsAt }),
       ...(valid.value.maxRuns !== undefined && { maxRuns: valid.value.maxRuns }),
       ...(typeof item.runsUsed === 'number' && Number.isSafeInteger(item.runsUsed) && item.runsUsed >= 0 && { runsUsed: item.runsUsed }),
-      ...(typeof item.offReason === 'string' && { offReason: item.offReason }),
-      ...(typeof item.problem === 'string' && { problem: item.problem }),
+      ...textFields(item, ['offReason', 'problem']),
       ...(item.subscription === true && { subscription: true as const }),
       createdAt: typeof item.createdAt === 'number' ? item.createdAt : 0,
       updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
@@ -87,7 +100,7 @@ export function sanitizeActions(raw: unknown): Action[] {
 function sanitizeStarts(raw: Record<string, unknown>): Record<string, number[]> {
   const out: Record<string, number[]> = {};
   for (const [id, times] of Object.entries(raw)) {
-    if (Array.isArray(times)) out[id] = times.filter((at): at is number => typeof at === 'number' && Number.isFinite(at) && at >= 0);
+    if (Array.isArray(times)) out[id] = times.filter(isMs);
   }
   return out;
 }
@@ -98,12 +111,12 @@ function sanitizeState(raw: unknown): EngineState {
   if (isRecord(raw.offlineDevices)) {
     state.offlineDevices = {};
     for (const [id, stretch] of Object.entries(raw.offlineDevices)) {
-      if (!isRecord(stretch) || typeof stretch.since !== 'number' || !Number.isFinite(stretch.since) || stretch.since < 0 || !Array.isArray(stretch.notifiedActionIds)) continue;
+      if (!isRecord(stretch) || !isMs(stretch.since) || !Array.isArray(stretch.notifiedActionIds)) continue;
       state.offlineDevices[id.toLowerCase()] = { since: stretch.since, notifiedActionIds: [...new Set(stretch.notifiedActionIds.filter((value): value is string => typeof value === 'string'))] };
     }
   }
-  if (typeof raw.lastUse === 'number' && Number.isFinite(raw.lastUse) && raw.lastUse >= 0) state.lastUse = raw.lastUse;
-  if (isRecord(raw.idleFiredAt)) state.idleFiredAt = Object.fromEntries(Object.entries(raw.idleFiredAt).filter(([, at]) => typeof at === 'number' && Number.isFinite(at) && at >= 0)) as Record<string, number>;
+  if (isMs(raw.lastUse)) state.lastUse = raw.lastUse;
+  if (isRecord(raw.idleFiredAt)) state.idleFiredAt = Object.fromEntries(Object.entries(raw.idleFiredAt).filter(([, at]) => isMs(at))) as Record<string, number>;
   if (isRecord(raw.lastFiredDate)) {
     state.lastFiredDate = {};
     for (const [id, date] of Object.entries(raw.lastFiredDate)) {
@@ -128,25 +141,17 @@ function sanitizeState(raw: unknown): EngineState {
         ...(deletionWitness && { deletionWitness }),
         startedAt: w.startedAt,
         dueAt: w.dueAt,
-        ...(typeof w.pausedAt === 'number' && Number.isFinite(w.pausedAt) && w.pausedAt >= 0 && {
+        ...(isMs(w.pausedAt) && {
           pausedAt: w.pausedAt,
-          pausedRemainingMs: typeof w.pausedRemainingMs === 'number' && Number.isFinite(w.pausedRemainingMs) && w.pausedRemainingMs >= 0
-            ? w.pausedRemainingMs : Math.max(0, w.dueAt - w.pausedAt),
+          pausedRemainingMs: isMs(w.pausedRemainingMs) ? w.pausedRemainingMs : Math.max(0, w.dueAt - w.pausedAt),
         }),
         chain: Array.isArray(w.chain) ? w.chain.filter((c): c is string => typeof c === 'string') : [],
         detail: typeof w.detail === 'string' ? w.detail : '',
-        ...(typeof w.agentId === 'string' && { agentId: w.agentId }),
         ...(typeof w.messageId === 'string' && w.messageId.trim().length > 0 && w.messageId.length <= 512
           && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(w.messageId) && { messageId: w.messageId }),
-        ...(typeof w.sourceAgentId === 'string' && { sourceAgentId: w.sourceAgentId }),
         ...(sanitizeDevice(w.device) && { device: sanitizeDevice(w.device)! }),
-        // What a membership, project or branch wait re-checks (#5627). Older files have none.
-        ...(typeof w.groupProjectId === 'string' && { groupProjectId: w.groupProjectId }),
-        ...(typeof w.memberAddress === 'string' && { memberAddress: w.memberAddress }),
-        ...(typeof w.projectId === 'string' && { projectId: w.projectId }),
-        ...(typeof w.projectPath === 'string' && { projectPath: w.projectPath }),
-        ...(typeof w.repoPath === 'string' && { repoPath: w.repoPath }),
-        ...(typeof w.branch === 'string' && { branch: w.branch }),
+        // From groupProjectId on: what a membership, project or branch wait re-checks (#5627). Older files have none.
+        ...textFields(w, ['agentId', 'sourceAgentId', 'groupProjectId', 'memberAddress', 'projectId', 'projectPath', 'repoPath', 'branch']),
       };
       state.waits.push(wait);
     }
@@ -220,10 +225,6 @@ export function createActionsStorage(): EngineStorage {
       current = { ...current, actions, state };
       write('actions and state');
     },
-    saveActions: (actions) => {
-      current = { ...current, actions };
-      write('actions');
-    },
     saveState: (state) => {
       current = { ...current, state };
       write('action state');
@@ -241,20 +242,20 @@ export function createActionsStorage(): EngineStorage {
 export async function purgeStoredGroupProjectActions(groupProjectId: string): Promise<void> {
   await writesSettled;
   await actionsStore.update((file) => {
-    const removed = new Set(file.actions.filter((action) => action.owner.kind === 'group_project' && action.owner.groupProjectId === groupProjectId).map((action) => action.id));
+    const removed = new Set(file.actions.filter((action) => isGroupsOwn(action, groupProjectId)).map((action) => action.id));
     if (!removed.size) return file;
     const state = { ...file.state, nextAt: { ...file.state.nextAt }, waits: file.state.waits.filter((wait) => !removed.has(wait.actionId)), lastFiredDate: { ...file.state.lastFiredDate }, throttleStarts: { ...file.state.throttleStarts }, hourlyStarts: { ...file.state.hourlyStarts }, idleFiredAt: { ...file.state.idleFiredAt } };
     for (const id of removed) { delete state.nextAt[id]; delete state.lastFiredDate[id]; delete state.throttleStarts[id]; delete state.hourlyStarts[id]; delete state.idleFiredAt[id]; }
     return { ...file, actions: file.actions.filter((action) => !removed.has(action.id)), state };
   });
   await historyStore.update((file) => ({ ...file, runs: Object.fromEntries(Object.entries(file.runs).flatMap(([id, runs]) => {
-    const kept = runs.filter((run) => run.owner?.kind !== 'group_project' || run.owner.groupProjectId !== groupProjectId);
+    const kept = runs.filter((run) => !isGroupsOwn(run, groupProjectId));
     return kept.length ? [[id, kept]] : [];
   })) }));
 }
 
 export function storedGroupProjectActions(groupProjectId: string): Array<{ id: string; name: string }> {
-  return actionsStore.get().actions.filter((action) => action.owner.kind === 'group_project' && action.owner.groupProjectId === groupProjectId).map(({ id, name }) => ({ id, name }));
+  return actionsStore.get().actions.filter((action) => isGroupsOwn(action, groupProjectId)).map(({ id, name }) => ({ id, name }));
 }
 
 // ── History ─────────────────────────────────────────────────────────────────
@@ -415,7 +416,7 @@ export function createRunHistory(now: () => number = Date.now): RunHistory & { f
     async purgeGroupProject(id) {
       deletedGroups.add(id);
       for (const [actionId, list] of runs) {
-        const kept = list.filter((run) => run.owner?.kind !== 'group_project' || run.owner.groupProjectId !== id);
+        const kept = list.filter((run) => !isGroupsOwn(run, id));
         if (kept.length) runs.set(actionId, kept); else runs.delete(actionId);
       }
       if (timer) clearTimeout(timer);

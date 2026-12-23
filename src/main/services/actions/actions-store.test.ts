@@ -38,7 +38,7 @@ describe('actions store', () => {
       clock: { now: () => now, setTimeout: () => 1, clearTimeout: () => {} },
       storage: {
         load: () => ({ actions: [action], state: { nextAt: { [action.id]: new Date(2026, 10, 4, 9, 0).getTime() }, waits: [] } }),
-        saveActions: () => {}, saveState: () => {},
+        save: () => {}, saveState: () => {},
       },
       history,
       facts: { agentExists: () => false, isRunning: () => false, agentName: () => undefined, agentProjectId: () => undefined, projectName: () => undefined, projectIdForPath: () => undefined, repoOwner: () => ({}) },
@@ -447,19 +447,19 @@ describe('coalesced actions.json writes (#6133)', () => {
   it('writes each separate save once', async () => {
     const storage = createActionsStorage();
     save.mockClear();
-    storage.save!([], state(1));
+    storage.save([], state(1));
     expect(written()).toEqual([1]);
     for (let i = 0; i < 10; i++) await Promise.resolve();
-    storage.save!([], state(2));
+    storage.save([], state(2));
     expect(written()).toEqual([1, 2]);
   });
 
   it('coalesces saves made while one is going, and flush persists the latest', async () => {
     const storage = createActionsStorage();
     save.mockClear();
-    storage.save!([], state(1));
+    storage.save([], state(1));
     storage.saveState(state(2));
-    storage.save!([], state(3));
+    storage.save([], state(3));
     expect(written()).toEqual([1]);
     expect(storage.load().state.lastUse).toBe(3);
     await storage.flush!();
@@ -471,8 +471,8 @@ describe('coalesced actions.json writes (#6133)', () => {
     const storage = createActionsStorage();
     save.mockClear();
     await withRemoteManagementAuthority(() => {}, async () => {
-      storage.save!([], state(1));
-      storage.save!([], state(2));
+      storage.save([], state(1));
+      storage.save([], state(2));
     });
     expect(written()).toEqual([1, 2]);
   });
