@@ -35,7 +35,7 @@ import { agentInputReadiness, sleepAgent, wakeWiredAgent } from './agent-lifecyc
 import { deliverToDispatcher, isDispatcherTarget, sleepingDispatcherHint, wakeDispatcher } from './dispatcher-delivery';
 import { dispatcherDisplayName, isDispatcherAgentId, isDispatcherEnabled } from '../../dispatcher/dispatcher-service';
 import { noteAgentReached } from '../../dispatcher/dispatcher-requests';
-import type { RoutedMessagePart, RuntimeSendResult } from '../../../../shared/chat';
+import type { AgentRuntime, RoutedMessagePart, RuntimeSendResult } from '../../../../shared/chat';
 import { compactResult, errorResult, jsonResult, textResult } from '../tool-result';
 
 // PTY input helpers moved to agent-runtime/pty-input; re-exported for existing importers.
@@ -791,77 +791,47 @@ export function registerAgentTools(): void {
     },
   });
 
-  // clubhouse__<project>_<name>_<hash>__clear_agent
-  mcpAdapter.registerMcpCommand({
-    id: 'agent.clearAgent',
-    category: 'agent',
-    label: 'Clear Agent Context',
-    mcp: { targetKind: 'agent', nameSuffix: 'clear_agent', grant: { actions: ['agent.reset'], target: 'bound' } },
-    description:
-        'Send a /clear command to the connected agent, clearing its conversation context.\n\n' +
-        'Injects /clear directly into the agent\'s CLI. Use this when the agent\'s context ' +
-        'is bloated or stale and a fresh slate would improve its performance.\n\n' +
-        'The agent must be running. Use get_status to check first.',
-    inputSchema: {
-      type: 'object',
-      properties: {},
+  // clubhouse__<project>_<name>_<hash>__clear_agent and __compact_agent
+  for (const { command, id, label, does, when, doing, run } of [
+    {
+      command: 'clear', id: 'agent.clearAgent', label: 'Clear Agent Context', does: 'clearing its conversation context',
+      when: 'is bloated or stale and a fresh slate would improve its performance', doing: 'clearing context',
+      run: (runtime: AgentRuntime) => runtime.clearContext(),
     },
-    handler: async (targetId, agentId, _args): Promise<McpToolResult> => {
-      const reg = agentRegistry.get(targetId);
-      if (!reg) {
-        return sleepingError(agentId, targetId, 'clearing context');
-      }
-
-      try {
-        const runtime = getAgentRuntime(targetId);
-        if (!runtime) {
-          return errorResult(`Agent runtime "${reg.runtime}" does not support /clear`);
+    {
+      command: 'compact', id: 'agent.compactAgent', label: 'Compact Agent Context', does: 'compacting its conversation context',
+      when: 'is large and you want it summarized without losing continuity', doing: 'compacting context',
+      run: (runtime: AgentRuntime) => runtime.compact(),
+    },
+  ]) {
+    mcpAdapter.registerMcpCommand({
+      id,
+      category: 'agent',
+      label,
+      mcp: { targetKind: 'agent', nameSuffix: `${command}_agent`, grant: { actions: ['agent.reset'], target: 'bound' } },
+      description:
+          `Send a /${command} command to the connected agent, ${does}.\n\n` +
+          `Injects /${command} directly into the agent's CLI. Use this when the agent's context ${when}.\n\n` +
+          'The agent must be running. Use get_status to check first.',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+      handler: async (targetId, agentId, _args): Promise<McpToolResult> => {
+        const reg = agentRegistry.get(targetId);
+        if (!reg) return sleepingError(agentId, targetId, doing);
+        try {
+          const runtime = getAgentRuntime(targetId);
+          if (!runtime) return errorResult(`Agent runtime "${reg.runtime}" does not support /${command}`);
+          await run(runtime);
+          appLog('core:mcp', 'info', `${command}_agent: /${command} sent`, { meta: { sourceAgent: agentId, targetAgent: targetId } });
+          return textResult(`Sent /${command} to agent ${targetId}.`);
+        } catch (err) {
+          return errorResult(`Failed to send /${command}: ${err instanceof Error ? err.message : String(err)}`);
         }
-        await runtime.clearContext();
-
-        appLog('core:mcp', 'info', 'clear_agent: /clear sent', { meta: { sourceAgent: agentId, targetAgent: targetId } });
-        return textResult(`Sent /clear to agent ${targetId}.`);
-      } catch (err) {
-        return errorResult(`Failed to send /clear: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    },
-  });
-
-  // clubhouse__<project>_<name>_<hash>__compact_agent
-  mcpAdapter.registerMcpCommand({
-    id: 'agent.compactAgent',
-    category: 'agent',
-    label: 'Compact Agent Context',
-    mcp: { targetKind: 'agent', nameSuffix: 'compact_agent', grant: { actions: ['agent.reset'], target: 'bound' } },
-    description:
-        'Send a /compact command to the connected agent, compacting its conversation context.\n\n' +
-        'Injects /compact directly into the agent\'s CLI. Use this when the agent\'s context ' +
-        'is large and you want it summarized without losing continuity.\n\n' +
-        'The agent must be running. Use get_status to check first.',
-    inputSchema: {
-      type: 'object',
-      properties: {},
-    },
-    handler: async (targetId, agentId, _args): Promise<McpToolResult> => {
-      const reg = agentRegistry.get(targetId);
-      if (!reg) {
-        return sleepingError(agentId, targetId, 'compacting context');
-      }
-
-      try {
-        const runtime = getAgentRuntime(targetId);
-        if (!runtime) {
-          return errorResult(`Agent runtime "${reg.runtime}" does not support /compact`);
-        }
-        await runtime.compact();
-
-        appLog('core:mcp', 'info', 'compact_agent: /compact sent', { meta: { sourceAgent: agentId, targetAgent: targetId } });
-        return textResult(`Sent /compact to agent ${targetId}.`);
-      } catch (err) {
-        return errorResult(`Failed to send /compact: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    },
-  });
+      },
+    });
+  }
 
   // clubhouse__<project>_<name>_<hash>__wake_agent
   mcpAdapter.registerMcpCommand({

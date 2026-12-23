@@ -10,9 +10,8 @@ import { readAgentGrants, resetAgentGrants, setAgentGrant, undoAgentGrantChange 
 import { grantToolMap } from '../services/clubhouse-mcp/tool-registry';
 import { listGrantRequests } from '../services/grant-requests';
 import { answerGrantRequest } from '../services/grant-request-answers';
-import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { ipcMain, dialog, BrowserWindow } from 'electron';
+import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { ICON_DATA_URL_MAX_LENGTH } from '../../shared/icon-limits';
 import { MAX_QUICK_RUN_CHANGES, SpawnAgentParams } from '../../shared/types';
@@ -34,6 +33,7 @@ import { listHelpersEverywhere } from '../services/helper-index';
 import * as permissionQueue from '../services/annex-permission-queue';
 import { withHostSender, withHostValidatedArgs, stringArg, objectArg, arrayArg, numberArg, booleanArg, type ArgValidator } from './validation';
 import { handle } from './handle';
+import { pickImageDataUrl } from './pick-image';
 import { isAccessLevel, type AccessLevel } from '../../shared/agent-access';
 import { withSavedAccess } from '../services/free-agent-settings';
 import { ATTR } from '../../shared/telemetry/attributes';
@@ -307,26 +307,7 @@ export function registerAgentHandlers(): void {
   handle(IPC.AGENT.RENAME_DURABLE, [stringArg(), stringArg(), stringArg()], agentConfig.renameDurable);
   handle(IPC.AGENT.UPDATE_DURABLE, [stringArg(), stringArg(), objectArg()], agentConfig.updateDurable);
 
-  ipcMain.handle(IPC.AGENT.PICK_ICON, withHostSender(async () => {
-    const win = BrowserWindow.getFocusedWindow();
-    if (!win) return null;
-    const result = await dialog.showOpenDialog(win, {
-      properties: ['openFile'],
-      title: 'Choose Agent Icon',
-      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'] }],
-    });
-    if (result.canceled || result.filePaths.length === 0) return null;
-    // Read the file and return as data URL for crop preview
-    const filePath = result.filePaths[0];
-    const ext = path.extname(filePath).toLowerCase();
-    const mimeMap: Record<string, string> = {
-      '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-      '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml',
-    };
-    const mime = mimeMap[ext] || 'image/png';
-    const data = await fsp.readFile(filePath);
-    return `data:${mime};base64,${data.toString('base64')}`;
-  }, IPC.AGENT.PICK_ICON));
+  ipcMain.handle(IPC.AGENT.PICK_ICON, withHostSender(() => pickImageDataUrl('Choose Agent Icon'), IPC.AGENT.PICK_ICON));
 
   handle(IPC.AGENT.SAVE_ICON, [stringArg(), stringArg(), stringArg({ maxLength: ICON_DATA_URL_MAX_LENGTH })], async (projectPath, agentId, dataUrl) => {
     const filename = await agentConfig.saveAgentIcon(projectPath, agentId, dataUrl);

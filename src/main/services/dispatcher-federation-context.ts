@@ -3,8 +3,8 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { FEDERATED_REQUEST_LIMITS, type FederatedRequest } from '../../shared/dispatcher-federation-requests';
 import type { MessageDelivery } from '../../shared/chat';
 import { isTrackedDispatcher } from './clubhouse-mcp/dispatcher-gate';
-import { onChatEvent } from './agent-runtime/chat-event-bus';
-import { HOOK_TURN_STALE_MS, hookTurnActivity, onAppEvent } from './app-event-bus';
+import { HOOK_TURN_STALE_MS, hookTurnActivity } from './app-event-bus';
+import { trackAgentTurns } from './turn-tracking';
 
 const input = new AsyncLocalStorage<{ requests: readonly FederatedRequest[]; active: boolean }>();
 export function hasFederationInputScope(): boolean { return input.getStore()?.active === true; }
@@ -279,42 +279,13 @@ export function captureKnownFederationTurnInputs(agentId: string): () => Federat
 
 export function startFederationTurnTracking(agentId: string): () => void {
   const context = createFederationTurnContext(); agents.set(agentId, context);
-  let chatTurn: { sessionId: string; turnId?: string; system: boolean } | undefined;
-  const stopChat = onChatEvent((event) => {
-    if (event.agentId !== agentId) return;
-    if (event.type === 'session_started') {
-      if (context.sessionId() !== event.sessionId) chatTurn = undefined;
-      context.ownSession(event.sessionId);
-    }
-    if (event.type === 'turn_started') {
-      context.ownSession(event.sessionId);
-      chatTurn = { sessionId: event.sessionId, turnId: event.turnId, system: event.data.trigger === 'system' };
-      if (chatTurn.system) context.startSystem();
-      else context.start(true, 'chat', event.turnId);
-      startedInput(agentId, context);
-    }
-    if (event.type === 'turn_ended' && context.sessionId() === event.sessionId && chatTurn?.sessionId === event.sessionId && chatTurn.turnId === event.turnId) {
-      // A late end from a distinct provider turn must not close its successor.
-      if (chatTurn.system) context.endSystem();
-      else context.end();
-      chatTurn = undefined;
-    }
-    if ((event.type === 'notice' && event.data.code === 'context_cleared') || ((context.sessionId() === undefined || context.sessionId() === event.sessionId) && (event.type === 'session_ended' || (event.type === 'session_state' && event.data.state === 'error')))) {
-      chatTurn = undefined;
-      context.clear();
-    }
+  const stopEvents = trackAgentTurns(agentId, context, {
+    chatTurn: (turnId) => { context.start(true, 'chat', turnId); startedInput(agentId, context); },
+    systemTurn: () => startedInput(agentId, context),
+    hookTurn: (prompt) => { context.start(prompt, 'hook'); startedInput(agentId, context); },
+    deleted: () => stopTracking(),
   });
-  const stopApp = onAppEvent((event) => {
-    if (!('agentId' in event) || event.agentId !== agentId) return;
-    // Hooks lack a chat turn id. While explicit provider-owned work is open,
-    // they cannot prove that a pending remote input has started instead.
-    if (chatTurn?.system && chatTurn.sessionId === context.sessionId() && (event.type === 'turn.started' || event.type === 'turn.ended')) return;
-    if (event.type === 'turn.started' && event.via !== 'chat') { context.start(!!event.prompt, 'hook'); startedInput(agentId, context); }
-    if (event.type === 'turn.ended' && event.via !== 'chat') context.end();
-    if (event.type === 'agent.asleep') { chatTurn = undefined; context.clear(); }
-    if (event.type === 'agent.deleted') stopTracking();
-  });
-  const stopTracking = () => { stopChat(); stopApp(); context.clear(); if (agents.get(agentId) === context) agents.delete(agentId); };
+  const stopTracking = () => { stopEvents(); context.clear(); if (agents.get(agentId) === context) agents.delete(agentId); };
   return stopTracking;
 }
 export function prepareFederationInput(agentId: string, request = captureFederationInput(), delivery: MessageDelivery = 'prompt', append = false, sessionId?: string) {

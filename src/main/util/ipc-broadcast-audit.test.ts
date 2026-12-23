@@ -39,7 +39,7 @@ const ALLOWED_FILES: Record<string, string> = {
 
   // dialog.showOpenDialog / dialog.showSaveDialog require a parent
   // BrowserWindow so the dialog is modal to the correct window.
-  'ipc/agent-handlers.ts': 'getFocusedWindow used as dialog parent for showOpenDialog / showSaveDialog',
+  'ipc/pick-image.ts': 'getFocusedWindow used as dialog parent for showOpenDialog',
   'ipc/project-handlers.ts': 'getFocusedWindow used as dialog parent for showOpenDialog',
   // Recovery files are private to the original human main window. Focus is a
   // Save admission check, never a destination for a broadcast or private reply.

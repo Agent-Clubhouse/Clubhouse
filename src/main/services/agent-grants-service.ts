@@ -280,6 +280,74 @@ export function effectiveAgentGrantsForInspection(agentId: string, config: Durab
 }
 
 /**
+ * Store one change on the agent's own list with its history entry, checked
+ * against the current row inside the store's write lock. An agent's own change
+ * is always recorded; anyone else's only when it changes or pins something.
+ */
+async function storeOwnChange({ agentId, projectPath, facts, checked, by, options, guard }: {
+  agentId: string;
+  projectPath: string;
+  facts: ReturnType<typeof factsOf>;
+  checked: Omit<GrantChange, 'by' | 'at'>;
+  by: GrantChange['by'];
+  options?: Pick<SetAgentGrantOptions, 'reason' | 'expectedBeforeMode' | 'expectedGrantRevision'>;
+  /** Throws when this change may not be made from the mode the row has now. */
+  guard?: (beforeMode: GrantChangeMode) => void;
+}): Promise<{ beforeMode: GrantChangeMode; recorded: boolean; historyEntryId: string }> {
+  const defaults = defaultGrants(facts);
+  const reason = typeof options?.reason === 'string' && options.reason.trim()
+    ? options.reason.trim().slice(0, GRANT_REQUEST_REASON_MAX)
+    : undefined;
+  const at = new Date().toISOString();
+  const historyEntryId = `gh_${randomUUID()}`;
+  let beforeMode: GrantChangeMode = 'off';
+  let beforeOwnChange: GrantChange | undefined;
+  let recorded = by === 'self';
+  // A one-time approval was given under the old setting: drop it immediately before waiting on the store write queue (#2970).
+  grantRequests.dropCallApprovalsFor(agentId);
+  await agentGrantsStore.updateAgentGrantChanges(
+    agentId,
+    (current, currentRevision) => {
+      if (options?.expectedGrantRevision !== undefined && currentRevision !== options.expectedGrantRevision) {
+        throw new GrantChangeStaleError();
+      }
+      const state = inspectRowState(agentId, defaults, current, facts, projectPath, checked);
+      if (state.coveredBy) throw new Error('A wider permission for this allows it. Change that one instead.');
+      if (options?.expectedBeforeMode !== undefined && state.mode !== options.expectedBeforeMode) {
+        throw new GrantChangeStaleError();
+      }
+      beforeMode = state.mode;
+      guard?.(beforeMode);
+      const key = grantKey(checked);
+      const existingOwn = current?.changes.find((c) => grantKey(c) === key);
+      beforeOwnChange = existingOwn ? structuredClone(existingOwn) : undefined;
+      recorded = by === 'self' || beforeMode !== checked.mode
+        || (checked.action === 'connection.read' && state.followsConnections === true)
+        || (isExplicitDefaultGrantChoice(checked) && !existingOwn);
+      return withGrantChange(current, { ...checked, by, at }, defaults);
+    },
+    undefined,
+    undefined,
+    {
+      ...(by === 'self' && { bySelf: true }),
+      updateHistory: (history) => (recorded ? [...history, {
+        id: historyEntryId,
+        at,
+        action: checked.action,
+        target: checked.target,
+        beforeMode,
+        afterMode: checked.mode,
+        by,
+        ...(beforeOwnChange && { beforeOwnChange }),
+        ...(reason && { reason }),
+      }] : history),
+    },
+  );
+  optionalExport(grantRequests, 'withdrawPendingGrantRequestsFor')?.(agentId);
+  return { beforeMode, recorded, historyEntryId };
+}
+
+/**
  * Set one action on one target to Off, Ask first or Allow. A change back to
  * the default is dropped, except explicit view choices and an explicit
  * own-connection Ask first. Refused
@@ -309,65 +377,11 @@ export async function setAgentGrant(
     recordGrantChange({ agentId, layer: 'control', mode: checked.mode, origin: options?.by ?? 'user', action: checked.action, target: checked.target });
     return viewOf(agentId, await configOf(projectPath, agentId), projectPath);
   }
-  const defaults = defaultGrants(facts);
   const origin = options?.by ?? 'user';
-  const reason = typeof options?.reason === 'string' && options.reason.trim()
-    ? options.reason.trim().slice(0, GRANT_REQUEST_REASON_MAX)
-    : undefined;
-  const at = new Date().toISOString();
-  let modeBefore: GrantChangeMode = 'off';
-  let beforeOwnChange: GrantChange | undefined;
-  let shouldRecordHistory = false;
-  // A one-time approval was given under the old setting: drop it immediately before waiting on the store write queue (#2970).
-  grantRequests.dropCallApprovalsFor(agentId);
-  await agentGrantsStore.updateAgentGrantChanges(
-    agentId,
-    (current, currentRevision) => {
-      if (options?.expectedGrantRevision !== undefined && currentRevision !== options.expectedGrantRevision) {
-        throw new GrantChangeStaleError();
-      }
-      const state = inspectRowState(agentId, defaults, current, facts, projectPath, checked);
-      if (state.coveredBy) throw new Error('A wider permission for this allows it. Change that one instead.');
-      if (options?.expectedBeforeMode !== undefined && state.mode !== options.expectedBeforeMode) {
-        throw new GrantChangeStaleError();
-      }
-      modeBefore = state.mode;
-      const key = grantKey(checked);
-      const existingOwn = current?.changes.find((c) => grantKey(c) === key);
-      beforeOwnChange = existingOwn ? structuredClone(existingOwn) : undefined;
-      const explicitPin = (checked.action === 'connection.read' && state.followsConnections === true)
-        || (isExplicitDefaultGrantChoice(checked) && !existingOwn);
-      shouldRecordHistory = modeBefore !== checked.mode || explicitPin;
-      return withGrantChange(current, { ...checked, by: origin, at }, defaults);
-    },
-    undefined,
-    undefined,
-    {
-      updateHistory: (hist) => {
-        if (!shouldRecordHistory) return hist;
-        return [
-          ...hist,
-          {
-            id: `gh_${randomUUID()}`,
-            at,
-            action: checked.action,
-            target: checked.target,
-            beforeMode: modeBefore,
-            afterMode: checked.mode,
-            by: origin,
-            ...(beforeOwnChange && { beforeOwnChange }),
-            ...(reason && { reason }),
-          },
-        ];
-      },
-    },
-  );
-  optionalExport(grantRequests, 'withdrawPendingGrantRequestsFor')?.(agentId);
-  if (shouldRecordHistory) {
-    emitGrantAudit(agentId, checked.action, checked.target.kind, modeBefore, checked.mode);
-  }
-  if (modeBefore !== checked.mode) {
-    recordGrantChange({ agentId, layer: 'own', mode: checked.mode, beforeMode: modeBefore, origin, action: checked.action, target: checked.target });
+  const { beforeMode, recorded } = await storeOwnChange({ agentId, projectPath, facts, checked, by: origin, options });
+  if (recorded) emitGrantAudit(agentId, checked.action, checked.target.kind, beforeMode, checked.mode);
+  if (beforeMode !== checked.mode) {
+    recordGrantChange({ agentId, layer: 'own', mode: checked.mode, beforeMode, origin, action: checked.action, target: checked.target });
   }
   return viewOf(agentId, config, projectPath);
 }
@@ -401,63 +415,21 @@ export async function applySelfGrantChange(
   if (!facts.dispatcher && (checked.action === 'agent.create' || checked.action === 'agent.dispose')) {
     throw new Error('Starting and removing agents follow your approval setting, which only the user changes.');
   }
-  const defaults = defaultGrants(facts);
-  const reason = typeof options?.reason === 'string' && options.reason.trim()
-    ? options.reason.trim().slice(0, GRANT_REQUEST_REASON_MAX)
-    : undefined;
-  const at = new Date().toISOString();
-  const historyEntryId = `gh_${randomUUID()}`;
-  let modeBefore: GrantChangeMode = 'off';
-  let beforeOwnChange: GrantChange | undefined;
-  grantRequests.dropCallApprovalsFor(agentId);
-  await agentGrantsStore.updateAgentGrantChanges(
-    agentId,
-    (current, currentRevision) => {
-      if (options?.expectedGrantRevision !== undefined && currentRevision !== options.expectedGrantRevision) {
-        throw new GrantChangeStaleError();
-      }
-      const state = inspectRowState(agentId, defaults, current, facts, projectPath, checked);
-      if (state.coveredBy) throw new Error('A wider permission for this allows it. Change that one instead.');
-      if (options?.expectedBeforeMode !== undefined && state.mode !== options.expectedBeforeMode) {
-        throw new GrantChangeStaleError();
-      }
-      modeBefore = state.mode;
-      if ((checked.action === 'grant.self.write' || checked.action === 'grant.request')
-        && MODE_RANK[checked.mode] > MODE_RANK[modeBefore]) {
+  const { beforeMode, historyEntryId } = await storeOwnChange({
+    agentId, projectPath, facts, checked, by: 'self', options,
+    guard: (before) => {
+      const raises = MODE_RANK[checked.mode] > MODE_RANK[before];
+      if (raises && (checked.action === 'grant.self.write' || checked.action === 'grant.request')) {
         throw new Error('You can\'t raise grant.self.write or grant.request through request_grant.');
       }
-      if (checked.action === 'agent.dispose' && MODE_RANK[checked.mode] > MODE_RANK[modeBefore]) {
+      if (raises && checked.action === 'agent.dispose') {
         throw new Error('Raising agent.dispose always requires human approval in Needs you.');
       }
-      const key = grantKey(checked);
-      const existingOwn = current?.changes.find((c) => grantKey(c) === key);
-      beforeOwnChange = existingOwn ? structuredClone(existingOwn) : undefined;
-      return withGrantChange(current, { ...checked, by: 'self', at }, defaults);
     },
-    undefined,
-    undefined,
-    {
-      bySelf: true,
-      updateHistory: (hist) => [
-        ...hist,
-        {
-          id: historyEntryId,
-          at,
-          action: checked.action,
-          target: checked.target,
-          beforeMode: modeBefore,
-          afterMode: checked.mode,
-          by: 'self',
-          ...(beforeOwnChange && { beforeOwnChange }),
-          ...(reason && { reason }),
-        },
-      ],
-    },
-  );
-  optionalExport(grantRequests, 'withdrawPendingGrantRequestsFor')?.(agentId);
-  emitGrantAudit(agentId, checked.action, checked.target.kind, modeBefore, checked.mode, 'self_change');
-  recordGrantChange({ agentId, layer: 'own', mode: checked.mode, beforeMode: modeBefore, origin: 'self', action: checked.action, target: checked.target });
-  return { view: viewOf(agentId, config, projectPath), beforeMode: modeBefore, afterMode: checked.mode, historyEntryId };
+  });
+  emitGrantAudit(agentId, checked.action, checked.target.kind, beforeMode, checked.mode, 'self_change');
+  recordGrantChange({ agentId, layer: 'own', mode: checked.mode, beforeMode, origin: 'self', action: checked.action, target: checked.target });
+  return { view: viewOf(agentId, config, projectPath), beforeMode, afterMode: checked.mode, historyEntryId };
 }
 
 /**
