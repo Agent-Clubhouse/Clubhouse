@@ -26,6 +26,7 @@ import type { RemoteAgentSettings } from '../shared/remote-agent-settings';
 import type { RemoteAgentDetails } from '../shared/remote-agent-details';
 import type { RemoteAgentChanges, RemoteChangesQuery } from '../shared/remote-agent-changes';
 import { IPC } from '../shared/ipc-channels';
+import { subscription } from './subscription';
 import type { ControllerChatQuery, ControllerChatPage, ControllerChatSessions, ControllerReadResult } from '../shared/controller-chat';
 import type { PermissionResolveOutcome } from '../shared/permission-types';
 import type { RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, RemoteActionHistory, RemoteActionAdmission } from '../shared/remote-actions';
@@ -386,21 +387,9 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.PAIR_WITH_LINK, link, addressOverride),
   pairWithEndpoint: (address: string, pin: string, certificateFingerprint: string): Promise<{ success: boolean; error?: string; alias?: string }> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.PAIR_WITH_ENDPOINT, address, pin, certificateFingerprint),
-  onSatellitesChanged: (callback: (satellites: unknown[]) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, sats: Parameters<typeof callback>[0]) => callback(sats);
-    ipcRenderer.on(IPC.ANNEX_CLIENT.SATELLITES_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.ANNEX_CLIENT.SATELLITES_CHANGED, listener); };
-  },
-  onDiscoveredChanged: (callback: (services: unknown[]) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, data: Parameters<typeof callback>[0]) => callback(data);
-    ipcRenderer.on(IPC.ANNEX_CLIENT.DISCOVERED_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.ANNEX_CLIENT.DISCOVERED_CHANGED, listener); };
-  },
-  onSatelliteEvent: (callback: (event: { satelliteId: string; type: string; payload: unknown }) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, data: Parameters<typeof callback>[0]) => callback(data);
-    ipcRenderer.on(IPC.ANNEX_CLIENT.SATELLITE_EVENT, listener);
-    return () => { ipcRenderer.removeListener(IPC.ANNEX_CLIENT.SATELLITE_EVENT, listener); };
-  },
+  onSatellitesChanged: subscription<[satellites: unknown[]]>(IPC.ANNEX_CLIENT.SATELLITES_CHANGED),
+  onDiscoveredChanged: subscription<[services: unknown[]]>(IPC.ANNEX_CLIENT.DISCOVERED_CHANGED),
+  onSatelliteEvent: subscription<[event: { satelliteId: string; type: string; payload: unknown }]>(IPC.ANNEX_CLIENT.SATELLITE_EVENT),
   ...deriveOperationPreload<HostAvailabilityPreload>('host-availability',
     (channel, ...args) => ipcRenderer.invoke(channel, ...args), IPC.ANNEX_CLIENT.HOST_AVAILABILITY),
 
@@ -437,11 +426,7 @@ export const annexClient = {
   handoffPolicyStatus: (host: string, intent: HandoffPolicyIntent): Promise<HandoffPolicyOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_STATUS, host, intent),
   fileWatchStart: (host: string, watch: string, intent: RemoteFileWatchIntent): Promise<void> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_WATCH_START, host, watch, intent),
   fileWatchStop: (watch: string): Promise<void> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_WATCH_STOP, watch),
-  onFileWatchEvent: (callback: (update: RemoteFileWatchUpdate) => void): (() => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, update: RemoteFileWatchUpdate) => callback(update);
-    ipcRenderer.on(IPC.ANNEX_CLIENT.FILE_WATCH_EVENT, handler);
-    return () => { ipcRenderer.removeListener(IPC.ANNEX_CLIENT.FILE_WATCH_EVENT, handler); };
-  },
+  onFileWatchEvent: subscription<[update: RemoteFileWatchUpdate]>(IPC.ANNEX_CLIENT.FILE_WATCH_EVENT),
   agentInstructionsRead: (host: string, target: import('../shared/remote-agent-instructions').AgentInstructionsTarget): Promise<import('../shared/remote-agent-instructions').LocalAgentInstructionsView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, host, 'read', target),
   agentInstructionsReview: (host: string, change: import('../shared/remote-agent-instructions').LocalAgentInstructionsChange): Promise<import('../shared/remote-agent-instructions').AgentInstructionsAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, host, 'review', change),
   agentInstructionsSubmit: (host: string, target: import('../shared/remote-agent-instructions').AgentInstructionsTarget, admission: { operation: string; admission: string }): Promise<import('../shared/remote-agent-instructions').AgentInstructionsReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),

@@ -1,5 +1,6 @@
-import { ipcRenderer, type IpcRendererEvent } from 'electron';
+import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { subscription } from './subscription';
 import type { VoiceMediaOffer } from '../shared/voice';
 import type {
   GroupCallCandidate, GroupCallConsentRequest, GroupCallHosts, GroupCallMediaPrep, GroupCallResult, GroupCallSnapshot, GroupCallStartedView,
@@ -55,10 +56,6 @@ export const voiceGroup = {
         : ipcRenderer.invoke(IPC.VOICE_GROUP.ADD, String(consentId), offerOf(media)),
     /** That leg's peer connection failed. */
     legMediaLost: (legId: string): Promise<GroupCallResult<null>> => ipcRenderer.invoke(IPC.VOICE_GROUP.LEG_MEDIA_LOST, String(legId)),
-    onSnapshot: (callback: (snapshot: GroupCallSnapshot) => void): (() => void) => {
-      const listener = (_event: IpcRendererEvent, snapshot: GroupCallSnapshot) => callback(snapshot);
-      ipcRenderer.on(IPC.VOICE_GROUP.SNAPSHOT, listener);
-      return () => { ipcRenderer.removeListener(IPC.VOICE_GROUP.SNAPSHOT, listener); };
-    },
+    onSnapshot: subscription<[snapshot: GroupCallSnapshot]>(IPC.VOICE_GROUP.SNAPSHOT),
   },
 };

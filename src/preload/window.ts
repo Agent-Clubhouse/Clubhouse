@@ -1,5 +1,6 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { subscription } from './subscription';
 import type { CanvasPopoutReveal, CanvasPopoutRevealResult } from '../shared/canvas-index-types';
 
 export const window = {
@@ -31,22 +32,14 @@ export const window = {
   },
   focusMain: (agentId?: string, target?: string) =>
     target ? ipcRenderer.invoke(IPC.WINDOW.FOCUS_MAIN, agentId, target) : ipcRenderer.invoke(IPC.WINDOW.FOCUS_MAIN, agentId),
-  onNavigateToAgent: (callback: (agentId: string, target?: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string, target?: string) => callback(agentId, target);
-    ipcRenderer.on(IPC.WINDOW.NAVIGATE_TO_AGENT, listener);
-    return () => { ipcRenderer.removeListener(IPC.WINDOW.NAVIGATE_TO_AGENT, listener); };
-  },
+  onNavigateToAgent: subscription<[agentId: string, target?: string]>(IPC.WINDOW.NAVIGATE_TO_AGENT),
   getAgentState: (): Promise<{
     agents: Record<string, unknown>;
     agentDetailedStatus: Record<string, unknown>;
     agentIcons: Record<string, string>;
   }> =>
     ipcRenderer.invoke(IPC.WINDOW.GET_AGENT_STATE),
-  onRequestAgentState: (callback: (requestId: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, requestId: string) => callback(requestId);
-    ipcRenderer.on(IPC.WINDOW.REQUEST_AGENT_STATE, listener);
-    return () => { ipcRenderer.removeListener(IPC.WINDOW.REQUEST_AGENT_STATE, listener); };
-  },
+  onRequestAgentState: subscription<[requestId: string]>(IPC.WINDOW.REQUEST_AGENT_STATE),
   respondAgentState: (requestId: string, state: {
     agents: Record<string, unknown>;
     agentDetailedStatus: Record<string, unknown>;
@@ -59,15 +52,11 @@ export const window = {
     agentIcons: Record<string, string>;
   }) =>
     ipcRenderer.send(IPC.WINDOW.AGENT_STATE_CHANGED, state),
-  onAgentStateChanged: (callback: (state: {
+  onAgentStateChanged: subscription<[state: {
     agents: Record<string, unknown>;
     agentDetailedStatus: Record<string, unknown>;
     agentIcons: Record<string, string>;
-  }) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, state: Parameters<typeof callback>[0]) => callback(state);
-    ipcRenderer.on(IPC.WINDOW.AGENT_STATE_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.WINDOW.AGENT_STATE_CHANGED, listener); };
-  },
+  }]>(IPC.WINDOW.AGENT_STATE_CHANGED),
 
   // Canvas state sync — leader/follower protocol
   getCanvasState: (canvasId: string, scope: string, projectId?: string): Promise<{
@@ -81,12 +70,7 @@ export const window = {
     zoneWireDefinitions?: unknown[];
   } | null> =>
     ipcRenderer.invoke(IPC.WINDOW.GET_CANVAS_STATE, canvasId, scope, projectId),
-  onRequestCanvasState: (callback: (requestId: string, canvasId: string, scope: string, projectId?: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, requestId: string, canvasId: string, scope: string, projectId?: string) =>
-      callback(requestId, canvasId, scope, projectId);
-    ipcRenderer.on(IPC.WINDOW.REQUEST_CANVAS_STATE, listener);
-    return () => { ipcRenderer.removeListener(IPC.WINDOW.REQUEST_CANVAS_STATE, listener); };
-  },
+  onRequestCanvasState: subscription<[requestId: string, canvasId: string, scope: string, projectId?: string]>(IPC.WINDOW.REQUEST_CANVAS_STATE),
   respondCanvasState: (requestId: string, state: {
     canvasId: string;
     name: string;
@@ -96,7 +80,7 @@ export const window = {
     zoomedViewId: string | null;
   } | null) =>
     ipcRenderer.send(IPC.WINDOW.CANVAS_STATE_RESPONSE, requestId, state),
-  onCanvasStateChanged: (callback: (state: {
+  onCanvasStateChanged: subscription<[state: {
     canvasId: string;
     projectId?: string;
     scope?: string;
@@ -107,11 +91,7 @@ export const window = {
     zoomedViewId: string | null;
     wireDefinitions?: unknown[];
     zoneWireDefinitions?: unknown[];
-  }) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, state: Parameters<typeof callback>[0]) => callback(state);
-    ipcRenderer.on(IPC.WINDOW.CANVAS_STATE_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.WINDOW.CANVAS_STATE_CHANGED, listener); };
-  },
+  }]>(IPC.WINDOW.CANVAS_STATE_CHANGED),
   broadcastCanvasState: (state: {
     canvasId: string;
     name: string;
@@ -123,43 +103,22 @@ export const window = {
     ipcRenderer.send(IPC.WINDOW.CANVAS_STATE_CHANGED, state),
   sendCanvasMutation: (canvasId: string, scope: string, mutation: unknown, projectId?: string) =>
     ipcRenderer.send(IPC.WINDOW.CANVAS_MUTATION, canvasId, scope, mutation, projectId),
-  onCanvasMutation: (callback: (canvasId: string, scope: string, mutation: unknown, projectId?: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, canvasId: string, scope: string, mutation: unknown, projectId?: string) =>
-      callback(canvasId, scope, mutation, projectId);
-    ipcRenderer.on(IPC.WINDOW.REQUEST_CANVAS_MUTATION, listener);
-    return () => { ipcRenderer.removeListener(IPC.WINDOW.REQUEST_CANVAS_MUTATION, listener); };
-  },
+  onCanvasMutation: subscription<[canvasId: string, scope: string, mutation: unknown, projectId?: string]>(IPC.WINDOW.REQUEST_CANVAS_MUTATION),
   requestDurableReload: (projectId: string) =>
     ipcRenderer.send(IPC.WINDOW.REQUEST_DURABLE_RELOAD, projectId),
-  onRequestDurableReload: (callback: (projectId: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, projectId: string) => callback(projectId);
-    ipcRenderer.on(IPC.WINDOW.REQUEST_DURABLE_RELOAD, listener);
-    return () => { ipcRenderer.removeListener(IPC.WINDOW.REQUEST_DURABLE_RELOAD, listener); };
-  },
+  onRequestDurableReload: subscription<[projectId: string]>(IPC.WINDOW.REQUEST_DURABLE_RELOAD),
   setTitle: (title: string) =>
     ipcRenderer.invoke(IPC.WINDOW.SET_TITLE, title),
   focusPopout: (windowId: number) =>
     ipcRenderer.invoke(IPC.WINDOW.FOCUS_POPOUT, windowId),
   revealCanvasPopout: (request: CanvasPopoutReveal): Promise<CanvasPopoutRevealResult> =>
     ipcRenderer.invoke(IPC.WINDOW.REVEAL_CANVAS_POPOUT, request),
-  onCanvasPopoutReveal: (callback: (request: CanvasPopoutReveal) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, request: CanvasPopoutReveal) => callback(request);
-    ipcRenderer.on(IPC.WINDOW.REQUEST_CANVAS_POPOUT_REVEAL, listener);
-    return () => ipcRenderer.removeListener(IPC.WINDOW.REQUEST_CANVAS_POPOUT_REVEAL, listener);
-  },
+  onCanvasPopoutReveal: subscription<[request: CanvasPopoutReveal]>(IPC.WINDOW.REQUEST_CANVAS_POPOUT_REVEAL),
   canvasPopoutRevealed: (result: CanvasPopoutRevealResult) =>
     ipcRenderer.send(IPC.WINDOW.CANVAS_POPOUT_REVEALED, result),
   cancelCanvasPopoutReveal: (requestId: string) =>
     ipcRenderer.send(IPC.WINDOW.CANCEL_CANVAS_POPOUT_REVEAL, requestId),
-  onCanvasPopoutRevealCanceled: (callback: (requestId: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, requestId: string) => callback(requestId);
-    ipcRenderer.on(IPC.WINDOW.CANCEL_CANVAS_POPOUT_REVEAL, listener);
-    return () => ipcRenderer.removeListener(IPC.WINDOW.CANCEL_CANVAS_POPOUT_REVEAL, listener);
-  },
-  onPopoutsChanged: (callback: () => void) => {
-    const listener = () => callback();
-    ipcRenderer.on(IPC.WINDOW.POPOUTS_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.WINDOW.POPOUTS_CHANGED, listener); };
-  },
+  onCanvasPopoutRevealCanceled: subscription<[requestId: string]>(IPC.WINDOW.CANCEL_CANVAS_POPOUT_REVEAL),
+  onPopoutsChanged: subscription(IPC.WINDOW.POPOUTS_CHANGED),
   },
 };

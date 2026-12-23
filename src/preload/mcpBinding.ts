@@ -1,5 +1,6 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { subscription } from './subscription';
 import type { AddCardConnection, ConnectionPickerDirectory } from '../shared/connection-picker';
 import type { AgentMcpConnection, DispatcherLink } from '../shared/types';
 import type { McpBindCause, McpBindResult, McpUnbindCause, McpUnbindResult } from '../shared/mcp-unbind';
@@ -47,11 +48,7 @@ export const mcpBinding = {
   getConnectionGrants: (agentId: string): Promise<ConnectionDirection[]> =>
     ipcRenderer.invoke(IPC.MCP_BINDING.GET_CONNECTION_GRANTS, agentId),
   /** One direction's saved tools changed (D129): a canvas updates its own copy of that wire. */
-  onConnectionGrantsChanged: (callback: (from: string, to: string, disabledTools: string[]) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, from: string, to: string, disabledTools: string[]) => callback(from, to, disabledTools);
-    ipcRenderer.on(IPC.MCP_BINDING.CONNECTION_GRANTS_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.MCP_BINDING.CONNECTION_GRANTS_CHANGED, listener); };
-  },
+  onConnectionGrantsChanged: subscription<[from: string, to: string, disabledTools: string[]]>(IPC.MCP_BINDING.CONNECTION_GRANTS_CHANGED),
   /** Make a one-way connection two-way: the user's own link for the other direction (#2972). */
   makeTwoWay: (fromAgentId: string, toAgentId: string): Promise<void> =>
     ipcRenderer.invoke(IPC.MCP_BINDING.MAKE_TWO_WAY, fromAgentId, toAgentId),
@@ -81,31 +78,19 @@ export const mcpBinding = {
     ipcRenderer.invoke(IPC.MCP_BINDING.REMOVE_CONNECTION_SOURCE, agentId, targetId, kind),
   getAgentConnection: (agentId: string): Promise<AgentMcpConnection | null> =>
     ipcRenderer.invoke(IPC.MCP_BINDING.GET_AGENT_CONNECTION, agentId),
-  onAgentConnectionChanged: (callback: (agentId: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string) => callback(agentId);
-    ipcRenderer.on(IPC.MCP_BINDING.AGENT_CONNECTION_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.MCP_BINDING.AGENT_CONNECTION_CHANGED, listener); };
-  },
-  onBindingsChanged: (callback: (bindings: Array<{
+  onAgentConnectionChanged: subscription<[agentId: string]>(IPC.MCP_BINDING.AGENT_CONNECTION_CHANGED),
+  onBindingsChanged: subscription<[bindings: Array<{
     agentId: string;
     targetId: string;
     targetKind: 'browser' | 'agent' | 'terminal' | 'group-project' | 'plugin';
     label: string;
-  }>) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, bindings: Parameters<typeof callback>[0]) => callback(bindings);
-    ipcRenderer.on(IPC.MCP_BINDING.BINDINGS_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.MCP_BINDING.BINDINGS_CHANGED, listener); };
-  },
-  onToolActivity: (callback: (activity: {
+  }>]>(IPC.MCP_BINDING.BINDINGS_CHANGED),
+  onToolActivity: subscription<[activity: {
     sourceAgentId: string;
     targetId: string;
     direction: 'forward' | 'reverse';
     toolSuffix: string;
     timestamp: number;
-  }) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, activity: Parameters<typeof callback>[0]) => callback(activity);
-    ipcRenderer.on(IPC.MCP_BINDING.TOOL_ACTIVITY, listener);
-    return () => { ipcRenderer.removeListener(IPC.MCP_BINDING.TOOL_ACTIVITY, listener); };
-  },
+  }]>(IPC.MCP_BINDING.TOOL_ACTIVITY),
   },
 };

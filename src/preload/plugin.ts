@@ -1,5 +1,6 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { subscription } from './subscription';
 import { PLUGIN_ISOLATED_RUNTIME_ARG } from '../shared/plugin-protocol-url';
 import type {
   PluginBrokerHostForwardReply,
@@ -54,17 +55,9 @@ export const plugin = {
   refreshManifestFromDisk: (pluginId: string) =>
     ipcRenderer.invoke(IPC.PLUGIN.REFRESH_MANIFEST_FROM_DISK, pluginId),
   /** A paired computer saved a plugin directory setting; the value is already in storage. */
-  onSettingSynced: (callback: (change: { pluginId: string; scope: string; key: string; value: unknown }) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, change: { pluginId: string; scope: string; key: string; value: unknown }) => callback(change);
-    ipcRenderer.on(IPC.PLUGIN.SETTING_SYNCED, listener);
-    return () => { ipcRenderer.removeListener(IPC.PLUGIN.SETTING_SYNCED, listener); };
-  },
+  onSettingSynced: subscription<[change: { pluginId: string; scope: string; key: string; value: unknown }]>(IPC.PLUGIN.SETTING_SYNCED),
   /** Host-only listener for PluginBroker forwarded host-state requests (#4939; dormant in step 3). */
-  onBrokerHostRequest: (callback: (req: PluginBrokerHostForwardRequest) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, req: PluginBrokerHostForwardRequest) => callback(req);
-    ipcRenderer.on(IPC.PLUGIN.BROKER_HOST_REQUEST, listener);
-    return () => { ipcRenderer.removeListener(IPC.PLUGIN.BROKER_HOST_REQUEST, listener); };
-  },
+  onBrokerHostRequest: subscription<[req: PluginBrokerHostForwardRequest]>(IPC.PLUGIN.BROKER_HOST_REQUEST),
   /** Host-only reply for a PluginBroker forwarded host-state request (#4939; dormant in step 3). */
   replyBrokerHostRequest: (reply: PluginBrokerHostForwardReply): Promise<boolean> =>
     ipcRenderer.invoke(IPC.PLUGIN.BROKER_HOST_REPLY, reply),
@@ -77,11 +70,7 @@ export const plugin = {
       ? ipcRenderer.invoke(IPC.PLUGIN.ISOLATED_DEACTIVATE, req)
       : Promise.resolve(false),
   /** Host-only: subscribe to main-side watchdog retirement notifications (#4939 step 4, dormant). */
-  onIsolatedRetired: (callback: (event: IsolatedPluginRetiredEvent) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, payload: IsolatedPluginRetiredEvent) => callback(payload);
-    ipcRenderer.on(IPC.PLUGIN.ISOLATED_RETIRED, listener);
-    return () => { ipcRenderer.removeListener(IPC.PLUGIN.ISOLATED_RETIRED, listener); };
-  },
+  onIsolatedRetired: subscription<[event: IsolatedPluginRetiredEvent]>(IPC.PLUGIN.ISOLATED_RETIRED),
   /** Host-only: mirror a plugin's pending-approval state to main's PluginBroker (#4939 step 4, dormant). */
   setPendingApproval: (pluginId: string, pending: boolean): Promise<number> =>
     process.argv.includes(PLUGIN_ISOLATED_RUNTIME_ARG)

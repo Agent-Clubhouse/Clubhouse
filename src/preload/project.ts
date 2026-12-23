@@ -1,6 +1,7 @@
 import type { ProjectLinksOp, ProjectLinksView } from '../shared/project-links';
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { subscription } from './subscription';
 import type { LaunchWrapperConfig, McpCatalogEntry, WrapperCatalogSnapshot } from '../shared/types';
 import { typedInvoke } from '../shared/ipc-types';
 import type { ProjectState, ProjectStateChange, ProjectStateOp } from '../shared/project-state';
@@ -19,11 +20,7 @@ export const project = {
   /** Each project's git remote as a key, by project id (#3066). */
   hydrateProjectLinks: (legacy: unknown): Promise<ProjectLinksView> => ipcRenderer.invoke(IPC.PROJECT.LINKS_HYDRATE, legacy),
   changeProjectLinks: (op: ProjectLinksOp): Promise<ProjectLinksView> => ipcRenderer.invoke(IPC.PROJECT.LINKS_APPLY, op),
-  onProjectLinksChanged: (callback: (view: ProjectLinksView) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, view: ProjectLinksView) => callback(view);
-    ipcRenderer.on(IPC.PROJECT.LINKS_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.PROJECT.LINKS_CHANGED, listener); };
-  },
+  onProjectLinksChanged: subscription<[view: ProjectLinksView]>(IPC.PROJECT.LINKS_CHANGED),
   getHandoffTransferBounds: (projectId: string): Promise<import('../shared/handoff-manifest').HandoffTransferBounds> => ipcRenderer.invoke(IPC.PROJECT.GET_HANDOFF_TRANSFER_BOUNDS, projectId),
   setHandoffTransferBounds: (projectId: string, bounds: import('../shared/handoff-manifest').HandoffTransferBounds): Promise<import('../shared/handoff-manifest').HandoffTransferBounds> => ipcRenderer.invoke(IPC.PROJECT.SET_HANDOFF_TRANSFER_BOUNDS, projectId, bounds),
   getHandoffSecretSettings: (projectId: string): Promise<import('../shared/handoff-secret-settings').HandoffSecretSettings> => ipcRenderer.invoke(IPC.PROJECT.GET_HANDOFF_SECRET_SETTINGS, projectId),
@@ -68,23 +65,11 @@ export const project = {
   /** Apply one op in main. `seq` counts up per window; broadcasts acknowledge it. */
   applyStateOp: (clientId: string, seq: number, op: ProjectStateOp): Promise<void> =>
     ipcRenderer.invoke(IPC.PROJECT.STATE_APPLY, clientId, seq, op),
-  onStateChanged: (callback: (change: ProjectStateChange) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, change: ProjectStateChange) => callback(change);
-    ipcRenderer.on(IPC.PROJECT.STATE_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.PROJECT.STATE_CHANGED, listener); };
-  },
+  onStateChanged: subscription<[change: ProjectStateChange]>(IPC.PROJECT.STATE_CHANGED),
   /** The project list was written, by this window or anything else (#2597). */
-  onChanged: (callback: () => void) => {
-    const listener = () => callback();
-    ipcRenderer.on(IPC.PROJECT.CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.PROJECT.CHANGED, listener); };
-  },
+  onChanged: subscription(IPC.PROJECT.CHANGED),
   /** A repository import here may read differently; list them again (#5470). */
-  onImportsChanged: (callback: () => void) => {
-    const listener = () => callback();
-    ipcRenderer.on(IPC.PROJECT.IMPORTS_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.PROJECT.IMPORTS_CHANGED, listener); };
-  },
+  onImportsChanged: subscription(IPC.PROJECT.IMPORTS_CHANGED),
   listImports: () => typedInvoke((channel, ...args) => ipcRenderer.invoke(channel, ...args), IPC.PROJECT.IMPORT_LIST),
   reviewImportRetirement: (agentId: string, importId: string, destination: string) => typedInvoke(
     (channel, ...args) => ipcRenderer.invoke(channel, ...args), IPC.PROJECT.IMPORT_RETIRE_REVIEW, agentId, importId, destination),

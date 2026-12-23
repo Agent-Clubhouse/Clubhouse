@@ -1,5 +1,6 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { subscription } from './subscription';
 import type { PtyBufferSnapshot } from '../shared/pty-snapshot';
 
 export const pty = {
@@ -26,24 +27,9 @@ export const pty = {
    */
   getBufferSnapshot: (agentId: string): Promise<PtyBufferSnapshot> =>
     ipcRenderer.invoke(IPC.PTY.GET_BUFFER_SNAPSHOT, agentId),
-  onData: (callback: (agentId: string, data: string, seq?: number) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string, data: string, seq?: number) =>
-      callback(agentId, data, seq);
-    ipcRenderer.on(IPC.PTY.DATA, listener);
-    return () => { ipcRenderer.removeListener(IPC.PTY.DATA, listener); };
-  },
+  onData: subscription<[agentId: string, data: string, seq?: number]>(IPC.PTY.DATA),
   /** The PTY's size changed; sent after any output produced at the old size. */
-  onResized: (callback: (agentId: string, cols: number, rows: number) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string, cols: number, rows: number) =>
-      callback(agentId, cols, rows);
-    ipcRenderer.on(IPC.PTY.RESIZED, listener);
-    return () => { ipcRenderer.removeListener(IPC.PTY.RESIZED, listener); };
-  },
-  onExit: (callback: (agentId: string, exitCode: number, lastOutput?: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string, exitCode: number, lastOutput?: string) =>
-      callback(agentId, exitCode, lastOutput);
-    ipcRenderer.on(IPC.PTY.EXIT, listener);
-    return () => { ipcRenderer.removeListener(IPC.PTY.EXIT, listener); };
-  },
+  onResized: subscription<[agentId: string, cols: number, rows: number]>(IPC.PTY.RESIZED),
+  onExit: subscription<[agentId: string, exitCode: number, lastOutput?: string]>(IPC.PTY.EXIT),
   },
 };
