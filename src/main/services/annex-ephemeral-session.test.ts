@@ -53,7 +53,7 @@ describe('memory-only Annex credentials', () => {
     peers.addPeer(peer); peers.updateLastSeen(peer.fingerprint);
     expect(peers.getPeer(peer.fingerprint)?.fingerprint).toBe(peer.fingerprint);
     expect(peers.removePeer(peer.fingerprint)).toBe(true);
-    peers.addPeer(peer); peers.removeAllPeers();
+    peers.addPeer(peer); peers.resetPeerStore();
     expect(peers.listPeers()).toEqual([]);
     tls.deleteCert(); identity.deleteIdentity();
     expect(identity.getIdentity()).toBeNull();

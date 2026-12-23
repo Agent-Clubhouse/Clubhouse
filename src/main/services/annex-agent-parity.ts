@@ -47,8 +47,6 @@ import type { HelperInProjectWithOwnership } from '../../shared/helper-ownership
 import { helperOwnershipStatus } from './helper-ownership/helper-tap-watcher';
 import { agentRegistry } from './agent-registry';
 
-export type AgentParityReply = ParityReply;
-
 const DEFAULT_DEPS = {
   /** Helper ownership: a helper's state as the desktop's Helpers row shows it. */
   helperOwnership: (agentId: string) => helperOwnershipStatus(agentId, !!agentRegistry.get(agentId)),

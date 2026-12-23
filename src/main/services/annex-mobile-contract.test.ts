@@ -634,7 +634,6 @@ vi.mock('./annex-peers', () => ({
   peerNeedsPairing: (peer: { role?: string; tlsCertificateFingerprint?: string; tlsCertificatePem?: string; kind?: string }) =>
     !peer.role || !peer.tlsCertificateFingerprint || peer.kind === 'desktop' && !peer.tlsCertificatePem,
   removePeer: (fp: string) => { W.peers.delete(fp); },
-  removeAllPeers: () => { W.peers.clear(); },
   unlockPairing: () => {},
   assertPairingStoreWritable: () => {}, // Inert store boundary; real store failures have separate temp fixtures.
   assertSavedPairingCurrent: (expected: Record<string, unknown>) => {

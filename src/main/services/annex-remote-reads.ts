@@ -7,6 +7,7 @@
  * are retained, queued or replayed. Both sides capture the authority a read
  * started with and check it again before they hand over a byte.
  */
+import { onlyKeys } from '../../shared/records';
 import { AsyncLocalStorage } from 'async_hooks';
 import { randomUUID } from 'crypto';
 import { parseAgentAddress } from '../../shared/agent-address';
@@ -375,7 +376,6 @@ export function createRemoteReads(host: RemoteReadHost) {
     }
   }
 
-  const onlyKeys = (query: object, keys: readonly string[]) => Object.keys(query).every(key => keys.includes(key));
   const validCatalogQuery = (query: Partial<ProjectCatalogQuery>) =>
     onlyKeys(query, ['callerId', 'epoch', 'followUp']) && (query.followUp === undefined || validProjectReadFollowUp(query.followUp));
   const catalogContext = (query: ProjectCatalogQuery, assertOperationCurrent: () => void): ProjectCatalogReadContext =>

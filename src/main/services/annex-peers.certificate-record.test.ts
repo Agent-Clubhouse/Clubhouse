@@ -15,7 +15,7 @@ vi.mock('electron', () => {
 });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
-import { addPeer, listPeers, removeAllPeers, removePeer, removePeerIfCurrent, resetPeerStore, resetForTests, trustOf } from './annex-peers';
+import { addPeer, listPeers, removePeer, removePeerIfCurrent, resetPeerStore, resetForTests, trustOf } from './annex-peers';
 import { knownCertificate, memoryKnownCertificatesForTests, resetKnownCertificatesForTests } from './annex-known-certificates';
 import { app } from 'electron';
 
@@ -59,7 +59,7 @@ describe('the peer store records certificates before a pairing ends', () => {
     expect(onDisk(disk)[A]).toBe(pin('01'));
     // Once recorded, ending it needs no further write: a failing disk can't strand it.
     disk.fail.write = new Error('disk full');
-    removeAllPeers();
+    removePeer(A);
     expect(listPeers()).toEqual([]);
     disk.fail = {};
     // Paired again here with another certificate: the person's decision moves the record.
@@ -79,7 +79,6 @@ describe('the peer store records certificates before a pairing ends', () => {
 
   it.each([
     ['a removal', () => { removePeer(A); }],
-    ['disconnect-all and Remove all', () => { removeAllPeers(); }],
     ['Reset Annex', () => { resetPeerStore(); }],
   ])('%s keeps every pairing when the record cannot be written', (_label, end) => {
     disk = legacy(peer(A, pin('01')), peer(B, pin('03'), { role: 'satellite' }));
@@ -90,13 +89,10 @@ describe('the peer store records certificates before a pairing ends', () => {
     expect(listPeers().map((p) => p.fingerprint).sort()).toEqual([A, B]);
   });
 
-  it.each([
-    ['disconnect-all and Remove all', () => { removeAllPeers(); }],
-    ['Reset Annex', () => { resetPeerStore(); }],
-  ])('%s ends every pairing and keeps every certificate', (_label, end) => {
+  it('Reset Annex ends every pairing and keeps every certificate', () => {
     addPeer(peer(A, pin('01')));
     addPeer(peer(B, pin('03'), { role: 'satellite', kind: 'phone' }));
-    end();
+    resetPeerStore();
     expect(listPeers()).toEqual([]);
     resetKnownCertificatesForTests(disk);
     expect(knownCertificate(A)).toBe(pin('01'));
@@ -118,7 +114,7 @@ describe('the peer store records certificates before a pairing ends', () => {
   it('keeps the history on disk across a restart, in the real file', () => {
     resetKnownCertificatesForTests();
     addPeer(peer(A, pin('01')));
-    removeAllPeers();
+    resetPeerStore();
     resetForTests();
     expect(knownCertificate(A)).toBe(pin('01'));
     expect(fs.existsSync(path.join(tmpDir, 'annex-known-certificates.json'))).toBe(true);

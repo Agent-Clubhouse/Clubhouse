@@ -63,7 +63,6 @@ vi.mock('./annex-peers', () => ({
   recordClientInfo: vi.fn(),
   recordLastSeen: vi.fn(),
   removePeer: vi.fn(),
-  removeAllPeers: vi.fn(),
   listPeers: vi.fn(),
   listPeersForDisplay: vi.fn(),
   peerNeedsPairing: vi.fn(),

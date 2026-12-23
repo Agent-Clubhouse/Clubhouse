@@ -143,7 +143,6 @@ vi.mock('../annex-peers', async (importOriginal) => ({
   listPeers: vi.fn().mockReturnValue([]),
   listPeersForDisplay: vi.fn().mockReturnValue([]),
   removePeer: vi.fn(),
-  removeAllPeers: vi.fn(),
   assertPairingStoreWritable: vi.fn(),
   assertSavedPairingCurrent: vi.fn(),
   removePeerIfCurrent: vi.fn().mockReturnValue('not-removed'),

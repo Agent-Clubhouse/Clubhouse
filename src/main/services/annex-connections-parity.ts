@@ -23,7 +23,6 @@ import {
 } from '../../shared/mcp-unbind';
 import {
   CONNECTIONS_PARITY_LIMITS,
-  hasOnlyKeys,
   isNavigableCanvasTargetKind,
   isValidAddCardConnection,
   isValidBindCause,
@@ -90,7 +89,7 @@ import {
   markBindingRemovedByUser,
 } from './persisted-bindings';
 import { auditChanged } from './settings-audit';
-import { isRecord } from '../../shared/records';
+import { isRecord, onlyKeys } from '../../shared/records';
 import { answerWith, refuse, revoked, whileAuthorized } from './annex-parity-access';
 import { bodyFields, jsonBytes } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
@@ -202,7 +201,7 @@ const isFlag = (value: unknown): value is boolean => typeof value === 'boolean';
 function toolOptionsFrom(raw: unknown): { restore: boolean; start: boolean; turnOn?: string[] } {
   if (raw === undefined) return { restore: false, start: false };
   const error = 'invalid_options';
-  if (!isRecord(raw) || !hasOnlyKeys(raw, ['restore', 'start', 'turnOn'])) return answerWith(refuse(400, error));
+  if (!isRecord(raw) || !onlyKeys(raw, ['restore', 'start', 'turnOn'])) return answerWith(refuse(400, error));
   const turnOn = optional(raw.turnOn, isValidToolNameList, error);
   return { restore: optional(raw.restore, isFlag, error) === true, start: optional(raw.start, isFlag, error) === true, ...(turnOn && { turnOn }) };
 }

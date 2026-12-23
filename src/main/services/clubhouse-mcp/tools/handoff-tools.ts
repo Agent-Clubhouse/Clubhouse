@@ -1,6 +1,6 @@
 import { HANDOFF_STATES, type HandoffManifestSummary } from '../../../../shared/handoffs';
 import { HANDOFF_OFFER_REFUSED_MESSAGE, type HandoffOfferStage } from '../../../../shared/handoff-stage-diagnostics';
-import { isRecord } from '../../../../shared/records';
+import { isRecord, onlyKeys } from '../../../../shared/records';
 import type { PrepareHandoffSnapshot } from '../../handoff-snapshot';
 import { appLog } from '../../log-service';
 import { setHandoffGrantTargetResolver } from '../arg-targets';
@@ -11,7 +11,6 @@ import { plainResult as text } from '../tool-result';
 import type { McpToolResult } from '../types';
 
 const id = (args: Record<string, unknown>) => typeof args.id === 'string' && /^[0-9a-f-]{36}$/.test(args.id);
-const known = (args: Record<string, unknown>, keys: string[]) => Object.keys(args).every((key) => keys.includes(key));
 const reason = (args: Record<string, unknown>) => args.reason === undefined || typeof args.reason === 'string' && !!args.reason.trim() && args.reason.length <= 512 && !args.reason.includes('\0');
 const READ = { actions: ['agent.read'], target: 'self' } as const;
 
@@ -23,7 +22,7 @@ const SELECTION_FIELDS = {
 const patterns = (value: unknown) => Array.isArray(value) && value.length <= 100 && value.every((entry) => typeof entry === 'string' && entry.length <= 1024);
 function validSelection({ include, exclude }: Record<string, unknown>): boolean {
   if (exclude !== undefined && !patterns(exclude)) return false;
-  return include === undefined || (isRecord(include) && known(include, ['tracked_changes', 'untracked', 'ignored'])
+  return include === undefined || (isRecord(include) && onlyKeys(include, ['tracked_changes', 'untracked', 'ignored'])
     && Object.entries(include).every(([key, value]) => key === 'ignored' ? patterns(value) : typeof value === 'boolean'));
 }
 
@@ -46,7 +45,7 @@ export function registerHandoffTools(): void {
       ...SELECTION_FIELDS,
     } },
   }, async (agentId, args) => {
-    if (!known(args, ['include', 'exclude']) || !validSelection(args)) return text('Give optional include (tracked_changes, untracked, ignored) and exclude only. No source path, project, rule overrides or allowlist can be supplied.', true);
+    if (!onlyKeys(args, ['include', 'exclude']) || !validSelection(args)) return text('Give optional include (tracked_changes, untracked, ignored) and exclude only. No source path, project, rule overrides or allowlist can be supplied.', true);
     try {
       return text(await (await import('../../handoff-preflight-host')).checkCallerHandoff(agentId, args.include as Selection['include'], args.exclude as Selection['exclude']));
     } catch {
@@ -62,7 +61,7 @@ export function registerHandoffTools(): void {
       ...SELECTION_FIELDS,
     }, required: ['mode'] },
   }, async (agentId, args) => {
-    if (!known(args, ['mode', 'include', 'exclude']) || !['branch', 'worktree'].includes(String(args.mode)) || !validSelection(args)) return text('Give mode (branch/worktree), optional include and exclude only. No source/project path, limits, allowlist or rule overrides can be supplied.', true);
+    if (!onlyKeys(args, ['mode', 'include', 'exclude']) || !['branch', 'worktree'].includes(String(args.mode)) || !validSelection(args)) return text('Give mode (branch/worktree), optional include and exclude only. No source/project path, limits, allowlist or rule overrides can be supplied.', true);
     try {
       return text(await (await import('../../handoff-preparations')).prepareCallerHandoff(agentId, args.mode as 'branch' | 'worktree', {
         include: args.include as Selection['include'], exclude: args.exclude as Selection['exclude'],
@@ -83,7 +82,7 @@ export function registerHandoffTools(): void {
       mode: { type: 'string', enum: ['branch', 'worktree'] }, manifest: { type: 'object', description: 'Optional prepared manifest summary: fileCount, totalBytes and sha256.' },
     }, required: ['to', 'task', 'brief', 'mode'] },
   }, async (agentId, args) => {
-    if (!known(args, ['to', 'task', 'brief', 'mode', 'manifest']) || typeof args.to !== 'string'
+    if (!onlyKeys(args, ['to', 'task', 'brief', 'mode', 'manifest']) || typeof args.to !== 'string'
       || typeof args.task !== 'string' || !args.task.trim() || args.task.length > 256 || typeof args.brief !== 'string' || !args.brief.trim() || args.brief.length > 16_000
       || !['branch', 'worktree'].includes(String(args.mode))) return text('Give to, task (1–256 characters), brief (1–16000), mode (branch/worktree), and an optional manifest summary.', true);
     const originalArgs = structuredClone(args);
@@ -111,7 +110,7 @@ export function registerHandoffTools(): void {
     description: 'Accept or decline an offer addressed to you. A receiving Dispatcher can name a local target_agent, or new_helper to prepare a fresh helper asleep until apply. target_project selects a matching registered project; by default the Dispatcher chooses a matching project and agent. Acceptance authorizes automatic verified transfer and fresh-worktree apply without another prompt. This is distinct from the helper result tool hand_off.',
     inputSchema: { type: 'object', properties: { id: { type: 'string' }, accept: { type: 'boolean' }, reason: { type: 'string' }, target_agent: { type: 'string' }, target_project: { type: 'string' } }, required: ['id', 'accept'] },
   }, async (agentId, args) => {
-    if (!known(args, ['id', 'accept', 'reason', 'target_agent', 'target_project']) || !id(args) || typeof args.accept !== 'boolean' || !reason(args)
+    if (!onlyKeys(args, ['id', 'accept', 'reason', 'target_agent', 'target_project']) || !id(args) || typeof args.accept !== 'boolean' || !reason(args)
       || args.target_agent !== undefined && typeof args.target_agent !== 'string'
       || args.target_project !== undefined && (typeof args.target_project !== 'string' || !args.target_project.trim() || args.target_project.length > 4096 || args.target_agent !== 'new_helper')
       || args.accept === false && args.target_agent !== undefined) return text('Give id, accept (boolean), and optional reason or local target_agent.', true);
@@ -136,7 +135,7 @@ export function registerHandoffTools(): void {
     description: 'Read a handoff you sent or received: durable state, append-only history and apply result. Does not expose another agent’s handoffs.',
     inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
   }, async (agentId, args) => {
-    if (!known(args, ['id']) || !id(args)) return text('Give a handoff id only.', true);
+    if (!onlyKeys(args, ['id']) || !id(args)) return text('Give a handoff id only.', true);
     try {
       const host = await import('../../handoff-host');
       return text(host.handoffHost().coordinator.service.get(args.id as string, host.localHandoffAgent(agentId)));
@@ -150,7 +149,7 @@ export function registerHandoffTools(): void {
     description: 'List only your retained sent/received handoffs, optionally filtered by direction and state. Records survive restarts.',
     inputSchema: { type: 'object', properties: { direction: { type: 'string', enum: ['sent', 'received'] }, state: { type: 'string', enum: [...HANDOFF_STATES] }, machine: { type: 'string', description: 'Optional paired computer name or fingerprint from list_other_dispatchers. That computer\'s Dispatcher runs this read under its own permissions and approval; its own list is returned.' } } },
   }, async (agentId, args) => {
-    if (!known(args, ['direction', 'state']) || args.direction !== undefined && !['sent', 'received'].includes(String(args.direction))
+    if (!onlyKeys(args, ['direction', 'state']) || args.direction !== undefined && !['sent', 'received'].includes(String(args.direction))
       || args.state !== undefined && !(HANDOFF_STATES as readonly unknown[]).includes(args.state)) return text('Give optional direction (sent/received) and a valid handoff state only.', true);
     try {
       const host = await import('../../handoff-host');
@@ -165,7 +164,7 @@ export function registerHandoffTools(): void {
     description: 'Cancel a handoff you sent before applying starts. Cross-machine cancellation is durably queued for the receiving authority; an offline receiver may still show the previous state until it reconnects. Use get_handoff to confirm cancellation.',
     inputSchema: { type: 'object', properties: { id: { type: 'string' }, reason: { type: 'string' } }, required: ['id'] },
   }, async (agentId, args) => {
-    if (!known(args, ['id', 'reason']) || !id(args) || !reason(args)) return text('Give id and an optional reason of up to 512 characters.', true);
+    if (!onlyKeys(args, ['id', 'reason']) || !id(args) || !reason(args)) return text('Give id and an optional reason of up to 512 characters.', true);
     try {
       const host = await import('../../handoff-host');
       const current = host.handoffHost();

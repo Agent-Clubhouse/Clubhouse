@@ -593,7 +593,6 @@ vi.mock('./annex-peers', () => ({
         kind?: string;
     }) => !peer.role || !peer.tlsCertificateFingerprint || peer.kind === 'desktop' && !peer.tlsCertificatePem,
     removePeer: (fp: string) => { W.peers.delete(fp); },
-    removeAllPeers: () => { W.peers.clear(); },
     unlockPairing: () => { },
 }));
 vi.mock('./annex-event-bus', () => ({

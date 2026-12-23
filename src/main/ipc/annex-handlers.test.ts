@@ -49,7 +49,6 @@ vi.mock('../services/annex-peers', async original => ({
   listPeers: vi.fn(() => []),
   listPeersForDisplay: vi.fn(() => []),
   removePeer: vi.fn(() => true),
-  removeAllPeers: vi.fn(),
   resetPeerStore: vi.fn(),
   keepUnreadablePairingCopies: vi.fn(),
   retryPeerStoreAfterRepair: vi.fn(),
@@ -261,7 +260,6 @@ describe('annex-handlers', () => {
     expect(vi.mocked(annexServer.stop).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(annexServer.start).mock.invocationCallOrder[0]);
     expect(annexClient.scan).toHaveBeenCalledExactlyOnceWith();
     expect(annexClient.stopClient).not.toHaveBeenCalled();
-    expect(annexPeers.removeAllPeers).not.toHaveBeenCalled();
     expect(annexPeers.removePeer).not.toHaveBeenCalled();
   });
 
