@@ -126,7 +126,7 @@ import { MINIMAL_CHAT_CAPABILITIES, type ChatEventDraft } from '../../src/shared
 import type { ControlRequestInput } from '../../src/main/services/annex-control';
 import { ClaudeCodeProvider, registerProvider } from '../../src/main/orchestrators';
 import { groupProjectHost } from '../../src/main/services/group-project-host';
-import { flushAllGroupProjects } from '../../src/main/services/group-project-registry';
+import { groupProjectRegistry } from '../../src/main/services/group-project-registry';
 import { getBulletinBoard, flushAllBulletinBoards } from '../../src/main/services/group-project-bulletin';
 import type { BulletinMessage } from '../../src/shared/group-project-types';
 import type { SessionTranscriptPage } from '../../src/shared/session-types';
@@ -659,7 +659,7 @@ export async function createInventoryPeer(alias: string) {
     },
     async networkGroup(id: string) {
       const group = await groupProjectHost.get(id);
-      return group ? { group, messages: await getBulletinBoard(id).getAllMessages(), protectedTopics: getBulletinBoard(id).getProtectedTopics() } : null;
+      return group ? { group, messages: await getBulletinBoard(id).getAllMessages(), protectedTopics: (await getBulletinBoard(id).replicaSince(0)).protectedTopics } : null;
     },
     networkPost(input: { id: string; body: string }) {
       return groupProjectHost.post(input.id, 'user', 'general', input.body, { author: { label: 'user' } });
@@ -896,7 +896,7 @@ export async function createInventoryPeer(alias: string) {
         await board.postMessage('Fixture', 'general', 'b'.repeat(BULLETIN_MESSAGE_BYTES));
       }
       await flushAllBulletinBoards();
-      await flushAllGroupProjects();
+      await groupProjectRegistry.flush();
       return group.id;
     },
     async bulletin(input: { groupId: string; kind: 'messages' | 'topic' }) {
@@ -991,7 +991,7 @@ export async function createInventoryPeer(alias: string) {
       control.resetControlForTests();
       await agentConfig.flushAllAgentConfigs();
       await flushAllBulletinBoards();
-      await flushAllGroupProjects();
+      await groupProjectRegistry.flush();
       policy.restore();
       listenerAudit.restore();
     },

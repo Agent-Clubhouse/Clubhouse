@@ -675,11 +675,6 @@ class GroupProjectHostService {
     }
   }
 
-  /** Current verified board incarnation for this group project, or null when held/missing. */
-  async boardIncarnationOf(id: string): Promise<string | null> {
-    return (await this.deliveryIdentity(id)).boardIncarnation;
-  }
-
   private replicaStateHold(id: string, state: HostState): GroupProjectDeliveryHold | null {
     const integrity = this.replicaIntegrityHolds.get(id);
     if (integrity) return integrity;
