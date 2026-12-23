@@ -98,22 +98,11 @@ export interface TerminalRenderDiagnostics {
   dispose(): void;
 }
 
-interface Counters {
-  chunks: number;
-  covered: number;
-  coveredChars: number;
-  overlaps: number;
-  overlapChars: number;
-  duplicates: number;
-  duplicateChars: number;
-  gaps: number;
-  gapChars: number;
-  unsequenced: number;
-}
+const emptyCounters = () => ({ chunks: 0, covered: 0, coveredChars: 0, overlaps: 0, overlapChars: 0, duplicates: 0, duplicateChars: 0, gaps: 0, gapChars: 0, unsequenced: 0 });
+type Counters = ReturnType<typeof emptyCounters>;
 
-function emptyCounters(): Counters {
-  return { chunks: 0, covered: 0, coveredChars: 0, overlaps: 0, overlapChars: 0, duplicates: 0, duplicateChars: 0, gaps: 0, gapChars: 0, unsequenced: 0 };
-}
+/** What the parser saw. History (the replayed snapshot) and live output are counted apart. */
+const emptyParsed = () => ({ altScreenToggles: 0, clearScreens: 0, clearScrollbacks: 0, syncFrames: 0 });
 
 function count(c: Counters, kind: LiveChunkKind, chars: number): void {
   c.chunks++;
@@ -129,9 +118,7 @@ interface PostResize {
   rows: number;
   chars: number;
   chunks: number;
-  clearScreens: number;
-  clearScrollbacks: number;
-  syncFrames: number;
+  parsed: ReturnType<typeof emptyParsed>;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -153,8 +140,8 @@ export function createTerminalRenderDiagnostics(opts: {
   let replay: (Counters & { source: 'local' | 'remote'; snapshotLength: number; snapshotSeq?: number; startedAt: number }) | null = null;
   /** True from beginReplay until the snapshot is parsed: parser events then belong to history. */
   let replaying = false;
-  const replayParsed = { altScreenToggles: 0, clearScreens: 0, clearScrollbacks: 0, syncFrames: 0 };
-  const totals = { altScreenToggles: 0, clearScreens: 0, clearScrollbacks: 0, syncFrames: 0, resizesSent: 0 };
+  const replayParsed = emptyParsed();
+  const totals = { ...emptyParsed(), resizesSent: 0 };
 
   let lastCols = -1;
   let lastRows = -1;
@@ -192,6 +179,10 @@ export function createTerminalRenderDiagnostics(opts: {
 
   const size = () => (term ? { cols: term.cols, rows: term.rows } : {});
 
+  const countParsed = (key: keyof typeof replayParsed) => {
+    for (const parsed of replaying ? [replayParsed] : [totals, postResize?.parsed]) if (parsed) parsed[key]++;
+  };
+
   const flushPostResize = () => {
     const p = postResize;
     if (!p) return;
@@ -200,35 +191,22 @@ export function createTerminalRenderDiagnostics(opts: {
     if (p.chunks === 0) return;
     emit('post-resize', 'info', 'Post-resize repaint', {
       cols: p.cols, rows: p.rows, chars: p.chars, chunks: p.chunks,
-      clearScreens: p.clearScreens, clearScrollbacks: p.clearScrollbacks, syncFrames: p.syncFrames,
+      clearScreens: p.parsed.clearScreens, clearScrollbacks: p.parsed.clearScrollbacks, syncFrames: p.parsed.syncFrames,
       windowMs: POST_RESIZE_WINDOW_MS,
     });
   };
 
-  const onPrivateMode = (params: (number | number[])[], set: boolean): boolean => {
+  const onPrivateModeSet = (params: (number | number[])[]): boolean => {
     for (const p of params) {
-      const mode = Array.isArray(p) ? p[0] : p;
-      if (mode === SYNC_OUTPUT_MODE && set) {
-        if (replaying) replayParsed.syncFrames++;
-        else {
-          totals.syncFrames++;
-          if (postResize) postResize.syncFrames++;
-        }
-      }
+      if ((Array.isArray(p) ? p[0] : p) === SYNC_OUTPUT_MODE) countParsed('syncFrames');
     }
     return false; // let xterm handle the sequence
   };
 
   const onEraseInDisplay = (params: (number | number[])[]): boolean => {
     const mode = Array.isArray(params[0]) ? params[0][0] : params[0];
-    if (mode === 2 || mode === 3) {
-      const key = mode === 2 ? 'clearScreens' : 'clearScrollbacks';
-      if (replaying) replayParsed[key]++;
-      else {
-        totals[key]++;
-        if (postResize) postResize[key]++;
-      }
-    }
+    if (mode === 2) countParsed('clearScreens');
+    else if (mode === 3) countParsed('clearScrollbacks');
     return false;
   };
 
@@ -255,17 +233,13 @@ export function createTerminalRenderDiagnostics(opts: {
       const parser = t.parser;
       if (parser?.registerCsiHandler) {
         disposables.push(
-          parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => onPrivateMode(params as (number | number[])[], true)),
-          parser.registerCsiHandler({ prefix: '?', final: 'l' }, (params) => onPrivateMode(params as (number | number[])[], false)),
+          parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => onPrivateModeSet(params as (number | number[])[])),
           parser.registerCsiHandler({ final: 'J' }, (params) => onEraseInDisplay(params as (number | number[])[])),
         );
       }
       const bufferChange = t.buffer?.onBufferChange?.((buf) => {
-        if (replaying) {
-          replayParsed.altScreenToggles++;
-          return;
-        }
-        totals.altScreenToggles++;
+        countParsed('altScreenToggles');
+        if (replaying) return;
         emit('alt-screen', 'info', buf.type === 'alternate' ? 'Alternate screen entered' : 'Alternate screen exited', {
           ...size(), syncFrames: totals.syncFrames,
         });
@@ -342,7 +316,7 @@ export function createTerminalRenderDiagnostics(opts: {
         // unchanged: another view of the same PTY may have changed its size.
         flushPostResize();
         postResize = {
-          cols, rows, chars: 0, chunks: 0, clearScreens: 0, clearScrollbacks: 0, syncFrames: 0,
+          cols, rows, chars: 0, chunks: 0, parsed: emptyParsed(),
           timer: setTimeout(flushPostResize, POST_RESIZE_WINDOW_MS),
         };
       }
