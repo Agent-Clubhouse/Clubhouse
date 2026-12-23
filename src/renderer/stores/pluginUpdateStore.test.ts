@@ -6,6 +6,7 @@ vi.mock('../plugins/plugin-loader', () => ({
 }));
 
 const projectState = vi.hoisted(() => ({ activeProjectId: 'proj-1' as string | null, projects: [{ id: 'proj-1', path: '/p1' }] }));
+vi.mock('./remoteProjectStore', () => ({ isRemoteProjectId: () => false }));
 vi.mock('./projectStore', () => ({ useProjectStore: { getState: () => projectState } }));
 
 const mockCheckPluginUpdates = vi.fn();

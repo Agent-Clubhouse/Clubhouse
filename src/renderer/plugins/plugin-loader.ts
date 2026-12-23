@@ -8,6 +8,7 @@ import {
   permissionsToApprove, recordPluginsAlreadyOn, wereDeclined,
 } from './accepted-permissions';
 import { setContextManifest } from './context-manifests';
+import type { OpenProject } from './open-project';
 import { validateManifest } from './manifest-validator';
 import { isSameManifest } from '../../shared/manifest-validator';
 import { createPluginAPI, computeWorkspaceRoot } from './plugin-api-factory';
@@ -489,6 +490,8 @@ export function retryPluginActivation(pluginId: string, projectId?: string): boo
   const resolvedAttempt = lastActivationAttempt.get(resolvedKey) ?? fallback;
 
   if (entry.manifest.scope === 'project' && !resolvedProjectId) return false;
+  // Turned off in that project since. The caller checks whether it is on in the app.
+  if (resolvedProjectId && !whereOn(pluginId, resolvedProjectId).project) return false;
 
   clearActivationFailure(pluginId, resolvedProjectId);
   if (entry.status === 'errored') {
@@ -1268,6 +1271,35 @@ export async function stopPlugin(pluginId: string): Promise<void> {
   await Promise.allSettled([...projectIds].map((projectId) => deactivatePlugin(pluginId, projectId)));
 }
 
+/** The open project as a list, empty when there is none or its path isn't known. */
+const inOpenProject = ({ activeProjectId, activeProjectPath }: OpenProject = {}): Array<[string, string]> =>
+  activeProjectId && activeProjectPath ? [[activeProjectId, activeProjectPath]] : [];
+
+/** Runs `start` for each place a plugin is on: the app, and those of `projects` (id and path) it is on in. */
+async function startWhereOn(
+  pluginId: string,
+  projects: Iterable<[string, string | undefined]>,
+  start: (projectId?: string, projectPath?: string) => Promise<void>,
+): Promise<void> {
+  const manifest = usePluginStore.getState().plugins[pluginId]?.manifest;
+  if (!manifest) return;
+  if (runsInApp(manifest) && whereOn(pluginId).app) await start();
+  if (!runsInProjects(manifest)) return;
+  for (const [projectId, projectPath] of projects) {
+    const isOn = whereOn(pluginId, projectId);
+    // App-first gate
+    if (isOn.app && isOn.project) await start(projectId, projectPath);
+  }
+}
+
+/**
+ * Starts a plugin that was just turned on or approved, app-wide and in the open
+ * project, where it is on. Other projects start it when they are opened.
+ */
+export function startPlugin(pluginId: string, open?: OpenProject): Promise<void> {
+  return startWhereOn(pluginId, inOpenProject(open), (projectId, projectPath) => activatePlugin(pluginId, projectId, projectPath));
+}
+
 export async function handleProjectSwitch(
   oldProjectId: string | null,
   newProjectId: string,
@@ -1315,7 +1347,7 @@ export function getActiveContext(pluginId: string, projectId?: string): PluginCo
 export async function hotReloadPlugin(
   pluginId: string,
   fence?: PluginEffectFence,
-  opts?: { restoreActiveOnly?: boolean; activeProjectId?: string; activeProjectPath?: string },
+  opts?: OpenProject & { restoreActiveOnly?: boolean },
 ): Promise<void> {
   await checkPluginEffect(fence);
   const store = usePluginStore.getState();
@@ -1461,17 +1493,8 @@ export async function hotReloadPlugin(
 
   const projects = new Map<string, string | undefined>();
   for (const { projectId, projectPath } of wasActive) if (projectId) projects.set(projectId, projectPath);
-  const { activeProjectId, activeProjectPath } = opts ?? {};
-  if (activeProjectId && activeProjectPath) projects.set(activeProjectId, activeProjectPath);
-
-  if (runsInApp(validation.manifest) && whereOn(pluginId).app) await tryActivate();
-  if (runsInProjects(validation.manifest)) {
-    for (const [projectId, projectPath] of projects) {
-      const isOn = whereOn(pluginId, projectId);
-      // App-first gate
-      if (isOn.app && isOn.project) await tryActivate(projectId, projectPath);
-    }
-  }
+  for (const [projectId, projectPath] of inOpenProject(opts)) projects.set(projectId, projectPath);
+  await startWhereOn(pluginId, projects, tryActivate);
 
   const finalEntry = usePluginStore.getState().plugins[pluginId];
 
@@ -1496,11 +1519,7 @@ export async function hotReloadPlugin(
  * `listed` is what the person saw. Nothing is approved when the plugin asks for
  * something else by now; its row shows the new list.
  */
-export async function approvePluginPermissions(pluginId: string, opts?: {
-  listed?: readonly string[];
-  activeProjectId?: string;
-  activeProjectPath?: string;
-}): Promise<void> {
+export async function approvePluginPermissions(pluginId: string, opts?: OpenProject & { listed?: readonly string[] }): Promise<void> {
   const entry = usePluginStore.getState().plugins[pluginId];
 
   if (!entry || entry.status !== 'pending-approval') {
@@ -1524,12 +1543,7 @@ export async function approvePluginPermissions(pluginId: string, opts?: {
 
   rendererLog('core:plugins', 'info', `Permissions approved for ${pluginId}`);
 
-  if (!store.appEnabled.includes(pluginId)) return;
-  if (runsInApp(now.manifest)) await activatePlugin(pluginId);
-  const { activeProjectId, activeProjectPath } = opts ?? {};
-  if (runsInProjects(now.manifest) && activeProjectId && activeProjectPath && store.projectEnabled[activeProjectId]?.includes(pluginId)) {
-    await activatePlugin(pluginId, activeProjectId, activeProjectPath);
-  }
+  await startPlugin(pluginId, opts);
 }
 
 /**

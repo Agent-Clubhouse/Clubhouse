@@ -1,5 +1,6 @@
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
 import { approvePluginPermissions, rejectPluginPermissions } from '../../plugins/plugin-loader';
+import { openProjectForPlugins } from '../../plugins/open-project';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useProjectStore } from '../../stores/projectStore';
 import type { PluginRegistryEntry } from '../../../shared/plugin-types';
@@ -26,10 +27,11 @@ export function PluginStatusLines({ entry }: { entry: PluginRegistryEntry }) {
   const updateError = usePluginUpdateStore((s) => s.updateErrors[id]);
   const updatePlugin = usePluginUpdateStore((s) => s.updatePlugin);
 
-  const openProject = useProjectStore((s) => s.projects.find((p) => p.id === s.activeProjectId));
+  const activeProjectId = useProjectStore((s) => openProjectForPlugins(s).activeProjectId);
+  const activeProjectPath = useProjectStore((s) => openProjectForPlugins(s).activeProjectPath);
   // Whether approving starts the plugin now: it is on, and runs in the app or in the open project.
   const startsOnApproval = usePluginStore((s) => s.appEnabled.includes(id)
-    && (entry.manifest.scope !== 'project' || (!!openProject?.path && !!s.projectEnabled[openProject.id]?.includes(id))));
+    && (entry.manifest.scope !== 'project' || (!!activeProjectId && !!activeProjectPath && !!s.projectEnabled[activeProjectId]?.includes(id))));
 
   const isIncompatible = entry.status === 'incompatible';
   const isErrored = entry.status === 'errored';
@@ -88,7 +90,7 @@ export function PluginStatusLines({ entry }: { entry: PluginRegistryEntry }) {
           </Button>
           <Button
             onClick={() => approvePluginPermissions(id, {
-              listed: entry.pendingPermissions, activeProjectId: openProject?.id, activeProjectPath: openProject?.path,
+              listed: entry.pendingPermissions, activeProjectId, activeProjectPath,
             })}
             kind="ghost"
             data-testid={`approve-btn-${id}`}

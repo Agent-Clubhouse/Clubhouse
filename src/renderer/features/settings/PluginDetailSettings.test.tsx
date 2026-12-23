@@ -13,6 +13,7 @@ const mockStopPlugin = vi.fn(async () => {});
 vi.mock('../../plugins/plugin-loader', () => ({
   getActiveContext: () => null,
   activatePlugin: (...args: unknown[]) => mockActivatePlugin(...args),
+  startPlugin: vi.fn(async () => {}),
   answerByTurningOn: vi.fn(async () => {}),
   deactivatePlugin: vi.fn(async () => {}),
   stopPlugin: (...args: unknown[]) => mockStopPlugin(...args),

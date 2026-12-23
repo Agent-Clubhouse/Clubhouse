@@ -6,11 +6,13 @@ import { PluginListSettings } from '../../../features/settings/PluginListSetting
 import { usePluginStore } from '../../plugin-store';
 import { useUIStore } from '../../../stores/uiStore';
 import { useProjectStore } from '../../../stores/projectStore';
-import { activatePlugin } from '../../plugin-loader';
+import { startPlugin } from '../../plugin-loader';
 import type { PluginRegistryEntry } from '../../../../shared/plugin-types';
 
 vi.mock('../../plugin-loader', () => ({
   activatePlugin: vi.fn(async () => {}),
+  answerByTurningOn: vi.fn(async () => {}),
+  startPlugin: vi.fn(async () => {}),
   deactivatePlugin: vi.fn(async () => {}),
   stopPlugin: vi.fn(async () => {}),
   refreshCommunityPlugins: vi.fn(async () => ({ discovered: [], refreshed: [], activated: [], incompatible: [] })),
@@ -95,7 +97,7 @@ describe('canvas feature gating', () => {
     });
 
     beforeEach(() => {
-      vi.mocked(activatePlugin).mockClear();
+      vi.mocked(startPlugin).mockClear();
       usePluginStore.setState({
         plugins: {
           canvas: disabledBuiltin('canvas', 'Canvas'),
@@ -134,7 +136,7 @@ describe('canvas feature gating', () => {
         expect(CANVAS_SUB_PLUGIN_IDS.size).toBeGreaterThan(0);
         for (const subId of CANVAS_SUB_PLUGIN_IDS) {
           expect(appEnabled).toContain(subId);
-          expect(activatePlugin).toHaveBeenCalledWith(subId);
+          expect(startPlugin).toHaveBeenCalledWith(subId, {});
           expect(usePluginStore.getState().plugins[subId].status).toBe('registered');
         }
 

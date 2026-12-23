@@ -7,7 +7,7 @@ import { DEPRECATED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-type
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
-import { deactivatePlugin, stopPlugin } from '../../plugins/plugin-loader';
+import { deactivatePlugin, startPlugin, stopPlugin } from '../../plugins/plugin-loader';
 
 // Mock plugin-loader to avoid side effects
 const mockAnswerByTurningOn = vi.fn(async (..._args: unknown[]) => {});
@@ -19,6 +19,7 @@ vi.mock('../../plugins/plugin-loader', () => ({
   approvePluginPermissions: (...args: unknown[]) => mockApprove(...args),
   rejectPluginPermissions: vi.fn(),
   deactivatePlugin: vi.fn(async () => {}),
+  startPlugin: vi.fn(async () => {}),
   stopPlugin: vi.fn(async () => {}),
   refreshCommunityPlugins: (...args: unknown[]) => mockRefreshCommunityPlugins(...args),
 }));
@@ -121,6 +122,21 @@ describe('PluginListSettings', () => {
     await waitFor(() => expect(onWhenStopped).toBe(false));
     expect(stop).toHaveBeenCalledWith(...(settingsContext === 'app' ? ['test-builtin'] : ['test-builtin', 'proj-1']));
     expect(other).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['this computer', 'proj-1', '/p1'],
+    ['a paired computer', 'remote||host||proj-1', '__remote__'],
+  ])('starts a plugin turned on for the app in the open project on %s too', async (_where, activeProjectId, activeProjectPath) => {
+    vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+    useProjectStore.setState({ activeProjectId, projects: [{ id: 'proj-1', name: 'One', path: '/p1' }] } as any);
+    usePluginStore.setState({ appEnabled: [] });
+    render(<PluginListSettings />);
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Test Builtin' }));
+
+    await waitFor(() => expect(startPlugin).toHaveBeenCalledExactlyOnceWith('test-builtin', { activeProjectId, activeProjectPath }));
+    expect(usePluginStore.getState().appEnabled).toContain('test-builtin');
   });
 
   it('turns a plugin off and stops it everywhere before deleting it', async () => {

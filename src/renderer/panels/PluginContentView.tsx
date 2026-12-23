@@ -67,6 +67,14 @@ export class PluginErrorBoundary extends React.Component<
   }
 }
 
+function NotActivated() {
+  return (
+    <div className="flex items-center justify-center h-full bg-ctp-base">
+      <p className="text-ctp-subtext0">Plugin is not activated</p>
+    </div>
+  );
+}
+
 export function PluginContentView({ pluginId, mode }: { pluginId: string; mode?: PluginRenderMode }) {
   const mod = usePluginStore((s) => s.modules[pluginId]);
   const entry = usePluginStore((s) => s.plugins[pluginId]);
@@ -82,6 +90,9 @@ export function PluginContentView({ pluginId, mode }: { pluginId: string; mode?:
   // For project-mode, use the active project.
   const contextProjectId = mode === 'app' ? undefined : (activeProjectId || undefined);
   const ctx = getActiveContext(pluginId, contextProjectId);
+  const isOn = usePluginStore((s) => s.appEnabled.includes(pluginId)
+    // A project's list isn't there until it was read.
+    && (!contextProjectId || (s.projectEnabled[contextProjectId]?.includes(pluginId) ?? true)));
 
   // Memoize the API so downstream plugins receive a stable reference.
   // Without this, every parent re-render creates a new api object, which causes
@@ -97,15 +108,18 @@ export function PluginContentView({ pluginId, mode }: { pluginId: string; mode?:
   // This handles race conditions between plugin init and first render.
   // Also handles re-activation after a failed hot-reload when the plugin
   // is in 'registered' or 'deactivated' state (not 'errored' or 'incompatible').
+  // One that is off stays off.
   useEffect(() => {
     if (
-      mode === 'app' && !ctx && entry && !activating && !isReloading &&
+      mode === 'app' && isOn && !ctx && entry && !activating && !isReloading &&
       (entry.status === 'registered' || entry.status === 'deactivated' || (entry.status === 'activated' && mod))
     ) {
       setActivating(true);
       activatePlugin(pluginId).finally(() => setActivating(false));
     }
-  }, [mode, ctx, mod, entry, pluginId, activating, isReloading]);
+  }, [mode, isOn, ctx, mod, entry, pluginId, activating, isReloading]);
+
+  if (entry && !isOn && !ctx) return <NotActivated />;
 
   // During hot-reload, show a loading state instead of error messages.
   // The module is temporarily removed during the deactivate→reactivate cycle.
@@ -159,11 +173,7 @@ export function PluginContentView({ pluginId, mode }: { pluginId: string; mode?:
         </div>
       );
     }
-    return (
-      <div className="flex items-center justify-center h-full bg-ctp-base">
-        <p className="text-ctp-subtext0">Plugin is not activated</p>
-      </div>
-    );
+    return <NotActivated />;
   }
 
   const MainPanel = mod.MainPanel;

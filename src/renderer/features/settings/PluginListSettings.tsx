@@ -4,7 +4,7 @@ import { saveAppEnabled, writeSystemValue } from '../../plugins/system-storage';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
-import { activatePlugin, answerByTurningOn, deactivatePlugin, refreshCommunityPlugins, stopPlugin } from '../../plugins/plugin-loader';
+import { activatePlugin, answerByTurningOn, deactivatePlugin, refreshCommunityPlugins, startPlugin, stopPlugin } from '../../plugins/plugin-loader';
 import { forgetPlugin } from '../../plugins/accepted-permissions';
 import { CANVAS_SUB_PLUGIN_IDS } from '../../plugins/builtin';
 import type { ProjectPluginInjections } from '../../../shared/types';
@@ -13,6 +13,7 @@ import type { CustomMarketplace } from '../../../shared/marketplace-types';
 import { PluginMarketplaceDialog } from './PluginMarketplaceDialog';
 import { PluginStatusLines } from './PluginStatusLines';
 import { showConfirmDialog } from '../../plugins/PluginDialog';
+import { openProjectForPlugins } from '../../plugins/open-project';
 import { Toggle } from '../../components/Toggle';
 import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, SettingsToggleField, settingsInput, settingsHelp } from './SettingsLayout';
 import { useLeftoverCleanup } from './useLeftoverCleanup';
@@ -131,11 +132,7 @@ export function usePluginEnableToggle() {
           }
           await answerByTurningOn(id);
           enableApp(id);
-          // Only activate app/dual plugins immediately — project-scoped plugins
-          // need a project context and will be activated by handleProjectSwitch.
-          if (entry && entry.manifest.scope !== 'project') {
-            await activatePlugin(id);
-          }
+          await startPlugin(id, openProjectForPlugins());
         }
       } else if (projectId) {
         const entry = usePluginStore.getState().plugins[pluginId];

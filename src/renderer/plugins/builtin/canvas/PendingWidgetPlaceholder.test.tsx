@@ -8,6 +8,7 @@ vi.mock('../../plugin-loader', () => ({ retryPluginActivation }));
 
 function registerPlugin(status: 'registered' | 'errored', error?: string): void {
   usePluginStore.setState({
+    appEnabled: ['demo-plugin'],
     plugins: {
       'demo-plugin': {
         manifest: {
@@ -88,6 +89,17 @@ describe('PendingWidgetPlaceholder', () => {
 
     act(() => { vi.advanceTimersByTime(50); });
     expect(screen.getByTestId('widget-load-failed')).toBeTruthy();
+  });
+
+  it('does not start a plugin that is off, and says where to turn it on', () => {
+    usePluginStore.setState({ appEnabled: [] });
+    render(<PendingWidgetPlaceholder pluginId="demo-plugin" timeoutMs={50} />);
+    act(() => { vi.advanceTimersByTime(50); });
+
+    fireEvent.click(screen.getByTestId('widget-load-retry'));
+
+    expect(retryPluginActivation).not.toHaveBeenCalled();
+    expect(screen.getByTestId('widget-retry-unavailable')).toBeTruthy();
   });
 
   it('explains when a retry cannot be dispatched', () => {
