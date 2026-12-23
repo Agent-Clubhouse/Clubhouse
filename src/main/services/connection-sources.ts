@@ -58,7 +58,9 @@ export async function listConnectionSources(agentId: string): Promise<AgentConne
           || (sourceId !== 'canvas-wires' && (b.targetKind !== 'agent' || !b.agentName?.trim() || !b.targetName?.trim())))) {
         throw new Error('Saved connection source metadata is unknown.');
       }
-      const saved = new Map(bindings.filter((binding) => !isBindingRemovedByUser(binding.agentId, binding.targetId))
+      const saved = new Map(bindings.filter((binding) => !isBindingRemovedByUser(binding.agentId, binding.targetId)
+        // A widget can carry this agent's id: a wire to it isn't one to the agent.
+        && (binding.targetId !== agentId || binding.targetKind === 'agent'))
         .map((binding) => [persistedPairKey(binding.agentId, binding.targetId), binding]));
       inspectedPairs.set(sourceId, saved);
       bySource.set(sourceId, new Set(saved.keys()));
