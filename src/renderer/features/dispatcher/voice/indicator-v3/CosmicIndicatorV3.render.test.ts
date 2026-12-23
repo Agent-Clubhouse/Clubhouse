@@ -18,8 +18,8 @@ import {
   backdropFromRgb,
   contrastBetween,
   paletteV2FromColor,
-  type SpriteCanvas,
 } from '../indicator-v2/indicator-v2-palette';
+import type { SpriteCanvas } from '../indicator/indicator-resources';
 import { makeEntryV3, type PaletteEntryV3 } from './indicator-v3-sprites';
 import { dustForV3 } from './indicator-v3-orbit';
 

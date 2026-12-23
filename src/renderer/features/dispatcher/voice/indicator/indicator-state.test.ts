@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  INDICATOR_STATES, MAX_CLOUD_SCALE, REAL_DT_MAX_S, REDUCED_MOTION_AMP,
+  INDICATOR_STATES, REAL_DT_MAX_S, REDUCED_MOTION_AMP,
   cloudScale, coronaAlpha, createClock, isIndicatorState, phaseRates, rawLevel, resolvePicture, stepClock, suspendClock,
   type IndicatorClock, type IndicatorProps,
 } from './indicator-state';
@@ -153,7 +153,8 @@ describe('muted (clarification 3)', () => {
 describe('cloud scale', () => {
   it('caps the cloud scale at peak speak', () => {
     const peak = run(createClock('speak'), 0, 240, 60, { state: 'speak', level: 1 }).at(-1)!;
-    expect(cloudScale(peak)).toBeLessThanOrEqual(MAX_CLOUD_SCALE + 1e-9);
+    // Speak with both envelopes at 1.
+    expect(cloudScale(peak)).toBeLessThanOrEqual(1.03 + 0.06 + 0.04 + 1e-9);
     expect(cloudScale(peak)).toBeGreaterThan(1.1);
   });
 });

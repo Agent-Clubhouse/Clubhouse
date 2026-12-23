@@ -25,16 +25,14 @@ import { createIndicatorLoop, watchDevicePixelRatio } from '../indicator/indicat
 import { tel } from '../../../../telemetry/facade';
 import { indicatorLabel } from './indicator-label';
 import { drawAvatarDisc } from './indicator-avatar';
+import { SAMPLE_SIZE, isLocalPicture, pictureCacheKey, rgbCss } from '../indicator/indicator-palette';
+import { DEFAULT_SEED } from '../indicator/indicator-field';
 import {
   DEFAULT_BACKDROP,
-  SAMPLE_SIZE,
-  isLocalPicture,
   paletteV2CacheKey,
   paletteV2FromColor,
   paletteV2FromPixels,
-  pictureCacheKey,
   resolveElementBackdrop,
-  rgbCss,
   type BackdropInfo,
   type IndicatorV2Palette,
   type PaletteEntryV2,
@@ -42,7 +40,6 @@ import {
 } from '../indicator-v2/indicator-v2-palette';
 import { SOFT_FROM, SOFT_TO, createPaletteStoreV3, makeEntryV3, type PaletteEntryV3 } from './indicator-v3-sprites';
 import {
-  DEFAULT_SEED,
   allocatePoses,
   dustForV3,
   evaluatePosesV3,
@@ -57,8 +54,6 @@ import {
   type IndicatorV3Layout,
   type MorphState,
 } from './indicator-v3-state';
-
-export { indicatorLabel };
 
 /** Struck-through microphone badge shown whenever muted, at every size (min 12 px). */
 function MicOffIcon() {

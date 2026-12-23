@@ -26,38 +26,18 @@ import { cloudScale, type IndicatorClock, type StateWeights } from '../indicator
 import { DEFAULT_SEED, curl, radialFade, seededRandom, type Flow } from '../indicator/indicator-field';
 import type { MoteTintV2 } from '../indicator-v2/indicator-v2-palette';
 import {
-  FACE_COUNT_CAP,
   MAX_FACE_ALPHA,
-  MAX_FACE_COVERAGE,
   MAX_FACE_RADIUS_PX,
-  MIDDLE_THIRD_FRAC,
   ORBIT_FAMILIES,
-  TIER_PARTICLES_V2,
+  clamp,
   connectingGather,
-  faceMetrics,
   familyCounts,
-  type FaceMetrics,
+  smoothstep,
   type MotePose as MotePoseV2,
   type OrbitFamily,
 } from '../indicator-v2/indicator-v2-orbit';
 import { COSMIC_ORBITAL_SPEC, type CosmicRingSpec } from '../../../../../shared/voice/cosmic-orbital-spec';
 import { MAX_PLANE_PUSH_NDC, steadyRingPhase, type IndicatorV3Layout } from './indicator-v3-state';
-
-export {
-  DEFAULT_SEED,
-  FACE_COUNT_CAP,
-  MAX_FACE_ALPHA,
-  MAX_FACE_COVERAGE,
-  MAX_FACE_RADIUS_PX,
-  MIDDLE_THIRD_FRAC,
-  ORBIT_FAMILIES,
-  TIER_PARTICLES_V2 as TIER_PARTICLES_V3,
-  faceMetrics,
-  familyCounts,
-  radialFade,
-  type FaceMetrics,
-  type OrbitFamily,
-};
 
 export type SaturnBand = 'inner' | 'outer' | 'crossing';
 
@@ -235,16 +215,6 @@ export interface OrbitalMoteV3 {
 
 const DEG = Math.PI / 180;
 const TAU = Math.PI * 2;
-
-function clamp(v: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, v));
-}
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
-  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
-  return t * t * (3 - 2 * t);
-}
 
 /** Unwrap `angle` so it lies within [-pi, pi] of `ref` (shortest-arc interpolation). */
 function unwrapNear(angle: number, ref: number): number {
@@ -551,7 +521,7 @@ export function dustForV3(layout: IndicatorV3Layout, seed: number = DEFAULT_SEED
         librationAmp: RINGS.librationDeg.speak * DEG,
       };
     } else if (crossing) {
-      // Keep crossing semi-major axis generous so simultaneous over-face count stays well below FACE_COUNT_CAP.
+      // Keep crossing semi-major axis generous so simultaneous over-face count stays well below the spec's faceSafety.countCap.
       const listenA = Math.max(minA * 1.16, idleA * 0.96);
       const targetFrac = 0.64 + (u2 - 0.5) * 0.16;
       listenTarget = {
@@ -591,7 +561,7 @@ export function dustForV3(layout: IndicatorV3Layout, seed: number = DEFAULT_SEED
     let thinkTarget: OrbitalTarget;
     if (crossing) {
       saturnBand = 'crossing';
-      // Keep crossing semi-major axis wide enough to preserve FACE_COUNT_CAP while matching Saturn's coaxial plane.
+      // Keep crossing semi-major axis wide enough to preserve faceSafety.countCap while matching Saturn's coaxial plane.
       const thinkA = Math.max(minA * 1.18, idleA * 1.02);
       const targetFrac = 0.66 + (u2 - 0.5) * 0.14;
       thinkTarget = {

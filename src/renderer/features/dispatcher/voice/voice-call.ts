@@ -31,9 +31,7 @@ import {
 } from '../../../../shared/voice';
 import { VOICE_MIC_CONSTRAINTS, errorName, isMicRefusal, micRefusedMessage, stopTracks, type CallMediaDeps } from './call-media';
 import { watchPlaybackDrain, type PlaybackDrainDeps, type PlaybackDrainWatch } from './useAudioLevel';
-import {
-  VOICE_CLIENT_MAX_DC_BUFFERED_BYTES, VOICE_CLIENT_MAX_INFLIGHT_FRAMES, closeVoiceDataChannel, relayVoiceDataChannel,
-} from './voice-data-channel';
+import { closeVoiceDataChannel, relayVoiceDataChannel } from './voice-data-channel';
 
 export type VoicePhase = 'idle' | 'starting' | 'live';
 
@@ -83,8 +81,6 @@ export interface VoiceCallDeps extends CallMediaDeps {
   /** Tests only: the playback-drain meter's WebAudio, timer and clock. */
   drainDeps?: PlaybackDrainDeps;
 }
-
-export { VOICE_CLIENT_MAX_DC_BUFFERED_BYTES, VOICE_CLIENT_MAX_INFLIGHT_FRAMES };
 
 /** What a person is told when main ends a call. A Stop, a closed window or an asked-for close needs no message. */
 export const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>> = {

@@ -200,9 +200,6 @@ export function cloudScale(clock: IndicatorClock): number {
   return wI * 1 + wL * 0.94 + wT * 1 + wS * (1.03 + 0.06 * clock.envSlow + 0.04 * clock.envFast);
 }
 
-/** The largest cloudScale can reach (speak, both envelopes at 1). */
-export const MAX_CLOUD_SCALE = 1.03 + 0.06 + 0.04;
-
 /** Below this the indicator draws nothing rather than overflow. */
 export const MIN_INDICATOR_SIZE = 48;
 

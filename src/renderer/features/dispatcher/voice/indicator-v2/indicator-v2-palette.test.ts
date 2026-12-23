@@ -8,8 +8,8 @@ import {
   paletteV2FromColor,
   paletteV2FromPixels,
   parseCssColor,
-  type SpriteCanvas,
 } from './indicator-v2-palette';
+import type { SpriteCanvas } from '../indicator/indicator-resources';
 import { rgbToHsl } from '../indicator/indicator-palette';
 import { createPaletteStoreV3 } from '../indicator-v3/indicator-v3-sprites';
 import {

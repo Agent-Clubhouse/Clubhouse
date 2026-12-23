@@ -6,20 +6,17 @@
  * plane cross-fade from the crisp sprite to this one while growing and dimming,
  * which reads as focus falling off with depth. V2's sprite code is reused as is.
  */
-import { LruCache } from '../indicator/indicator-palette';
+import { LruCache, PALETTE_CACHE_MAX, rgbCss } from '../indicator/indicator-palette';
 import {
   MOTE_TINTS_V2,
-  PALETTE_CACHE_MAX,
-  SPRITE_PX,
   makeSpritesV2,
   releaseSpritesV2,
-  rgbCss,
   type BackdropMode,
   type IndicatorV2Palette,
   type PaletteEntryV2,
   type SpritesV2,
 } from '../indicator-v2/indicator-v2-palette';
-import type { CreateCanvas, SpriteCanvas } from '../indicator/indicator-resources';
+import { SPRITE_PX, type CreateCanvas, type SpriteCanvas } from '../indicator/indicator-resources';
 import { COSMIC_ORBITAL_SPEC } from '../../../../../shared/voice/cosmic-orbital-spec';
 
 /** A V2 palette entry plus its defocus sprites (null when offscreen canvases are unavailable). */

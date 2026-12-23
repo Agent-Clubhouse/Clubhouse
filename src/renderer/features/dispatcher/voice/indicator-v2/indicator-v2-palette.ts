@@ -22,36 +22,15 @@ import {
   CONTRAST_STD,
   HUE_BINS,
   MIN_MEAN_CHROMA,
-  PALETTE_CACHE_MAX,
-  SAMPLE_SIZE,
   hexToRgb,
   hslToRgb,
-  identitySeed,
-  isLocalPicture,
   luminance,
-  pictureCacheKey,
   rgbCss,
   rgbToHsl,
   type Rgb,
 } from '../indicator/indicator-palette';
 import { SPRITE_PX, type CreateCanvas, type SpriteCanvas } from '../indicator/indicator-resources';
 import { COSMIC_V2_CONTRACT_VERSION } from './indicator-v2-state';
-
-export {
-  ATTENTION,
-  PALETTE_CACHE_MAX,
-  SAMPLE_SIZE,
-  SPRITE_PX,
-  hexToRgb,
-  identitySeed,
-  isLocalPicture,
-  luminance,
-  pictureCacheKey,
-  rgbCss,
-  type CreateCanvas,
-  type Rgb,
-  type SpriteCanvas,
-};
 
 export type MoteTintV2 = 'primary' | 'secondary' | 'analogous' | 'flare' | 'spark';
 export const MOTE_TINTS_V2: readonly MoteTintV2[] = ['primary', 'secondary', 'analogous', 'flare', 'spark'];
