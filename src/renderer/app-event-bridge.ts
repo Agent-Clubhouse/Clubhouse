@@ -19,6 +19,7 @@ import { applyDurableCreationEvent } from './features/agents/durable-creation-ev
 import { effectiveOrchestratorOf } from './features/agents/effective-orchestrator';
 import { useOrchestratorStore } from './stores/orchestratorStore';
 import { useUIStore } from './stores/uiStore';
+import { openSettingsPage } from './stores/openSettingsPage';
 import { useNotificationStore } from './stores/notificationStore';
 import { useHelperDisposeRequestStore, describeHelperDispose } from './stores/helperDisposeRequestStore';
 import { useHelperStartRequestStore } from './stores/helperStartRequestStore';
@@ -79,11 +80,9 @@ function initWindowListeners(): (() => void)[] {
     window.clubhouse.app.onOpenSettings((page) => {
       const ui = useUIStore.getState();
       if (page === 'annex' || page === 'group-projects') {
-        // Opened for a person to add a device (#3068): Settings › Annex Network, left open.
-        ui.setSettingsContext('app');
-        ui.setSettingsSubPage(page);
         if (page === 'group-projects') { ui.setActiveHost(null); ui.setDispatcherOpen(false); }
-        if (ui.explorerTab !== 'settings') ui.toggleSettings();
+        // Opened for a person to add a device (#3068): Settings › Annex Network, left open.
+        openSettingsPage(page);
         return;
       }
       ui.toggleSettings();

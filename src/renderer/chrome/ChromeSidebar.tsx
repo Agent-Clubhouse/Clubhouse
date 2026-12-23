@@ -6,6 +6,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAgentStatuses } from '../features/agents/agent-status-store';
 import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
+import { openSettingsPage } from '../stores/openSettingsPage';
 import { useAgentStore } from '../stores/agentStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 import { useAnnexClientStore, type SatelliteConnection } from '../stores/annexClientStore';
@@ -778,10 +779,7 @@ export function ChromeSidebar() {
     reportChromeFeature('host_retry');
   }, []);
   const openAnnexSettings = useCallback(() => {
-    const ui = useUIStore.getState();
-    ui.setSettingsContext('app');
-    ui.setSettingsSubPage('annex');
-    if (ui.explorerTab !== 'settings') ui.toggleSettings();
+    openSettingsPage('annex');
     useSettingsHostStore.getState().setHostId(null);
     reportChromeFeature('host_settings_open');
   }, []);

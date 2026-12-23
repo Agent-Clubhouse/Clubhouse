@@ -11,7 +11,7 @@ import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
-import { useUIStore } from '../../stores/uiStore';
+import { openSettingsPage } from '../../stores/openSettingsPage';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { closeDispatcher } from '../dispatcher/dispatcherNav';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
@@ -148,8 +148,5 @@ export const useActionsNav = create<ActionsNavState>((set) => ({
 export function openActionsSettings(pending?: ActionsNavState['pending']): void {
   if (pending) useActionsNav.getState().setPending(pending);
   closeDispatcher();
-  const ui = useUIStore.getState();
-  ui.setSettingsContext('app');
-  ui.setSettingsSubPage('actions');
-  if (ui.explorerTab !== 'settings') ui.toggleSettings();
+  openSettingsPage('actions');
 }

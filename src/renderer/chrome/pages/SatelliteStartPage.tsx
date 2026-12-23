@@ -3,7 +3,7 @@ import type { Agent } from '../../../shared/types';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { satelliteName } from '../../hooks/useSatelliteName';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
-import { useUIStore } from '../../stores/uiStore';
+import { openSettingsPage } from '../../stores/openSettingsPage';
 import { Button } from '../../components/Button';
 import { ProjectSquare } from '../sidebar/ProjectGroup';
 import { agentDot } from '../sidebar/treeModel';
@@ -72,10 +72,7 @@ export function SatelliteStartPage({ activeHostId }: { activeHostId: string }) {
   ].filter(Boolean).join(' · ');
 
   const openAnnexSettings = () => {
-    const ui = useUIStore.getState();
-    ui.setSettingsContext('app');
-    ui.setSettingsSubPage('annex');
-    if (ui.explorerTab !== 'settings') ui.toggleSettings();
+    openSettingsPage('annex');
     reportChromeFeature('host_settings_open');
   };
 

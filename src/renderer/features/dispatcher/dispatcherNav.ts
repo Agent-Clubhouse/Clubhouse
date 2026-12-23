@@ -1,4 +1,5 @@
 import { useUIStore } from '../../stores/uiStore';
+import { openSettingsPage } from '../../stores/openSettingsPage';
 import { useChromeStore } from '../../chrome/chromeStore';
 import { requestLeaveAgentSettings } from '../agents/agentSettingsPages';
 import { useDispatcherStore, visibleDispatcherAgentId } from './dispatcherStore';
@@ -77,10 +78,7 @@ export function openDispatcherSetup(): void {
 export function openDispatcherSettings(): void {
   if (openInMainWindow('dispatcher-settings')) return;
   closeDispatcher();
-  const ui = useUIStore.getState();
-  ui.setSettingsContext('app');
-  ui.setSettingsSubPage('dispatcher');
-  if (ui.explorerTab !== 'settings') ui.toggleSettings();
+  openSettingsPage('dispatcher');
 }
 
 /** Settings > Dispatcher scrolled to the Scribe section (#4756). */
@@ -93,8 +91,5 @@ export function openDispatcherScribeSettings(): void {
 export function openAutoSettings(): void {
   if (openInMainWindow('auto-settings')) return;
   closeDispatcher();
-  const ui = useUIStore.getState();
-  ui.setSettingsContext('app');
-  ui.setSettingsSubPage('smart-selection');
-  if (ui.explorerTab !== 'settings') ui.toggleSettings();
+  openSettingsPage('smart-selection');
 }
