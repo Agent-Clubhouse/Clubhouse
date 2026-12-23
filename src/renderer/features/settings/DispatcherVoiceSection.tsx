@@ -78,7 +78,6 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState('');
-  const [reviewing, setReviewing] = useState(false);
   const [reviewPrompt, setReviewPrompt] = useState<VoiceDisclosurePrompt | null>(null);
   const [azureEndpointDraft, setAzureEndpointDraft] = useState('');
   const [azureTenantDraft, setAzureTenantDraft] = useState('');
@@ -202,26 +201,28 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
     );
   }
 
-  const save = async (update: { provider: string; voice?: string }) => {
-    if (!state.enabled) return;
+  /** Save, then show what main says is saved, or `failed` with why it isn't. */
+  const saveSettings = async (write: () => Promise<VoiceSettingsState>, failed: (err: unknown) => void) => {
     setBusy(true);
     setError(null);
     try {
-      const next = await window.clubhouse.voice.saveChoice(update);
+      const next = await write();
       if (live.current) {
         setState(next);
         syncAzureDraft(next);
       }
-    } catch {
+    } catch (err) {
       // telemetry-exempt: shown to the person; the saved choice stays as it was.
-      if (live.current) setError('Couldn’t save that choice.');
+      if (live.current) failed(err);
     } finally {
       if (live.current) setBusy(false);
     }
   };
 
+  const save = (update: { provider: string; voice?: string }) =>
+    saveSettings(() => window.clubhouse.voice.saveChoice(update), () => setError('Couldn’t save that choice.'));
+
   const saveAzureEndpoint = async () => {
-    if (!state.enabled) return;
     const trimmed = azureEndpointDraft.trim();
     if (trimmed !== '' && !normalizeAzureVoiceEndpoint(trimmed)) {
       setAzureConfigError('Enter a valid https Azure Foundry resource endpoint (e.g. https://<your-resource>.cognitiveservices.azure.com).');
@@ -232,21 +233,12 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
       setAzureConfigError('Enter the tenant ID as a GUID (00000000-0000-0000-0000-000000000000), or leave it empty.');
       return;
     }
-    setBusy(true);
     setAzureConfigError(null);
-    setError(null);
-    try {
-      const next = await window.clubhouse.voice.saveAzureConfig({ endpoint: trimmed, tenantId });
-      if (live.current) {
-        setState(next);
-        syncAzureDraft(next);
-      }
-    } catch (err) {
-      // telemetry-exempt: fixed validation message from main, shown to the person.
-      if (live.current) setAzureConfigError(err instanceof Error ? err.message : 'Couldn’t save the Azure endpoint.');
-    } finally {
-      if (live.current) setBusy(false);
-    }
+    await saveSettings(
+      () => window.clubhouse.voice.saveAzureConfig({ endpoint: trimmed, tenantId }),
+      // A fixed validation message from main.
+      (err) => setAzureConfigError(err instanceof Error ? err.message : 'Couldn’t save the Azure endpoint.'),
+    );
   };
 
   const checkAgain = async () => {
@@ -263,30 +255,15 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
 
   const openDisclosureReview = async () => {
     setError(null);
-    if (typeof window.clubhouse.voice.getDisclosurePrompt === 'function') {
-      try {
-        const prompt = await window.clubhouse.voice.getDisclosurePrompt();
-        if (!live.current) return;
-        if (prompt.needsConfig || !prompt.intendedHost) {
-          setReviewPrompt(null);
-          setReviewing(false);
-          setError('Set your Azure resource endpoint above before reviewing the disclosure.');
-          return;
-        }
-        setReviewPrompt(prompt);
-        setReviewing(true);
-      } catch {
-        // telemetry-exempt: never fall back to showing a default notice when the provider's prompt failed to load.
-        if (live.current) {
-          setReviewPrompt(null);
-          setReviewing(false);
-          setError('Couldn’t load the voice disclosure for this provider.');
-        }
-      }
-      return;
+    try {
+      const prompt = await window.clubhouse.voice.getDisclosurePrompt();
+      if (!live.current) return;
+      if (prompt.needsConfig || !prompt.intendedHost) setError('Set your Azure resource endpoint above before reviewing the disclosure.');
+      else setReviewPrompt(prompt);
+    } catch {
+      // telemetry-exempt: never fall back to showing a default notice when the provider's prompt failed to load.
+      if (live.current) setError('Couldn’t load the voice disclosure for this provider.');
     }
-    setReviewPrompt(null);
-    setReviewing(true);
   };
 
   /**
@@ -319,6 +296,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   const isAzure = provider.id === AZURE_VOICE_LIVE_PROVIDER_ID;
   const keyName = provider.keySource.source === 'env' ? provider.keySource.name : provider.keySource.command;
   const sampleSupported = provider.supportsPreview !== false && provider.supportsSample !== false;
+  const checkAgainButton = <Button kind="ghost" disabled={busy} onClick={() => void checkAgain()}>{busy ? 'Checking…' : 'Check again'}</Button>;
   return (
     <SettingsSection title="Voice">
       <p className={`${settingsHelp} mb-2`}>Talk with {name} by voice. Calls start from the mic button.</p>
@@ -398,22 +376,20 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
           {reason === 'cli_missing' && (
             <div className="flex items-center gap-3">
               <p className={settingsHelp}>Azure CLI (az) was not found on this computer. Install the Azure CLI, sign in with {keyName}, then check again.</p>
-              <Button kind="ghost" disabled={busy} onClick={() => void checkAgain()}>{busy ? 'Checking…' : 'Check again'}</Button>
+              {checkAgainButton}
             </div>
           )}
           {reason === 'no_key' && provider.keySource.source === 'entra' && (
             <div className="flex items-center gap-3">
               <p className={settingsHelp}>Sign in to Azure with {provider.azureTenantId ? `${keyName} --tenant ${provider.azureTenantId}` : keyName} in your terminal, then check again. Clubhouse never uses Azure API keys.</p>
-              <Button kind="ghost" disabled={busy} onClick={() => void checkAgain()}>{busy ? 'Checking…' : 'Check again'}</Button>
+              {checkAgainButton}
             </div>
           )}
           {reason === 'no_key' && provider.keySource.source === 'env' && (
             <>
               <div className="flex items-center gap-3">
                 <p className={settingsHelp}>{keyName} wasn’t found in your login shell.</p>
-                {platform !== 'win32' && (
-                  <Button kind="ghost" disabled={busy} onClick={() => void checkAgain()}>{busy ? 'Checking…' : 'Check again'}</Button>
-                )}
+                {platform !== 'win32' && checkAgainButton}
               </div>
               <SetupSteps platform={platform} name={keyName} />
             </>
@@ -502,17 +478,13 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
       )}
       {error && <p className={`${settingsError} mt-1.5`} role="alert">{error}</p>}
       <VoiceDisclosure
-        open={reviewing}
+        open={!!reviewPrompt}
         prompt={reviewPrompt}
-        onCancel={() => { setReviewing(false); setReviewPrompt(null); }}
+        onCancel={() => setReviewPrompt(null)}
         onAccept={() => {
-          const shown = reviewPrompt;
-          setReviewing(false);
+          if (!reviewPrompt) return;
           setReviewPrompt(null);
-          const acceptCall = shown
-            ? window.clubhouse.voice.acceptDisclosure(shown)
-            : window.clubhouse.voice.acceptDisclosure();
-          void acceptCall.then(reload, reload);
+          void window.clubhouse.voice.acceptDisclosure(reviewPrompt).then(reload, reload);
         }}
       />
     </SettingsSection>

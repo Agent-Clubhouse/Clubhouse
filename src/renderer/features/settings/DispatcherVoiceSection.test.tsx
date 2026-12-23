@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { DispatcherVoiceSection, voiceUnavailable } from './DispatcherVoiceSection';
-import { GPT_LIVE_DESCRIPTOR, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG, VOICE_SPOKEN_APPROVALS_FLAG, type VoiceMicStatus, type VoiceProviderStatus, type VoiceSettingsState } from '../../../shared/voice';
+import { GPT_LIVE_DESCRIPTOR, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG, VOICE_SPOKEN_APPROVALS_FLAG, type VoiceDisclosurePrompt, type VoiceMicStatus, type VoiceProviderStatus, type VoiceSettingsState } from '../../../shared/voice';
+import { fakeDisclosurePrompt } from '../dispatcher/voice/__tests__/voice-fakes';
 import { browserSampleDeps, startVoiceSample, type VoiceSampleDeps } from './voice-sample';
 
 const SOURCE = { source: 'env' as const, name: 'OPENAI_API_KEY' };
@@ -24,6 +25,7 @@ const saveAzureConfig = vi.fn<(u: { endpoint: string }) => Promise<VoiceSettings
 const micStatus = vi.fn<() => Promise<VoiceMicStatus>>();
 const checkKeyAgain = vi.fn();
 const acceptDisclosure = vi.fn<() => Promise<void>>();
+const getDisclosurePrompt = vi.fn<() => Promise<VoiceDisclosurePrompt>>();
 const getUsage = vi.fn<() => Promise<unknown>>();
 let sessionEnded: (() => void) | null = null;
 
@@ -34,7 +36,7 @@ function setPlatform(platform: 'darwin' | 'win32' | 'linux') {
     platform,
     voice: {
       ...(w.clubhouse?.voice as object),
-      getSettings, saveChoice, saveAzureConfig, micStatus, checkKeyAgain, acceptDisclosure, getUsage,
+      getSettings, saveChoice, saveAzureConfig, micStatus, checkKeyAgain, getDisclosurePrompt, acceptDisclosure, getUsage,
       onFlagChanged: () => () => undefined,
       onSessionEnded: (cb: () => void) => { sessionEnded = cb; return () => { sessionEnded = null; }; },
     },
@@ -73,6 +75,7 @@ beforeEach(() => {
   getSettings.mockResolvedValue(ready());
   saveChoice.mockImplementation(async (u) => ready({ provider: u.provider }, u.voice ? { voice: u.voice } : {}));
   acceptDisclosure.mockResolvedValue(undefined);
+  getDisclosurePrompt.mockResolvedValue(fakeDisclosurePrompt(false));
   getUsage.mockResolvedValue({ minutes: 0, dollars: 0 });
   sessionEnded = null;
 });
@@ -505,9 +508,7 @@ describe('DispatcherVoiceSection', () => {
   });
 
   it('shows an error and never opens the default OpenAI notice if getDisclosurePrompt rejects', async () => {
-    const getDisclosurePrompt = vi.fn(async () => { throw new Error('ipc failed'); });
-    const w = window as unknown as { clubhouse: { voice: Record<string, unknown> } };
-    w.clubhouse.voice.getDisclosurePrompt = getDisclosurePrompt;
+    getDisclosurePrompt.mockRejectedValue(new Error('ipc failed'));
     getSettings.mockResolvedValue(ready({ disclosureAccepted: false }));
     render(<DispatcherVoiceSection name="Navi" />);
     const why = await screen.findByTestId('voice-unavailable');
@@ -515,7 +516,6 @@ describe('DispatcherVoiceSection', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/Couldn’t load the voice disclosure/);
     expect(screen.queryByTestId('voice-disclosure')).toBeNull();
     expect(acceptDisclosure).not.toHaveBeenCalled();
-    delete w.clubhouse.voice.getDisclosurePrompt;
   });
 });
 
