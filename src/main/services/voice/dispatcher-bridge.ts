@@ -544,7 +544,7 @@ export class VoiceDispatcherBridge {
         return;
       }
       const notice = this.takeFreshWaitingNotice();
-      const delivered = this.finish(matched, notice ? `${spoken} ${notice}` : spoken, true);
+      const delivered = this.finish(matched, notice ? `${spoken} ${notice}` : spoken);
       if (!delivered) this.unspokenDeliveries.set(update.deliveryId, update);
       return;
     }
