@@ -1,6 +1,5 @@
 /** Internal selected relationship inventory for Connections. No ordinary loaders or raw config retention. */
 import * as fs from 'fs';
-import * as path from 'path';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { combineReceipts, isCurrent, isFolder, isId, isLocalId } from './display-evidence';
 import type { DisplayInput, DisplayReceipt, DisplayValue } from './display-settings';

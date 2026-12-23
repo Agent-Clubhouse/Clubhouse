@@ -1,7 +1,6 @@
 /** Private bounded registered roots for already admitted selected relationship readers.
  * Neither this result nor its paths/receipts are wire DTOs or discovery authority.
  */
-import * as path from 'path';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { getBaseDirPath } from './base-dir';
 import { isCurrent, isFolder, isId } from './display-evidence';
