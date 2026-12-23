@@ -66,18 +66,9 @@ export function routeTemplate(method: string, pattern: RegExp): string {
   return `${method} ${path}`;
 }
 
-const knownTemplates = new Map<string, string>();
-
-/** A route table entry's template, allowed as an attribute value from its first request on. */
-function knownTemplate(method: string, pattern: RegExp): string {
-  const key = `${method} ${pattern.source}`;
-  let template = knownTemplates.get(key);
-  if (template === undefined) {
-    template = routeTemplate(method, pattern);
-    ATTR.annexRoute.allow(template);
-    knownTemplates.set(key, template);
-  }
-  return template;
+/** Allows the route table's templates as attribute values. Once, before a request is recorded or old lines are sent again. */
+export function setAnnexRoutes(routes: ReadonlyArray<{ method: string; pattern: RegExp }>): void {
+  ATTR.annexRoute.setValues(routes.map(({ method, pattern }) => routeTemplate(method, pattern)));
 }
 
 function httpClass(status: number): Parameters<typeof ATTR.httpClass>[0] {
@@ -92,7 +83,7 @@ function httpClass(status: number): Parameters<typeof ATTR.httpClass>[0] {
  * template. `statusOf` reads the response status after the handler ran.
  */
 export function annexRestFlow<T>(method: string, pattern: RegExp, statusOf: () => number, fn: () => Promise<T>): Promise<T> {
-  return tel.flow('clubhouse.annex.rest', { attrs: [ATTR.annexRoute(knownTemplate(method, pattern))] }, async (span) => {
+  return tel.flow('clubhouse.annex.rest', { attrs: [ATTR.annexRoute(routeTemplate(method, pattern))] }, async (span) => {
     rememberAnnexIncidentTrace();
     const result = await fn();
     span.set(ATTR.httpClass(httpClass(statusOf())));

@@ -17,7 +17,7 @@ import {
   type TelAttr,
 } from './attributes';
 
-ATTR.annexRoute.allow('GET /api/v1/agents/:id/buffer');
+ATTR.annexRoute.setValues(['GET /api/v1/agents/:id/buffer']);
 
 // One sample per registry entry. Adding an ATTR key without a sample here
 // fails the "every key has a test" check below (spec §5.1 (a)).

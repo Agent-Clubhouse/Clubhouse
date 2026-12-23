@@ -563,7 +563,7 @@ The 7 errors and 31 warnings in §2.1 (identity request errors, WS errors, heart
 - `c.annex.clients` (gauge) goes by the `?client=` a socket connects with: `desktop`, `mobile`, or `unknown` for anything else, including a client too old to send it. Authentication type says nothing, because phones use mTLS too. It grants nothing.
 - No permission scopes exist, so `c.annex.control.denied` is counted by channel (`ws`/`rest`): control messages and destructive routes that require mTLS.
 - `c.annex.remote_spawn` covers the send. The satellite's ack isn't correlated today, so the satellite's own `c.agent.spawn`, continued from the same trace, is the end-to-end view.
-- `c.annex.rest` (Detailed) carries `c.annex.route` (40 templates kept in sync with `ANNEX_HTTP_ROUTE_TABLE` by a test) and `c.http.class`. It continues an inbound `traceparent` header from mTLS controllers only.
+- `c.annex.rest` (Detailed) carries `c.annex.route` (a template of each route, worked out from `ANNEX_HTTP_ROUTE_TABLE` when `annex-server.ts` loads) and `c.http.class`. It continues an inbound `traceparent` header from mTLS controllers only.
 - `c.annex.events.bytes` counts UTF-8 bytes of the serialized message.
 - `c.annex.tool_input.requests` counts permission requests sent to Annex clients by `c.annex.tool_input.bucket`: `<=64k`, `<=256k`, `<=1m` or `>1m`. No contents.
 - `c.annex.chat_page.overflow` counts chat pages whose pending requests had to shrink, by `c.annex.chat_page.stage`: `minimal` or `error`.

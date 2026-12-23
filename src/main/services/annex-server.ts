@@ -305,6 +305,7 @@ import {
   recordSnapshotFailure,
   recordTlsFallback,
   restTraceparent,
+  setAnnexRoutes,
   type SnapshotResult,
   type SnapshotTrigger,
   wsTraceparent,
@@ -10591,6 +10592,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'DELETE', pattern: /^\/api\/v1\/file-watches\/([^/?]+)$/, handler: handleFileWatchRoute },
   ...(Object.keys(VOICE_ROUTES) as VoiceRouteKind[]).map((kind) => ({ ...VOICE_ROUTES[kind], handler: voiceRouteHandler(kind) })),
 ];
+setAnnexRoutes(ANNEX_HTTP_ROUTE_TABLE);
 
 /** The REST route table's methods and patterns (telemetry route templates are checked against it). */
 export function annexHttpRoutes(): ReadonlyArray<{ method: string; pattern: RegExp }> {

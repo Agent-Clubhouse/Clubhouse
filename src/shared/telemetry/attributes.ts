@@ -96,14 +96,17 @@ export function enumAttr<const V extends readonly string[]>(key: string, values:
 }
 
 /**
- * An enum whose values the code that owns them allows while the app runs, from constants in the source and
- * never from data. Until then a value is `other`.
+ * An enum whose values the code that owns them sets once, as it loads, from constants in the source. Until
+ * then every value is `other`. A second call throws, so nothing can add a value while the app runs.
  */
 export function lateEnumAttr(key: string) {
   const values: string[] = [];
   register({ key, kind: 'enum', values });
   return Object.assign((value: string): TelAttr => ({ key, kind: 'enum', value: values.includes(value) ? value : OTHER }), {
-    allow(value: string): void { if (!values.includes(value)) values.push(value); },
+    setValues(all: readonly string[]): void {
+      if (values.length > 0) throw new Error(`Telemetry attribute values already set: ${key}`);
+      values.push(...new Set(all));
+    },
   });
 }
 
@@ -1006,8 +1009,8 @@ export const ATTR = {
    */
   ipcChannel: enumAttr('clubhouse.ipc.channel', [...ipcChannelNames(), 'other']),
   /**
-   * Satellite REST route template, allowed by `annexRestFlow` from the route's
-   * pattern in ANNEX_HTTP_ROUTE_TABLE; never a concrete path or query.
+   * Satellite REST route template. annex-server.ts sets them from the patterns in
+   * ANNEX_HTTP_ROUTE_TABLE as it loads; never a concrete path or query.
    */
   annexRoute: lateEnumAttr('clubhouse.annex.route'),
 

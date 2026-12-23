@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp', isPackaged: false }, ipcMain: { handle: vi.fn(), on: vi.fn() } }));
 
+import { resourceFromAttributes } from '@opentelemetry/resources';
 import { ATTR, getAttributeSpec } from '../../shared/telemetry/attributes';
 import {
   annexRestFlow,
@@ -20,6 +21,7 @@ import {
   recordDiscover,
   restTraceparent,
   routeTemplate,
+  setAnnexRoutes,
   wsTraceparent,
 } from './annex-telemetry';
 import { setProducingRuntime } from './__test-utils__/producing-runtime';
@@ -115,15 +117,29 @@ describe('REST route templates', () => {
     expect(routeTemplate('POST', /^\/api\/v1\/projects\/([^/]+)\/files\/operation$/)).toBe('POST /api/v1/projects/:id/files/operation');
   }, 30_000); // importing the satellite module is slow on a loaded machine
 
-  it('reports a request under its route template, and no other value as a route', async () => {
-    expect(ATTR.annexRoute('GET /api/v1/files/private-name').value).toBe('other');
+  it('knows every route from the server module alone, for requests and for recorded lines sent again after a restart', async () => {
+    const { annexHttpRoutes } = await import('../services/annex-server');
+    const { convertRecordLines } = await import('./replay');
+    const templates = [...new Set(annexHttpRoutes().map((r) => routeTemplate(r.method, r.pattern)))];
+    expect(getAttributeSpec('clubhouse.annex.route')?.values).toEqual(templates);
+
     const flow = vi.fn((_name: unknown, _opts: unknown, run: (span: { set(): void }) => unknown) => run({ set() {} }));
     setProducingRuntime({ ...rt, flow } as unknown as TelemetryRuntime);
-    await annexRestFlow('GET', /^\/api\/v1\/files\/([^/]+)$/, () => 200, async () => {});
-    expect(flow.mock.calls[0].slice(0, 2)).toEqual(['clubhouse.annex.rest', { attrs: [{ key: 'clubhouse.annex.route', kind: 'enum', value: 'GET /api/v1/files/:id' }] }]);
-    expect(getAttributeSpec('clubhouse.annex.route')?.values).toContain('GET /api/v1/files/:id');
-    expect(ATTR.annexRoute('GET /api/v1/files/private-name').value).toBe('other');
-  });
+    await annexRestFlow('GET', /^\/api\/v1\/agents\/([^/]+)\/buffer$/, () => 200, async () => {});
+    expect(flow.mock.calls[0].slice(0, 2)).toEqual(['clubhouse.annex.rest', { attrs: [{ key: 'clubhouse.annex.route', kind: 'enum', value: 'GET /api/v1/agents/:id/buffer' }] }]);
+    expect(ATTR.annexRoute('GET /api/v1/agents/private-name/buffer').value).toBe('other');
+
+    const line = (route: string) => JSON.stringify({ t: 'span', ts: '2026-11-08T10:00:01.000Z', name: 'clubhouse.annex.rest', traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), startMs: 0, durationMs: 1, outcome: 'ok', attrs: { 'clubhouse.annex.route': route } });
+    const session = JSON.stringify({ t: 'session', v: 4, ts: '2026-11-08T10:00:00.000Z', scope: 'clubhouse', temporality: 'delta' });
+    const { spans: sent } = convertRecordLines([session, line('GET /api/v1/icons/agent/:id'), line('GET /api/v1/icons/agent/private-name')], { resource: () => resourceFromAttributes({}), temporality: 'delta', scrub: (text) => text });
+    expect(sent.map((span) => span.attributes['clubhouse.annex.route'])).toEqual(['GET /api/v1/icons/agent/:id', 'other']);
+  }, 30_000); // importing the satellite module is slow on a loaded machine
+
+  it('takes its routes once, so nothing can add a value while the app runs', async () => {
+    await import('../services/annex-server');
+    expect(() => setAnnexRoutes([{ method: 'GET', pattern: /^\/api\/v1\/agents\/private-name$/ }])).toThrow(/already set/);
+    expect(ATTR.annexRoute('GET /api/v1/agents/private-name').value).toBe('other');
+  }, 30_000); // importing the satellite module is slow on a loaded machine
 });
 
 describe('satellite trace context', () => {
