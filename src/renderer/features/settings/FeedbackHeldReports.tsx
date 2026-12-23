@@ -31,10 +31,19 @@ export function clearResultText({ cleared, remaining, failed, code }: Omit<Feedb
   return parts.join(' ');
 }
 
+/** How many reports are held and their size, and how much of that has saved state that can't be read. */
+function heldCounts(outbox: FeedbackStatus['outbox']) {
+  const { heldForEnrollment: held, heldBytes: bytes } = outbox;
+  return {
+    held,
+    bytes,
+    unreadable: Math.min(held, Math.max(0, outbox.heldUnreadable ?? 0)),
+    unreadableBytes: Math.min(bytes, Math.max(0, outbox.heldUnreadableBytes ?? 0)),
+  };
+}
+
 /** The confirmation holds what the user is shown, including the token, whatever status does next. */
-type Ask =
-  | { kind: 'send'; releaseToken: string; held: number; bytes: number; unreadable: number; unreadableBytes: number; changed: boolean }
-  | { kind: 'clear'; clearToken: string; held: number; bytes: number; unreadable: number; unreadableBytes: number; changed: boolean };
+type Ask = ReturnType<typeof heldCounts> & { kind: 'send' | 'clear'; token: string; changed: boolean };
 
 function heldLabel(held: number, bytes: number, unreadable: number, unreadableBytes: number): string {
   const other = held - unreadable;
@@ -98,62 +107,46 @@ export function FeedbackHeldReports({
   const [ask, setAsk] = useState<Ask | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const { heldForEnrollment: held, heldBytes: bytes, releaseToken, clearToken } = status.outbox;
-  const unreadable = Math.min(held, Math.max(0, status.outbox.heldUnreadable ?? 0));
-  const unreadableBytes = Math.min(bytes, Math.max(0, status.outbox.heldUnreadableBytes ?? 0));
+  const { releaseToken, clearToken } = status.outbox;
+  const counts = heldCounts(status.outbox);
+  const { held, bytes, unreadable, unreadableBytes } = counts;
 
-  const send = async (releaseToken: string) => {
+  const run = async (
+    kind: Ask['kind'],
+    token: string,
+    act: () => Promise<{ status: FeedbackStatus; code?: string; text: string }>,
+  ) => {
     setBusy(true);
     try {
-      const { status: next, ...result } = await releaseHeld(releaseToken);
+      const { status: next, code, text } = await act();
       onStatus(next);
-      const fresh = next.outbox.releaseToken;
+      const fresh = kind === 'send' ? next.outbox.releaseToken : next.outbox.clearToken;
       // The same token means status hasn't caught up yet: the SDK returns without it after 1 s.
-      if (result.code === 'stale-release' && fresh && fresh !== releaseToken) {
-        // Ask again with what's true now. Nothing moved, and only a new confirmation can move it.
-        const nextHeld = next.outbox.heldForEnrollment;
-        const nextBytes = next.outbox.heldBytes;
-        const nextUnreadable = Math.min(nextHeld, Math.max(0, next.outbox.heldUnreadable ?? 0));
-        const nextUnreadableBytes = Math.min(nextBytes, Math.max(0, next.outbox.heldUnreadableBytes ?? 0));
-        setAsk({ kind: 'send', releaseToken: fresh, held: nextHeld, bytes: nextBytes, unreadable: nextUnreadable, unreadableBytes: nextUnreadableBytes, changed: true });
+      if (code === 'stale-release' && fresh && fresh !== token) {
+        // Ask again with what's true now. Nothing changed, and only a new confirmation can change it.
+        setAsk({ kind, token: fresh, ...heldCounts(next.outbox), changed: true });
         return;
       }
       setAsk(null);
-      setMessage(releaseResultText(result));
+      setMessage(text);
     } catch (err) {
       // telemetry-exempt: shown to the user
       setAsk(null);
-      setMessage(`Couldn't queue the held reports. ${err instanceof Error ? err.message : String(err)}`);
+      setMessage(`Couldn't ${kind === 'send' ? 'queue' : 'clear'} the held reports. ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusy(false);
     }
   };
 
-  const clear = async (clearToken: string) => {
-    setBusy(true);
-    try {
-      const { status: next, ...result } = await clearHeld(clearToken);
-      onStatus(next);
-      const fresh = next.outbox.clearToken;
-      if (result.code === 'stale-release' && fresh && fresh !== clearToken) {
-        // Ask again with what's true now. Nothing was deleted, and only a new confirmation can delete it.
-        const nextHeld = next.outbox.heldForEnrollment;
-        const nextBytes = next.outbox.heldBytes;
-        const nextUnreadable = Math.min(nextHeld, Math.max(0, next.outbox.heldUnreadable ?? 0));
-        const nextUnreadableBytes = Math.min(nextBytes, Math.max(0, next.outbox.heldUnreadableBytes ?? 0));
-        setAsk({ kind: 'clear', clearToken: fresh, held: nextHeld, bytes: nextBytes, unreadable: nextUnreadable, unreadableBytes: nextUnreadableBytes, changed: true });
-        return;
-      }
-      setAsk(null);
-      setMessage(clearResultText(result));
-    } catch (err) {
-      // telemetry-exempt: shown to the user
-      setAsk(null);
-      setMessage(`Couldn't clear the held reports. ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const send = (token: string) => run('send', token, async () => {
+    const { status: next, ...result } = await releaseHeld(token);
+    return { status: next, code: result.code, text: releaseResultText(result) };
+  });
+
+  const clear = (token: string) => run('clear', token, async () => {
+    const { status: next, ...result } = await clearHeld(token);
+    return { status: next, code: result.code, text: clearResultText(result) };
+  });
 
   if (held === 0 && !message && !ask) return null;
 
@@ -166,14 +159,14 @@ export function FeedbackHeldReports({
             help={heldHelpText(held, unreadable, releaseToken, clearToken)}
           >
             <Button
-              onClick={() => { setMessage(null); if (releaseToken) setAsk({ kind: 'send', releaseToken, held, bytes, unreadable, unreadableBytes, changed: false }); }}
+              onClick={() => { setMessage(null); if (releaseToken) setAsk({ kind: 'send', token: releaseToken, ...counts, changed: false }); }}
               disabled={busy || !releaseToken}
               kind="ghost"
             >
               Send
             </Button>
             <Button
-              onClick={() => { setMessage(null); if (clearToken) setAsk({ kind: 'clear', clearToken, held, bytes, unreadable, unreadableBytes, changed: false }); }}
+              onClick={() => { setMessage(null); if (clearToken) setAsk({ kind: 'clear', token: clearToken, ...counts, changed: false }); }}
               disabled={busy || !clearToken}
               kind="ghost"
             >
@@ -187,7 +180,7 @@ export function FeedbackHeldReports({
         <Modal open onClose={() => { if (!busy) setAsk(null); }} title="Send held reports?" width="w-[440px]" footer={
           <>
             <Button onClick={() => setAsk(null)} disabled={busy} kind="ghost">Cancel</Button>
-            <Button onClick={() => void send(ask.releaseToken)} disabled={busy} kind="primary">Send</Button>
+            <Button onClick={() => void send(ask.token)} disabled={busy} kind="primary">Send</Button>
           </>
         }>
           <div className="space-y-3 text-[13px] text-ctp-subtext1" data-testid="feedback-held-confirm">
@@ -205,7 +198,7 @@ export function FeedbackHeldReports({
         <Modal open onClose={() => { if (!busy) setAsk(null); }} title="Clear held reports?" width="w-[440px]" footer={
           <>
             <Button onClick={() => setAsk(null)} disabled={busy} kind="ghost">Cancel</Button>
-            <Button onClick={() => void clear(ask.clearToken)} disabled={busy} kind="primary">Clear</Button>
+            <Button onClick={() => void clear(ask.token)} disabled={busy} kind="primary">Clear</Button>
           </>
         }>
           <div className="space-y-3 text-[13px] text-ctp-subtext1" data-testid="feedback-held-confirm">
