@@ -494,7 +494,8 @@ describe('SleepingAgent', () => {
 
     it('waits for the last session before Wake or Cmd+Enter can run', async () => {
       let resolve: (v: unknown) => void = () => {};
-      window.clubhouse.agent.listDurable = vi.fn().mockReturnValueOnce(new Promise((r) => { resolve = r; })).mockResolvedValue([{ id: 'agent-1', lastSessionId: 's1' }]);
+      // Every read waits: the Details cards read the same list, in no fixed order.
+      window.clubhouse.agent.listDurable = vi.fn().mockReturnValue(new Promise((r) => { resolve = r; }));
       await renderComponent();
       expect(screen.getByTestId('wake-button')).toBeDisabled();
       await act(async () => { fireEvent.keyDown(screen.getByTestId('wake-task-input'), { key: 'Enter', metaKey: true }); });
