@@ -22,8 +22,6 @@ const ALLOWLIST: Record<string, { calls: number; reason: string }> = {
   'src/main/services/agent-owned-file.ts': { calls: 1, reason: 'Private per-agent publication verifies owner, descriptor, staging inode and parent chain, then syncs that witnessed directory.' },
   'src/main/services/agent-provider-mcp-files.ts': { calls: 1, reason: 'Witnessed provider-config transaction; chooses replacement or exclusive hard-link publication.' },
   'src/main/services/agent-provider-skills-files.ts': { calls: 1, reason: 'Witnessed skills-file edits retain original-byte and directory identity checks.' },
-  'src/main/services/agent-runtime/chat-attachments.ts': { calls: 1, reason: 'Publishes binary attachments behind a staged-file commit fence; replaceFile accepts text.' },
-  'src/main/services/agent-runtime/chat-media.ts': { calls: 1, reason: 'Publishes content-addressed binary images with reuse/pruning and commit-fence accounting.' },
   'src/main/services/agent-runtime/chat-transcript-retention.ts': { calls: 2, reason: 'Publishes a complete compressed chat folder, and sets one aside before its deletion; never replaces one.' },
   'src/main/services/agent-runtime/chat-transcript.ts': { calls: 1, reason: 'Publishes a complete staged transcript directory.' },
   'src/main/services/agent-runtime/delivery-unknown-ledger.ts': { calls: 2, reason: 'Injected durable-ledger IO and publication distinguish write/rename/directory-flush failures for replay claims.' },
@@ -50,6 +48,7 @@ const ALLOWLIST: Record<string, { calls: number; reason: string }> = {
   'src/main/services/terminal-file-drop-store.ts': { calls: 2, reason: 'Drop transaction updates staged metadata and publishes the complete verified directory.' },
   'src/main/services/windows-staged-file-io.ts': { calls: 1, reason: 'Native handle-relative witnessed rename adapter, not an ordinary filesystem state write.' },
   'src/main/telemetry/secret-store.ts': { calls: 1, reason: 'Encrypted binary secret publication binds logical revision and authority to commit; text replacement is unsuitable.' },
+  'src/main/util/open-file.ts': { calls: 1, reason: 'Publishes binary chat attachments and content-addressed images behind a commit fence; replaceFile accepts text.' },
 };
 
 function sourceFiles(dir: string): string[] {

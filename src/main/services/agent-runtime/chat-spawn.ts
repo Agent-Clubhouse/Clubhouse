@@ -491,6 +491,11 @@ export async function tryStartChatAgent(
 
 /** Wait for `pending` unless `signal` aborts first, which rejects with ChatStartCancelledError. It only stops waiting. */
 export function untilCancelled<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    // A start already cancelled stays cancelled, even when `pending` has settled; its failure isn't left unhandled.
+    pending.catch((): undefined => undefined);
+    return Promise.reject(new ChatStartCancelledError());
+  }
   return untilStartAborted(pending, signal, () => {}, () => new ChatStartCancelledError());
 }
 
