@@ -48,6 +48,7 @@ vi.mock('../dispatcher/dispatcher-service', () => ({
 }));
 
 import { publishAppEvent } from '../app-event-bus';
+import { terminalPromptState } from '../terminal-prompt-state';
 import { appLog } from '../log-service';
 import { deliverHelperUpdate } from '../clubhouse-mcp/tools/helper-delivery';
 import { deliverToDispatcher } from '../clubhouse-mcp/tools/dispatcher-delivery';
@@ -186,6 +187,7 @@ describe('an item its owner may already have', () => {
   it.each([
     ['unconfirmed', () => new SubmitUnconfirmedError('orch')],
     ['typed but not submitted', () => new TypedNotSubmittedError('orch')],
+    ['cut off by a Restart', () => Object.assign(new Error('unknown'), { code: 'chat_input_outcome_unknown' })],
   ] as const)('is sent again as a possible repeat after a send that was %s, even after a restart', async (_name, error) => {
     failing.error = error;
     expect(await report()).toBe('queued');
@@ -208,6 +210,18 @@ describe('an item its owner may already have', () => {
     expect(sent.updates).toHaveLength(1);
     expect(sent.updates[0].text).toContain('report');
     expect(sent.updates[0].text).not.toContain(REPEAT);
+  });
+
+  it('goes when the owner\'s prompt is dismissed, with no turn or wake', async () => {
+    terminalPromptState.hookTimedOut('orch');
+    failing.error = () => new AgentWaitingError('orch');
+    await report();
+    failing.on = false;
+    terminalPromptState.clear('orch');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.updates).toHaveLength(1);
+    expect(sent.updates[0].text).not.toContain(REPEAT);
+    expect(listPending()).toEqual([]);
   });
 
   it('marks every item of a combined send that ended unconfirmed, and not one added since', async () => {

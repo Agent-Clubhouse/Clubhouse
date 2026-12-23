@@ -179,6 +179,34 @@ describe('when a wait is over', () => {
     expect(state.isWaiting('a')).toBe(false);
   });
 
+  it('tells once when a wait is over, however it ended', async () => {
+    const { state, see } = start();
+    const over: string[] = [];
+    state.onAnswered((id) => over.push(id));
+    see(PROMPT);
+    see(EMPTY);
+    await vi.advanceTimersByTimeAsync(IDLE_SETTLE_MS - 1);
+    expect(over).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(over).toEqual(['a']);
+
+    // A question ends with a hook alone.
+    publishFromHookEvent('a', { kind: 'pre_tool', toolName: 'AskUserQuestion' });
+    state.noteAnswered('a');
+    publishFromHookEvent('a', { kind: 'post_tool', toolName: 'AskUserQuestion' });
+    state.noteAnswered('a');
+    state.noteAnswered('a');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(over).toEqual(['a', 'a']);
+
+    // Not when another prompt took its place at once.
+    state.hookTimedOut('a');
+    state.clear('a');
+    state.hookTimedOut('a');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(over).toHaveLength(2);
+  });
+
   it('does not read an agent\'s last words as a prompt after its turn, but does read a later prompt', () => {
     const { state, see } = start();
     const words = 'The plan is ready. Would you like to proceed?\n> ';

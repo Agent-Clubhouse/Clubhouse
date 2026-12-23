@@ -183,7 +183,11 @@ const readsScreen = (provider: string) => !providerDescriptor(provider)?.termina
 export class TerminalPromptState {
   private readonly listeners = listenerSet<[agentId: string]>(() => { appLog('core:annex', 'warn', 'Terminal prompt subscriber failed'); });
   readonly onChange = this.listeners.on;
-  private readonly changed = this.listeners.emit;
+  private readonly answered = listenerSet<[agentId: string]>(() => { appLog('core:annex', 'warn', 'Terminal prompt subscriber failed'); });
+  /** An agent stopped waiting, however its prompt ended: answered, dismissed, or gone with its turn. */
+  readonly onAnswered = this.answered.on;
+  /** Agents that waited when last looked at. */
+  private readonly waited = new Set<string>();
   private readonly prompts = new Map<string, AgentDetailedStatus>();
   /** When Working was last reported from a screen. */
   private readonly working = new Map<string, number>();
@@ -195,6 +199,18 @@ export class TerminalPromptState {
   private readonly leaving = new Map<string, ReturnType<typeof setTimeout>>();
   /** A turn ended: words left on its last screen are output, not a prompt, until they go. */
   private readonly past = new Map<string, { until: number; kind?: TerminalPromptKind }>();
+
+  private changed(agentId: string): void {
+    this.listeners.emit(agentId);
+    this.noteAnswered(agentId);
+  }
+
+  /** Tells onAnswered when a wait is over. For a question tool only its hooks say so. */
+  noteAnswered(agentId: string): void {
+    if (this.isWaiting(agentId)) { this.waited.add(agentId); return; }
+    // After this step, as an exiting process clears its prompt just before it is gone.
+    if (this.waited.delete(agentId)) void Promise.resolve().then(() => { if (!this.isWaiting(agentId)) this.answered.emit(agentId); });
+  }
 
   /**
    * A new status to report now: a prompt (with `terminalPrompt`) or Working.

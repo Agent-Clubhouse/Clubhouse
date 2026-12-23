@@ -51,6 +51,7 @@ vi.mock('./annex-settings', () => ({ peekStatusSettings: () => ({ alias: 'Recipi
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { readHeldAgentIdentity } from './held-agent-identity';
 import { peekProjects, peekProjectsChecked } from './project-store';
+import { AgentWaitingError } from './agent-runtime/terminal-input-guard';
 import { isConfigDispatcher, decideRemoteObserveGrant, readObservedEventsForRemoteCaller, readConfigForRemoteCaller, readProjectsForRemoteCaller, authorizeQueuedAnnexCall, reportAnnexDeliveryFailure } from './annex-agent-call-host';
 import { _resetScribeEventCollectorForTesting, readObservedEventsForCaller, registerScribeTargets } from './scribe/event-collector';
 import { publishAppEvent } from './app-event-bus';
@@ -208,6 +209,13 @@ describe('durable Annex host integration', () => {
     expect(record).toContain('recipient is sleeping. Wake it first, then send new work');
     expect(record).toContain('This delivery will not retry');
     expect(record).not.toContain('SECRET_PAYLOAD');
+  });
+
+  it('leaves the notice pending, without an error, while its sender waits for an answer', async () => {
+    const sendMessage = vi.fn(async () => { throw new AgentWaitingError('sender'); });
+    mocks.runtime = { agentId: 'sender', kind: 'pty', isRunning: () => true, getState: () => 'idle', sendMessage } as never;
+    expect(await reportAnnexDeliveryFailure(notice)).toBe(false);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
   });
 
   it('records why a recipient that waits for an answer took nothing', async () => {

@@ -3454,6 +3454,16 @@ describe('message_parent', () => {
       } finally { terminalPromptState.clear('orch'); }
     });
 
+    it('says a running parent did not confirm the message, not that it is asleep', async () => {
+      addAgent({ id: 'mine', name: 'Mine', parentAgentId: 'orch' });
+      runAgent('mine', false);
+      unconfirmed.add('orch');
+      const result = await callTool('mine', 'message_parent', { text: 'hi' });
+      expect(result.content[0].text).toContain('Orch is running, but Clubhouse couldn\'t confirm that your message arrived. It is kept');
+      expect(result.content[0].text).not.toContain('asleep');
+      expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', unconfirmed: 1 })]);
+    });
+
     it('keeps the message for a sleeping parent instead of dropping it', async () => {
       addAgent({ id: 'mine', name: 'Mine', parentAgentId: 'orch' });
       runAgent('mine', false);

@@ -64,6 +64,19 @@ describe('text Clubhouse types while the CLI shows its own prompt', () => {
     expect(writes().filter((text) => text === '\r')).toHaveLength(1);
   });
 
+  it('sends a message that reads like a prompt, however the CLI echoes it', async () => {
+    const message = 'Please allow this PR to land. Do you want to proceed?';
+    const box = '─'.repeat(40);
+    terminal.write.mockImplementation(() => {
+      terminalPromptState.observe('a', 'claude-code', `⏺ Ready.\n${box}\n❯ ${message}\n${box}\n  ? for shortcuts`);
+    });
+    for (let i = 0; i < 2; i += 1) {
+      terminal.write.mockClear();
+      expect(await outcome(injectPtyText('a', message, timing))).toBe('sent');
+      expect(writes()).toContain('\r');
+    }
+  });
+
   it('leaves other agents alone', async () => {
     terminalPromptState.hookTimedOut('b');
     try { expect(await outcome(injectPtyText('a', 'hello', timing))).toBe('sent'); }

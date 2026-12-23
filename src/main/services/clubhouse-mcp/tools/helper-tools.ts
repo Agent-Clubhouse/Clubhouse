@@ -57,8 +57,7 @@ import { agentRegistry, type LaunchAccess } from '../../agent-registry';
 import { startDurableCreation } from '../../agent-creation';
 import * as agentSystem from '../../agent-system';
 import { getAgentRuntime } from '../../agent-runtime';
-import { isSubmitUnconfirmedError } from '../../agent-runtime/submit-unconfirmed';
-import { isAgentWaitingError, waitsForAnswer } from '../../agent-runtime/terminal-input-guard';
+import { isAgentWaitingError, mayHaveLanded, waitsForAnswer } from '../../agent-runtime/terminal-input-guard';
 import { findGitCommonDir, getDefaultBranch, getGitInfo } from '../../git-service';
 import { withoutClubhouseOwnedChanges } from '../../clubhouse-owned-files';
 import { listAllHelpers, listHelpersEverywhere, type HelperEntry } from '../../helper-index';
@@ -298,7 +297,7 @@ function notifyOrchestrator(orchestratorId: string, text: string): void {
     // Waiting for an answer in its terminal, so nothing was typed: the notice goes with its next turn.
     if (isAgentWaitingError(err)) return keep();
     // It may have landed: sent again, marked as a possible repeat (owner-delivery).
-    if (isSubmitUnconfirmedError(err)) return keep(true);
+    if (mayHaveLanded(err)) return keep(true);
     // telemetry-exempt: logged; an undelivered update must not fail the start
     appLog('core:mcp', 'warn', 'Helper update not delivered', {
       meta: { orchestratorId, error: errorText(err) },
@@ -1761,6 +1760,9 @@ async function messageParent(agentId: string, args: Record<string, unknown>): Pr
     const waiting = waitsForAnswer(owner.ownerId);
     appLog('core:mcp', 'info', 'message_parent: kept for the owner', { meta: { agentId, ownerId: owner.ownerId, waiting, length: text.length } });
     if (waiting) return textResult(`${owner.ownerName} is waiting for an answer in its terminal. Your message is kept and reaches it when its current turn ends or its next one starts. Don't send it again.`);
+    if (getAgentRuntime(owner.ownerId)?.isRunning()) {
+      return textResult(`${owner.ownerName} is running, but Clubhouse couldn't confirm that your message arrived. It is kept and sent again when its current turn ends or its next one starts. Don't send it again.`);
+    }
     return textResult(`${owner.ownerName} is asleep. Your message waits and reaches it when it wakes.`);
   }
   appLog('core:mcp', 'info', 'message_parent: delivered', { meta: { agentId, parentId: owner.ownerId, length: text.length } });

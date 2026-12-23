@@ -24,7 +24,8 @@ import { emitAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { dropGrantRequestsFor, listGrantRequests, recordGrantRequest, _resetGrantRequestsForTesting } from './grant-requests';
 import { withSettingsSurface } from './settings-audit';
 import { publishFromHookEvent, resetAppEventBus } from './app-event-bus';
-import { AgentWaitingError, TypedNotSubmittedError } from './agent-runtime/terminal-input-guard';
+import { AgentWaitingError, MAY_REPEAT, TypedNotSubmittedError } from './agent-runtime/terminal-input-guard';
+import { terminalPromptState } from './terminal-prompt-state';
 
 const DEFAULT_SELF_GRANTS = [
   { action: 'grant.request', target: { kind: 'self' }, mode: 'allow' },
@@ -326,12 +327,27 @@ describe('an answer for an agent that isn\'t running (#4442)', () => {
       expect(mocks.deliver).toHaveBeenCalledTimes(3);
     });
 
-    it('is not given again when it was already typed', async () => {
-      mocks.deliver.mockRejectedValueOnce(new TypedNotSubmittedError('a1'));
+    it('is given again as a possible repeat when it was typed but not submitted', async () => {
+      mocks.deliver.mockRejectedValueOnce(new TypedNotSubmittedError('a1')).mockRejectedValueOnce(new TypedNotSubmittedError('a1'));
       await asUi(() => answerGrantRequest(ask(), false));
       await settle();
       await turnEnds();
-      expect(mocks.deliver).toHaveBeenCalledTimes(1);
+      expect(mocks.deliver).toHaveBeenCalledTimes(3);
+      expect(texts()[2]).toContain('The user declined');
+      expect(texts()[2].split(MAY_REPEAT)).toHaveLength(2);
+      await turnEnds();
+      expect(mocks.deliver).toHaveBeenCalledTimes(3);
+    });
+
+    it('is given when its prompt is dismissed, with no turn', async () => {
+      terminalPromptState.hookTimedOut('a1');
+      mocks.deliver.mockRejectedValueOnce(new AgentWaitingError('a1'));
+      await asUi(() => answerGrantRequest(ask(), false));
+      await settle();
+      terminalPromptState.clear('a1');
+      await settle();
+      expect(mocks.deliver).toHaveBeenCalledTimes(2);
+      expect(texts()[1]).not.toContain(MAY_REPEAT);
     });
   });
 

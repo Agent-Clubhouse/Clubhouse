@@ -18,7 +18,6 @@ import { isTrackedDispatcher } from '../dispatcher-gate';
 import { agentRegistry } from '../../agent-registry';
 import { captureControllerPublication, captureRemoteCallAdmission, captureHeldMessageInput, currentRemoteCaller, type AgentToolRunResult } from '../../annex-agent-calls';
 import { prepareDirectRemoteWireInput } from '../../remote-turn-provenance';
-import { isSubmitUnconfirmedError } from '../../agent-runtime/submit-unconfirmed';
 import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
 import { requireString, optionalString, numberWithDefault } from './validation';
@@ -30,7 +29,7 @@ import { pendingFold, pendingOf, readRuntimeSessionFold } from '../../../../shar
 import { writeLineThenEnter } from '../../agent-runtime/pty-input';
 import { DEFAULT_PASTE_TIMING } from '../../agent-runtime/pty-runtime';
 import { AgentStoppingError, isAgentStoppingError } from '../../agent-runtime/agent-stopping';
-import { isAgentWaitingError } from '../../agent-runtime/terminal-input-guard';
+import { isAgentWaitingError, mayHaveLanded } from '../../agent-runtime/terminal-input-guard';
 import { getProvider } from '../../../orchestrators';
 import { agentInputReadiness, sleepAgent, wakeWiredAgent } from './agent-lifecycle';
 import { deliverToDispatcher, isDispatcherTarget, sleepingDispatcherHint, wakeDispatcher, type DispatcherDelivery, type DispatcherDeliveryRequest } from './dispatcher-delivery';
@@ -137,9 +136,6 @@ const RESTART_DELIVERY_UNKNOWN = "Delivery unknown. Clubhouse was restarting the
 function isRestartDeliveryUnknownError(error: unknown): boolean {
   return (error as { code?: unknown })?.code === 'chat_input_outcome_unknown';
 }
-function isUncertainDeliveryError(error: unknown): boolean {
-  return isSubmitUnconfirmedError(error) || isRestartDeliveryUnknownError(error);
-}
 function restartDeliveryUnknown(error: unknown): AgentToolRunResult | undefined {
   if (!isRestartDeliveryUnknownError(error)) return;
   const message = RESTART_DELIVERY_UNKNOWN + ((error as { preservedQueueRemovalFailed?: boolean }).preservedQueueRemovalFailed ? ' The saved waiting messages could not be updated. Do not wake this agent again until the storage error is fixed.' : '');
@@ -209,7 +205,7 @@ async function inRemoteTurn<T>(targetId: string, delivery: 'queued' | 'prompt', 
   try {
     return await send(turn);
   } catch (err) {
-    if (isUncertainDeliveryError(err)) turn?.accepted('prompt');
+    if (mayHaveLanded(err)) turn?.accepted('prompt');
     else turn?.notSubmitted();
     throw err;
   }

@@ -2,7 +2,7 @@
  * Who is in charge of a helper, and getting things to them.
  *
  * Whoever starts a helper owns it. A helper's questions, its reports and
- * Clubhouse's shoulder taps about it go to that owner, never straight to the
+ * Clubhouse's shoulder taps about it go to that owner, not straight to the
  * person:
  *
  * - An owner that is running gets them now (busy owners in a batch, #2414).
@@ -10,8 +10,10 @@
  *   owner inbox, which survives a restart. Only the Dispatcher is woken for
  *   them, as any agent's message to it already does (#3037). No other owner
  *   is woken.
+ * - An owner whose terminal waits for an answer gets them when that is over,
+ *   or with its next turn. A new question goes to the person instead.
  * - An owner that may already have an item (its terminal didn't confirm the
- *   send) gets it again, marked as a possible repeat: a lost report is worse.
+ *   send, or a chat Restart cut it off) gets it again, marked as a possible repeat: a lost report is worse.
  *   After MAX_UNCONFIRMED_SENDS it waits for the owner's next wake.
  * - An owner that is gone (disposed, or its record unreadable) or can't use
  *   Clubhouse tools hands its helpers' items to its own owner, and from the
@@ -30,7 +32,8 @@ import { isDisposedAgent } from '../../../shared/agent-helpers';
 import * as agentConfig from '../agent-config';
 import { agentRegistry } from '../agent-registry';
 import { getAgentRuntime } from '../agent-runtime';
-import { isSubmitUnconfirmedError } from '../agent-runtime/submit-unconfirmed';
+import { MAY_REPEAT, mayHaveLanded } from '../agent-runtime/terminal-input-guard';
+import { terminalPromptState } from '../terminal-prompt-state';
 import { onAppEvent } from '../app-event-bus';
 import { knownAgent } from '../app-event-sources';
 import { findParent } from '../helper-index';
@@ -50,7 +53,6 @@ import { errorText } from '../../../shared/error-text';
 export const OWNER_ASLEEP_REPORT_MS = 2 * 60 * 60 * 1000;
 /** Unconfirmed sends of one item before turns stop sending it again: the first and two repeats. */
 export const MAX_UNCONFIRMED_SENDS = 3;
-const MAY_REPEAT = 'This may repeat a message you already have.';
 /** How far up an owner chain is followed before the Dispatcher takes over. */
 const MAX_CHAIN = 8;
 
@@ -207,7 +209,7 @@ export async function deliverToOwner(ownerId: string, message: OwnerMessage): Pr
     if (isDispatcherAgentId(ownerId) && await deliverToTheDispatcher(ownerId, message)) return 'delivered';
   } catch (err) {
     // telemetry-exempt: logged; the message waits for the owner instead
-    unconfirmed = isSubmitUnconfirmedError(err);
+    unconfirmed = mayHaveLanded(err);
     appLog('core:orchestration', 'warn', 'Could not deliver to a helper owner; keeping it for its next wake', {
       meta: { ownerId, kind: message.kind, error: errorText(err) },
     });
@@ -295,7 +297,7 @@ export async function drainOwner(ownerId: string, woke = false): Promise<void> {
     }
   } catch (err) {
     // telemetry-exempt: logged; the items stay queued for the next try
-    if (isSubmitUnconfirmedError(err)) {
+    if (mayHaveLanded(err)) {
       const held = countUnconfirmed(sending.map((i) => i.id)).filter((i) => !sendsLeft(i));
       if (held.length) {
         appLog('core:orchestration', 'warn', 'Helper items were sent several times without confirmation; keeping them for their owner\'s next wake', {
@@ -356,9 +358,12 @@ async function reportAsleepOwner(ownerId: string): Promise<void> {
 
 let stop: (() => void) | null = null;
 
-/** Deliver queued items when their owner wakes or finishes a turn; resume the asleep reports. */
+/** Deliver queued items when their owner wakes, its turn moves on or its terminal prompt is over; resume the asleep reports. */
 export function startOwnerDelivery(): void {
   if (stop) return;
+  const offAnswered = terminalPromptState.onAnswered((agentId) => {
+    if (pendingForOwner(agentId).length > 0) void drainOwner(agentId);
+  });
   const unsubscribe = onAppEvent((event) => {
     if (event.type === 'agent.awake') {
       const timer = asleepTimers.get(event.agentId);
@@ -371,6 +376,7 @@ export function startOwnerDelivery(): void {
   for (const ownerId of new Set(listPending().map((i) => i.ownerId))) scheduleAsleepReport(ownerId);
   stop = () => {
     unsubscribe();
+    offAnswered();
     for (const t of asleepTimers.values()) clearTimeout(t);
     asleepTimers.clear();
   };

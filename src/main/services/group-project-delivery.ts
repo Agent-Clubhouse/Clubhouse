@@ -67,6 +67,7 @@ import { wakeForGroupPost } from './group-project-wake';
 import { groupProjectHost } from './group-project-host';
 import { isAgentAlive } from './group-project-lifecycle';
 import { getAgentRuntime } from './agent-runtime';
+import { isAgentWaitingError, onMayTakeInput } from './agent-runtime/terminal-input-guard';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { buildToolName, prefersCallWireTool } from './clubhouse-mcp/tool-registry';
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
@@ -124,6 +125,8 @@ interface MemberState {
   runtimeGeneration: number;
   /** Held while the member sleeps. */
   asleep: Batch | null;
+  /** `asleep` holds a notice refused unsent while the member's terminal waited for an answer. */
+  refused?: boolean;
   /** Held by the rate limit, sent when the window frees. */
   deferred: Batch | null;
   deferTimer: ReturnType<typeof setTimeout> | null;
@@ -809,7 +812,8 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
   }
   if (replacing) count('coalesced');
   const { text, routed } = noticeParts(gp, state, notice);
-  if (!replacing && !notice.messages.some((m) => m.urgent)) state.sent.push(Date.now());
+  const counted = !replacing && !notice.messages.some((m) => m.urgent);
+  if (counted) state.sent.push(Date.now());
   const attemptId = reserved.attemptId;
   const busyNow = isBusy(state.agentId);
   let settledByCallback = false;
@@ -877,7 +881,10 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
   } catch (err) {
     // telemetry-exempt: classified into definite pre-write refusal or terminal uncertain and logged
     clearQueued(state, attemptId);
-    if (isChatNonAdmissionError(err, attemptId)) {
+    const refused = isAgentWaitingError(err);
+    if (refused || isChatNonAdmissionError(err, attemptId)) {
+      if (refused) state.refused = true;
+      if (refused && counted) state.sent.pop();
       await settle(attemptId, 'replaced_unsent', err.code).catch(logReceiptFailure);
       state.asleep = merge(state.asleep, notice);
     } else {
@@ -885,6 +892,20 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
     }
     logFailure('core:group-project', 'Group project notice not delivered', err, { groupProjectId: gp.id, agentId: state.agentId, attemptId });
     return reserved;
+  }
+}
+
+/** Send what was refused while the member's terminal waited for an answer. */
+function retryRefused(agentId: string): void {
+  for (const state of members.values()) {
+    if (state.agentId !== agentId || !state.refused) continue;
+    void serialize(state, async () => {
+      const held = state.refused ? state.asleep : null;
+      state.refused = false;
+      if (!held) return;
+      state.asleep = null;
+      await deliver(state, held);
+    }).catch(logReceiptFailure);
   }
 }
 
@@ -1114,11 +1135,13 @@ export function watchGroupProjectDelivery(): () => void {
     });
   });
   const offConnected = onAgentMcpConnected(onConnected);
+  const offInput = onMayTakeInput(retryRefused);
   const offMembership = groupProjectHost.onMembershipInventoryChanged?.(recheckHeldGroup) ?? (() => undefined);
   const offAgentConfig = onAgentConfigChanged(recheckAllHeldGroups);
   stop = () => {
     offChange();
     offConnected();
+    offInput();
     offMembership();
     offAgentConfig();
     groupProjectHost.setDeliveryHoldProvider?.(null);

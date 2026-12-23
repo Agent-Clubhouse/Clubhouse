@@ -114,6 +114,11 @@ vi.mock('../services/orchestration-policy', () => ({
   withAgentLock: vi.fn(async (_p: string, _id: string, fn: () => Promise<unknown>) => fn()),
 }));
 
+vi.mock('../services/helper-ownership/owner-delivery', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/helper-ownership/owner-delivery')>(),
+  keepForOwner: vi.fn(),
+}));
+
 vi.mock('../services/helper-index', () => ({
   listHelpersEverywhere: vi.fn(async () => []),
 }));
@@ -164,6 +169,7 @@ import { agentRegistry } from '../services/agent-registry';
 import * as permissionQueue from '../services/annex-permission-queue';
 import * as finishedQuickStore from '../services/finished-quick-agents-store';
 import * as helperIndex from '../services/helper-index';
+import { keepForOwner } from '../services/helper-ownership/owner-delivery';
 import * as projectStore from '../services/project-store';
 import { switchDurableAgentRuntime } from '../services/agent-runtime-switch';
 import * as dispatcherService from '../services/dispatcher/dispatcher-service';
@@ -777,15 +783,18 @@ describe('agent-handlers', () => {
         vi.mocked(getAgentRuntime).mockReturnValue(undefined);
         recordDisposeRequest('/project', 'h1', 'agent-1');
         expect(await report('/project', 'h1', 'disposed')).toMatchObject({ ok: true, delivered: false });
+        expect(keepForOwner).toHaveBeenCalledTimes(1);
         expect(await report('/project', 'h1', 'disposed')).toMatchObject({ ok: false });
+        expect(keepForOwner).toHaveBeenCalledTimes(1);
       });
 
-      it('reports no delivery when the orchestrator is shutting down', async () => {
+      it('keeps the decision for later when the orchestrator is shutting down', async () => {
         sendMessage.mockRejectedValue(new AgentStoppingError('agent-1'));
         recordDisposeRequest('/project', 'h1', 'agent-1');
         expect(await report('/project', 'h1', 'disposed')).toEqual({
-          ok: true, delivered: false, message: 'The orchestrator is shutting down, so it was not told.',
+          ok: true, delivered: false, message: 'The orchestrator is shutting down. It is told when it next wakes.',
         });
+        expect(keepForOwner).toHaveBeenCalledWith('agent-1', expect.objectContaining({ helperId: 'h1' }), false);
       });
 
       it('rejects an unknown decision', async () => {

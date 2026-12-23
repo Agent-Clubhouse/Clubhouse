@@ -28,9 +28,7 @@ import { finishGrantAnswer, grantRequestKey, peekGrantRequest, type QueuedAnswer
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { onAgentInputReady } from './agent-input-ready';
 import { getAgentRuntime } from './agent-runtime';
-import { isSubmitUnconfirmedError } from './agent-runtime/submit-unconfirmed';
-import { isAgentWaitingError } from './agent-runtime/terminal-input-guard';
-import { onAppEvent } from './app-event-bus';
+import { isAgentWaitingError, MAY_REPEAT, mayHaveLanded, onMayTakeInput, TypedNotSubmittedError } from './agent-runtime/terminal-input-guard';
 import { appLog } from './log-service';
 import { recordGrantRequest } from './grant-telemetry';
 import { currentSettingsOrigin } from './settings-audit';
@@ -54,8 +52,8 @@ let deliversOnStart: (() => void) | null = null;
  * for it), so the end of a chat start is the other moment to try. Whichever
  * comes first with a session that takes it delivers; the other finds nothing
  * kept. A terminal's start ends before its CLI is up (the command waits for the
- * shell), so a terminal agent gets it on the handshake, or when its hooks say a
- * turn started or ended: a prompt it was waiting on is over by then.
+ * shell), so a terminal agent gets it on the handshake, or once a prompt it was
+ * waiting on is over.
  */
 function deliverOnStart(): void {
   if (deliversOnStart) return;
@@ -63,15 +61,16 @@ function deliverOnStart(): void {
   const offReady = onAgentInputReady((agentId) => {
     if (getAgentRuntime(agentId)?.kind === 'chat') deliverKeptAnswers(agentId);
   });
-  const offTurn = onAppEvent((event) => {
-    if ((event.type === 'turn.ended' || event.type === 'turn.started') && event.via === 'hook') deliverKeptAnswers(event.agentId);
-  });
-  deliversOnStart = () => { offConnect(); offReady(); offTurn(); };
+  const offInput = onMayTakeInput(deliverKeptAnswers);
+  deliversOnStart = () => { offConnect(); offReady(); offInput(); };
 }
 
-/** A send that threw is kept to try again, unless it may have landed. */
+const markRepeat = (text: string) => (text.endsWith(MAY_REPEAT) ? text : `${text} ${MAY_REPEAT}`);
+
+/** A send that threw is kept to try again, unless it may have been submitted. One left in the input box says it may repeat. */
 function keepUnlessMaybeSent(agentId: string, answer: QueuedAnswer, err: unknown): void {
-  if (!isSubmitUnconfirmedError(err)) queueAnswerFor(agentId, answer);
+  if (err instanceof TypedNotSubmittedError) queueAnswerFor(agentId, { ...answer, text: markRepeat(answer.text) });
+  else if (!mayHaveLanded(err)) queueAnswerFor(agentId, answer);
 }
 
 /** Keep an answer until the agent can take it: its context may have moved on by then, so it says when. */
@@ -102,8 +101,11 @@ function tell(request: GrantRequest, text: string): void {
   send(agentId, text).then((delivery) => {
     if (delivery !== 'delivered') keepForLater(request, text, answeredAt);
   }).catch((err: unknown) => {
-    // Nothing was typed, so the answer can still go, once.
-    if (isAgentWaitingError(err)) return keepForLater(request, text, answeredAt, 'While you were waiting for an answer in your terminal');
+    // It was not submitted, so the answer can still go.
+    const typed = err instanceof TypedNotSubmittedError;
+    if (typed || isAgentWaitingError(err)) {
+      return keepForLater(request, typed ? markRepeat(text) : text, answeredAt, 'While you were waiting for an answer in your terminal');
+    }
     // telemetry-exempt: logged; the answer stands whether or not the agent hears it
     appLog('core:mcp', 'warn', 'Permission answer not delivered', { meta: { agentId, error: errorText(err) } });
   });

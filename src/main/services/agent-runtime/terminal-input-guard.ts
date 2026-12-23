@@ -5,7 +5,8 @@
  */
 import { terminalPromptState } from '../terminal-prompt-state';
 import * as permissionQueue from '../annex-permission-queue';
-import { SubmitUnconfirmedError } from './submit-unconfirmed';
+import { onAppEvent } from '../app-event-bus';
+import { isSubmitUnconfirmedError, SubmitUnconfirmedError } from './submit-unconfirmed';
 
 /** Refused before anything was typed, so sending again later can't send it twice. */
 export class AgentWaitingError extends Error {
@@ -31,6 +32,23 @@ export class TypedNotSubmittedError extends SubmitUnconfirmedError {
     this.message = 'The message was not submitted: the agent began waiting for an answer in its terminal while the message was being typed. The text may still be in its input box. Answer the question there and check the input box before sending again.';
     this.name = 'TypedNotSubmittedError';
   }
+}
+
+/** Put on anything sent again after `mayHaveLanded`. */
+export const MAY_REPEAT = 'This may repeat a message you already have.';
+
+/** A send that failed without telling whether the agent has the text: not confirmed in its terminal, or cut off by a chat Restart. */
+export function mayHaveLanded(err: unknown): boolean {
+  return isSubmitUnconfirmedError(err) || (err as { code?: unknown } | null)?.code === 'chat_input_outcome_unknown';
+}
+
+/** Calls `retry` when a terminal agent that was waiting may take text again: its prompt is over, or its turn moved on. */
+export function onMayTakeInput(retry: (agentId: string) => void): () => void {
+  const offAnswered = terminalPromptState.onAnswered(retry);
+  const offTurn = onAppEvent((event) => {
+    if ((event.type === 'turn.ended' || event.type === 'turn.started') && event.via === 'hook') retry(event.agentId);
+  });
+  return () => { offAnswered(); offTurn(); };
 }
 
 /** Whether a terminal agent waits for an answer: its CLI shows a prompt, or a permission request is open. */
