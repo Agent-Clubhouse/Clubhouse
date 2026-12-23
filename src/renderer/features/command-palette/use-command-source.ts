@@ -1,5 +1,6 @@
 import { useMemo, useState, useEffect, useCallback } from 'react';
 import { useStore } from 'zustand';
+import type { Project } from '../../../shared/types';
 import { useProjectStore } from '../../stores/projectStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -36,6 +37,16 @@ interface CrossProjectCanvas {
   projectId: string;
   projectName: string;
   projectPath: string;
+}
+
+function canvasEntries(project: Project, canvases: { id: string; name: string }[]): CrossProjectCanvas[] {
+  return canvases.map((canvas) => ({
+    canvasId: canvas.id,
+    canvasName: canvas.name,
+    projectId: project.id,
+    projectName: project.displayName || project.name,
+    projectPath: project.path,
+  }));
 }
 
 /** Helper to get formatted shortcut string for a given shortcut ID */
@@ -89,26 +100,10 @@ export function useCommandSource(): CommandItem[] {
 
   // Build cross-project canvas entries from live Zustand stores (reactive)
   const refreshOtherCanvases = useCallback(() => {
-    const canvasEntries: CrossProjectCanvas[] = [];
-    for (const project of projects) {
-      if (project.id === activeProjectId) continue;
-      // Check if a live store exists for this project
-      const knownIds = getKnownProjectIds();
-      if (knownIds.includes(project.id)) {
-        const store = getProjectCanvasStore(project.id);
-        const canvases = store.getState().canvases;
-        for (const canvas of canvases) {
-          canvasEntries.push({
-            canvasId: canvas.id,
-            canvasName: canvas.name,
-            projectId: project.id,
-            projectName: project.displayName || project.name,
-            projectPath: project.path,
-          });
-        }
-      }
-    }
-    return canvasEntries;
+    const live = new Set(getKnownProjectIds());
+    return projects
+      .filter((project) => project.id !== activeProjectId && live.has(project.id))
+      .flatMap((project) => canvasEntries(project, getProjectCanvasStore(project.id).getState().canvases));
   }, [projects, activeProjectId]);
 
   // Load canvases from non-active projects (reactive via store subscriptions)
@@ -127,7 +122,7 @@ export function useCommandSource(): CommandItem[] {
       const knownIds = new Set(getKnownProjectIds());
       // Load canvases from storage only for projects without a live store
       const unloaded = projects.filter((project) => project.id !== activeProjectId && !knownIds.has(project.id));
-      const canvasEntries = (await Promise.all(unloaded.map(async (project): Promise<CrossProjectCanvas[]> => {
+      const stored = (await Promise.all(unloaded.map(async (project): Promise<CrossProjectCanvas[]> => {
         try {
           const instances = await window.clubhouse.plugin.storageRead({
             pluginId: 'canvas',
@@ -136,20 +131,13 @@ export function useCommandSource(): CommandItem[] {
             projectPath: project.path,
           }) as { id: string; name: string }[] | null;
           if (!Array.isArray(instances)) return [];
-          return instances.map((inst) => ({
-            canvasId: inst.id,
-            canvasName: inst.name,
-            projectId: project.id,
-            projectName: project.displayName || project.name,
-            projectPath: project.path,
-          }));
+          return canvasEntries(project, instances);
         } catch { /* telemetry-exempt: best-effort palette list; partial results, no notice */ return []; }
       }))).flat();
       if (!cancelled) {
-        lastStoredCanvases = canvasEntries;
+        lastStoredCanvases = stored;
         // Merge: storage-loaded canvases + live store canvases
-        const liveCanvases = refreshOtherCanvases();
-        setOtherProjectCanvases([...canvasEntries, ...liveCanvases]);
+        setOtherProjectCanvases([...stored, ...refreshOtherCanvases()]);
       }
     }
     loadOtherSpaces();
@@ -168,15 +156,7 @@ export function useCommandSource(): CommandItem[] {
           setOtherProjectCanvases((prev) => {
             // Remove old entries for this project, add fresh ones from store
             const withoutProject = prev.filter((e) => e.projectId !== project.id);
-            const canvases = store.getState().canvases;
-            const fresh = canvases.map((canvas) => ({
-              canvasId: canvas.id,
-              canvasName: canvas.name,
-              projectId: project.id,
-              projectName: project.displayName || project.name,
-              projectPath: project.path,
-            }));
-            return [...withoutProject, ...fresh];
+            return [...withoutProject, ...canvasEntries(project, store.getState().canvases)];
           });
         });
         unsubs.push(unsub);
