@@ -67,6 +67,20 @@ export function branchFromProblem(ref: unknown): string | null {
   return null;
 }
 
+function planBranch(folder: string, options: DurableWorktreeOptions): Pick<WorktreePlan, 'branch' | 'branchNamed' | 'branchFrom'> {
+  const branch = options.branchName ?? `${folder}/standby`;
+  assertAgentGitName(branch, 'branch');
+  if (options.branchFrom !== undefined) {
+    const problem = branchFromProblem(options.branchFrom);
+    if (problem) throw new Error(problem);
+  }
+  return {
+    branch,
+    branchNamed: options.branchName !== undefined,
+    ...(options.branchFrom !== undefined ? { branchFrom: options.branchFrom } : {}),
+  };
+}
+
 /** Plan the scratch dir or git worktree for a Dispatcher controller helper (#4749). */
 export function planControllerHelperWorktree(
   helperId: string,
@@ -88,18 +102,10 @@ export function planControllerHelperWorktree(
     const folder = params.folderName ?? name;
     assertAgentGitName(folder, 'folder');
     const wtPath = getControllerHelperWorktreePath(helperId);
-    const branch = params.branchName ?? `${folder}/standby`;
-    assertAgentGitName(branch, 'branch');
-    if (params.branchFrom !== undefined) {
-      const problem = branchFromProblem(params.branchFrom);
-      if (problem) throw new Error(problem);
-    }
     return {
       folder,
       wtPath,
-      branch,
-      branchNamed: params.branchName !== undefined,
-      ...(params.branchFrom !== undefined ? { branchFrom: params.branchFrom } : {}),
+      ...planBranch(folder, params),
       gitRepoPath: params.targetProjectPath,
       controllerHelperDir,
     };
@@ -134,17 +140,7 @@ export function planDurableWorktree(projectPath: string, name: string, options: 
   try {
     const folder = options.folderName ?? name;
     const wtPath = resolveAgentWorktreePath(projectPath, folder);
-    const branch = options.branchName ?? `${folder}/standby`;
-    assertAgentGitName(branch, 'branch');
-    if (options.branchFrom !== undefined) {
-      const problem = branchFromProblem(options.branchFrom);
-      if (problem) throw new Error(problem);
-    }
-    return {
-      folder, wtPath, branch,
-      branchNamed: options.branchName !== undefined,
-      ...(options.branchFrom !== undefined ? { branchFrom: options.branchFrom } : {}),
-    };
+    return { folder, wtPath, ...planBranch(folder, options) };
   } catch (err) {
     throw tagError(err, 'validation');
   }

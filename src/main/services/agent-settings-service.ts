@@ -22,6 +22,7 @@ const LOG_NS = 'core:agent-settings';
 import { UnsupportedPermissionRulesError } from './permission-rules-error';
 import { skillsFolderOf } from '../../shared/skills-folder';
 import { isRecord } from '../../shared/records';
+import { fillBuffer } from '../util/fill-buffer';
 export { UnsupportedPermissionRulesError } from './permission-rules-error';
 
 /** Check whether an error is a filesystem "file not found" (ENOENT). */
@@ -168,7 +169,7 @@ function assertSafeEntryName(name: unknown, kind: SafeEntryKind): asserts name i
   }
 }
 
-function splitSafeRelativeSubdir(subdir: string, kind: SafeEntryKind): string[] {
+export function splitSafeEntrySubdir(subdir: string, kind: SafeEntryKind): string[] {
   if (typeof subdir !== 'string' || !subdir || hasControlChars(subdir)) {
     throw invalidEntryPath(kind);
   }
@@ -727,13 +728,6 @@ async function writeSettings(projectPath: string, settings: ProjectSettings, pre
   });
 }
 
-/**
- * Shared safe relative subdir splitter reusing #4865 validation.
- */
-export function splitSafeEntrySubdir(subdir: string, kind: 'skill' | 'agent template'): string[] {
-  return splitSafeRelativeSubdir(subdir, kind);
-}
-
 const SOURCE_FOLDERS = {
   skill: { field: 'defaultSkillsPath', defaultSubdir: 'skills' },
   'agent template': { field: 'defaultAgentsPath', defaultSubdir: 'agent-templates' },
@@ -751,7 +745,7 @@ export async function resolveSourceEntryRootSegments(
   const clubhouse = await resolveExistingRoot(projectPath, ['.clubhouse'], kind);
   const hasSettings = clubhouse && await checkRegularFile(path.join(clubhouse.canonicalRoot, 'settings.json'), kind);
   const saved = hasSettings ? (await readSettings(clubhouse.canonicalBase))[field] : undefined;
-  return ['.clubhouse', ...splitSafeRelativeSubdir(saved || defaultSubdir, kind)];
+  return ['.clubhouse', ...splitSafeEntrySubdir(saved || defaultSubdir, kind)];
 }
 
 /**
@@ -929,7 +923,7 @@ async function readPermissionSettings(worktreePath: string, c: SettingsConventio
 export async function deleteSkill(worktreePath: string, skillName: string, conv?: SettingsConventions): Promise<void> {
   assertSafeEntryName(skillName, 'skill');
   const c = conv || CLAUDE_CODE_CONVENTIONS;
-  const rootSegments = splitSafeRelativeSubdir(skillsFolderOf(c), 'skill');
+  const rootSegments = splitSafeEntrySubdir(skillsFolderOf(c), 'skill');
   await deleteSafeEntryDir(worktreePath, rootSegments, skillName, 'skill');
 }
 
@@ -1028,12 +1022,7 @@ async function readProjectSettingsMetadata(projectPath: string): Promise<Project
     const before = await handle.stat({ bigint: true });
     if (!before.isFile() || before.size > BigInt(PROJECT_SETTINGS_METADATA_MAX_BYTES)) return uncertain;
     const buffer = Buffer.alloc(PROJECT_SETTINGS_METADATA_MAX_BYTES + 1);
-    let length = 0;
-    while (length < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
-      if (!bytesRead) break;
-      length += bytesRead;
-    }
+    const length = await fillBuffer(handle, buffer);
     if (length > PROJECT_SETTINGS_METADATA_MAX_BYTES) return uncertain;
     const after = await handle.stat({ bigint: true }), current = await fsp.stat(file, { bigint: true });
     if (!sameExactFileIdentity(before, after) || before.size !== after.size || before.mtimeNs !== after.mtimeNs

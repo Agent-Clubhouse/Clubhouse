@@ -31,6 +31,7 @@ import {
   sameReset,
   type QuotaHistorySampleV2,
 } from '../../shared/quota-pace';
+import type { AutoBurnInput } from './helper-auto-policy';
 
 const HOUR_MS = 3_600_000;
 const FAST_DECAY_WEIGHT = 0.7;
@@ -72,6 +73,14 @@ function clampRate(value: number): number {
   return Math.min(BURN_RATE_MAX_BP_PER_HR, Math.round(value));
 }
 
+function resetTolerance(ms: number | undefined): number {
+  return typeof ms === 'number' && Number.isFinite(ms) ? Math.max(0, ms) : SAME_RESET_TOLERANCE_MS;
+}
+
+function activeCount(count: number): number {
+  return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+}
+
 function recencyDecay(ageMs: number): number {
   const clampedAge = Math.max(0, ageMs);
   const w24 = Math.pow(2, -clampedAge / BURN_RATE_HALF_LIFE_MS);
@@ -89,17 +98,11 @@ function recencyDecay(ageMs: number): number {
  * callers never mistake missing evidence for zero burn.
  */
 export function computeBurnDecomposition(input: BurnDecompositionInput): ProviderBurnDecomposition {
-  const tolerance = typeof input.resetToleranceMs === 'number' && Number.isFinite(input.resetToleranceMs)
-    ? Math.max(0, input.resetToleranceMs)
-    : SAME_RESET_TOLERANCE_MS;
+  const tolerance = resetTolerance(input.resetToleranceMs);
   const usedBp = clampBp(input.usedBp);
   const ceilingBp = clampBp(input.ceilingBp);
-  const activeFixedCount = Number.isFinite(input.activeFixedCount) && input.activeFixedCount > 0
-    ? Math.floor(input.activeFixedCount)
-    : 0;
-  const activeHelperCount = Number.isFinite(input.activeHelperCount) && input.activeHelperCount > 0
-    ? Math.floor(input.activeHelperCount)
-    : 0;
+  const activeFixedCount = activeCount(input.activeFixedCount);
+  const activeHelperCount = activeCount(input.activeHelperCount);
 
   // Sort ascending and deduplicate timestamps (keeping the latest row at equal `at`).
   const byTime = new Map<number, QuotaHistorySampleV2>();
@@ -172,38 +175,35 @@ export function computeBurnDecomposition(input: BurnDecompositionInput): Provide
   const hasFixedPresence = activeFixedCount > 0 || intervals.some((iv) => iv.fixedActive > 0);
   const unknownFixedBaseline = hasFixedPresence && fixedIntervals.length === 0;
 
-  const qualified: BurnConfidence = (
-    !unknownFixedBaseline
+  const qualified = !unknownFixedBaseline
     && intervals.length >= BURN_RATE_MIN_INTERVALS
     && coveredDurationMs >= BURN_RATE_MIN_SPAN_MS
     && sampleSpanMs >= BURN_RATE_MIN_SPAN_MS
     && newestValidEnd !== null
-    && input.now - newestValidEnd <= BURN_RATE_MAX_GAP_MS
-  ) ? 'qualified' : 'insufficient';
+    && input.now - newestValidEnd <= BURN_RATE_MAX_GAP_MS;
 
-  if (qualified !== 'qualified') {
-    return {
-      provider: input.provider,
-      pool: input.pool,
-      asOfMs: input.now,
-      windowKey: input.windowKey,
-      resetsAtMs: input.resetsAtMs,
-      usedBp,
-      ceilingBp,
-      fixedRateBpPerHr: null,
-      helperRateBpPerHr: null,
-      residualRateBpPerHr: null,
-      totalRateBpPerHr: null,
-      activeFixedCount,
-      activeHelperCount,
-      confidence: 'insufficient',
-      sampleSpanMs,
-      sampleCount: ordered.length,
-      fixedIntervalCount: fixedIntervals.length,
-      helperIntervalCount: helperIntervals.length,
-      residualIntervalCount: residualPositiveIntervals.length,
-    };
-  }
+  const unrated: ProviderBurnDecomposition = {
+    provider: input.provider,
+    pool: input.pool,
+    asOfMs: input.now,
+    windowKey: input.windowKey,
+    resetsAtMs: input.resetsAtMs,
+    usedBp,
+    ceilingBp,
+    fixedRateBpPerHr: null,
+    helperRateBpPerHr: null,
+    residualRateBpPerHr: null,
+    totalRateBpPerHr: null,
+    activeFixedCount,
+    activeHelperCount,
+    confidence: 'insufficient',
+    sampleSpanMs,
+    sampleCount: ordered.length,
+    fixedIntervalCount: fixedIntervals.length,
+    helperIntervalCount: helperIntervals.length,
+    residualIntervalCount: residualPositiveIntervals.length,
+  };
+  if (!qualified) return unrated;
 
   // Weighted mean rate: sum(recencyWeight * deltaBp) / sum(recencyWeight * dtHr)
   const weightedRate = (rows: readonly ClassifiedInterval[]): number | null => {
@@ -237,27 +237,7 @@ export function computeBurnDecomposition(input: BurnDecompositionInput): Provide
   // External / idle-Clubhouse burn is reported only when positive delta occurred during idle intervals.
   const residualRateBpPerHr = residualPositiveIntervals.length > 0 ? weightedRate(idleIntervals) : null;
 
-  return {
-    provider: input.provider,
-    pool: input.pool,
-    asOfMs: input.now,
-    windowKey: input.windowKey,
-    resetsAtMs: input.resetsAtMs,
-    usedBp,
-    ceilingBp,
-    fixedRateBpPerHr,
-    helperRateBpPerHr,
-    residualRateBpPerHr,
-    totalRateBpPerHr,
-    activeFixedCount,
-    activeHelperCount,
-    confidence: 'qualified',
-    sampleSpanMs,
-    sampleCount: ordered.length,
-    fixedIntervalCount: fixedIntervals.length,
-    helperIntervalCount: helperIntervals.length,
-    residualIntervalCount: residualPositiveIntervals.length,
-  };
+  return { ...unrated, fixedRateBpPerHr, helperRateBpPerHr, residualRateBpPerHr, totalRateBpPerHr, confidence: 'qualified' };
 }
 
 // ── Fail-closed Annex peer congruence & aggregation ──────────────────────
@@ -297,9 +277,7 @@ export function evaluatePeerPoolCongruence(args: {
   resetToleranceMs?: number;
 }): PeerCongruenceCheck {
   const { local, localCalibrationPlan, peer, now } = args;
-  const tolerance = typeof args.resetToleranceMs === 'number' && Number.isFinite(args.resetToleranceMs)
-    ? Math.max(0, args.resetToleranceMs)
-    : SAME_RESET_TOLERANCE_MS;
+  const tolerance = resetTolerance(args.resetToleranceMs);
 
   if (peer.status === 'offline') return { ok: false, reason: 'offline' };
   if (peer.status === 'unsupported') return { ok: false, reason: 'unsupported' };
@@ -337,23 +315,11 @@ export function evaluatePeerPoolCongruence(args: {
   return { ok: true, pool: entry };
 }
 
-export interface AggregatedBurnForecast {
-  pool: string;
-  confidence: BurnConfidence;
+export interface AggregatedBurnForecast extends AutoBurnInput {
   effectiveUsedBp: number;
-  effectiveFiveHourUsedBp?: number;
   peerLimitReached: boolean;
   activeFixedCount: number;
   unknownFixedBaseline: boolean;
-  localFixedRateBpPerHr: number | null;
-  localHelperRateBpPerHr: number | null;
-  localResidualRateBpPerHr: number | null;
-  localTotalRateBpPerHr: number | null;
-  combinedFixedRateBpPerHr: number | null;
-  combinedTotalRateBpPerHr: number | null;
-  combinedActiveHelperLoad: number;
-  peerCoverage: PeerCoverage;
-  matchedPeerCount: number;
   mismatchedPeerCount: number;
   peerRejections: Array<{ machine: string; reason: PeerPoolRejectionReason }>;
 }
@@ -372,9 +338,7 @@ export function aggregateLocalAndPeerForecasts(args: {
   resetToleranceMs?: number;
 }): AggregatedBurnForecast {
   const { local, localCalibrationPlan, localFiveHour, configuredPeers, now } = args;
-  const tolerance = typeof args.resetToleranceMs === 'number' && Number.isFinite(args.resetToleranceMs)
-    ? Math.max(0, args.resetToleranceMs)
-    : SAME_RESET_TOLERANCE_MS;
+  const tolerance = resetTolerance(args.resetToleranceMs);
 
   let effectiveUsedBp = local.usedBp;
   let effectiveFiveHourUsedBp = localFiveHour?.usedBp;

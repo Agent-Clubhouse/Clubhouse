@@ -10,7 +10,7 @@
  */
 
 import { randomUUID } from 'crypto';
-import { applyGrantChanges, connectionReadScope, hasConnectionRead, carriedGrants, isExplicitDefaultGrantChoice, isHelperControlRow, shaped, grantKey, grantRows, grantTargetLabel, isFixedGrant, normalizeGrantChanges, withGrantChange, withoutOwnChanges, withTemplateGrants, type AgentGrantChanges, type AgentGrantsView, type GrantChange, type GrantChangeHistoryEntry, type GrantChangeMode, type TemplateGrant } from '../../shared/agent-grant-changes';
+import { applyGrantChanges, connectionReadScope, hasConnectionRead, carriedGrants, isExplicitDefaultGrantChoice, isHelperControlRow, shaped, grantKey, grantRows, grantTargetLabel, isFixedGrant, normalizeGrantChanges, withGrantChange, withoutOwnChanges, withTemplateGrants, type AgentGrantChanges, type AgentGrantsView, type GrantChange, type GrantChangeHistoryEntry, type GrantChangeMode, type GrantRow, type TemplateGrant } from '../../shared/agent-grant-changes';
 import { controlFromGrantModes, controlGrantModes, defaultGrants, type GrantCallerFacts } from '../../shared/default-grants';
 import { resolveOrchestrationPolicy } from '../../shared/orchestration-policy';
 import { SCRIBE_ALLOWED_ACTIONS, widerOrSame, type Grant, type GrantAction } from '../../shared/agent-grants';
@@ -100,17 +100,20 @@ export async function inspectAgentGrantRow(
   const saved = agentGrantsStore.getAgentGrantChanges(agentId);
   const state = inspectRowState(agentId, defaults, saved, facts, projectPath, checked);
   const rows = grantRows(defaults, saved, facts, true, projectPath);
-  const key = grantKey(checked);
-  const wider = (mode: 'allow' | 'ask') => rows.find((other) => other.action === checked.action && other.mode === mode
-    && (other.action !== 'connection.read' || other.source === 'user' || other.source === 'dispatcher' || other.source === 'self' || other.source === 'template')
-    && grantKey(other) !== key && widerOrSame(other.target, checked.target) && !widerOrSame(checked.target, other.target));
-  const widerAllow = wider('allow');
-  const widerAsk = wider('ask');
+  const widerAllow = widerRow(rows, checked, 'allow');
+  const widerAsk = widerRow(rows, checked, 'ask');
   return {
     ...state,
     ...(widerAllow && { coveredByLabel: grantTargetLabel(widerAllow.target) }),
     ...(widerAsk && { askedByLabel: grantTargetLabel(widerAsk.target) }),
   };
+}
+
+/** A row for the same action whose target takes in more than this one's. */
+function widerRow(rows: readonly GrantRow[], checked: Pick<GrantChange, 'action' | 'target'>, mode: 'allow' | 'ask'): GrantRow | undefined {
+  return rows.find((other) => other.action === checked.action && other.mode === mode
+    && (other.action !== 'connection.read' || other.source === 'user' || other.source === 'dispatcher' || other.source === 'self' || other.source === 'template')
+    && grantKey(other) !== grantKey(checked) && widerOrSame(other.target, checked.target) && !widerOrSame(checked.target, other.target));
 }
 
 function inspectRowState(
@@ -124,10 +127,9 @@ function inspectRowState(
   const rows = grantRows(defaults, current, facts, true, projectPath);
   const key = grantKey(checked);
   const existing = rows.find((r) => grantKey(r) === key);
-  const wider = (mode: 'allow' | 'ask') => rows.find((other) => other.action === checked.action && other.mode === mode
-    && (other.action !== 'connection.read' || other.source === 'user' || other.source === 'dispatcher' || other.source === 'self' || other.source === 'template')
-    && grantKey(other) !== key && widerOrSame(other.target, checked.target) && !widerOrSame(checked.target, other.target));
-  const coveredBy = existing?.coveredBy ?? (wider('allow') ? grantKey(wider('allow')!) : undefined);
+  const widerAllow = widerRow(rows, checked, 'allow');
+  const widerAsk = widerRow(rows, checked, 'ask');
+  const coveredBy = existing?.coveredBy ?? (widerAllow && grantKey(widerAllow));
   const mode: GrantChangeMode = existing
     ? existing.mode
     : checked.action === 'connection.read'
@@ -140,7 +142,7 @@ function inspectRowState(
         scribe: facts.scribe,
       }, checked.target)
       : 'off';
-  const askedBy = existing?.askedBy ?? (mode === 'off' && wider('ask') ? grantKey(wider('ask')!) : undefined);
+  const askedBy = existing?.askedBy ?? (mode === 'off' && widerAsk ? grantKey(widerAsk) : undefined);
   return { mode, coveredBy, askedBy, followsConnections: existing?.followsConnections };
 }
 
@@ -266,9 +268,7 @@ export function agentHoldsAction(agentId: string, config: DurableAgentConfig, ac
 /** The grants an agent holds now, defaults and changes together. */
 export async function effectiveAgentGrants(projectPath: string, agentId: string): Promise<Grant[]> {
   ({ projectPath, agentId } = resolveDispatcherIdentity(projectPath, agentId));
-  const config = await configOf(projectPath, agentId);
-  const facts = factsOf(agentId, config);
-  return applyGrantChanges(defaultGrants(facts), agentGrantsStore.getAgentGrantChanges(agentId), facts);
+  return grantsFromFacts(agentId, factsOf(agentId, await configOf(projectPath, agentId)));
 }
 
 /** Same grant calculation for passive human reads; no config/store recovery or cache initialization. */
@@ -560,28 +560,31 @@ export function carriedAgentGrants(agentId: string): GrantChange[] {
   return carriedGrants(agentGrantsStore.getAgentGrantChanges(agentId));
 }
 
-/** Display evidence only; never used to grant/start/deliver or open a tool gate. */
-export function readAgentHoldsActionForDisplay(agentId: string, config: DurableAgentConfig, action: GrantAction, options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<boolean> {
+/** What the agent's saved grants make of a display question, with a receipt that says whether the answer still holds. */
+function displayFromGrants<T>(
+  agentId: string, config: DurableAgentConfig, options: { receipts?: DisplayReceipt[] },
+  answer: (saved: AgentGrantChanges | undefined, facts: ReturnType<typeof factsOf>) => T,
+): DisplayValue<T> {
   if (config.id !== agentId || isDisposedAgent(config)) return { state: 'unavailable', reason: 'invalid', inputs: [agentDisplayInput('Selected agent permission facts')] };
   const saved = agentGrantsStore.readAgentGrantChangesForDisplay(agentId);
   if (saved.state !== 'ok') return saved;
-  const facts = factsOf(agentId, config);
-  const grants = applyGrantChanges(defaultGrants(facts), saved.value, facts);
-  const value = action === 'connection.read'
-    ? hasConnectionRead({ caller: { kind: 'agent', agentId }, grants, saved: saved.value, verified: true, ...facts })
-    : grants.some(grant => grant.action === action);
-  options.receipts?.push({ current: () => { try { const now = readAgentHoldsActionForDisplay(agentId, config, action); return now.state === 'ok' && now.value === value; } catch { /* telemetry-exempt: display receipt check fails closed to false */ return false; } } });
+  const value = answer(saved.value, factsOf(agentId, config));
+  const signature = JSON.stringify(value);
+  options.receipts?.push({ current: () => { try { const now = displayFromGrants(agentId, config, {}, answer); return now.state === 'ok' && JSON.stringify(now.value) === signature; } catch { /* telemetry-exempt: display receipt check fails closed to false */ return false; } } });
   return { state: 'ok', value, inputs: saved.inputs };
+}
+
+/** Display evidence only; never used to grant/start/deliver or open a tool gate. */
+export function readAgentHoldsActionForDisplay(agentId: string, config: DurableAgentConfig, action: GrantAction, options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<boolean> {
+  return displayFromGrants(agentId, config, options, (saved, facts) => {
+    const grants = applyGrantChanges(defaultGrants(facts), saved, facts);
+    return action === 'connection.read'
+      ? hasConnectionRead({ caller: { kind: 'agent', agentId }, grants, saved, verified: true, ...facts })
+      : grants.some(grant => grant.action === action);
+  });
 }
 
 /** Only the corresponding card's fixed authority summaries, never raw records/revisions/targets. */
 export function readAgentReachForDisplay(agentId: string, config: DurableAgentConfig, options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<ReachRow[]> {
-  if (config.id !== agentId || isDisposedAgent(config)) return { state: 'unavailable', reason: 'invalid', inputs: [agentDisplayInput('Selected agent permission facts')] };
-  const saved = agentGrantsStore.readAgentGrantChangesForDisplay(agentId);
-  if (saved.state !== 'ok') return saved;
-  const facts = factsOf(agentId, config);
-  const value = reachRows({ rows: grantRows(defaultGrants(facts), saved.value, facts) });
-  const signature = JSON.stringify(value);
-  options.receipts?.push({ current: () => { try { const now = readAgentReachForDisplay(agentId, config); return now.state === 'ok' && JSON.stringify(now.value) === signature; } catch { /* telemetry-exempt: display receipt check fails closed to false */ return false; } } });
-  return { state: 'ok', value, inputs: saved.inputs };
+  return displayFromGrants(agentId, config, options, (saved, facts) => reachRows({ rows: grantRows(defaultGrants(facts), saved, facts) }));
 }

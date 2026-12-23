@@ -15,6 +15,7 @@ import { uncommittedPorcelain } from './clubhouse-owned-files';
 import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
 import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
 
 /** A full commit SHA. */
@@ -173,7 +174,7 @@ async function listUnsaved(targets: DoomedRef[], s: Survivors, cwd: string): Pro
       }
     }
   } catch (err) {
-    appLog('core:agent-config', 'warn', 'Could not list unpushed commit details for dispose check', { meta: { error: errorText(err) } });
+    logFailure('core:agent-config', 'Could not list unpushed commit details for dispose check', err);
   }
   return [...result.values()];
 }
@@ -223,7 +224,7 @@ async function treeSha(commit: string, cwd: string): Promise<string | null> {
     const sha = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `${commit}^{tree}`], cwd)).trim();
     return SHA_PATTERN.test(sha) ? sha.toLowerCase() : null;
   } catch (err) {
-    appLog('core:agent-config', 'warn', 'Could not resolve tree SHA for landing commit proof', { meta: { commitSha: commit, error: errorText(err) } });
+    logFailure('core:agent-config', 'Could not resolve tree SHA for landing commit proof', err, { commitSha: commit });
     return null;
   }
 }
@@ -240,9 +241,7 @@ async function isLandedIn(landing: { sha: string; tree: string }, refSha: string
   } catch (err) {
     // telemetry-exempt: exit 1 is a merge conflict, so not proved; anything else is logged.
     if ((err as { code?: unknown } | null)?.code !== 1) {
-      appLog('core:agent-config', 'warn', 'Could not verify landed content with git merge-tree; treating commits as unpushed', {
-        meta: { landingSha: landing.sha, refSha, error: errorText(err) },
-      });
+      logFailure('core:agent-config', 'Could not verify landed content with git merge-tree; treating commits as unpushed', err, { landingSha: landing.sha, refSha });
     }
     return false;
   }

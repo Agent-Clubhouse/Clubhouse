@@ -19,7 +19,7 @@ vi.mock('./project-store', () => ({
   peekProjectsChecked: vi.fn(async () => ({ readable: true, projects: registered.map((p, i) => ({ id: `proj_${i}`, name: path.basename(p), path: p })) })),
 }));
 
-import { clearAgentConfigCache, flushAllAgentConfigs, listDurable, projectKey, setParentAgent } from './agent-config';
+import { clearAgentConfigCache, flushAllAgentConfigs, listDurable, projectKey, resolveHelpersForDelete } from './agent-config';
 import { clearHelperIndexCache, findParent, listAllHelpers, listHelpersEverywhere } from './helper-index';
 import type { DurableAgentConfig } from '../../shared/types';
 
@@ -156,8 +156,8 @@ describe('listHelpersEverywhere', () => {
 
   it('sees a change made through agent-config without a manual clear', async () => {
     expect(ids(await listHelpersEverywhere(home, 'durable_1_orch'))).toContain('durable_4_far');
-    await setParentAgent(other, 'durable_4_far', null);
-    expect(ids(await listHelpersEverywhere(home, 'durable_1_orch'))).toEqual(['durable_2_local']);
+    await resolveHelpersForDelete(home, 'durable_1_orch', 'keep');
+    expect(ids(await listHelpersEverywhere(home, 'durable_1_orch'))).toEqual([]);
   });
 });
 

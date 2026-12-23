@@ -28,6 +28,7 @@ import { readProviderSelectionCatalog, resolveProviderSelectionCatalog } from '.
 import { agentRegistry } from './agent-registry';
 import { sameExactFileIdentity, statTimeMilliseconds, type ExactFileIdentity } from '../util/exact-file-identity';
 import { stringifyWithExactIntegers } from '../util/exact-json';
+import { fillBuffer } from '../util/fill-buffer';
 
 const digest = (v: unknown) => createHash('sha256').update(stringifyWithExactIntegers(v)).digest('hex');
 const refuse = (code: string): never => { throw new MobileControlError(code); };
@@ -128,7 +129,8 @@ function splitSafeRelPath(rel: string): string[] {
   if (parts.some((part) => !part || part === '.' || part === '..')) return refuse('managed_transition_unsupported');
   return parts;
 }
-function fileStateRelSync(rootReal: string, rel: string): FileState | null {
+/** Checks the folders on the way to `rel` under `rootReal`; null when one is missing. `assertSame` refuses if any has changed since. */
+function parentsOf(rootReal: string, rel: string): { file: string; assertSame: () => void } | null {
   const parts = splitSafeRelPath(rel);
   const parents: Array<{ dir: string; st: sync.BigIntStats }> = [];
   let dir = rootReal;
@@ -143,37 +145,28 @@ function fileStateRelSync(rootReal: string, rel: string): FileState | null {
       throw err;
     }
   }
-  const file = fileStateSync(path.join(dir, parts[parts.length - 1]));
-  for (const { dir: parentDir, st: before } of parents) {
-    let after: sync.BigIntStats;
-    try { after = sync.lstatSync(parentDir, { bigint: true }); }
-    catch { return refuse('stale_state'); }
-    if (!after.isDirectory() || after.isSymbolicLink() || !sameExactFileIdentity(before, after)) return refuse('stale_state');
-  }
+  const assertSame = () => {
+    for (const { dir: parentDir, st: before } of parents) {
+      let after: sync.BigIntStats;
+      try { after = sync.lstatSync(parentDir, { bigint: true }); }
+      catch { return refuse('stale_state'); }
+      if (!after.isDirectory() || after.isSymbolicLink() || !sameExactFileIdentity(before, after)) return refuse('stale_state');
+    }
+  };
+  return { file: path.join(dir, parts[parts.length - 1]), assertSame };
+}
+function fileStateRelSync(rootReal: string, rel: string): FileState | null {
+  const parents = parentsOf(rootReal, rel);
+  if (!parents) return null;
+  const file = fileStateSync(parents.file);
+  parents.assertSame();
   return file;
 }
 async function readRelFile(rootReal: string, rel: string): Promise<FileState | null> {
-  const parts = splitSafeRelPath(rel);
-  const parents: Array<{ dir: string; st: sync.BigIntStats }> = [];
-  let dir = rootReal;
-  for (let i = 0; i < parts.length - 1; i++) {
-    dir = path.join(dir, parts[i]);
-    try {
-      const st = await fs.lstat(dir, { bigint: true });
-      if (!st.isDirectory() || st.isSymbolicLink() || !sameExactFileIdentity(st, st)) return refuse('managed_instructions_unreadable');
-      parents.push({ dir, st });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw err;
-    }
-  }
-  const file = await readFile(path.join(dir, parts[parts.length - 1]));
-  for (const { dir: parentDir, st: before } of parents) {
-    let after: sync.BigIntStats;
-    try { after = await fs.lstat(parentDir, { bigint: true }); }
-    catch { return refuse('stale_state'); }
-    if (!after.isDirectory() || after.isSymbolicLink() || !sameExactFileIdentity(before, after)) return refuse('stale_state');
-  }
+  const parents = parentsOf(rootReal, rel);
+  if (!parents) return null;
+  const file = await readFile(parents.file);
+  parents.assertSame();
   return file;
 }
 function assertManagedDeliveryBase(projectPath: string, agent: DurableAgentConfig, resolved: Awaited<ReturnType<typeof resolveManagedSetup>>): string {
@@ -220,12 +213,7 @@ async function readFile(file: string): Promise<FileState | null> {
     const st = await handle.stat({ bigint: true });
     if (!st.isFile() || st.size > BigInt(MAX_BYTES)) return refuse('managed_instructions_unreadable');
     const bytes = Buffer.alloc(MAX_BYTES + 1);
-    let used = 0;
-    while (used < bytes.length) {
-      const read = await handle.read(bytes, used, bytes.length - used, used);
-      if (!read.bytesRead) break;
-      used += read.bytesRead;
-    }
+    const used = await fillBuffer(handle, bytes);
     const after = await handle.stat({ bigint: true });
     if (used > MAX_BYTES || after.size !== BigInt(used) || st.size !== after.size || st.mtimeNs !== after.mtimeNs || st.ctimeNs !== after.ctimeNs) return refuse('stale_state');
     const named = await fs.lstat(file, { bigint: true });

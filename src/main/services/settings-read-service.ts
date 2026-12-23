@@ -148,7 +148,6 @@ interface AgentContext extends AppContext {
   path: string;
   config: DurableAgentConfig;
   view: Awaited<ReturnType<typeof buildAgentSettings>>;
-  defaults: ProjectAgentDefaults;
   defaultMcps: string[];
   projectOrchestrator: string | undefined;
   cliChoices?: CliChoiceReads;
@@ -370,10 +369,8 @@ const AGENT_SECTIONS: ReadonlyArray<Section<AgentContext>> = [
       connectToDispatcherField(),
       // Whether Auto works for this agent, app and project included. `stored` is its own switch.
       ['auto_helpers', (ctx) => {
-        const { config, view } = ctx;
-        if (!view.orchestration) return undefined;
-        const stored = config.orchestration?.autoHelpers ?? null;
-        return { stored, effective: view.orchestration.autoHelpersEffective, source: view.orchestration.sources.autoHelpers };
+        const own = orchestrationField('autoHelpers', 'auto_helpers')[1](ctx);
+        return own && { ...own, effective: ctx.view.orchestration!.autoHelpersEffective };
       }],
     ],
   },
@@ -582,14 +579,12 @@ function readFields<C>(fields: Array<{ key: string; read: Field<C>[1] }>, ctx: C
         : semanticsFor?.(key, value) ?? { kind: 'unclassified', provider_facts: 'not-reported' } as const }) };
     else notApplicable.push(key);
   }
-  if (capReceipts.some(receipt => !receipt.current())) {
-    const key = 'app.defaults.global_helper_cap';
+  const outdated = [
+    ...(capReceipts.some(receipt => !receipt.current()) ? ['app.defaults.global_helper_cap'] : []),
+    ...(chatReceipts.some(receipt => !receipt.current()) ? ['app.defaults.chat_enabled', 'app.system.experimental_chat'] : []),
+  ];
+  for (const key of outdated) {
     if (settings[key]) settings[key] = { ...settings[key], ...(detail && { stored: null }), effective: null, source: 'uncertain', semantics: { kind: 'uncertain', provider_facts: 'not-reported' } };
-  }
-  if (chatReceipts.some(receipt => !receipt.current())) {
-    for (const key of ['app.defaults.chat_enabled', 'app.system.experimental_chat']) {
-      if (settings[key]) settings[key] = { ...settings[key], ...(detail && { stored: null }), effective: null, source: 'uncertain', semantics: { kind: 'uncertain', provider_facts: 'not-reported' } };
-    }
   }
   return { settings, ...(notApplicable.length > 0 && { not_applicable: notApplicable }) };
 }
@@ -643,9 +638,8 @@ async function readAgentTarget({ project, config }: Located, fields: ReturnType<
   const dispatcher = isDispatcherIdentityAgentId(config.id);
   const registration = schemaVersion === 1 ? agentRegistry.get(config.id) : undefined;
   const recordedRuntime = registration?.runtime;
-  const [view, defaults, defaultMcps, projectOrchestrator] = await Promise.all([
+  const [view, defaultMcps, projectOrchestrator] = await Promise.all([
     buildAgentSettings(project, config, agentRegistry.get(config.id) ? 'running' : undefined, { dispatcher, passiveContext: true, ...(appIdle && { passiveIdle: { minutes: appIdle.effective } }) }),
-    readProjectAgentDefaults(project.path),
     schemaVersion === 1 ? Promise.resolve([]) : readDefaultMcps(project.path),
     readProjectOrchestrator(project.path),
   ]);
@@ -676,19 +670,15 @@ async function readAgentTarget({ project, config }: Located, fields: ReturnType<
   return {
     target: 'agent' as const, id: config.id,
     ...(detail && { name: config.name, project_id: project.id }),
-    ...readFields(fields, { files, idleRead, mcpRead, cliChoices, path: project.path, config, view, defaults, defaultMcps, projectOrchestrator }, detail, schemaVersion, semanticsFor),
+    ...readFields(fields, { files, idleRead, mcpRead, cliChoices, path: project.path, config, view, defaultMcps, projectOrchestrator }, detail, schemaVersion, semanticsFor),
   };
 }
 
 async function readProjectTarget(project: Project, fields: ReturnType<typeof pick<ProjectContext>>, files: AppFiles, detail: boolean | undefined, schemaVersion?: number) {
   // The selected-field path must not call permissive readers that recover from
   // backups or consume an unbounded project file merely to report this choice.
-  if (schemaVersion === 1 && fields.every(field => ['project.defaults.source_control_provider', 'project.defaults.default_mcps'].includes(field.key))) {
-    const sourceControlRead = fields.some(field => field.key === 'project.defaults.source_control_provider') ? await readProjectSourceControlForSettings(project.path) : undefined;
-    const mcpRead = fields.some(field => field.key === 'project.defaults.default_mcps') ? await readProjectMcpIdsForSettings(project.path) : undefined;
-    return { target: 'project' as const, id: project.id, ...readFields(fields, { files, project, defaults: {}, defaultMcps: [], projectOrchestrator: undefined, sourceControlRead, mcpRead } as ProjectContext, detail, schemaVersion) };
-  }
-  const [defaults, defaultMcps, projectOrchestrator] = await Promise.all([
+  const selectedOnly = schemaVersion === 1 && fields.every(field => ['project.defaults.source_control_provider', 'project.defaults.default_mcps'].includes(field.key));
+  const [defaults, defaultMcps, projectOrchestrator] = selectedOnly ? [{}, [], undefined] : await Promise.all([
     readProjectAgentDefaults(project.path),
     schemaVersion === 1 ? Promise.resolve([]) : readDefaultMcps(project.path),
     readProjectOrchestrator(project.path),

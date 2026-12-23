@@ -837,7 +837,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     }
     const auto = cli === AUTO_CLI ? await autoStateFor(homePath, modelProject, orchestrator) : undefined;
     const planned = await planHelperStart({
-      cli, model, effort, difficulty, taskProfile: args.taskProfile as HelperTaskProfile | undefined, projectPath: modelProject, orchestratorId,
+      cli, model, effort, difficulty, taskProfile: args.taskProfile as HelperTaskProfile | undefined, projectPath: modelProject,
       ...(auto && { auto }),
       orchestratorCli: orchestrator.orchestrator ?? agentRegistry.get(orchestratorId)?.orchestrator,
     });
@@ -1476,7 +1476,6 @@ export async function rerouteAutoHelperOnWake(options: {
     readAuto: () => autoStateFor(parentProjectPath, targetProjectPath, parent),
     getLoad: () => currentHelperLoad(parentProjectPath, { excludeHelperId: helper.id }),
     withLock: withStartLock,
-    orchestratorId: parent.id,
     orchestratorCli: parent.orchestrator ?? agentRegistry.get(parent.id)?.orchestrator,
     beforeCommit: async (next) => {
       // Re-read under withStartLock so concurrent wakes or mid-probe Settings edits cannot be clobbered.

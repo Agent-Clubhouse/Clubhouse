@@ -51,7 +51,8 @@ function windowKind(name: string): WindowKind {
 }
 
 const modelName = (name: string): string => name.replace(/^week[:_]/, '');
-const bucketKey = (group: string, window: string, bucket: string): string => `bucket:${group}|${window}|${bucket}`;
+/** The key a model group's bucket is kept under. */
+export const bucketKey = (group: string, window: string, bucket: string): string => `bucket:${group}|${window}|${bucket}`;
 
 /** The key a raw window's readings are kept under. None for a window the page can't tell apart later. */
 export function quotaWindowKey(window: QuotaWindow): string | undefined {

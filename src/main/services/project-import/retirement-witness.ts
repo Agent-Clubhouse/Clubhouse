@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { fillBufferSync } from '../../util/fill-buffer';
 
 const version = (stat: fs.BigIntStats) => `${stat.dev}:${stat.ino}:${stat.mode}:${stat.nlink}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 const unavailable = () => new Error('The reviewed retirement storage changed or cannot be verified. No provenance downgrade is authorized.');
@@ -14,12 +15,7 @@ export function retirementFileWitness(file: string, maxBytes: number): { bytes: 
       const opened = fs.fstatSync(fd, { bigint: true });
       if (!opened.isFile() || version(opened) !== signature) throw unavailable();
       const buffer = Buffer.alloc(Number(before.size) + 1);
-      let total = 0;
-      while (total < buffer.length) {
-        const bytes = fs.readSync(fd, buffer, total, buffer.length - total, total);
-        if (!bytes) break;
-        total += bytes;
-      }
+      const total = fillBufferSync(fd, buffer);
       const atPath = fs.lstatSync(file, { bigint: true });
       if (total !== Number(before.size) || !atPath.isFile() || atPath.isSymbolicLink()
         || version(fs.fstatSync(fd, { bigint: true })) !== signature || version(atPath) !== signature) throw unavailable();

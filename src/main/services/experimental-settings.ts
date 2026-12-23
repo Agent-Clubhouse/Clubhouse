@@ -1,6 +1,7 @@
 import type { SettingsCommitPrecondition } from './settings-store';
 import { backupUnreadableSettings, createSettingsStore, latestRecoveryCopy, peekStoredSettingsSync } from './settings-store';
 import { readDisplaySettings, ownDisplayValue, displayInput, DISPLAY_SETTINGS_MAX_BYTES, type DisplayValue, type DisplayReceipt } from './display-settings';
+import { readWithReceipt } from './display-receipt';
 import { isPreviewEligible } from './preview-eligible';
 import { COPILOT_ACP_REMOVED_NOTICE_KEY, PREVIEW_ONLY_EXPERIMENTAL_FLAGS, STRUCTURED_MODE_REMOVED_NOTICE_KEY, type ExperimentalSettings } from '../../shared/types';
 import { RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
@@ -241,10 +242,5 @@ export function readChatFlagForSettings(options: { receipts?: DisplayReceipt[] }
     if (flag.state !== 'ok') return { stored: null, effective: null, source: 'uncertain', state: 'uncertain' };
     return { stored: typeof saved === 'boolean' ? saved : null, effective: flag.value, source: saved === undefined ? 'default' : 'app', state: 'ok' };
   };
-  const result = read();
-  if (options.receipts) {
-    const admitted = JSON.stringify(result);
-    options.receipts.push({ current: () => JSON.stringify(read()) === admitted });
-  }
-  return result;
+  return readWithReceipt(read, (value) => value, options.receipts);
 }

@@ -14,7 +14,7 @@ import type { OrchestratorId } from '../orchestrators';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { tel, tagError } from '../telemetry/facade';
 import { orchestratorAttr } from '../telemetry/spawn-telemetry';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import {
   DurableCreationCancelledError,
   beginDurableCreation,
@@ -95,9 +95,7 @@ export function startDurableCreation(
   const done = Promise.resolve(flow).then(
     (): DurableCreationOutcome => outcome,
     (err: unknown): DurableCreationOutcome => {
-      appLog('core:agent-config', 'warn', 'Agent creation failed', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:agent-config', 'Agent creation failed', err);
       return outcome;
     },
   );

@@ -57,6 +57,7 @@ import {
 import { isDispatcherAgent } from './clubhouse-mcp/dispatcher-gate';
 import { mcpCallerKind, setMcpCaller, setMcpCallerUnreadable } from './clubhouse-mcp/mcp-call-gate';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { noteRoutingPolicyChanged } from './helper-routing-changes';
 import { appendSettingsAudit, currentSettingsOrigin, type SettingsAuditRow, type SettingsAuditSurface } from './settings-audit';
 import { noteManagedSettingsChanged } from './managed-agents/changed-notice';
@@ -85,7 +86,6 @@ import {
   type SetOrchestrationPolicyResult,
   type TurnOffOrchestrationResult,
 } from '../../shared/orchestration-policy';
-import { errorText } from '../../shared/error-text';
 import { pathKey, samePath } from '../util/same-path';
 
 /** Whether the agent is running (in the registry) for this project. */
@@ -228,9 +228,7 @@ export async function syncOrchestrationGate(projectPath: string, agentId: string
   } catch (err) {
     // telemetry-exempt: the gate fails closed and the spawn goes on
     setOrchestrationEnabled(agentId, false);
-    appLog('core:orchestration', 'warn', 'Could not read the orchestration policy; orchestration is off for this run', {
-      meta: { agentId, error: errorText(err) },
-    });
+    logFailure('core:orchestration', 'Could not read the orchestration policy; orchestration is off for this run', err, { agentId });
   }
 }
 
@@ -651,9 +649,7 @@ export async function checkHelperLimitFor(
       totalHelperCount += await countLiveHelpers(p);
     } catch (err) {
       // telemetry-exempt: one unreadable project doesn't block every start
-      appLog('core:orchestration', 'warn', 'Skipped a project while counting helpers', {
-        meta: { projectPath: p, error: errorText(err) },
-      });
+      logFailure('core:orchestration', 'Skipped a project while counting helpers', err, { projectPath: p });
     }
   }
   return checkHelperLimit({ helperCount, totalHelperCount, maxHelpers: policy.maxHelpers, globalCap });
@@ -675,9 +671,7 @@ function refreshMcpCallers(onlyProject?: string): void {
     agentConfig.getDurableConfig(projectPath, agentId, { forLaunch: true }).then((config) => setMcpCaller(agentId, projectPath, config)).catch((err) => {
       setMcpCallerUnreadable(agentId, projectPath);
       // telemetry-exempt: logged; unknown saved authority stays closed until a strict refresh succeeds
-      appLog('core:orchestration', 'warn', 'Could not update the MCP call gate after a change', {
-        meta: { agentId, error: errorText(err) },
-      });
+      logFailure('core:orchestration', 'Could not update the MCP call gate after a change', err, { agentId });
     });
   }
 }

@@ -30,6 +30,7 @@ import type { PlanQuotaReading } from '../../shared/helper-routing';
 import { unsupportedContextWindowOptions, type ContextWindowOptions } from '../../shared/context-window';
 import { appLog } from '../services/log-service';
 import { captureInstructionDisplayWitness } from '../services/instruction-display-witness';
+import { fillBuffer } from '../util/fill-buffer';
 
 const execFileAsync = promisify(execFile);
 
@@ -218,12 +219,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
       const opened = await file.stat({ bigint: true });
       if (!opened.isFile() || !sameExactFileIdentity(opened, before) || opened.size > BigInt(2 * 1024 * 1024)) throw new Error('instructions_changed');
       const buffer = Buffer.alloc(2 * 1024 * 1024 + 1);
-      let bytesRead = 0;
-      while (bytesRead < buffer.length) {
-        const read = await file.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead);
-        if (!read.bytesRead) break;
-        bytesRead += read.bytesRead;
-      }
+      const bytesRead = await fillBuffer(file, buffer);
       if (bytesRead > 2 * 1024 * 1024) throw new Error('instructions_too_large');
       const after = await file.stat({ bigint: true });
       if (!sameExactFileIdentity(after, opened) || after.size !== BigInt(bytesRead) || after.size !== opened.size || after.mtimeNs !== opened.mtimeNs || after.ctimeNs !== opened.ctimeNs) throw new Error('instructions_changed');

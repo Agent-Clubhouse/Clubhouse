@@ -127,7 +127,7 @@ describe('the voice call summary helper', () => {
   it('starts a read-only controller helper through Smart routing at the minimum level and returns its reply', async () => {
     const out = await runCallSummaryHelper({ callId: 'voice_session_1', prompt: 'Summarize this.' });
     expect(out).toEqual({ ok: true, text: 'Summary from the helper.' });
-    expect(planControllerHelperStart).toHaveBeenCalledWith(expect.objectContaining({ cli: 'auto', autoLevel: 'minimum', orchestratorId: 'controller_1' }));
+    expect(planControllerHelperStart).toHaveBeenCalledWith(expect.objectContaining({ cli: 'auto', autoLevel: 'minimum' }));
     // Auto chose only among CLIs that enforce a read-only sandbox.
     const offered = vi.mocked(decideAutoPlan).mock.calls[0][0].pendingAuto!.options.map((o) => (o as unknown as { provider: string }).provider);
     expect(offered).toEqual(['codex-cli']);

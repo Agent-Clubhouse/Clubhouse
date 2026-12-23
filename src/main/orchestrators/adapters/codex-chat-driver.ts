@@ -1,4 +1,3 @@
-import { toChatSendReceipt } from '../../services/agent-delivery-receipt';
 import { tel } from '../../telemetry/facade';
 import { codexLevelSettings } from '../../../shared/codex-policy-settings';
 import { assertExecutionPolicy, hasExecutionPolicy, supportsIndependentCodexPolicy } from '../../../shared/execution-policy';
@@ -573,7 +572,7 @@ class CodexChatSession implements ChatDriverSession {
         this.commandRunning = false;
         throw ctrl.classify(err);
       }
-      return toChatSendReceipt({ boundary: 'chat', delivery: 'prompt', ...(nativeTurn && { nativeTurn }) });
+      return { delivery: 'prompt', ...(nativeTurn && { nativeTurn }) };
     }
     let input: ReturnType<typeof toCodexInput>;
     try {
@@ -585,7 +584,7 @@ class CodexChatSession implements ChatDriverSession {
       const steerCtrl = makeRpcControls();
       try {
         await this.client.turnSteer(threadId, input, steerCtrl.rpcOptions);
-        return toChatSendReceipt({ boundary: 'chat', delivery: 'steer' });
+        return { delivery: 'steer' };
       } catch (err) {
         const classified = steerCtrl.classify(err, true);
         // The turn can end between the check and the steer, and Codex then
@@ -610,7 +609,7 @@ class CodexChatSession implements ChatDriverSession {
     try {
       const turnParams = { threadId, input, ...overrides };
       const { turn } = await this.client.turnStart(turnParams, startCtrl.rpcOptions);
-      return toChatSendReceipt({ boundary: 'chat', delivery: 'prompt', nativeTurn: { id: turn.id, completed: turn.status !== 'inProgress' || turn.id === this.lastEndedTurnId } });
+      return { delivery: 'prompt', nativeTurn: { id: turn.id, completed: turn.status !== 'inProgress' || turn.id === this.lastEndedTurnId } };
     } catch (err) {
       this.nextTurn = { ...overrides, ...this.nextTurn };
       throw startCtrl.classify(err);

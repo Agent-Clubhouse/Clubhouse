@@ -595,24 +595,16 @@ export function checkControllerHelperLimit(counts: {
   controllerCap: number;
 }): HelperLimitCheck {
   const { helperCount, controllerCap } = counts;
+  const limits = { helperCount, totalHelperCount: helperCount, maxHelpers: controllerCap, globalCap: controllerCap };
   if (helperCount >= controllerCap) {
     return {
       ok: false,
       reason: 'controller-cap',
       message: `The Dispatcher controller already has ${helperCount} of ${controllerCap} helpers. Dispose or hand off one before starting another.`,
-      helperCount,
-      totalHelperCount: helperCount,
-      maxHelpers: controllerCap,
-      globalCap: controllerCap,
+      ...limits,
     };
   }
-  return {
-    ok: true,
-    helperCount,
-    totalHelperCount: helperCount,
-    maxHelpers: controllerCap,
-    globalCap: controllerCap,
-  };
+  return { ok: true, ...limits };
 }
 
 // ── Turning orchestration off ────────────────────────────────────────────

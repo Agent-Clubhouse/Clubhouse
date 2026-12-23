@@ -2,6 +2,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
+import { fillBufferSync } from '../util/fill-buffer';
 export function readTemplatePrimary(file: string, missing = false) {
   const directories: Array<[string, string]> = [], absent: string[] = [];
   const directory = (p: string) => { const a = fs.lstatSync(p, { bigint: true }), b = fs.statSync(p, { bigint: true }); if (!b.isDirectory()) throw new Error('template_source_unavailable'); return [a.dev, a.ino, a.birthtimeNs, a.isSymbolicLink() ? fs.readlinkSync(p) : '', b.dev, b.ino, b.birthtimeNs].join(':'); };
@@ -23,8 +24,8 @@ export function readTemplatePrimary(file: string, missing = false) {
       const leaf = fs.lstatSync(file, { bigint: true }), link = leaf.isSymbolicLink() ? fs.readlinkSync(file) : '';
       fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK); const before = fs.fstatSync(fd, { bigint: true });
       if (!before.isFile() || before.size > 4n * 1024n * 1024n) throw new Error('template_source_unavailable');
-      const bytes = Buffer.alloc(Number(before.size) + 1); let size = 0;
-      while (size < bytes.length) { const n = fs.readSync(fd, bytes, size, bytes.length - size, size); if (!n) break; size += n; }
+      const bytes = Buffer.alloc(Number(before.size) + 1);
+      const size = fillBufferSync(fd, bytes);
       if (size !== Number(before.size) || stat(before) !== stat(fs.fstatSync(fd, { bigint: true })) || stat(before) !== stat(fs.statSync(file, { bigint: true })) || stat(leaf) !== stat(fs.lstatSync(file, { bigint: true }))) throw new Error('template_source_changed');
       namespaceCurrent(); const body = bytes.subarray(0, size);
       return { signature: [stat(leaf), link, stat(before), createHash('sha256').update(body).digest('hex')].join(':'), size,

@@ -17,7 +17,7 @@ import { activeHelperAutoRule, type HelperAutoRule } from '../../shared/helper-a
 
 import { QUOTA_LOW_PERCENT, QUOTA_NEAR_LIMIT_PERCENT, QUOTA_STALE_MS, isLastResortProvider, type HelperRoutingReason, type QuotaState, type QuotaUnknownReason, type QuotaWindowName } from '../../shared/helper-routing';
 import { autoReserve, isRetainedPercent, AUTO_RESERVE_PROVIDERS, type AutoBudgetQuota, type AutoBudgetReceipt, type AutoBudgetRules } from '../../shared/helper-auto-budget';
-import type { AutoBurnPacingReceipt, AutoPacingReceipt, BurnConfidence, PeerCoverage, QuotaPacingRatioEstimate } from '../../shared/helper-quota-pacing';
+import type { AutoBurnPacingReceipt, AutoPacingReceipt, QuotaPacingRatioEstimate } from '../../shared/helper-quota-pacing';
 import { computePacingAssessment } from './helper-quota-pacing';
 
 export const AUTO_COOLDOWN_AUTH_MS = 10 * 60_000;
@@ -69,9 +69,10 @@ export interface AutoPolicyOptions {
 export const AUTO_TIERS = ['headroom', 'unmeasured', 'low', 'last_resort'] as const;
 export type AutoTier = (typeof AUTO_TIERS)[number];
 
-export interface AutoBurnInput {
-  pool: string;
-  confidence: BurnConfidence;
+export interface AutoBurnInput extends Pick<AutoBurnPacingReceipt,
+  | 'pool' | 'confidence' | 'peerCoverage' | 'matchedPeerCount' | 'mismatchedPeerCount'
+  | 'localFixedRateBpPerHr' | 'localHelperRateBpPerHr' | 'localResidualRateBpPerHr' | 'localTotalRateBpPerHr'
+  | 'combinedFixedRateBpPerHr' | 'combinedTotalRateBpPerHr' | 'combinedActiveHelperLoad'> {
   /** Effective weekly used bp after merging congruent Annex shared-pool peers. */
   effectiveUsedBp?: number;
   /** Effective 5-hour used bp after merging congruent Annex shared-pool peers. */
@@ -82,16 +83,6 @@ export interface AutoBurnInput {
   activeFixedCount?: number;
   /** True when fixed activity occurred without a fixed-only baseline; prevents substituting 0 for unknown fixed burn. */
   unknownFixedBaseline?: boolean;
-  localFixedRateBpPerHr: number | null;
-  localHelperRateBpPerHr: number | null;
-  localResidualRateBpPerHr: number | null;
-  localTotalRateBpPerHr: number | null;
-  combinedFixedRateBpPerHr: number | null;
-  combinedTotalRateBpPerHr: number | null;
-  combinedActiveHelperLoad: number;
-  peerCoverage: PeerCoverage;
-  matchedPeerCount: number;
-  mismatchedPeerCount?: number;
 }
 
 export interface AutoCandidate {

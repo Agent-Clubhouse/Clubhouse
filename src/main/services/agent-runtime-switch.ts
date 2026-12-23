@@ -6,22 +6,18 @@ import { resolveLaunchPlan } from '../../shared/agent-launch-plan';
 import type { AgentRuntime } from '../../shared/chat';
 import type { AgentRuntimeInfo, AgentRuntimeSwitchResult, RuntimeMode } from '../../shared/agent-runtime-switch';
 import * as agentConfig from './agent-config';
+import { RELOAD_RETRIES, loadedDurableConfig, runtimeIdentity, withoutSleep } from './agent-restart-fence';
 import { agentRegistry, resolveOrchestrator } from './agent-registry';
 import { getAgentRuntime, resolveChatDriver } from './agent-runtime';
 import { isAgentRunning, killAgent, spawnAgent } from './agent-system';
 import { getSettings as getChatRuntimeSettings, isChatEnabled } from './chat-runtime-settings';
 import { withAgentTransition } from './agent-transition';
-import { processIdentity } from './pty-manager';
 import { hasSessionCaptureFailure, noteSessionCaptureFailure, sessionCaptureFor, sessionCaptureOutcome } from './session-capture-barrier';
 
 export class RuntimeSwitchError extends Error {
   constructor(readonly code: string, message: string, readonly status = 409) { super(message); }
 }
 const fail = (code: string, message: string, status = 409): never => { throw new RuntimeSwitchError(code, message, status); };
-const identity = (agentId: string): AgentRuntime | string | undefined => {
-  const runtime = getAgentRuntime(agentId);
-  return runtime?.kind === 'chat' ? runtime : processIdentity(agentId);
-};
 const currentMode = (agentId: string): RuntimeMode => getAgentRuntime(agentId)?.kind === 'chat' ? 'chat' : 'terminal';
 /** The launch plan's Chat / CLI preference, and whether the host has a driver for it (#5462).
  * Plan refusals aren't weighed here, so only the runtime override goes in and only the preference is read. */
@@ -40,22 +36,12 @@ async function configFor(project: Project, agentId: string): Promise<DurableAgen
   if (!config || isDisposedAgent(config)) return fail('agent_not_found', 'This durable agent is no longer available.', 404);
   return structuredClone(config);
 }
-const withoutSleep = (value: Readonly<DurableAgentConfig>) => { const snapshot = { ...value }; delete snapshot.lastSleep; return snapshot; };
 
 /** The cache entry was dropped between loading it and a synchronous fence: not a change, but nothing to compare (#4781). */
 class RuntimeSwitchConfigUnloadedError extends RuntimeSwitchError {
   constructor(message = 'Agent settings were reloaded from disk during the runtime switch, so they could not be checked. Nothing was stopped.') {
     super('stale_state', message);
   }
-}
-
-const RELOAD_RETRIES = 3;
-
-async function loadedConfig(projectPath: string, agentId: string): Promise<Readonly<DurableAgentConfig> | null> {
-  const cached = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-  if (cached) return cached;
-  await agentConfig.initializeDurableProject(projectPath);
-  return agentConfig.peekCachedDurableConfig(projectPath, agentId);
 }
 
 function sameConfig(project: Project, agentId: string, pinned: DurableAgentConfig, unloadedMessage?: string): void {
@@ -65,7 +51,7 @@ function sameConfig(project: Project, agentId: string, pinned: DurableAgentConfi
 }
 
 async function sameLoadedConfig(project: Project, agentId: string, pinned: DurableAgentConfig, afterReload: () => void, unloadedMessage?: string): Promise<void> {
-  const current = await loadedConfig(project.path, agentId);
+  const current = await loadedDurableConfig(project.path, agentId);
   afterReload();
   if (!current) throw new RuntimeSwitchConfigUnloadedError(unloadedMessage ?? 'The agent’s saved settings could not be loaded for the runtime switch. Nothing was stopped.');
   if (!isDeepStrictEqual(withoutSleep(current), withoutSleep(pinned))) fail('stale_state', 'Agent settings changed. Refresh before switching.');
@@ -83,7 +69,7 @@ export async function readAgentRuntimeInfo(project: Project, agentId: string, as
   const { mode, chatAvailable } = chatPreference(provider.id, config.runtimeMode);
   const nextRuntime = mode === 'chat' && chatAvailable ? 'chat' : 'terminal';
   return { version: 1, agentId, running, chat, chatAvailable,
-    switchAvailable: running && !hasSessionCaptureFailure(agentId) && (runtime?.kind !== 'chat' || !!runtime.getNativeSessionId?.()) && !!identity(agentId) && (!agentRegistry.get(agentId) || agentRegistry.get(agentId)?.orchestrator === provider.id),
+    switchAvailable: running && !hasSessionCaptureFailure(agentId) && (runtime?.kind !== 'chat' || !!runtime.getNativeSessionId?.()) && !!runtimeIdentity(agentId) && (!agentRegistry.get(agentId) || agentRegistry.get(agentId)?.orchestrator === provider.id),
     runtime: running ? currentMode(agentId) : nextRuntime, nextRuntime, sessionId: runtime?.getSessionId?.() ?? null };
 }
 
@@ -93,11 +79,11 @@ export async function switchDurableAgentRuntime(project: Project, agentId: strin
   if (mode !== 'chat' && mode !== 'terminal' || expectedRuntime !== undefined && expectedRuntime !== 'chat' && expectedRuntime !== 'terminal') return fail('invalid_runtime', 'Choose Chat or Terminal.', 400);
   return withAgentTransition(agentId, async () => {
     assertAuthorized();
-    const original = identity(agentId);
+    const original = runtimeIdentity(agentId);
     const originalProvider = agentRegistry.get(agentId)?.orchestrator;
     const assertOriginal = () => {
       assertAuthorized();
-      if (!original || !isAgentRunning(agentId) || identity(agentId) !== original) fail('stale_state', 'The running agent changed. A replacement was not switched.');
+      if (!original || !isAgentRunning(agentId) || runtimeIdentity(agentId) !== original) fail('stale_state', 'The running agent changed. A replacement was not switched.');
       if (expectedRuntime && currentMode(agentId) !== expectedRuntime) fail('stale_state', 'The runtime changed. Refresh before switching.');
     };
     assertOriginal();
@@ -143,9 +129,9 @@ export async function switchDurableAgentRuntime(project: Project, agentId: strin
       }
     } catch (error) {
       // Restore only this switch's preference while its original runtime still owns the agent.
-      if (isAgentRunning(agentId) && identity(agentId) === original) {
+      if (isAgentRunning(agentId) && runtimeIdentity(agentId) === original) {
         try {
-          await loadedConfig(project.path, agentId);
+          await loadedDurableConfig(project.path, agentId);
           await agentConfig.updateDurableConfig(project.path, agentId, { runtimeMode: config.runtimeMode ?? null }, () => { assertOriginal(); sameConfig(project, agentId, prepared); });
           await agentConfig.flushAgentConfig(project.path);
         } catch {
@@ -156,7 +142,7 @@ export async function switchDurableAgentRuntime(project: Project, agentId: strin
     }
     const assertStopped = (candidate?: AgentRuntime) => {
       assertAuthorized();
-      const current = identity(agentId);
+      const current = runtimeIdentity(agentId);
       if (isAgentRunning(agentId) || (candidate && (current !== candidate || candidate.isRunning())) || (!candidate && current && current !== original)) fail('stale_state', 'The previous runtime did not stop, or another runtime replaced it. Nothing was started.');
     };
     assertStopped();
@@ -182,7 +168,7 @@ export async function switchDurableAgentRuntime(project: Project, agentId: strin
       model: saved.model, orchestrator: provider.id, freeAgentMode: saved.freeAgentMode,
       resume: true, strictResume: true, sessionId: saved.lastSessionId, beforeCreate, onRuntimeCreated: (value) => { createdTerminal = value; } });
     assertAuthorized();
-    const started = identity(agentId);
+    const started = runtimeIdentity(agentId);
     if (!isAgentRunning(agentId) || !started || started === original || started !== (mode === 'chat' ? createdChat : createdTerminal) || currentMode(agentId) !== mode) return fail('runtime_not_started', 'The requested runtime did not start. Check the host before trying again.');
     return { version: 1 as const, agentId, runtime: mode, resumed: true, sessionId: getAgentRuntime(agentId)?.getSessionId?.() ?? null };
   }).catch((error: unknown) => {

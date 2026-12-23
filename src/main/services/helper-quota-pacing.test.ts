@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { antigravityAutoQuota, classifyQuota, type QuotaView } from '../../shared/helper-routing';
+import { AUTO_FIVE_HOUR_MS, DEFAULT_FIVE_HOUR_WINDOWS_PER_WEEK, MIN_LEARNED_FIVE_HOUR_DELTA_BP } from '../../shared/helper-quota-pacing';
 import {
-  AUTO_FIVE_HOUR_MS,
-  DEFAULT_FIVE_HOUR_WINDOWS_PER_WEEK,
-  MIN_LEARNED_FIVE_HOUR_DELTA_BP,
   QuotaPacingTracker,
   computePacingAssessment,
   hasUnusableAntigravityFiveHourBucket,

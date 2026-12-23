@@ -17,6 +17,7 @@ import * as config from './agent-config';
 import { HostOperationError } from './annex-host-operations';
 import { actionMismatch, checkedHead, checkedLibrary, checkPartName, jsonHash as hash, notApplied, partUse, setupRefusal } from './managed-library-source';
 import { isRecord } from '../../shared/records';
+import { fillBufferSync } from '../util/fill-buffer';
 const fail = (code: string): never => { throw new HostOperationError(`${PREFIX}_${code}`); };
 const same = (a: fs.BigIntStats, b: fs.BigIntStats) => a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 /** Original aliases are allowed as locally. Observe their actual objects rather than introducing a link refusal. */
@@ -48,8 +49,8 @@ function read(file: string, max: number, missing = false) {
       fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
       const before = fs.fstatSync(fd, { bigint: true });
       if (!before.isFile() || before.size > BigInt(max)) return fail('unavailable');
-      const bytes = Buffer.alloc(Number(before.size) + 1); let size = 0;
-      while (size < bytes.length) { const n = fs.readSync(fd, bytes, size, bytes.length - size, size); if (!n) break; size += n; }
+      const bytes = Buffer.alloc(Number(before.size) + 1);
+      const size = fillBufferSync(fd, bytes);
       if (!same(link, fs.lstatSync(file, { bigint: true })) || size > max || !same(before, fs.fstatSync(fd, { bigint: true })) || !same(before, fs.statSync(file, { bigint: true }))) return fail('stale');
       ancestors(); const body = bytes.subarray(0, size);
       return { stamp: `${leaf}:${before.dev}:${before.ino}:${before.birthtimeNs}:${before.size}:${before.mtimeNs}:${before.ctimeNs}:${createHash('sha256').update(body).digest('hex')}`, body };

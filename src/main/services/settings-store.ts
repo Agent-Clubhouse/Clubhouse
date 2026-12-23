@@ -5,6 +5,7 @@ import { persist } from '../telemetry/persist';
 import { remoteManagementPrecondition } from './remote-management-authority';
 import { replaceFile, syncRecoveryDirectory, tempPrefix } from '../util/atomic-file';
 import type { CommitPrecondition as SettingsCommitPrecondition } from '../util/atomic-file';
+import { fillBuffer, fillBufferSync } from '../util/fill-buffer';
 export { replaceFile, replaceFileSync } from '../util/atomic-file';
 export type { AtomicReplacementOptions, CommitPrecondition as SettingsCommitPrecondition } from '../util/atomic-file';
 
@@ -153,12 +154,7 @@ async function boundedSettingsPeek(filename: string, maxBytes: number, admittedP
     const before = await handle.stat({ bigint: true });
     if (!before.isFile() || before.size > BigInt(maxBytes)) return 'unreadable';
     const bytes = Buffer.alloc(Number(before.size));
-    let read = 0;
-    while (read < bytes.length) {
-      const next = await handle.read(bytes, read, bytes.length - read, read);
-      if (!next.bytesRead) return 'unreadable';
-      read += next.bytesRead;
-    }
+    if (await fillBuffer(handle, bytes) !== bytes.length) return 'unreadable';
     if (!samePeekFile(before, await handle.stat({ bigint: true }))
       || !samePeekFile(before, await fs.promises.stat(file, { bigint: true }))) return 'unreadable';
     return decodePeek(bytes);
@@ -176,12 +172,7 @@ function boundedSettingsPeekSync(filename: string, maxBytes: number, admittedPat
     const before = fs.fstatSync(handle, { bigint: true });
     if (!before.isFile() || before.size > BigInt(maxBytes)) return 'unreadable';
     const bytes = Buffer.alloc(Number(before.size));
-    let read = 0;
-    while (read < bytes.length) {
-      const next = fs.readSync(handle, bytes, read, bytes.length - read, read);
-      if (!next) return 'unreadable';
-      read += next;
-    }
+    if (fillBufferSync(handle, bytes) !== bytes.length) return 'unreadable';
     if (!samePeekFile(before, fs.fstatSync(handle, { bigint: true }))
       || !samePeekFile(before, fs.statSync(file, { bigint: true }))) return 'unreadable';
     return decodePeek(bytes);
