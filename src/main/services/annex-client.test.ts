@@ -9894,6 +9894,9 @@ describe('annex-client', () => {
       expect(requests[0].url).toContain('/agents/a%3F%2F%23/settings-details');
       answers.push({ status: 200, body: value });
       expect(await annexClient.requestAgentSettings(FP, 'other')).toEqual({ status: 'error' });
+      // An id that can't be written in an address is refused like any other failed read.
+      expect(await annexClient.requestAgentSettings(FP, '\ud800')).toEqual({ status: 'error' });
+      expect(await annexClient.requestAgentDetails(FP, '\ud800')).toEqual({ status: 'error' });
       answers.push({ status: 200, body: {} });
       expect(await annexClient.requestAgentSettings(FP, 'a')).toEqual({ status: 'error' });
       answers.push({ status: 403, body: { error: 'private-error' } });

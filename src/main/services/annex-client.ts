@@ -3384,10 +3384,10 @@ function captureConnection(machine: string): HostConnection | null {
 }
 
 /** A read whose answer counts only on the connection it was asked on. Older hosts have no route; never fall back to local files or a write. */
-async function checkedRead<T>({ sat, current }: HostConnection, path: string, maxResponseBytes: number, accept: (body: unknown) => ControllerReadResult<T>,
+async function checkedRead<T>({ sat, current }: HostConnection, path: () => string, maxResponseBytes: number, accept: (body: unknown) => ControllerReadResult<T>,
   options: { missing?: readonly number[]; denied?: () => void } = {}): Promise<ControllerReadResult<T>> {
   try {
-    const res = await satelliteJson(sat.fingerprint, 'GET', path, undefined, { maxResponseBytes });
+    const res = await satelliteJson(sat.fingerprint, 'GET', path(), undefined, { maxResponseBytes });
     if (!current()) return { status: 'offline' };
     const settled = answerOfStatus(res, options.missing);
     if (settled?.status === 'forbidden') options.denied?.();
@@ -3400,7 +3400,7 @@ async function checkedRead<T>({ sat, current }: HostConnection, path: string, ma
 
 const agentRead = async <T>(machine: string, agentId: string, resource: string, maxResponseBytes: number, accept: (body: unknown) => body is T): Promise<ControllerReadResult<T>> => {
   const connection = captureConnection(machine);
-  return connection ? checkedRead(connection, `/api/v1/agents/${encodeURIComponent(agentId)}/${resource}`, maxResponseBytes, answerIf(accept)) : { status: 'offline' };
+  return connection ? checkedRead(connection, () => `/api/v1/agents/${encodeURIComponent(agentId)}/${resource}`, maxResponseBytes, answerIf(accept)) : { status: 'offline' };
 };
 
 export const requestAgentSettings = (machine: string, agentId: string): Promise<ControllerReadResult<RemoteAgentSettings>> => (
@@ -3440,7 +3440,7 @@ export async function requestDispatcherDetails(machine: string, query?: Selected
   if (!peer?.tlsCertificateFingerprint || peer.networkPending || !annexPeers.controlledFromHere(peer)) return { status: 'forbidden' };
   const receipt = sat.snapshotReceipt;
   const params = page && new URLSearchParams(Object.entries(page).map(([key, value]) => [key, String(value)]));
-  return checkedRead({ sat, current: () => connection.current() && sat.snapshotReceipt === receipt }, `/api/v1/dispatcher/details${params ? `?${params}` : ''}`, REMOTE_DETAILS_MAX_BYTES,
+  return checkedRead({ sat, current: () => connection.current() && sat.snapshotReceipt === receipt }, () => `/api/v1/dispatcher/details${params ? `?${params}` : ''}`, REMOTE_DETAILS_MAX_BYTES,
     answerIf((body): body is SelectedDispatcherDetails => (page ? isSelectedDispatcherPage(body, page) && body.agentId === expected : isSelectedDispatcherDetails(body))),
     // An older host rejects any role query; its role pages are unavailable, not an error.
     { missing: page ? [409, 400] : [409], denied: () => invalidateSnapshotAdmission(sat, receipt) });
@@ -3458,7 +3458,7 @@ export async function requestAgentDetails(machine: string, agentId: string, quer
   const { sat } = connection;
   // A late denial may revoke only the receipt it was read under, never one minted by a newer snapshot.
   const receipt = sat.snapshotReceipt;
-  return checkedRead(connection, `/api/v1/agents/${encodeURIComponent(agentId)}/details${page ? `?${detailsParams(page)}` : ''}`, REMOTE_DETAILS_MAX_BYTES,
+  return checkedRead(connection, () => `/api/v1/agents/${encodeURIComponent(agentId)}/details${page ? `?${detailsParams(page)}` : ''}`, REMOTE_DETAILS_MAX_BYTES,
     detailsAnswer(agentId, page), { missing: page ? [400] : [], denied: () => invalidateSnapshotAdmission(sat, receipt) });
 }
 
