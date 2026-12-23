@@ -140,15 +140,23 @@ export function isWaitingReason(reason: NeedsAttentionItem['reason']): boolean {
 }
 
 /** A permission prompt's line: its own description, else the tool it wants. */
-function permissionMessage(d: AgentDetailedStatus): string {
-  if (d.message && d.message !== 'Needs permission') return d.message;
-  return d.toolName ? `Needs permission to use ${shortToolName(d.toolName)}` : 'Needs permission';
-}
-
-/** Message line for a concrete queued CLI permission request (#5261). */
-export function permissionRequestMessage(p: Pick<PendingPermissionAttention, 'toolName' | 'message'>): string {
+function permissionRequestMessage(p: { toolName?: string; message?: string }): string {
   if (p.message && p.message !== 'Needs permission') return p.message;
   return p.toolName ? `Needs permission to use ${shortToolName(p.toolName)}` : 'Needs permission';
+}
+
+/** The Needs you item for one concrete permission request (#5261). */
+export function permissionItem(agent: Agent, perm: PendingPermissionAttention): NeedsAttentionItem {
+  return {
+    agent,
+    at: perm.createdAt,
+    reason: 'permission',
+    requestId: perm.requestId,
+    ...(perm.chatRequestId && { chatRequestId: perm.chatRequestId }),
+    requestSource: perm.source ?? (perm.chatRequestId ? 'chat' : 'queue'),
+    ...(perm.unlinkedQueueSource && { unlinkedQueueSource: true }),
+    message: permissionRequestMessage(perm),
+  };
 }
 
 /**
@@ -175,34 +183,22 @@ export function selectNeedsAttention(
   pendingPermissions: readonly PendingPermissionAttention[] = [],
 ): NeedsAttentionItem[] {
   const permsByAgent = new Map<string, PendingPermissionAttention[]>();
-  const seenRequestIds = new Map<string, Set<string>>();
-  const seenChatRequestIds = new Map<string, Set<string>>();
+  const seen = new Set<string>();
   for (const p of pendingPermissions) {
     if (!p.requestId || !p.agentId) continue;
     // Provider question tools (e.g. AskUserQuestion) are not human-only CLI approvals.
     if (isQuestionStatus({ state: 'needs_permission', toolName: p.toolName, message: p.message ?? '' })) continue;
-    let seen = seenRequestIds.get(p.agentId);
-    if (!seen) {
-      seen = new Set();
-      seenRequestIds.set(p.agentId, seen);
-    }
-    let seenChat = seenChatRequestIds.get(p.agentId);
-    if (!seenChat) {
-      seenChat = new Set();
-      seenChatRequestIds.set(p.agentId, seenChat);
-    }
-    const sourceKey = `${p.source ?? (p.chatRequestId ? 'chat' : 'queue')}::${p.requestId}`;
-    if (seen.has(sourceKey) || (p.chatRequestId && seenChat.has(p.chatRequestId))) continue;
-    seen.add(sourceKey);
-    if (p.chatRequestId) seenChat.add(p.chatRequestId);
-    let list = permsByAgent.get(p.agentId);
-    if (!list) {
-      list = [];
-      permsByAgent.set(p.agentId, list);
-    }
-    list.push(p);
+    const requestKey = `${p.agentId}::${p.source ?? (p.chatRequestId ? 'chat' : 'queue')}::${p.requestId}`;
+    const chatKey = p.chatRequestId && `${p.agentId}::chat-request::${p.chatRequestId}`;
+    if (seen.has(requestKey) || (chatKey && seen.has(chatKey))) continue;
+    seen.add(requestKey);
+    if (chatKey) seen.add(chatKey);
+    const list = permsByAgent.get(p.agentId);
+    if (list) list.push(p);
+    else permsByAgent.set(p.agentId, [p]);
   }
 
+  const requests = [['dispose_request', disposeRequests], ['start_request', startRequests], ['grant_request', grantRequests]] as const;
   const items: NeedsAttentionItem[] = [];
   for (const agent of Object.values(agents)) {
     if (!projectIds.has(agent.projectId)) continue;
@@ -219,35 +215,18 @@ export function selectNeedsAttention(
     } else if (!owned && d?.state === 'waiting_input' && agent.status === 'running') {
       items.push({ agent, at, reason: 'terminal_input', message: `Waiting for input in terminal · ${d.message}` });
     } else if (agentPerms.length > 0) {
-      for (const perm of agentPerms) {
-        items.push({
-          agent,
-          at: perm.createdAt,
-          reason: 'permission',
-          requestId: perm.requestId,
-          ...(perm.chatRequestId && { chatRequestId: perm.chatRequestId }),
-          requestSource: perm.source ?? (perm.chatRequestId ? 'chat' : 'queue'),
-          ...(perm.unlinkedQueueSource && { unlinkedQueueSource: true }),
-          message: permissionRequestMessage(perm),
-        });
-      }
+      items.push(...agentPerms.map((perm) => permissionItem(agent, perm)));
     } else if (!owned && d?.state === 'needs_permission' && agent.status === 'running') {
-      items.push({ agent, at, reason: 'permission', message: permissionMessage(d) });
+      items.push({ agent, at, reason: 'permission', message: permissionRequestMessage(d) });
     } else if (!owned && d?.state === 'tool_error') {
       // Named as a failure, never just the tool, so it isn't read as a permission prompt.
       const message = d.toolName ? `Tool call failed (${shortToolName(d.toolName)})` : d.message || 'Tool call failed';
       items.push({ agent, at, reason: 'tool_error', message });
     } else if (!owned && agent.status === 'error') {
       items.push({ agent, at, reason: 'error', message: agent.errorMessage || 'Stopped with an error' });
-    } else if (disposeRequests[agent.id]) {
-      const { message, at: requestedAt } = disposeRequests[agent.id];
-      items.push({ agent, at: requestedAt, reason: 'dispose_request', message });
-    } else if (startRequests[agent.id]) {
-      const { message, at: requestedAt } = startRequests[agent.id];
-      items.push({ agent, at: requestedAt, reason: 'start_request', message });
-    } else if (grantRequests[agent.id]) {
-      const { message, at: requestedAt } = grantRequests[agent.id];
-      items.push({ agent, at: requestedAt, reason: 'grant_request', message });
+    } else {
+      const asked = requests.find(([, byAgent]) => byAgent[agent.id]);
+      if (asked) items.push({ agent, reason: asked[0], ...asked[1][agent.id] });
     }
   }
   // Oldest request first, so the queue reads in the order things happened.
@@ -510,13 +489,6 @@ export function isInSleepingFold<A extends NestableAgent>(tree: ProjectAgentTree
   return tree.sleeping.some((root) => root.agent.id === agentId || descendants(root).some((a) => a.id === agentId));
 }
 
-/** How many agents are under `node`, at any depth. */
-export function countDescendants(node: AgentNode<NestableAgent>): number {
-  let n = 0;
-  for (const child of node.children) n += 1 + countDescendants(child);
-  return n;
-}
-
 /**
  * The groups an agent can be reordered within (#2231): the awake top-level
  * agents, the sleeping top-level agents, and each agent's own helpers. A drag
@@ -537,25 +509,6 @@ export function forestSiblingGroups<A extends NestableAgent>(roots: readonly Age
   return groups;
 }
 
-/** What a folded parent shows for its helpers (#2231): how many, and whether any wants you or is working. */
-export interface HelperRollup {
-  count: number;
-  needs: number;
-  working: number;
-}
-
-export function helperRollup(node: AgentNode, detailed: Record<string, AgentDetailedStatus>): HelperRollup {
-  const all = descendants(node);
-  let needs = 0;
-  let working = 0;
-  for (const agent of all) {
-    const dot = agentDot(agent, detailed[agent.id]);
-    if (dot === 'needs' || dot === 'error') needs++;
-    else if (dot === 'working') working++;
-  }
-  return { count: all.length, needs, working };
-}
-
 export interface ProjectRollup { working: number; waiting: number }
 
 export function projectRollup(agents: Agent[], detailed: Record<string, AgentDetailedStatus>): ProjectRollup {
@@ -567,6 +520,13 @@ export function projectRollup(agents: Agent[], detailed: Record<string, AgentDet
     else if (dot === 'needs' || dot === 'error') waiting++;
   }
   return { working, waiting };
+}
+
+/** What a folded parent shows for its helpers (#2231): how many, and whether any wants you or is working. */
+export function helperRollup(node: AgentNode, detailed: Record<string, AgentDetailedStatus>): { count: number; needs: number; working: number } {
+  const all = descendants(node);
+  const { working, waiting } = projectRollup(all, detailed);
+  return { count: all.length, needs: waiting, working };
 }
 
 export interface FilteredProject<P> {

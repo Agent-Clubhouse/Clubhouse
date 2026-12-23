@@ -2,7 +2,7 @@ import React, { useCallback, useMemo, useRef, useState } from 'react';
 import type { Agent, AgentDetailedStatus, CompletedQuickAgent, Project } from '../../../shared/types';
 import { getAgentColorHex } from '../../../shared/name-generator';
 import { AgentRow, MachineGlyph, MachineLabel, describeComputers, onComputers, type MachineInfo } from './AgentRow';
-import { agentDot, buildProjectTree, countDescendants, helperRollup, isInSleepingFold, localParentId, moveWithinGroup, projectRollup, siblingGroups, type AgentNode } from './treeModel';
+import { agentDot, buildProjectTree, descendants, helperRollup, isInSleepingFold, localParentId, moveWithinGroup, projectRollup, siblingGroups, type AgentNode } from './treeModel';
 import type { ProjectFold } from '../chromeStore';
 import { PopupMenu, type MenuItem } from '../../components/PopupMenu';
 import { reportChromeFeature } from '../telemetry';
@@ -203,7 +203,7 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
   const rollup = projectRollup(agents, detailed);
   const isActiveProject = project.id === activeProjectId;
   /** Everyone in the sleeping fold, helpers included. */
-  const sleepingCount = tree.sleeping.reduce((n, node) => n + 1 + countDescendants(node), 0);
+  const sleepingCount = tree.sleeping.reduce((n, node) => n + 1 + descendants(node).length, 0);
   const expanded = !collapsed;
   // On another computer the header's name, Pin and menu say so: a same-named project there reads differently.
   const named = onComputers(label, machines ?? []);
