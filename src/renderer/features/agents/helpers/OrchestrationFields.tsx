@@ -126,10 +126,6 @@ export function HelperCountInput({ id, value, ceiling, disabled, className, onCo
   );
 }
 
-/** "Cross-project helpers" (#2512): may this agent start helpers in other registered projects. */
-/** Why Auto is off where this agent's own switch can't change that. */
-
-
 /**
  * Whether Auto works for this agent, not only its own switch: the app and the
  * project have a say. A project that turned it off can't be overruled
@@ -172,26 +168,6 @@ export function AutoHelpersToggle({ id, policy, name, disabled, onChange, testId
         </>
       )}
     </span>
-  );
-}
-
-export function CrossProjectToggle({ id, checked, name, disabled, onChange, testId }: {
-  id?: string;
-  checked: boolean;
-  name: string;
-  disabled?: boolean;
-  onChange: (on: boolean) => void;
-  testId?: string;
-}) {
-  return (
-    <Toggle
-      id={id}
-      checked={checked}
-      disabled={disabled}
-      onChange={onChange}
-      aria-label={`Let ${name} start helpers in other projects`}
-      data-testid={testId}
-    />
   );
 }
 
@@ -256,13 +232,13 @@ export function usePolicyControls({ agent, projectPath, orch, testId, selectClas
         />
       ),
       crossProject: (
-        <CrossProjectToggle
+        <Toggle
           id={ids.crossProject}
           checked={policy.crossProjectHelpers}
-          name={name}
           disabled={disabled}
-          onChange={(on) => void orch.setCrossProjectHelpers(on)}
-          testId={`${testId}-cross-project`}
+          onChange={(on) => void orch.setHelperSwitch({ crossProjectHelpers: on })}
+          aria-label={`Let ${name} start helpers in other projects`}
+          data-testid={`${testId}-cross-project`}
         />
       ),
       auto: (
@@ -271,7 +247,7 @@ export function usePolicyControls({ agent, projectPath, orch, testId, selectClas
           policy={policy}
           name={name}
           disabled={disabled}
-          onChange={(on) => void orch.setAutoHelpers(on)}
+          onChange={(autoHelpers) => void orch.setHelperSwitch({ autoHelpers })}
           testId={`${testId}-auto-helpers`}
         />
       ),

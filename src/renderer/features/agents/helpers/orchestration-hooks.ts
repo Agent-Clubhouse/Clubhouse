@@ -132,9 +132,8 @@ export interface OrchestrationState {
   turnOff: TurnOffRequest | null;
   setPolicy: (patch: OrchestrationPolicyPatch) => Promise<boolean>;
   setOrchestrate: (on: boolean) => Promise<void>;
-  setCrossProjectHelpers: (on: boolean) => Promise<void>;
-  /** Null clears this agent's own switch, so it follows Settings > Smart selection. */
-  setAutoHelpers: (on: boolean | null) => Promise<void>;
+  /** Null for `autoHelpers` clears this agent's own switch, so it follows Settings > Smart selection. */
+  setHelperSwitch: (patch: Pick<OrchestrationPolicyPatch, 'crossProjectHelpers' | 'autoHelpers'>) => Promise<void>;
   /** The turn-off dialog finished; `policy` is the new one when it went off. */
   finishTurnOff: (policy?: ResolvedOrchestrationPolicy) => void;
 }
@@ -212,14 +211,9 @@ export function useOrchestration(projectPath: string | undefined, agent: Pick<Ag
     }
   }, [setPolicy]);
 
-  const setCrossProjectHelpers = useCallback(async (on: boolean) => {
+  const setHelperSwitch = useCallback<OrchestrationState['setHelperSwitch']>(async (patch) => {
     setNote(null);
-    await setPolicy({ crossProjectHelpers: on });
-  }, [setPolicy]);
-
-  const setAutoHelpers = useCallback(async (on: boolean | null) => {
-    setNote(null);
-    await setPolicy({ autoHelpers: on });
+    await setPolicy(patch);
   }, [setPolicy]);
 
   const finishTurnOff = useCallback((next?: ResolvedOrchestrationPolicy) => {
@@ -229,8 +223,8 @@ export function useOrchestration(projectPath: string | undefined, agent: Pick<Ag
   }, []);
 
   return useMemo(() => ({
-    policy, access, globalCap, saving, error, note, turnOff, setPolicy, setOrchestrate, setCrossProjectHelpers, setAutoHelpers, finishTurnOff,
-  }), [policy, access, globalCap, saving, error, note, turnOff, setPolicy, setOrchestrate, setCrossProjectHelpers, setAutoHelpers, finishTurnOff]);
+    policy, access, globalCap, saving, error, note, turnOff, setPolicy, setOrchestrate, setHelperSwitch, finishTurnOff,
+  }), [policy, access, globalCap, saving, error, note, turnOff, setPolicy, setOrchestrate, setHelperSwitch, finishTurnOff]);
 }
 
 // ── Start approvals (#2234) ─────────────────────────────────────────────
