@@ -60,7 +60,6 @@ export interface DeliveryAttemptRecord {
   state: DeliveryAttemptState;
   runtimeGeneration?: number;
   queuedMessageId?: string;
-  retryOfAttemptId?: string;
   createdAt: string;
   settledAt?: string;
   reason?: string;
@@ -126,7 +125,6 @@ export interface ReserveAttemptInput {
   postIds: string[];
   postSeqs?: Record<string, number>;
   runtimeGeneration?: number;
-  retryOfAttemptId?: string;
   /**
    * Optional prior `'reserved'` attempt being superseded in a busy `latestOnly`
    * queue replacement. Its postIds remain eligible only while that attempt is
@@ -337,7 +335,7 @@ const BOARD_FIELDS = { groupProjectId: isNamed, boardIncarnation: isValidBoardIn
 const AGENT_FIELDS = { machineId: isValidLocalMachineId, agentId: isNamed };
 const RECIPIENT_FIELDS = { ...AGENT_FIELDS, kind: oneOf<GroupProjectMemberKind>('durable', 'helper', 'quick') };
 const DETAIL_FIELDS = {
-  runtimeGeneration: optional(whole(1)), queuedMessageId: optional(isString), retryOfAttemptId: optional(isNamed),
+  runtimeGeneration: optional(whole(1)), queuedMessageId: optional(isString),
   createdAt: text(Infinity, 1), settledAt: optional(isString), reason: optional(isString),
 };
 
@@ -737,32 +735,12 @@ export function reserveDeliveryAttempt(input: ReserveAttemptInput): Promise<Deli
     if (candidates.length === 0) return null;
 
     const recipient = recipientOf(input);
-    let selectedPostIds: string[];
-    if (input.retryOfAttemptId) {
-      const parent = attemptById(state, input.retryOfAttemptId);
-      if (!parent || parent.groupProjectId !== input.groupProjectId) {
-        throw new Error('Cannot retry: original delivery attempt not found.');
-      }
-      if (parent.state !== 'uncertain') {
-        throw new Error(`Cannot retry: delivery attempt is ${parent.state}, not uncertain.`);
-      }
-      if (!isSameMember(recipientOf(parent), recipient)) {
-        throw new Error('Cannot retry: recipient or board incarnation does not match original attempt.');
-      }
-      // Prevent concurrent overlapping retries while an earlier retry is still in flight.
-      const hasInFlight = state.attempts.some((a) => (
-        a.state === 'reserved' && isSameMember(recipientOf(a), recipient) && a.postIds.some((id) => candidates.includes(id))
-      ));
-      if (hasInFlight) return null;
-      selectedPostIds = candidates;
-    } else {
-      const superseded = state.attempts.find((a) => (
-        a.attemptId === input.supersedeAttemptId && a.state === 'reserved' && a.groupProjectId === input.groupProjectId
-      ));
-      const isFenced = fencesFor(state, recipient, superseded);
-      selectedPostIds = candidates.filter((postId) => !isFenced(postId));
-      if (selectedPostIds.length === 0) return null;
-    }
+    const superseded = state.attempts.find((a) => (
+      a.attemptId === input.supersedeAttemptId && a.state === 'reserved' && a.groupProjectId === input.groupProjectId
+    ));
+    const isFenced = fencesFor(state, recipient, superseded);
+    const selectedPostIds = candidates.filter((postId) => !isFenced(postId));
+    if (selectedPostIds.length === 0) return null;
 
     const postSeqs = sanitizePostSeqs(selectedPostIds, input.postSeqs);
     const record: DeliveryAttemptRecord = {
@@ -775,7 +753,6 @@ export function reserveDeliveryAttempt(input: ReserveAttemptInput): Promise<Deli
       ...(postSeqs ? { postSeqs } : {}),
       state: 'reserved',
       ...(input.runtimeGeneration !== undefined ? { runtimeGeneration: input.runtimeGeneration } : {}),
-      ...(input.retryOfAttemptId ? { retryOfAttemptId: input.retryOfAttemptId } : {}),
       createdAt: new Date().toISOString(),
     };
 
