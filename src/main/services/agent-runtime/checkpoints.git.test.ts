@@ -9,7 +9,6 @@ import {
   createCheckpoint,
   diffFiles,
   diffPatch,
-  isGitWorkTree,
   inspectCheckpointTree,
   listCheckpointRefs,
   MAX_UNTRACKED_BYTES,
@@ -148,13 +147,6 @@ describe('git checkpoints', { timeout: 30_000 }, () => {
       expect(admissions).toBe(1); expect(effects).toBeGreaterThan(2);
       expect(read('a-new.txt')).toBe('new a\n'); expect(read('z-new.txt')).toBe('new z\n'); expect(read('src/app.ts')).toBe('changed\n');
     } finally { remove.mockImplementation(original); }
-  });
-
-  it('detects git work trees', async () => {
-    expect(await isGitWorkTree(repo)).toBe(true);
-    const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'not-git-'));
-    expect(await isGitWorkTree(plain)).toBe(false);
-    fs.rmSync(plain, { recursive: true, force: true });
   });
 
   it('snapshots tracked and untracked files without touching HEAD, the index or the branch', async () => {

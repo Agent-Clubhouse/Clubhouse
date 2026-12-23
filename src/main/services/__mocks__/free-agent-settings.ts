@@ -4,7 +4,7 @@
  * Same logic as the real module; settings start at the real defaults.
  */
 import {
-  DEFAULT_ACCESS, accessForLegacyToggle, isAccessLevel, legacyLaunchFor, savedAccess, withAccess, type AccessLevel,
+  DEFAULT_ACCESS, accessForLegacyToggle, isAccessLevel, savedAccess, withAccess, type AccessLevel,
 } from '../../../shared/agent-access';
 import type { FreeAgentSettings } from '../free-agent-settings';
 import type { FreeAgentPermissionMode } from '../../../shared/types';
@@ -35,10 +35,6 @@ export function accessForNewAgent(request: { access?: unknown; freeAgentMode?: b
   const base = getDefaultAccess();
   if (request.freeAgentMode === undefined) return base;
   return accessForLegacyToggle(base, request.freeAgentMode, getPermissionMode(projectPath));
-}
-
-export function launchForAccess(level: AccessLevel, projectPath?: string) {
-  return legacyLaunchFor(level, getPermissionMode(projectPath));
 }
 
 export function quickAgentAccess(

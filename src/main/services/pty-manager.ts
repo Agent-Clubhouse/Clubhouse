@@ -479,19 +479,8 @@ export function getLastActivity(agentId: string): number | null {
 }
 
 /**
- * Get the serialized terminal state for a PTY session.
- * Returns processed output (escape sequences applied) suitable for
- * writing directly into a fresh xterm to reproduce the visual state.
- * Falls back to the raw buffer if no headless terminal is available.
- */
-export function getSerializedBuffer(agentId: string): string {
-  const serialized = headlessTerminal.serialize(agentId);
-  if (serialized) return serialized;
-  return getBuffer(agentId);
-}
-
-/**
- * `getSerializedBuffer` for Annex controllers, with the output seq it
+ * The serialized screen (escape sequences applied) or, without a headless
+ * mirror, the raw buffer, for Annex controllers. With the output seq it
  * includes (live `pty:data` up to `seq` is already in `data`) and the PTY's
  * size. Waits for the headless mirror to parse everything fed so far.
  */

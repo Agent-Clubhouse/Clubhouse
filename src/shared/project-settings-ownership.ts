@@ -37,9 +37,6 @@ export const AGENT_DEFAULTS_OWNERSHIP: Readonly<Record<keyof Required<ProjectAge
   mission: 'retired',
 };
 
-/** The legacy keys, in the order the settings page shows them. */
-export const LEGACY_AGENT_DEFAULT_KEYS = ['instructions', 'permissions', 'mcpJson', 'buildCommand', 'testCommand', 'lintCommand'] as const;
-
 /** True when the project still has a legacy value saved. Blank text and empty lists count as none. */
 export function hasLegacyAgentDefaults(defaults: ProjectAgentDefaults): boolean {
   return !!(defaults.instructions?.trim()

@@ -90,7 +90,3 @@ export function groupPairs(group: readonly string[]): string[] {
   return out;
 }
 
-/** Links with projects that are gone taken out, and groups left with one project dropped. */
-export function pruneLinks(links: readonly (readonly string[])[], exists: (projectId: string) => boolean): string[][] {
-  return links.map((g) => g.filter(exists)).filter((g) => g.length > 1);
-}

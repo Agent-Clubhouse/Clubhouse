@@ -54,25 +54,6 @@ function pairBindings(
   ];
 }
 
-/**
- * Both directions of every live parent ↔ helper pair in one project. A helper
- * whose parent is in another project (`parentProjectPath`, #2511) is left to
- * {@link helperWiresAcrossProjects}.
- */
-export function bindingsFromHelperAgents(
-  agents: readonly DurableAgentConfig[],
-  projectName?: string,
-): PersistedBinding[] {
-  const byId = new Map(agents.map((a) => [a.id, a]));
-  const out: PersistedBinding[] = [];
-  for (const helper of agents) {
-    if (helper.parentProjectPath) continue;
-    const parent = helper.parentAgentId ? byId.get(helper.parentAgentId) : undefined;
-    if (parent) out.push(...pairBindings(parent, helper, projectName, projectName));
-  }
-  return out;
-}
-
 /** A project's agents, or null when they couldn't be read. */
 export interface ProjectAgents {
   path: string;

@@ -90,12 +90,3 @@ export function optionalBoolean(args: Record<string, unknown>, key: string): boo
   return val;
 }
 
-/** Extract a boolean argument with a default value. */
-export function booleanWithDefault(args: Record<string, unknown>, key: string, defaultValue: boolean): boolean {
-  const val = args[key];
-  if (val === undefined || val === null) return defaultValue;
-  if (typeof val !== 'boolean') {
-    throw new McpArgError(`${key} must be a boolean, got ${typeof val}`);
-  }
-  return val;
-}

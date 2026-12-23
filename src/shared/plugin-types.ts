@@ -169,13 +169,6 @@ export const PERMISSION_RISK_LEVELS: Readonly<Record<PluginPermission, Permissio
   'workspace.cross-project': 'dangerous',
 };
 
-/** Display labels for risk levels. */
-export const RISK_LEVEL_LABELS: Readonly<Record<PermissionRiskLevel, string>> = {
-  safe: 'Safe',
-  elevated: 'Elevated',
-  dangerous: 'Dangerous',
-};
-
 /**
  * Return the parent permission required for a given permission, or null if it is a root permission.
  */

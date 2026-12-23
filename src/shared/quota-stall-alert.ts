@@ -568,29 +568,6 @@ export class QuotaAlertTracker {
 
 // ── Validation & Formatting ─────────────────────────────────────────────────
 
-export function isQuotaStallAlert(value: unknown): value is QuotaStallAlert {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const a = value as Record<string, unknown>;
-  if (a.version !== QUOTA_ALERT_VERSION) return false;
-  if (!QUOTA_ALERT_SCOPES.includes(a.scope as QuotaAlertScope)) return false;
-  if (!QUOTA_ALERT_STATES.includes(a.state as QuotaAlertState)) return false;
-  if (!QUOTA_ALERT_TRIGGERS.includes(a.trigger as QuotaAlertTrigger)) return false;
-  if (typeof a.provider !== 'string' || !a.provider || a.provider.length > 64) return false;
-  if (!a.machine || typeof a.machine !== 'object' || Array.isArray(a.machine)) return false;
-  const m = a.machine as Record<string, unknown>;
-  if (typeof m.id !== 'string' || !m.id || typeof m.name !== 'string' || !m.name) return false;
-  if (!a.agent || typeof a.agent !== 'object' || Array.isArray(a.agent)) return false;
-  const ag = a.agent as Record<string, unknown>;
-  if (typeof ag.id !== 'string' || !ag.id || typeof ag.address !== 'string' || !ag.address || typeof ag.name !== 'string' || !ag.name) return false;
-  if (ag.projectName !== undefined && typeof ag.projectName !== 'string') return false;
-  if (ag.orchestrates !== undefined && typeof ag.orchestrates !== 'boolean') return false;
-  if (a.limitingWindow !== null && typeof a.limitingWindow !== 'string') return false;
-  if (a.usedPercent !== null && validPercent(a.usedPercent) === null) return false;
-  if (a.resetsAt !== null && strictIsoTimestamp(a.resetsAt) === null) return false;
-  if (strictIsoTimestamp(a.observedAt) === null) return false;
-  return true;
-}
-
 function formatWindowName(window: QuotaWindowName | null): string {
   if (!window) return 'unknown window';
   if (window === 'weekly') return 'weekly';

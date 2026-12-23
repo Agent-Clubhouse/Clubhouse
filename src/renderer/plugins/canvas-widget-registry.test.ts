@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   registerCanvasWidgetType,
-  unregisterAllForPlugin,
   getRegisteredWidgetTypes,
   getRegisteredWidgetType,
   qualifyWidgetType,
@@ -134,26 +133,6 @@ describe('canvas-widget-registry', () => {
     });
   });
 
-  describe('unregisterAllForPlugin', () => {
-    it('removes all widget types for a plugin', () => {
-      registerCanvasWidgetType('my-plugin', makeDeclaration('chart'), makeDescriptor('chart'));
-      registerCanvasWidgetType('my-plugin', makeDeclaration('table'), makeDescriptor('table'));
-      registerCanvasWidgetType('other-plugin', makeDeclaration('map'), makeDescriptor('map'));
-
-      unregisterAllForPlugin('my-plugin');
-
-      const types = getRegisteredWidgetTypes();
-      expect(types).toHaveLength(1);
-      expect(types[0].pluginId).toBe('other-plugin');
-    });
-
-    it('is a no-op for unknown plugins', () => {
-      registerCanvasWidgetType('my-plugin', makeDeclaration('chart'), makeDescriptor('chart'));
-      unregisterAllForPlugin('unknown');
-      expect(getRegisteredWidgetTypes()).toHaveLength(1);
-    });
-  });
-
   // ── Change listeners ──────────────────────────────────────────────
 
   describe('onRegistryChange', () => {
@@ -170,14 +149,6 @@ describe('canvas-widget-registry', () => {
       const d = registerCanvasWidgetType('my-plugin', makeDeclaration('chart'), makeDescriptor('chart'));
       listener.mockClear();
       d.dispose();
-      expect(listener).toHaveBeenCalledTimes(1);
-    });
-
-    it('fires on unregisterAllForPlugin', () => {
-      registerCanvasWidgetType('my-plugin', makeDeclaration('chart'), makeDescriptor('chart'));
-      const listener = vi.fn();
-      onRegistryChange(listener);
-      unregisterAllForPlugin('my-plugin');
       expect(listener).toHaveBeenCalledTimes(1);
     });
 

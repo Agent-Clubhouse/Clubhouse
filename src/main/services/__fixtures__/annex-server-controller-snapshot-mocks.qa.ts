@@ -154,5 +154,4 @@ export function setupControllerSnapshotTransport(suiteCredentials: () => { cert:
   vi.mocked(annexEventBus.onPtyData).mockReturnValue(() => {});
   vi.mocked(annexEventBus.onHookEvent).mockReturnValue(() => {});
   vi.mocked(annexEventBus.onPtyExit).mockReturnValue(() => {});
-  vi.mocked(annexEventBus.onAgentSpawned).mockReturnValue(() => {});
 }

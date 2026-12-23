@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { approvalFeatures } from '../../shared/approval-features';
-import { connectionApprovalInvolves, connectionApprovalView, reviewApprovalView } from '../../shared/approval-routing';
+import { connectionApprovalView, reviewApprovalView } from '../../shared/approval-routing';
 import { askFirst } from './clubhouse-mcp/ask-first';
 import { agentRegistry } from './agent-registry';
 import * as agentConfig from './agent-config';
@@ -397,7 +397,6 @@ describe('grant.answer: the desktop\'s answer, from a phone', () => {
       expect(await askFirst('b', 'connect_agents', args, [{ action: 'connection.manage', where: 'that agent' }])).toMatchObject({ kind: 'asked' });
       const row = buildMobileGrantRequests(places)[0];
       expect(row.arguments!.slice(0, 4000)).not.toContain('sensitive@');
-      expect(connectionApprovalInvolves(row, machine)).toBe(true);
       expect(connectionApprovalView(row)).toMatchObject({ from: 'b', to: args.to, twoWay: true, allow: args.allow });
       expect(connectionApprovalView(row)!.canonical).toBeUndefined();
       await expect(withSettingsSurface('annex_desktop', machine, () => runGrantCommand(

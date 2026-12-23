@@ -2,7 +2,7 @@
  * Shared names for the Antigravity CLI provider (#3785). One place for the ids,
  * the flag and the documented paths, so main, renderer and tests agree.
  *
- * Paths come from the public docs read on ANTIGRAVITY_DOCS_READ_DATE:
+ * Paths come from the public docs read on 2026-11-23:
  * https://antigravity.google/docs/rules/, /skills/, /mcp/, /hooks/, /settings/.
  * Clubhouse never writes anything under the home folder's `.gemini`; the
  * global paths are read-only, for display and the bridge-name collision check.
@@ -35,9 +35,6 @@ export const ANTIGRAVITY_EXPERIMENTAL_FLAG = 'antigravityProvider';
 
 /** The ACP chat driver id (`c.chat.driver`). Not registered until its gates close. */
 export const ANTIGRAVITY_CHAT_DRIVER_ID = 'antigravity_acp';
-
-/** When the public docs these paths and limits come from were read. */
-export const ANTIGRAVITY_DOCS_READ_DATE = '2026-11-23';
 
 /** Workspace files, relative to the agent's worktree. */
 export const ANTIGRAVITY_PATHS = {

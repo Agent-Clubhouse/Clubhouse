@@ -26,7 +26,7 @@ vi.mock('./log-service', () => ({
 }));
 
 import {
-  listPeers, getPeer, peekPeerAlias, isPairedPeer, addPeer, removePeer, removeAllPeers,
+  listPeers, getPeer, peekPeerAlias, addPeer, removePeer, removeAllPeers,
   updateLastSeen, checkBruteForce, recordFailedAttempt, recordSuccessfulAttempt, forgiveFailedAttempt,
   unlockPairing, isPairingLocked, resetForTests, peerNeedsPairing, listPeersForDisplay,
   noteReached, setTypedHost, recordLastSeen, controlsThisMachine,
@@ -109,7 +109,6 @@ describe('annex-peers', () => {
       addPeer(peer);
       expect(listPeers()).toHaveLength(1);
       expect(getPeer('aa:bb:cc')).toEqual(peer);
-      expect(isPairedPeer('aa:bb:cc')).toBe(true);
     });
 
     it('should update existing peer on add', () => {

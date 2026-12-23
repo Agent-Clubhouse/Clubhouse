@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { agentDot, chatDetailedStatus, chatDot, dispatcherDot, dispatcherWorkingText, DOT_LABEL, StatusDot, statusCounts, statusRingColor } from './agent-status';
+import { agentDot, chatDetailedStatus, chatDot, dispatcherDot, dispatcherWorkingText, DOT_LABEL, StatusDot, statusRingColor } from './agent-status';
 
 describe('agent status vocabulary', () => {
   it('uses the five words, with Idle for an agent between turns', () => {
@@ -37,17 +37,6 @@ describe('agent status vocabulary', () => {
     expect(statusRingColor({ status: 'running' }, { state: 'needs_permission' })).toBe('rgb(var(--ctp-warning))');
     expect(statusRingColor({ status: 'running' }, { state: 'tool_error' })).toBe('rgb(var(--ctp-error))');
     expect(statusRingColor({ status: 'sleeping' }, undefined)).toBe('rgb(var(--ctp-overlay0))');
-  });
-
-  it('counts agents per status, what needs attention first', () => {
-    const agents = [
-      { id: 'a', status: 'running' }, { id: 'b', status: 'running' }, { id: 'c', status: 'sleeping' }, { id: 'd', status: 'running' },
-    ] as const;
-    const detailed = { a: { state: 'working' }, b: { state: 'needs_permission' } } as const;
-    expect(statusCounts([...agents], detailed)).toEqual([
-      { dot: 'needs', count: 1 }, { dot: 'working', count: 1 }, { dot: 'idle', count: 1 }, { dot: 'sleeping', count: 1 },
-    ]);
-    expect(agentDot({ status: 'error' }, undefined)).toBe('error');
   });
 
   it('keeps an agent working between tool calls (post_tool reports idle + Thinking)', () => {

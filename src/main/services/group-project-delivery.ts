@@ -396,12 +396,6 @@ function senderName(sender: string): string {
 
 // ── Who hears about a post ──────────────────────────────────────────────────
 
-/** A channel name as stored, or null when it isn't one an agent may create. */
-export function validTopic(topic: string): string | null {
-  const canonical = topic.trim().toLowerCase();
-  return TOPIC_NAME.test(canonical) ? canonical : null;
-}
-
 /**
  * A channel an agent may post to or subscribe to, as stored: one that already
  * exists, any inbox, or a new one with a plain name. Null for a new channel

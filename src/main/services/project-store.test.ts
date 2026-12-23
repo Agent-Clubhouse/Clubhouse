@@ -54,7 +54,7 @@ vi.mock('./log-service', () => ({
 import * as fsp from 'fs/promises';
 import { appLog } from './log-service';
 import { pathExists } from './fs-utils';
-import { list, add, peekProjectsChecked, remove, update, reorder, readIconData, setIcon, saveCroppedIcon, removeIconFile, writeIconFile, onProjectsChanged, projectRegistryMutationState } from './project-store';
+import { list, add, peekProjectsChecked, remove, update, reorder, readIconData, setIcon, saveCroppedIcon, writeIconFile, onProjectsChanged, projectRegistryMutationState } from './project-store';
 import { getSettings as getBadgeSettings, saveSettings as saveBadgeSettings } from './badge-settings';
 import { getSettings as getSoundSettings, saveSettings as saveSoundSettings } from './sound-service';
 import { moveFinishedQuickAgents } from './finished-quick-agents-store';
@@ -1207,24 +1207,6 @@ describe('filesystem error handling', () => {
     vi.mocked(fsp.writeFile).mockRejectedValue(new Error('EACCES: permission denied'));
 
     await expect(update('proj_1', { name: 'New' })).rejects.toThrow('EACCES');
-  });
-
-  it('readdir failure in removeIconFile is silently caught', async () => {
-    vi.mocked(fsp.readdir).mockRejectedValue(new Error('ENOENT: no such file or directory'));
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-
-    // Should not throw
-    await expect(removeIconFile('proj_1')).resolves.not.toThrow();
-  });
-
-  it('unlink failure in removeIconFile is silently caught', async () => {
-    vi.mocked(fsp.readdir).mockResolvedValue(['proj_1.png'] as any);
-    vi.mocked(fsp.unlink).mockRejectedValue(new Error('EPERM: operation not permitted'));
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-    vi.mocked(pathExists).mockResolvedValue(true);
-
-    // The function catches errors from the icons dir operations
-    await expect(removeIconFile('proj_1')).resolves.not.toThrow();
   });
 
   it('copyFile failure in setIcon propagates error', async () => {

@@ -3,11 +3,10 @@ import {
   ALL_PLUGIN_PERMISSIONS,
   PERMISSION_HIERARCHY,
   PERMISSION_RISK_LEVELS,
-  RISK_LEVEL_LABELS,
   getParentPermission,
   getRequiredParentPermissions,
 } from './plugin-types';
-import type { PluginPermission, PermissionRiskLevel } from './plugin-types';
+import type { PluginPermission } from './plugin-types';
 
 describe('permission hierarchy', () => {
   describe('PERMISSION_HIERARCHY', () => {
@@ -78,16 +77,6 @@ describe('permission hierarchy', () => {
       expect(PERMISSION_RISK_LEVELS['terminal']).toBe('elevated');
       expect(PERMISSION_RISK_LEVELS['process']).toBe('elevated');
       expect(PERMISSION_RISK_LEVELS['annex']).toBe('elevated');
-    });
-  });
-
-  describe('RISK_LEVEL_LABELS', () => {
-    it('has labels for all risk levels', () => {
-      const levels: PermissionRiskLevel[] = ['safe', 'elevated', 'dangerous'];
-      for (const level of levels) {
-        expect(typeof RISK_LEVEL_LABELS[level]).toBe('string');
-        expect(RISK_LEVEL_LABELS[level].length).toBeGreaterThan(0);
-      }
     });
   });
 

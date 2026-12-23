@@ -11,7 +11,6 @@ import {
   UPKEEP_IDLE_ACTION,
   UPKEEP_NIGHTLY_ACTION,
   backgroundActionSpecs,
-  backgroundWorkOf,
 } from './dispatcher-background-plan';
 
 const DISPATCHER = 'disp-1';
@@ -100,12 +99,6 @@ describe('backgroundActionSpecs: each Behavior level yields its triggers', () =>
     expect(backgroundActionSpecs(DISPATCHER_BEHAVIOR_PLANS.thorough, undefined)).toEqual([]);
   });
 
-  it('names each action’s work', () => {
-    expect(backgroundWorkOf(UPKEEP_NIGHTLY_ACTION)).toBe('upkeep');
-    expect(backgroundWorkOf(UPKEEP_IDLE_ACTION)).toBe('upkeep');
-    expect(backgroundWorkOf(CHECK_IN_ACTION)).toBe('check_in');
-    expect(backgroundWorkOf('Weekdays at 9:00 AM, notify you')).toBeUndefined();
-  });
 });
 
 describe('the check-in message (#3051)', () => {

@@ -31,7 +31,6 @@ const mocks = vi.hoisted(() => ({
   getBindingsForAgent: vi.fn(),
   buildProviderMoveBootstrap: vi.fn(),
   formatPreservedQueueChunk: vi.fn(),
-  formatPreservedQueuePrompt: vi.fn(),
   savePreservedQueue: vi.fn(),
   readPreservedQueue: vi.fn(),
   removePreservedQueueMessages: vi.fn(),
@@ -55,7 +54,6 @@ vi.mock('../../agent-config', () => ({
 vi.mock('../../provider-move-bootstrap', () => ({
   buildProviderMoveBootstrap: mocks.buildProviderMoveBootstrap,
   formatPreservedQueueChunk: mocks.formatPreservedQueueChunk,
-  formatPreservedQueuePrompt: mocks.formatPreservedQueuePrompt,
   savePreservedQueue: mocks.savePreservedQueue,
   readPreservedQueue: mocks.readPreservedQueue,
   removePreservedQueueMessages: mocks.removePreservedQueueMessages,
@@ -125,7 +123,6 @@ describe('agent-lifecycle', () => {
       remainingCount: 0,
       truncated: false,
     }));
-    mocks.formatPreservedQueuePrompt.mockImplementation((items: Array<{ text: string }>) => `[PRESERVED QUEUE]\n${items.map((i) => i.text).join('\n')}`);
   });
 
   it('scrubs a planted mission in the wake caller log while preserving the UI error (#1919 QA)', async () => {

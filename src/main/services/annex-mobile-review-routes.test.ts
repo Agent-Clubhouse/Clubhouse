@@ -601,7 +601,6 @@ vi.mock('./annex-event-bus', () => ({
     onPtyData: (l: (id: string, data: string, seq: number) => void) => { W.ptyData.push(l); return () => { }; },
     onPtyExit: (l: (id: string, code: number) => void) => { W.ptyExit.push(l); return () => { }; },
     onHookEvent: () => () => { },
-    onAgentSpawned: () => () => { },
     onGroupProjectChanged: () => () => { },
     onBulletinMessage: () => () => { },
     emitGroupProjectChanged: () => { },

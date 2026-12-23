@@ -4,7 +4,7 @@ import type { Agent, DurableAgentConfig } from '../../../shared/types';
 import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useAgentRowActions } from '../agents/useAgentRowActions';
-import { CHROME_HELP_SECTIONS, HELP_SECTIONS } from '../help/help-content';
+import { HELP_SECTIONS } from '../help/help-content';
 import { legacyLabel, legacyLine, legacyUse } from './legacy';
 import { SwitchAgentsSettingsView } from './SwitchAgentsSettingsView';
 
@@ -61,25 +61,21 @@ describe('Apply and Extract persona in the agent menu', () => {
 describe('Help without Clubhouse Mode and personas (#2901)', () => {
   const EDITED = ['agents-durable', 'agents-overview', 'projects-settings', 'agents-orchestrated-helpers'];
 
-  it('drops Clubhouse Mode and personas from both shells', () => {
-    for (const sections of [HELP_SECTIONS, CHROME_HELP_SECTIONS]) {
-      expect(sections.find((s) => s.id === 'personas')).toBeUndefined();
-      expect(sections.flatMap((s) => s.topics).find((t) => t.id === 'agents-clubhouse-mode')).toBeUndefined();
-    }
+  it('drops Clubhouse Mode and personas', () => {
+    expect(HELP_SECTIONS.find((s) => s.id === 'personas')).toBeUndefined();
+    expect(HELP_SECTIONS.flatMap((s) => s.topics).find((t) => t.id === 'agents-clubhouse-mode')).toBeUndefined();
   });
 
   it('leaves no persona or Clubhouse Mode instructions in the articles that offered them', () => {
-    for (const sections of [HELP_SECTIONS, CHROME_HELP_SECTIONS]) {
-      for (const topic of sections.flatMap((s) => s.topics).filter((t) => EDITED.includes(t.id))) {
-        // Folder contents like "personas" in Reset project stay: they describe what's on disk.
-        expect(topic.content).not.toMatch(/\*\*Persona|persona…|\*\*Clubhouse mode\*\*|\bSee the \*\*Clubhouse Mode/i);
-        expect(topic.content).not.toContain('Agent from a template…');
-      }
+    for (const topic of HELP_SECTIONS.flatMap((s) => s.topics).filter((t) => EDITED.includes(t.id))) {
+      // Folder contents like "personas" in Reset project stay: they describe what's on disk.
+      expect(topic.content).not.toMatch(/\*\*Persona|persona…|\*\*Clubhouse mode\*\*|\bSee the \*\*Clubhouse Mode/i);
+      expect(topic.content).not.toContain('Agent from a template…');
     }
   });
 
   it('tells a plain agent what it still sets, and that Orchestrator agents keep orchestrating when switched', () => {
-    const topics = CHROME_HELP_SECTIONS.flatMap((s) => s.topics);
+    const topics = HELP_SECTIONS.flatMap((s) => s.topics);
     const durable = topics.find((t) => t.id === 'agents-durable')!.content;
     expect(durable).toContain('set its **Runs on** and **Model**, and optionally its **MCP servers** and **Access**');
     const helpers = topics.find((t) => t.id === 'agents-orchestrated-helpers')!.content;

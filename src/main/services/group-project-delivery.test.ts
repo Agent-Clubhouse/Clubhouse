@@ -153,7 +153,7 @@ import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { _clearDeliveryLedgerForTesting } from './group-project-delivery-ledger';
 import {
   COALESCE_MS, RATE_LIMIT_MAX, WAKE_SUMMARY_DELAY_MS, _resetDeliveryForTesting, listTopicSubscriptions, mentions,
-  noteSenderAddress, setTopicSubscription, validTopic, watchGroupProjectDelivery,
+  noteSenderAddress, setTopicSubscription, watchGroupProjectDelivery,
 } from './group-project-delivery';
 
 let seq = 0;
@@ -371,8 +371,6 @@ describe('review fixes', () => {
     expect(await setTopicSubscription('gp1', 'dev', 'dev', 'Release Notes', true)).toContain('release notes');
     const longInbox = `inbox-${'x'.repeat(80)}`;
     expect(await setTopicSubscription('gp1', 'dev', 'dev', longInbox, true)).toContain(longInbox);
-    expect(validTopic('Release-QA')).toBe('release-qa');
-    expect(validTopic('a b')).toBeNull();
   });
 
   it('a turn that ended before the notice was queued doesn\'t leave a stale queued notice', async () => {

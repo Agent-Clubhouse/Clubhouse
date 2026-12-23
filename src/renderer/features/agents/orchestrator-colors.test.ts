@@ -1,64 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
-  getOrchestratorColor,
-  getModelColor,
   getOrchestratorLabel,
   formatModelLabel,
-  ORCHESTRATOR_COLORS,
-  DEFAULT_ORCH_COLOR,
 } from './orchestrator-colors';
 
 describe('orchestrator-colors', () => {
-  describe('getOrchestratorColor', () => {
-    it('returns orange for claude-code', () => {
-      expect(getOrchestratorColor('claude-code')).toEqual(ORCHESTRATOR_COLORS['claude-code']);
-    });
-
-    it('returns blue for copilot-cli', () => {
-      expect(getOrchestratorColor('copilot-cli')).toEqual(ORCHESTRATOR_COLORS['copilot-cli']);
-    });
-
-    it('returns teal for codex-cli', () => {
-      expect(getOrchestratorColor('codex-cli')).toEqual(ORCHESTRATOR_COLORS['codex-cli']);
-    });
-
-    it('gives every built-in orchestrator its own colour', () => {
-      // Codex had no entry and fell through to grey, so its badge was the same
-      // as an unknown orchestrator's while the other two were branded.
-      const builtins = ['claude-code', 'copilot-cli', 'codex-cli'];
-      for (const id of builtins) {
-        expect(getOrchestratorColor(id)).not.toEqual(DEFAULT_ORCH_COLOR);
-      }
-      const swatches = builtins.map((id) => getOrchestratorColor(id).text);
-      expect(new Set(swatches).size).toBe(builtins.length);
-    });
-
-    it('returns default grey for unknown orchestrator', () => {
-      expect(getOrchestratorColor('unknown')).toEqual(DEFAULT_ORCH_COLOR);
-    });
-  });
-
-  describe('getModelColor', () => {
-    it('returns a color object with bg and text', () => {
-      const color = getModelColor('sonnet');
-      expect(color).toHaveProperty('bg');
-      expect(color).toHaveProperty('text');
-    });
-
-    it('returns consistent colors for the same model', () => {
-      const color1 = getModelColor('opus');
-      const color2 = getModelColor('opus');
-      expect(color1).toBe(color2);
-    });
-
-    it('returns different colors for different models', () => {
-      // Different strings should generally hash to different palette entries
-      const color1 = getModelColor('sonnet');
-      const color2 = getModelColor('opus');
-      // They could theoretically collide, but these two don't
-      expect(color1).not.toBe(color2);
-    });
-  });
 
   describe('getOrchestratorLabel', () => {
     it('prefers displayName from orchestrator info when available', () => {

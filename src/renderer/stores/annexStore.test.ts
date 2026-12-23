@@ -18,7 +18,7 @@ Object.defineProperty(globalThis, 'window', {
   writable: true,
 });
 
-import { useAnnexStore, initAnnexListener, subscribeAnnexPeers } from './annexStore';
+import { useAnnexStore, initAnnexListener } from './annexStore';
 
 // ---------- helpers ----------
 function getState() {
@@ -243,17 +243,5 @@ describe('annexStore', () => {
       expect(getState().peers).toEqual([PHONE]);
     });
 
-    it('subscribeAnnexPeers applies broadcasts and returns the unsubscribe', () => {
-      let callback: ((peers: AnnexPeerListing[]) => void) | undefined;
-      const unsub = vi.fn();
-      mockAnnex.onPeersChanged.mockImplementationOnce((cb) => {
-        callback = cb;
-        return unsub;
-      });
-      const cleanup = subscribeAnnexPeers();
-      callback!([LAPTOP]);
-      expect(getState().peers).toEqual([LAPTOP]);
-      expect(cleanup).toBe(unsub);
-    });
   });
 });

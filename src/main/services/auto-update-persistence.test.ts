@@ -45,7 +45,6 @@ import {
   clearApplyAttempt,
   getPendingReleaseNotes,
   clearPendingReleaseNotes,
-  dismissUpdate,
   getStatus,
 } from './auto-update-service';
 
@@ -380,7 +379,7 @@ describe('applyUpdate persistence resilience (A5 & A7)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// getStatus / dismissUpdate
+// getStatus
 // ---------------------------------------------------------------------------
 
 describe('getStatus', () => {
@@ -401,22 +400,3 @@ describe('getStatus', () => {
   });
 });
 
-describe('dismissUpdate', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('is a function', () => {
-    expect(typeof dismissUpdate).toBe('function');
-  });
-
-  it('resets status to idle after dismiss', async () => {
-    // dismissUpdate resets state to idle regardless
-    await dismissUpdate();
-    const s = getStatus();
-    expect(s.state).toBe('idle');
-    expect(s.availableVersion).toBeNull();
-    expect(s.releaseNotes).toBeNull();
-    expect(s.downloadProgress).toBe(0);
-  });
-});

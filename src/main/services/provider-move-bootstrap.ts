@@ -201,10 +201,6 @@ export function formatPreservedQueueChunk(
   };
 }
 
-export function formatPreservedQueuePrompt(messages: readonly PreservedQueuedMessage[], maxChars = DEFAULT_MAX_QUEUE_CHUNK_CHARS): string {
-  return formatPreservedQueueChunk(messages, maxChars).text;
-}
-
 interface FoldedItem {
   kind: 'user' | 'assistant' | 'tool' | 'error';
   text: string;

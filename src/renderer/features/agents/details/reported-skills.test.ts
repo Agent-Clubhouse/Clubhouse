@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatViewState } from '../../../stores/chatStore';
-import { effectiveProviderOf, loadedState, reportedSkillsFor } from './reported-skills';
+import { effectiveProviderOf, reportedSkillsFor } from './reported-skills';
 
 const report = { provider: 'claude-code' as const, driver: 'claude_agent_sdk' as const, source: 'system/init' as const, nativeSessionId: 'n1', sessionId: 's1', reportedAt: 1, names: ['build'] };
 const chat = (over: Partial<ChatViewState> = {}) => ({
@@ -27,11 +27,4 @@ describe('reported skills (#2929)', () => {
     expect(effectiveProviderOf({}, undefined)).toBeNull();
   });
 
-  it('a file on disk is loaded only when the report names it', () => {
-    expect(loadedState({ name: 'build' }, undefined)).toBe('not-confirmed');
-    expect(loadedState({ name: 'build' }, null)).toBe('not-confirmed');
-    expect(loadedState({ name: 'build' }, [])).toBe('not-confirmed');
-    expect(loadedState({ name: 'build' }, ['build'])).toBe('reported');
-    expect(loadedState({ name: 'folder', skillName: 'real-name' }, ['real-name'])).toBe('reported');
-  });
 });

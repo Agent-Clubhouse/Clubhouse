@@ -1,7 +1,6 @@
 import { deleteReviewError, normalizedDeleteReview } from './delete-agents';
 import { canonical } from './canonical';
 import { GRANT_REQUEST_DETAILS_MAX } from './grant-requests';
-import { parseAgentAddress } from './agent-address';
 import type { MobileGrantRequest } from './mobile-control';
 import { CONNECTION_SWITCHES } from './connection-grants';
 
@@ -54,31 +53,6 @@ export function connectionApprovalView(row: ApprovalRow): ConnectionApprovalView
   } catch {
     // telemetry-exempt: unsafe stored arguments remain visible but cannot be approved here
     return view;
-  }
-}
-
-/**
- * Whether another computer's pending call involves this computer (#3654).
- * Only stored connection arguments confer ownership. Bare references belong
- * to the requesting computer; display text and lasting grant asks do not.
- */
-export function connectionApprovalInvolves(
-  row: ApprovalRow,
-  machine: string | null | undefined,
-): boolean {
-  if (!machine || !isConnectionApproval(row)) return false;
-  try {
-    const args: unknown = row.arguments ? JSON.parse(row.arguments) : null;
-    if (!args || typeof args !== 'object' || Array.isArray(args)) return false;
-    const { from, to } = args as Record<string, unknown>;
-    if (typeof from !== 'string' || !from || typeof to !== 'string' || !to) return false;
-    return [from, to].some((ref) => {
-      const end = parseAgentAddress(ref);
-      return !end.agentId.includes('@') && end.machine === machine.toLowerCase();
-    });
-  } catch {
-    // telemetry-exempt: malformed stored arguments confer no ownership
-    return false;
   }
 }
 

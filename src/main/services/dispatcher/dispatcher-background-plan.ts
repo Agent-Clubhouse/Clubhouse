@@ -119,9 +119,3 @@ export function backgroundActionSpecs(plan: DispatcherBehaviorPlan, dispatcherAg
   return specs;
 }
 
-/** Which kind of work a hidden Action does, by its name, or undefined for any other action. */
-export function backgroundWorkOf(name: string): BackgroundWork | undefined {
-  if (name === UPKEEP_NIGHTLY_ACTION || name === UPKEEP_IDLE_ACTION) return 'upkeep';
-  if (name === CHECK_IN_ACTION) return 'check_in';
-  return undefined;
-}

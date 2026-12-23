@@ -25,7 +25,6 @@ import {
   buildProviderMoveBootstrap,
   clearPreservedQueue,
   formatPreservedQueueChunk,
-  formatPreservedQueuePrompt,
   readPreservedQueue,
   removePreservedQueueMessages,
   savePreservedQueue,
@@ -168,7 +167,7 @@ describe('provider-move-bootstrap (#4765)', () => {
     expect(loaded[0].text).not.toContain(fakeKey);
     expect(loaded[1].text).toBe('Second queued message');
 
-    const prompt = formatPreservedQueuePrompt(loaded);
+    const prompt = formatPreservedQueueChunk(loaded).text;
     expect(prompt).toContain('Second queued message');
     expect(prompt).not.toContain(fakeKey);
 

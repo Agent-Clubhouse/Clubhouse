@@ -797,14 +797,6 @@ export function resizeRemoteBuffer(satelliteId: string, agentId: string, cols: n
 }
 
 /**
- * Get the locally cached buffer for a remote agent.
- * Returns the serialized terminal state from the local headless terminal.
- */
-export function getLocalRemoteBuffer(satelliteId: string, agentId: string): string {
-  return headlessTerminal.serialize(remoteBufferKey(satelliteId, agentId));
-}
-
-/**
  * A connection to this satellite ended: its mirrors stay, so views restore
  * while it's away, and each is seeded again once it's back.
  */
