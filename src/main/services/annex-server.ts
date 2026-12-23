@@ -3028,28 +3028,18 @@ function observePtyAgent(agentId: string): void {
   ptyObservationListeners.set(agentId, runtime.onStateChange(() => pushAgentObservation(agentId)));
 }
 
-// Chat read authority = current pairing + controller auth + exact agent/session.
-// Bind the registered durable by id and project, never a name or event-provided recipient.
-function captureInstallationChat(origin: InstallationOutput): ChatEventListener | undefined {
-  const { agentId, sessionId } = origin;
-  const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
-  if (!server) return;
-  // Account for missed live output at publication even if every socket was
-  // excluded at capture. Never carry an old cursor into a restarted server.
-  const gap = () => {
-    if (wss === server && generation === serverGeneration) pushWithheldEvent('controllers');
-  };
-  if (!server.clients.size) return gap;
+/** The chat an event came from, held to this server run, its project, its saved agent, its registration and its session. Undefined unless all are live. */
+function captureLiveChat(server: WebSocketServer, origin: Pick<InstallationOutput, 'agentId' | 'sessionId' | 'isRuntime'>) {
+  const { agentId, sessionId } = origin, generation = serverGeneration, epoch = mobileCommands.epoch;
   const runtime = getAgentRuntime(agentId), registration = agentRegistry.get(agentId);
   if (!tlsServer || runtime?.kind !== 'chat' || !origin.isRuntime(runtime)
-    || registration?.runtime !== 'chat' || !registration.nonce) return gap;
+    || registration?.runtime !== 'chat' || !registration.nonce) return undefined;
   const { nonce, projectPath } = registration;
   const projects = projectStore.projectRegistryMutationState();
-  const native = runtime.getNativeSessionId?.(), display = runtime.getDisplayRunId?.();
   const durable = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-  if (projects.pending || !durable || durable.id !== agentId || isDisposedAgent(durable) || durable.controllerHelper) return gap;
+  if (projects.pending || !durable || durable.id !== agentId || isDisposedAgent(durable) || durable.controllerHelper) return undefined;
   const identity = heldAgentIdentityKey(durable);
-  const readable = () => {
+  const current = () => {
     const now = projectStore.projectRegistryMutationState();
     const agent = agentConfig.peekCachedDurableConfig(projectPath, agentId);
     return !!tlsServer && wss === server && generation === serverGeneration && epoch === mobileCommands.epoch
@@ -3057,9 +3047,27 @@ function captureInstallationChat(origin: InstallationOutput): ChatEventListener 
       && !agent.controllerHelper && heldAgentIdentityKey(agent) === identity && agentRegistry.get(agentId) === registration
       && registration.nonce === nonce && registration.projectPath === projectPath && registration.runtime === 'chat'
       && getAgentRuntime(agentId) === runtime && runtime.agentId === agentId && runtime.isRunning()
-      && !['sleeping', 'error'].includes(runtime.getState()) && runtime.getSessionId?.() === sessionId
-      && runtime.getNativeSessionId?.() === native && runtime.getDisplayRunId?.() === display && !origin.stale();
+      && !['sleeping', 'error'].includes(runtime.getState()) && runtime.getSessionId?.() === sessionId;
   };
+  return { runtime, current };
+}
+
+// Chat read authority = current pairing + controller auth + exact agent/session.
+// Bind the registered durable by id and project, never a name or event-provided recipient.
+function captureInstallationChat(origin: InstallationOutput): ChatEventListener | undefined {
+  const { agentId, sessionId } = origin;
+  const server = wss, generation = serverGeneration;
+  if (!server) return;
+  // Account for missed live output at publication even if every socket was
+  // excluded at capture. Never carry an old cursor into a restarted server.
+  const gap = () => {
+    if (wss === server && generation === serverGeneration) pushWithheldEvent('controllers');
+  };
+  if (!server.clients.size) return gap;
+  const chat = captureLiveChat(server, origin);
+  if (!chat) return gap;
+  const { runtime } = chat, native = runtime.getNativeSessionId?.(), display = runtime.getDisplayRunId?.();
+  const readable = () => chat.current() && runtime.getNativeSessionId?.() === native && runtime.getDisplayRunId?.() === display && !origin.stale();
   const audience = new Map<WebSocket, () => boolean>();
   for (const ws of server.clients) {
     const socket = captureSocket(server, ws);
@@ -5924,27 +5932,12 @@ function incompleteInstallationPrompt(request: permissionQueue.PendingPermission
 
 /** Bind a live prompt to this server run, registered durable, runtime and original paired viewers. */
 function captureInstallationPermission(origin: permissionQueue.InstallationPermissionOrigin) {
-  const { agentId, sessionId } = origin;
-  const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
-  const runtime = getAgentRuntime(agentId), registration = agentRegistry.get(agentId);
-  if (!server || !tlsServer || runtime?.kind !== 'chat' || !origin.isRuntime(runtime)
-    || registration?.runtime !== 'chat' || !registration.nonce) return;
-  const { projectPath, nonce } = registration;
-  const projects = projectStore.projectRegistryMutationState();
-  const durable = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-  if (projects.pending || !durable || durable.id !== agentId || durable.controllerHelper || isDisposedAgent(durable)) return;
-  const identity = heldAgentIdentityKey(durable);
-  const currentAgent = () => {
-    const now = projectStore.projectRegistryMutationState();
-    const agent = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-    return !!tlsServer && wss === server && generation === serverGeneration && epoch === mobileCommands.epoch
-      && !now.pending && now.generation === projects.generation && agent?.id === agentId && !isDisposedAgent(agent)
-      && !agent.controllerHelper && !isDisabledDispatcherId(agentId) && !activeDispatcher(agentId) && !mobileDispatcherHelpers.isKnownHelperId(agentId)
-      && heldAgentIdentityKey(agent) === identity && agentRegistry.get(agentId) === registration
-      && registration.nonce === nonce && registration.projectPath === projectPath && registration.runtime === 'chat'
-      && getAgentRuntime(agentId) === runtime && runtime.agentId === agentId && runtime.isRunning()
-      && !['sleeping', 'error'].includes(runtime.getState()) && runtime.getSessionId?.() === sessionId && origin.current();
-  };
+  const { agentId } = origin, server = wss;
+  if (!server) return;
+  const chat = captureLiveChat(server, origin);
+  if (!chat) return;
+  const currentAgent = () => chat.current() && !isDisabledDispatcherId(agentId) && !activeDispatcher(agentId)
+    && !mobileDispatcherHelpers.isKnownHelperId(agentId) && origin.current();
   if (!currentAgent()) return;
   const viewers = new Map<WebSocket, { fingerprint: string; current: () => boolean }>();
   for (const ws of server.clients) {
