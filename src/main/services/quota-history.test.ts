@@ -4,7 +4,7 @@ import * as path from 'path';
 import { app } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { QuotaWindow } from '../../shared/helper-routing';
-import { QUOTA_HISTORY_MAX_SAMPLES, QUOTA_HISTORY_MIN_GAP_MS, QUOTA_HISTORY_RETENTION_MS, QUOTA_HISTORY_MAX_WINDOWS, QUOTA_HISTORY_BUCKET_MS, compactQuotaHistory, quotaHistory, quotaHistoryV2, quotaHistorySummary, recordQuotaHistory, readQuotaPacingCohorts, recordQuotaPacingCohorts } from './quota-history';
+import { QUOTA_HISTORY_MAX_SAMPLES, QUOTA_HISTORY_MIN_GAP_MS, QUOTA_HISTORY_RETENTION_MS, QUOTA_HISTORY_MAX_WINDOWS, QUOTA_HISTORY_BUCKET_MS, compactQuotaHistory, quotaHistory, quotaHistoryV2, recordQuotaHistory, readQuotaPacingCohorts, recordQuotaPacingCohorts } from './quota-history';
 import { QuotaPacingTracker, setQuotaPacingPersistence, observeQuotaPacingSample, peekQuotaPacingRatio, _resetQuotaPacingForTesting } from './helper-quota-pacing';
 import type { QuotaView } from '../../shared/helper-routing';
 import type { QuotaHistorySampleV2 } from '../../shared/quota-pace';
@@ -165,10 +165,10 @@ describe('v2 durable time series', () => {
     expect(windows.every((w) => w.length === QUOTA_HISTORY_MAX_SAMPLES)).toBe(true);
   });
 
-  it('queries an inclusive range and returns detached summaries and samples', () => {
+  it('queries an inclusive range and returns detached samples', () => {
     recordQuotaHistory('codex-cli', [week(10, NOW)], NOW);
     recordQuotaHistory('codex-cli', [week(20, NOW + 60_000)], NOW + 60_000);
-    expect(quotaHistorySummary('codex-cli', { since: NOW + 60_000 }).weekly).toEqual({ sampleCount: 1, firstAt: NOW + 60_000, lastAt: NOW + 60_000, minUsedPercent: 20, maxUsedPercent: 20 });
+    expect(quotaHistoryV2('codex-cli', { since: NOW + 60_000 }).weekly).toEqual([{ at: NOW + 60_000, usedPercent: 20, resetsAt: RESET }]);
     const copy = quotaHistoryV2('codex-cli').weekly;
     (copy[0] as QuotaHistorySampleV2).usedPercent = 99;
     expect(quotaHistory('codex-cli').weekly[0][1]).toBe(10);

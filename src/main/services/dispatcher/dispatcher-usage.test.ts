@@ -20,7 +20,6 @@ import {
   _resetDispatcherUsageForTesting,
   _setDispatcherUsageDepsForTesting,
   clearDispatcherBackgroundWork,
-  getDispatcherUsageDays,
   getDispatcherUsageSplit,
   noteDispatcherBackgroundWork,
   startDispatcherUsage,
@@ -122,7 +121,6 @@ describe('Dispatcher usage is split into conversations and background work', () 
     setDeps();
     expect(getDispatcherUsageSplit(DAY).background.input).toBe(10);
     expect(getDispatcherUsageSplit().conversations.input).toBe(20);
-    expect(getDispatcherUsageDays().map((d) => d.day)).toEqual([DAY, '2026-11-10']);
   });
 
   it('a save under way writes to the file it started with', async () => {

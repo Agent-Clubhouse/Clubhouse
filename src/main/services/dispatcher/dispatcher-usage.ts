@@ -264,12 +264,6 @@ export function getDispatcherUsageSplit(day: string = dayKey(new Date(now()))): 
   return split ? structuredClone(split) : emptyUsageSplit(day);
 }
 
-/** Every day kept, oldest first. */
-export function getDispatcherUsageDays(): DispatcherUsageSplit[] {
-  load();
-  return [...days.values()].sort((a, b) => a.day.localeCompare(b.day)).map((s) => structuredClone(s));
-}
-
 /** Start counting. Idempotent. */
 export function startDispatcherUsage(): void {
   if (stopListening) return;
