@@ -591,6 +591,8 @@ describe('transcript hardening (#2198)', () => {
   });
 
   it('appends without rewriting the index or re-checking the file each time', async () => {
+    // The first load saves a real index, and on Windows may wait to retry the rename: before the timers are faked.
+    await lastSeqFor('agent-1', 's1');
     // The index is saved on a one-second timer, which a slow computer can reach before the last append.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     await appendChatEvent(ev(1));
@@ -607,6 +609,7 @@ describe('transcript hardening (#2198)', () => {
   });
 
   it('saves the index shortly after appends stop', async () => {
+    await lastSeqFor('agent-1', 's1');
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     await appendChatEvent(ev(1));
     await appendChatEvent(ev(2));
