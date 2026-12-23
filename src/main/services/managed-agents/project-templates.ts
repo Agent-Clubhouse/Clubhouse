@@ -37,7 +37,7 @@ import {
 import type { CatalogEntry } from '../../../shared/asset-catalog-types';
 import { entries, missing, readFile, refuseDuplicateKeys, safeName, SourceError, sourceProblem } from './discovery';
 import { addedParts, projectPartKey, readRepoParts, registeredProject, type PartMeta, type ProjectRef } from './project-parts';
-import { builtinPart, checkTemplateSettings, freeName, ManagedError, type ManagedAgentsService } from './service';
+import { applyPushedSettings, builtinPart, checkTemplateSettings, freeName, ManagedError, type ManagedAgentsService } from './service';
 import { isRecord } from '../../../shared/records';
 
 const TEMPLATES = `${PROJECT_PARTS_FOLDER}/templates`;
@@ -381,16 +381,8 @@ export async function updateProjectTemplate(
   if (r.hash !== hash) throw new ManagedError('stale', 'It changed in the repository since you reviewed it. Review it again.');
   refuseUnresolved(r.refs);
   const results = await service.pushTemplate(templateId, r.next, choice.targets);
-  const failed: Array<{ agentId: string; message: string }> = [];
-  const applied: Array<{ projectPath: string; agentId: string }> = [];
-  for (const t of results) {
-    if (t.failed) { failed.push({ agentId: t.agentId, message: t.failed }); continue; }
-    try {
-      await applySettings(t.projectPath, t.agentId, t.settings);
-      if (Object.keys(t.settings).length > 0) applied.push({ projectPath: t.projectPath, agentId: t.agentId });
-    } catch (err) { /* telemetry-exempt: reported per agent to the person */ failed.push({ agentId: t.agentId, message: err instanceof Error ? err.message : String(err) }); }
-  }
-  await service.setTemplateProjectHash(templateId, { projectHash: r.hash, ...(applied.length > 0 && { applied }) });
+  const { failed, settled } = await applyPushedSettings(results, (t) => applySettings(t.projectPath, t.agentId, t.settings));
+  await service.setTemplateProjectHash(templateId, { projectHash: r.hash, applied: settled });
   return { failed };
 }
 

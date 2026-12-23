@@ -80,6 +80,7 @@ import { copiesRemoved, findPersonaCopies, PERSONA_BUILTIN_BLOCK, removePersonaC
 import type { ManagedRestartReceipt } from './activation-receipts';
 import { replaceAsciiControl } from '../../../shared/ascii-control';
 import { pickTruthy } from '../../../shared/records';
+import { errorText } from '../../../shared/error-text';
 
 export class ManagedError extends Error {
   /**
@@ -338,7 +339,7 @@ async function auditManaged(key: string, targetId?: string): Promise<void> {
     await auditChanged('app', key, targetId);
   } catch (err) {
     // telemetry-exempt: the change it describes has happened, and the log says the record is missing
-    appLog('core:managed', 'warn', 'Could not record a managed agents write', { meta: { key, error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:managed', 'warn', 'Could not record a managed agents write', { meta: { key, error: errorText(err) } });
   }
 }
 
@@ -348,7 +349,7 @@ async function auditManagedSetting(key: string, before: unknown, after: unknown)
     await auditChanges('app', 'managed', undefined, { [key]: before }, { [key]: after }, { [key]: 'value' });
   } catch (err) {
     // telemetry-exempt: the change it describes has happened, and the log says the record is missing
-    appLog('core:managed', 'warn', 'Could not record a managed setting change', { meta: { key, error: err instanceof Error ? err.message : String(err) } });
+    appLog('core:managed', 'warn', 'Could not record a managed setting change', { meta: { key, error: errorText(err) } });
   }
 }
 
@@ -588,7 +589,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       }
     } catch (err) {
       // telemetry-exempt: logged; removal keeps one copy of each persona.
-      appLog('core:managed', 'warn', 'Could not tell where a block with persona copies is used; removal keeps one copy', { meta: { partId: blockId, error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:managed', 'warn', 'Could not tell where a block with persona copies is used; removal keeps one copy', { meta: { partId: blockId, error: errorText(err) } });
       return new Map(personaIds.map((p) => [p, 'one']));
     }
     return keep;
@@ -665,7 +666,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       }
     } catch (err) {
       // telemetry-exempt: logged; nothing is dropped, and a later push looks again.
-      appLog('core:managed', 'warn', 'Could not tell which template push retries are for agents that are gone', { meta: { templateId: id, error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:managed', 'warn', 'Could not tell which template push retries are for agents that are gone', { meta: { templateId: id, error: errorText(err) } });
       return [];
     }
     return gone;
@@ -809,7 +810,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       } catch (err) {
         // telemetry-exempt: logged below with the other unreadable projects; the retired parts stay installed.
         incomplete = true;
-        appLog('core:managed', 'warn', 'Could not read a project\'s agents while adopting retired built-ins', { meta: { error: err instanceof Error ? err.message : String(err) } });
+        appLog('core:managed', 'warn', 'Could not read a project\'s agents while adopting retired built-ins', { meta: { error: errorText(err) } });
       }
     }
     if (incomplete) appLog('core:managed', 'warn', 'Some projects or their agents could not be read; retired built-ins stay installed until they can', { meta: { projects: registered.projects.length } });
@@ -1319,7 +1320,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         });
       } catch (err) {
         // telemetry-exempt: logged here and rethrown with what is done and what is left.
-        appLog('core:managed', 'warn', 'Library part deletion is incomplete after catalog commit', { meta: { partId: entry.id, updated, users: users.length, error: err instanceof Error ? err.message : String(err) } });
+        appLog('core:managed', 'warn', 'Library part deletion is incomplete after catalog commit', { meta: { partId: entry.id, updated, users: users.length, error: errorText(err) } });
         const names = users.map(({ agent }) => agent.name);
         throw new ManagedPartDeletionError({
           name: entry.name,
@@ -1640,7 +1641,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         await state.update((s) => replaceMissed(s, id, applied, byAgent));
       } catch (err) {
         // Left listed, a change the agent already has is not offered again.
-        appLog('core:managed', 'warn', 'Could not clear what a template push left to retry', { meta: { templateId: id, error: err instanceof Error ? err.message : String(err) } });
+        appLog('core:managed', 'warn', 'Could not clear what a template push left to retry', { meta: { templateId: id, error: errorText(err) } });
       }
     },
 
@@ -1724,7 +1725,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         } catch (err) {
           if (err instanceof Error && err.name === 'ManagedParityRevokedError') throw err;
           // telemetry-exempt: reported to the caller per agent, and shown in the push dialog.
-          settingsOut.push({ ...target, settings: {}, changed: false, failed: err instanceof Error ? err.message : String(err) });
+          settingsOut.push({ ...target, settings: {}, changed: false, failed: errorText(err) });
           keep(target, own);
         }
       }
@@ -1927,6 +1928,30 @@ export interface TemplatePushResult {
   /** Whether the push changed this agent. False when nothing applied, or it failed. */
   changed: boolean;
   failed?: string;
+}
+
+/**
+ * Apply a push's settings to the agents it changed. `settled` are the ones whose
+ * settings are now on them, for settleTemplatePush. Each agent that failed, in
+ * the push or here, is reported with the reason, and the others still get theirs.
+ */
+export async function applyPushedSettings(results: readonly TemplatePushResult[], apply: (result: TemplatePushResult) => Promise<void>): Promise<{ failed: Array<{ agentId: string; message: string }>; settled: PushedAgent[]; applied: number }> {
+  const failed: Array<{ agentId: string; message: string }> = [];
+  const settled: PushedAgent[] = [];
+  let applied = 0;
+  for (const r of results) {
+    if (r.failed) { failed.push({ agentId: r.agentId, message: r.failed }); continue; }
+    if (!r.changed) continue;
+    try {
+      await apply(r);
+      applied++;
+      if (Object.keys(r.settings).length > 0) settled.push({ projectPath: r.projectPath, agentId: r.agentId });
+    } catch (err) {
+      // telemetry-exempt: reported to the caller per agent
+      failed.push({ agentId: r.agentId, message: errorText(err) });
+    }
+  }
+  return { failed, settled, applied };
 }
 
 /** A fixed row or a Helper control row: well-formed, but never kept in a template. */
@@ -2247,7 +2272,7 @@ export function checkTemplateSettings(raw: unknown): ManagedTemplateSettings {
       validateOrchestrationPatch(s.orchestration);
     } catch (err) {
       // telemetry-exempt: refused to the caller with the reason.
-      bad(`orchestration is invalid (${err instanceof Error ? err.message : String(err)})`);
+      bad(`orchestration is invalid (${errorText(err)})`);
     }
   }
   return templateSettingsToKeep(s as ManagedTemplateSettings);
