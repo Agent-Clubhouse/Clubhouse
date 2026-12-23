@@ -11927,7 +11927,7 @@ function cutOffPeer(fingerprint: string): void {
  * is refused with 401 peer_not_paired, then its open sockets close.
  */
 export function revokePeer(fingerprint: string): boolean {
-  // A network member is removed everywhere: every member hears before it's cut off (#3061).
+  // Every member is told of a network member's removal before it's cut off (#3061); each decides whether it takes it.
   membership.noteLocalRemoval(fingerprint);
   // A removed phone hears it on its open connections now, before they're cut: its own fingerprint in removals (#3062).
   if (isPhoneMember(fingerprint)) tellPhoneNow(fingerprint);
