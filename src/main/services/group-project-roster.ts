@@ -432,16 +432,7 @@ class GroupProjectRosterService {
 
   /** For tests. */
   _resetForTesting(): void {
-    this.link = null;
-    this.asks.clear();
-    this.memory.clear();
-    this.inflight.clear();
-    this.unsupported.clear();
-    this.announced.clear();
-    this.tellings = 0;
-    this.toldHosts.clear();
-    this.toldRosters.clear();
-    this.askedFrom.clear();
+    Object.assign(this, new GroupProjectRosterService());
   }
 }
 
