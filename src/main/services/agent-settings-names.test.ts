@@ -376,6 +376,8 @@ describe('agent-settings-service name validation and containment', () => {
       fs.mkdirSync(localTargetDir, { recursive: true });
       fs.mkdirSync(sourceTargetDir, { recursive: true });
       fs.mkdirSync(sourceTmplTargetDir, { recursive: true });
+      const leafAliasDir = path.join(sourceSkillRoot, 'leaf-alias');
+      fs.mkdirSync(leafAliasDir);
 
       fs.writeFileSync(path.join(localTargetDir, 'SKILL.md'), ALT_SENTINEL_CONTENT, 'utf-8');
       fs.writeFileSync(path.join(sourceTargetDir, 'SKILL.md'), ALT_SENTINEL_CONTENT, 'utf-8');
@@ -385,6 +387,7 @@ describe('agent-settings-service name validation and containment', () => {
         !trySymlink(localTargetDir, path.join(localRoot, 'dir-alias'), 'dir')
         || !trySymlink(sourceTargetDir, path.join(sourceSkillRoot, 'dir-alias'), 'dir')
         || !trySymlink(sourceTmplTargetDir, path.join(sourceTmplRoot, 'dir-alias'), 'dir')
+        || !trySymlink(path.join(sourceTargetDir, 'SKILL.md'), path.join(leafAliasDir, 'SKILL.md'), 'file')
       ) {
         return; // Skipped on Windows without symlink privileges.
       }
@@ -392,6 +395,7 @@ describe('agent-settings-service name validation and containment', () => {
       const ops: Array<() => Promise<unknown>> = [
         () => deleteSkill(worktree, 'dir-alias'),
         () => writeSourceSkillContent(project, 'dir-alias', 'OVERWRITTEN'),
+        () => writeSourceSkillContent(project, 'leaf-alias', 'OVERWRITTEN'),
         () => deleteSourceSkill(project, 'dir-alias'),
         () => writeSourceAgentTemplateContent(project, 'dir-alias', 'OVERWRITTEN'),
         () => deleteSourceAgentTemplate(project, 'dir-alias'),
@@ -412,7 +416,7 @@ describe('agent-settings-service name validation and containment', () => {
       expect(fs.readFileSync(path.join(localTargetDir, 'SKILL.md'), 'utf-8')).toBe(ALT_SENTINEL_CONTENT);
       expect(fs.readFileSync(path.join(sourceTargetDir, 'SKILL.md'), 'utf-8')).toBe(ALT_SENTINEL_CONTENT);
       expect(fs.readFileSync(path.join(sourceTmplTargetDir, 'README.md'), 'utf-8')).toBe(ALT_SENTINEL_CONTENT);
-      expect((await listSourceSkills(project)).map((s) => s.name)).toEqual(['real-skill']);
+      expect((await listSourceSkills(project)).map((s) => s.name).sort()).toEqual(['leaf-alias', 'real-skill']);
       expect((await listSourceAgentTemplates(project)).map((t) => t.name)).toEqual(['real-tmpl']);
     });
 
