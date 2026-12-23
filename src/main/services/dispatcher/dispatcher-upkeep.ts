@@ -41,6 +41,7 @@ import {
 } from './dispatcher-memory';
 import { isoWeekOf, linkTargets, monthOfWeek, rollUpTimeline, type RollupResult } from './dispatcher-memory-timeline';
 import { orIfMissing } from '../../util/missing-file';
+import { pathExists } from '../fs-utils';
 import type { DispatcherMemoryHealth } from '../../telemetry/dispatcher-telemetry';
 import { CALLS_DIR, pendingCallSummaries, retiredCallLogs } from './dispatcher-memory-calls';
 
@@ -88,16 +89,6 @@ export interface UpkeepReport {
   retiredCalls?: string[];
   /** Voice call pages still waiting for a summary, for the summary retry. */
   pendingCallSummaries?: string[];
-}
-
-async function defaultFileExists(file: string): Promise<boolean> {
-  try {
-    await fsp.stat(file);
-    return true;
-  } catch {
-    // telemetry-exempt: missing or unreadable both count as gone
-    return false;
-  }
 }
 
 /**
@@ -325,7 +316,7 @@ function citedFiles(root: string, page: string, text: string): string[] {
 
 export async function runMemoryUpkeep(now: Date, options: UpkeepOptions = {}): Promise<UpkeepReport> {
   const root = memoryPaths(options.root).root;
-  const fileExists = options.fileExists ?? defaultFileExists;
+  const fileExists = options.fileExists ?? pathExists;
   const report: UpkeepReport = { rolledUp: { days: [], weeks: [] }, linksFixed: [], archived: [], brokenLinks: [], missingSources: [], conflictingPages: [], directEdits: [], neglectedPages: [], changed: false };
   if ((await readIfExists(path.join(root, 'index.md'))) === null && (await snapshot(root)).size === 0) return report;
 

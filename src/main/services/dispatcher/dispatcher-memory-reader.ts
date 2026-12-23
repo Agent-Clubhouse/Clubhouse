@@ -7,6 +7,7 @@
  */
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { pathExists } from '../fs-utils';
 import { getDispatcherMemoryPath } from './dispatcher-paths';
 import { capIndex, readIndex, recordMemoryRead, relativeMemoryPage, MEMORY_HISTORY_DIR } from './dispatcher-memory';
 
@@ -30,10 +31,6 @@ export class MemoryReadError extends Error {}
 function isInside(root: string, target: string): boolean {
   const rel = path.relative(root, target);
   return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
-async function exists(p: string): Promise<boolean> {
-  return fsp.access(p).then(() => true, () => false);
 }
 
 /** The memory pages under a real memory folder, links never followed, at most MAX_MEMORY_PAGES_LISTED. */
@@ -102,7 +99,7 @@ export async function resolveMemoryPage(page: string, root: string, writing = fa
  * is a `.md` path relative to the memory folder, such as `agents/webapp-lead.md`.
  */
 export async function readDispatcherMemory(page?: string, root: string = getDispatcherMemoryPath()): Promise<MemoryRead> {
-  if (!(await exists(root))) return { text: 'There is no memory yet.', pages: [] };
+  if (!(await pathExists(root))) return { text: 'There is no memory yet.', pages: [] };
   const realRoot = await fsp.realpath(root);
 
   if (page === undefined || page.trim() === '' || page.trim() === 'index.md') {

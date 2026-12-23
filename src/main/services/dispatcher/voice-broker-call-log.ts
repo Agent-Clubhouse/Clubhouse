@@ -22,6 +22,7 @@
  * posts none and finish() reports cardMessageId null, which the broker's
  * contract allows.
  */
+import { errorKind } from '../../../shared/error-text';
 import { appLog } from '../log-service';
 import type { VoiceCallLog as StoredCallLog } from '../voice/voice-call-log';
 import { MAX_CALL_TRANSCRIPT_CHARS } from '../voice/voice-call-log';
@@ -101,10 +102,6 @@ function isTurn(v: unknown): v is VoiceCallTurn {
   return (t.speaker === 'person' || t.speaker === 'voice') && isText(t.at, 64) && typeof t.text === 'string';
 }
 
-function kindOf(err: unknown): string {
-  return err instanceof Error ? err.name : typeof err;
-}
-
 export function createBrokerCallLog(over: Partial<BrokerCallLogDeps> = {}): VoiceCallLog {
   const deps: BrokerCallLogDeps = { ...defaultDeps, ...over };
   const entries = new Map<string, Entry>();
@@ -137,7 +134,7 @@ export function createBrokerCallLog(over: Partial<BrokerCallLogDeps> = {}): Voic
       });
     } catch (err) {
       // telemetry-exempt: kind only; the turns stay in memory, so the transcript stays readable
-      appLog(NS, 'warn', 'Could not store the voice call log', { meta: { kind: kindOf(err) } });
+      appLog(NS, 'warn', 'Could not store the voice call log', { meta: { kind: errorKind(err) } });
     }
     if (!stored) {
       // Nothing said, voice off, or the write failed: no page, no summary; the turns stay readable.
@@ -150,14 +147,14 @@ export function createBrokerCallLog(over: Partial<BrokerCallLogDeps> = {}): Voic
         await stored.summary;
       } catch (err) {
         // telemetry-exempt: the Dispatcher's call log logs its own summary failures; kind only
-        appLog(NS, 'warn', 'Voice call summary failed', { meta: { kind: kindOf(err) } });
+        appLog(NS, 'warn', 'Voice call summary failed', { meta: { kind: errorKind(err) } });
       }
       try {
         const page = await deps.read(stored.page, deps.memoryRoot());
         if (page) adopt(e, page);
       } catch (err) {
         // telemetry-exempt: kind only; the record reads the page again later
-        appLog(NS, 'warn', 'Could not read the voice call log', { meta: { kind: kindOf(err) } });
+        appLog(NS, 'warn', 'Could not read the voice call log', { meta: { kind: errorKind(err) } });
       }
     }
     return { status: e.status, cardMessageId: null };

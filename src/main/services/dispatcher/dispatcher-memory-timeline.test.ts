@@ -6,7 +6,7 @@ import * as path from 'path';
 
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => '/nonexistent-base-dir' }));
 
-import { appendTimeline, isoWeekOf, linkTargets, rollUpTimeline } from './dispatcher-memory-timeline';
+import { appendTimeline, isoWeekOf, rollUpTimeline } from './dispatcher-memory-timeline';
 
 let root: string;
 let timeline: string;

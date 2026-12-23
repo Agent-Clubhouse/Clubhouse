@@ -25,6 +25,7 @@ import { serialQueue } from '../../util/serial-queue';
  */
 import * as path from 'path';
 import type { DispatcherBehaviorPlan } from '../../../shared/dispatcher-behavior';
+import { errorKind } from '../../../shared/error-text';
 import { actionsReady, ensureAppAction, ensureAppSubscription, removeAppAction, setAppActionGate, type AppActionGate } from '../actions';
 import { getBaseDirPath } from '../base-dir';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
@@ -103,7 +104,7 @@ const defaultDeps: BackgroundDeps = {
     void import('./dispatcher-voice-call-log')
       .then(({ retryPendingCallSummaries }) => retryPendingCallSummaries(pages, root))
       .catch((err: unknown) => {
-        appLog(NS, 'warn', 'Voice call summary retry failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+        appLog(NS, 'warn', 'Voice call summary retry failed', { meta: { kind: errorKind(err) } });
       });
   },
 };

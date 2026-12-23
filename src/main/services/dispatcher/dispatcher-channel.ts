@@ -22,6 +22,7 @@
  */
 import * as path from 'path';
 import { validatePaneOpen } from '../../../shared/agent-panel-mcp';
+import { errorKind } from '../../../shared/error-text';
 import * as agentConfig from '../agent-config';
 import * as agentSystem from '../agent-system';
 import { appLog } from '../log-service';
@@ -162,7 +163,7 @@ export function registerActiveVoiceCallSink(sink: ActiveVoiceCallSink): (unspoke
     for (const msg of toFlush) {
       void deliverUpdateToChat(msg).catch((err: unknown) => {
         appLog(NS, 'warn', 'Unspoken voice update could not be flushed to chat', {
-          meta: { kind: err instanceof Error ? err.name : typeof err },
+          meta: { kind: errorKind(err) },
         });
       });
     }
@@ -189,7 +190,7 @@ function deliverToActiveVoiceSink(
     // telemetry-exempt: logged by kind; caller falls back to notDelivered.
     entry.pending.delete(deliveryId);
     appLog(NS, 'warn', 'Active voice call sink failed to accept update', {
-      meta: { kind: err instanceof Error ? err.name : typeof err },
+      meta: { kind: errorKind(err) },
     });
     return false;
   }

@@ -18,6 +18,7 @@
  */
 import * as fsp from 'fs/promises';
 import type { ChatEvent } from '../../../shared/chat';
+import { errorKind } from '../../../shared/error-text';
 import { assertExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
 import type { OrchestratorId } from '../../orchestrators';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
@@ -224,7 +225,7 @@ export async function runCallSummaryHelper(request: { callId: string; prompt: st
     });
   } catch (err) {
     // telemetry-exempt: returned as a failure; the call log stays pending
-    appLog(NS, 'warn', 'Voice call summary helper failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    appLog(NS, 'warn', 'Voice call summary helper failed', { meta: { kind: errorKind(err) } });
     return { ok: false, reason: 'error', ran: true };
   } finally {
     await disposeOneShotControllerHelper(helperId, storePath, {
