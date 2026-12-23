@@ -490,17 +490,12 @@ function evaluateProviderNearLimitForUser(providerId: string, now: number): void
   const key = providerUserAlertKey(providerId, result.limitingWindow);
   const prev = userAlertedWindows.get(key);
 
-  if (prev) {
-    if (prev.resetsAtMs !== null && resetsAtMs !== null && !sameReset(prev.resetsAtMs, resetsAtMs)) {
-      userAlertedWindows.delete(key);
-    } else if (prev.resetsAtMs === null && resetsAtMs !== null) {
-      // Same recent window now reports a real reset timestamp: attach it so reset re-arms cleanly, without double-notifying.
-      prev.resetsAtMs = resetsAtMs;
-      return;
-    } else {
-      return;
-    }
+  if (prev && (prev.resetsAtMs === null || resetsAtMs === null || sameReset(prev.resetsAtMs, resetsAtMs))) {
+    // When the same recent window now reports a real reset timestamp, attach it so reset re-arms cleanly, without double-notifying.
+    prev.resetsAtMs ??= resetsAtMs;
+    return;
   }
+  userAlertedWindows.delete(key);
 
   const notifSettings = deps.getNotificationSettings();
   if (!notifSettings.enabled) return;
