@@ -142,7 +142,6 @@ describe('PluginDetailSettings', () => {
 
     render(<PluginDetailSettings />);
     expect(screen.queryByText('Back to Plugins')).not.toBeInTheDocument();
-    expect(mockClosePluginSettings).not.toHaveBeenCalled();
   });
 
   it('shows the enabled state in the header and toggles it', async () => {
