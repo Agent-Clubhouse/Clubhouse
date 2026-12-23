@@ -121,7 +121,7 @@ export function _setAgentCardsForTesting(cards: AgentCards | null): void {
   instance = cards;
 }
 
-function logFailure(what: string) {
+function failed(what: string) {
   return (err: unknown): void => {
     // telemetry-exempt: logged; the next change tries again
     logFailure(NS, `Agent cards: ${what} failed`, err);
@@ -143,7 +143,7 @@ export function watchAgentCards(cards: AgentCards = getAgentCards()): () => void
     const paths = all ? undefined : new Set(dirty);
     all = false;
     dirty.clear();
-    cards.sync(paths).catch(logFailure('sync'));
+    cards.sync(paths).catch(failed('sync'));
   };
   // Coalesce a burst of config writes, and stay out of the writer's call stack.
   const schedule = (): void => {
@@ -158,9 +158,9 @@ export function watchAgentCards(cards: AgentCards = getAgentCards()): () => void
     }),
     onDispatcherChanged(() => { all = true; schedule(); }),
     projectStore.onProjectsChanged(() => { all = true; schedule(); }),
-    bindingManager.onChange((agentId) => { cards.deliver(agentId).catch(logFailure('delivery')); }),
+    bindingManager.onChange((agentId) => { cards.deliver(agentId).catch(failed('delivery')); }),
     onAppEvent((event) => {
-      if (event.type === 'turn.ended') cards.deliver(event.agentId).catch(logFailure('delivery'));
+      if (event.type === 'turn.ended') cards.deliver(event.agentId).catch(failed('delivery'));
     }),
   ];
   schedule();
