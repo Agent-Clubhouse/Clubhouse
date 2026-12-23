@@ -549,51 +549,27 @@ function SettingsSummary({ rows, running }: { rows: ManagedSettingsRow[]; runnin
 /** What the CLI reads besides the setup: files Clubhouse can't move or turn off, and the ones it turned off. */
 function OutsideTheSetup({ preview }: { preview: ManagedPreview }) {
   const cli = preview.cliName ?? 'the CLI';
-  const list = (paths: string[], testId: string, prefix = '') => (
-    <ul className="flex flex-col gap-0.5 text-xs font-mono text-ctp-text" data-testid={testId}>
-      {paths.map((p) => <li key={p} className="truncate">{prefix}{p}</li>)}
-    </ul>
+  const section = (title: string, paths: string[] | undefined, testId: string, note?: string, prefix = '') => !!paths?.length && (
+    <section>
+      <h3 className="text-[13px] font-semibold text-ctp-text mb-1">{title}</h3>
+      {note && <p className="text-xs text-ctp-overlay1 mb-1">{note}</p>}
+      <ul className="flex flex-col gap-0.5 text-xs font-mono text-ctp-text" data-testid={testId}>
+        {paths.map((p) => <li key={p} className="truncate">{prefix}{p}</li>)}
+      </ul>
+    </section>
   );
   return (
     <>
-      {preview.repoSkills && preview.repoSkills.length > 0 && (
-        <section>
-          <h3 className="text-[13px] font-semibold text-ctp-text mb-1">Also loaded from the repo</h3>
-          <p className="text-xs text-ctp-overlay1 mb-1">Git tracks these skill folders, so Clubhouse leaves them in place and {cli} loads them too.</p>
-          {list(preview.repoSkills, 'managed-preview-repo-skills')}
-        </section>
-      )}
-      {preview.keptSkills && preview.keptSkills.length > 0 && (
-        <section>
-          <h3 className="text-[13px] font-semibold text-ctp-text mb-1">Also loaded</h3>
-          <p className="text-xs text-ctp-overlay1 mb-1">
-            {preview.keptSkillsReason === 'link'
-              ? `The skills folder links to somewhere outside this agent's folder, so Clubhouse moves nothing out of it and ${cli} loads these too.`
-              : `Clubhouse couldn't ask git which of these it tracks, so it leaves them in place and ${cli} loads them too.`}
-          </p>
-          {list(preview.keptSkills, 'managed-preview-kept-skills')}
-        </section>
-      )}
-      {preview.grantedSkipped && preview.grantedSkipped.length > 0 && (
-        <section>
-          <h3 className="text-[13px] font-semibold text-ctp-text mb-1">Not delivered</h3>
-          {list(preview.grantedSkipped, 'managed-preview-granted-skipped')}
-        </section>
-      )}
-      {preview.alsoRead && preview.alsoRead.length > 0 && (
-        <section>
-          <h3 className="text-[13px] font-semibold text-ctp-text mb-1">Also read by {cli}</h3>
-          <p className="text-xs text-ctp-overlay1 mb-1">{cli} reads these instruction files as well. Clubhouse can't turn them off.</p>
-          {list(preview.alsoRead, 'managed-preview-also-read')}
-        </section>
-      )}
-      {preview.notRead && preview.notRead.length > 0 && (
-        <section>
-          <h3 className="text-[13px] font-semibold text-ctp-text mb-1">Instruction files above its folder</h3>
-          <p className="text-xs text-ctp-overlay1 mb-1">{cli} would read these too. Clubhouse tells it not to.</p>
-          {list(preview.notRead, 'managed-preview-not-read', 'Not read: ')}
-        </section>
-      )}
+      {section('Also loaded from the repo', preview.repoSkills, 'managed-preview-repo-skills',
+        `Git tracks these skill folders, so Clubhouse leaves them in place and ${cli} loads them too.`)}
+      {section('Also loaded', preview.keptSkills, 'managed-preview-kept-skills', preview.keptSkillsReason === 'link'
+        ? `The skills folder links to somewhere outside this agent's folder, so Clubhouse moves nothing out of it and ${cli} loads these too.`
+        : `Clubhouse couldn't ask git which of these it tracks, so it leaves them in place and ${cli} loads them too.`)}
+      {section('Not delivered', preview.grantedSkipped, 'managed-preview-granted-skipped')}
+      {section(`Also read by ${cli}`, preview.alsoRead, 'managed-preview-also-read',
+        `${cli} reads these instruction files as well. Clubhouse can't turn them off.`)}
+      {section('Instruction files above its folder', preview.notRead, 'managed-preview-not-read',
+        `${cli} would read these too. Clubhouse tells it not to.`, 'Not read: ')}
     </>
   );
 }
