@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { usePluginStore } from '../../plugins/plugin-store';
-import { writeSystemValue } from '../../plugins/system-storage';
+import { saveAppEnabled, writeSystemValue } from '../../plugins/system-storage';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
@@ -39,6 +39,13 @@ async function saveSystemValue(key: string, value: unknown): Promise<void> {
   } catch { /* telemetry-exempt: the choice isn't remembered, and works until restart */ }
 }
 
+/** Saves which plugins are on for the whole app, best effort as above. */
+async function rememberAppEnabled(): Promise<void> {
+  try {
+    await saveAppEnabled();
+  } catch { /* telemetry-exempt: the choice isn't remembered, and works until restart */ }
+}
+
 /** Turns a plugin off, cleans up what it added to every known project, and deletes it from disk. */
 async function uninstallPlugin(pluginId: string): Promise<void> {
   await deactivatePlugin(pluginId);
@@ -57,7 +64,7 @@ async function uninstallPlugin(pluginId: string): Promise<void> {
 async function uninstallAfter(question: string, entries: PluginRegistryEntry[]): Promise<void> {
   if (!await showConfirmDialog(question).promise) return;
   for (const entry of entries) await uninstallPlugin(entry.manifest.id);
-  await saveSystemValue('app-enabled', usePluginStore.getState().appEnabled);
+  await rememberAppEnabled();
 }
 
 /**
@@ -86,7 +93,7 @@ export function usePluginEnableToggle() {
     return projectId ? (projectEnabled[projectId] || []).includes(pluginId) : false;
   };
 
-  const enabledKey = isAppContext ? 'app-enabled' : `project-enabled-${projectId}`;
+  const enabledKey = `project-enabled-${projectId}`;
 
   const toggle = async (pluginId: string) => {
     const enabled = isEnabled(pluginId);
@@ -104,9 +111,8 @@ export function usePluginEnableToggle() {
           disableForProject(projectId, id);
         }
       }
-      await saveSystemValue(enabledKey, isAppContext
-        ? appEnabled.filter((id) => !idsToDisable.includes(id))
-        : (projectEnabled[projectId!] || []).filter((id) => !idsToDisable.includes(id)));
+      if (isAppContext) await rememberAppEnabled();
+      else await saveSystemValue(enabledKey, (projectEnabled[projectId!] || []).filter((id) => !idsToDisable.includes(id)));
     } else {
       if (isAppContext) {
         // Turning canvas on also turns on its sub-plugins (symmetric with
@@ -135,10 +141,9 @@ export function usePluginEnableToggle() {
         const projectPath = project?.path;
         await activatePlugin(pluginId, projectId, projectPath);
       }
-      // Read current state to capture any cascade-enabled sub-plugins
-      await saveSystemValue(enabledKey, isAppContext
-        ? usePluginStore.getState().appEnabled
-        : [...(projectEnabled[projectId!] || []), pluginId]);
+      // Saves the current state, with any cascade-enabled sub-plugins
+      if (isAppContext) await rememberAppEnabled();
+      else await saveSystemValue(enabledKey, [...(projectEnabled[projectId!] || []), pluginId]);
     }
   };
 

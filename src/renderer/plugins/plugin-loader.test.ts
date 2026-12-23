@@ -94,6 +94,7 @@ import {
 } from './plugin-loader';
 import { dynamicImportModule } from './dynamic-import';
 import { getBuiltinPlugins, getDefaultEnabledIds } from './builtin';
+import { saveAppEnabled } from './system-storage';
 import { registerTheme, unregisterTheme } from '../themes';
 import { rendererLog } from './renderer-logger';
 
@@ -2841,6 +2842,45 @@ describe('plugin-loader', () => {
       expect(store.projectEnabled['proj-1']).toContain('ext-proj-plug');
       // The actual symptom Mason reports: plugin should be ACTIVE after restart
       expect(getActiveContext('ext-proj-plug', 'proj-1')).toBeDefined();
+    });
+
+    describe('built-in plugins turned off for the app (#6414)', () => {
+      const start = async (ids: string[]) => {
+        (getBuiltinPlugins as ReturnType<typeof vi.fn>).mockReturnValue(
+          ids.map((id) => ({ manifest: makeManifest({ id, scope: 'app' }), module: { activate: vi.fn() } })));
+        (getDefaultEnabledIds as ReturnType<typeof vi.fn>).mockReturnValue(new Set(ids));
+        _resetActiveContexts();
+        resetPluginStore();
+        await initializePluginSystem();
+        return usePluginStore.getState();
+      };
+
+      it('stay off after a restart, and come back on when turned on again', async () => {
+        (await start(['files', 'git'])).disableApp('files');
+        await saveAppEnabled();
+        let store = await start(['files', 'git']);
+        expect(store.appEnabled).toEqual(['git']);
+        expect(store.plugins['files'].status).toBe('registered');
+
+        store.enableApp('files');
+        await saveAppEnabled();
+        store = await start(['files', 'git']);
+        expect(store.appEnabled).toEqual(expect.arrayContaining(['files', 'git']));
+      });
+
+      it('do not keep off a built-in that is new in a later version', async () => {
+        (await start(['files', 'git'])).disableApp('files');
+        await saveAppEnabled();
+        const store = await start(['files', 'git', 'browser']);
+        expect([...store.appEnabled].sort()).toEqual(['browser', 'git']);
+      });
+
+      it.each([['nothing', undefined], ['something unreadable', 'files']])('are all on for a list saved by an earlier version, with %s saved about the ones turned off', async (_label, saved) => {
+        fakeStorage.set('app-enabled', ['git', 'my-plugin']);
+        if (saved !== undefined) fakeStorage.set('app-disabled-builtins', saved);
+        const store = await start(['files', 'git']);
+        expect([...store.appEnabled].sort()).toEqual(['files', 'git', 'my-plugin']);
+      });
     });
 
     it('preserves per-project disabled state for built-in plugins across restart', async () => {
