@@ -1296,16 +1296,10 @@ export class ChatAgentRuntime implements AgentRuntime {
       }
       case 'tool_call': {
         const key = this.toolCallKey(draft.data.toolCallId, draft.data.subagentId);
-        const liveTurn = this.turnId;
-        const toolTurn = draft.turnId !== undefined
-          ? (draft.turnId === liveTurn ? liveTurn : undefined)
-          : (!draft.data.subagentId ? liveTurn : undefined);
+        const toolTurn = draft.turnId ?? (draft.data.subagentId ? undefined : this.turnId);
         const existing = this.toolCallTurns.get(key);
-        if (toolTurn !== undefined) {
-          this.toolCallTurns.set(key, existing === undefined || existing === toolTurn ? toolTurn : null);
-        } else {
-          this.toolCallTurns.set(key, null);
-        }
+        const proven = toolTurn !== undefined && toolTurn === this.turnId && (existing === undefined || existing === toolTurn);
+        this.toolCallTurns.set(key, proven ? toolTurn : null);
         if (draft.data.status === 'pending' || draft.data.status === 'in_progress') {
           this.inFlightTools.set(draft.data.toolCallId, draft.data.toolName);
         } else {
@@ -1322,37 +1316,23 @@ export class ChatAgentRuntime implements AgentRuntime {
         // The ceiling for this agent's helpers follows its live level (#2228).
         this.recordLevel(draft.data.level, 'report');
         break;
-      case 'question': {
+      case 'question':
         // Preserve provable in-turn identity via explicit draft.turnId or live-turn source-scoped toolCallId; leave unrelated/out-of-turn waits untagged (#5261).
-        const ownerTurn = draft.turnId ?? this.correlatedToolTurn(draft.data.toolCallId, draft.data.subagentId);
-        if (ownerTurn && !draft.turnId) draft.turnId = ownerTurn;
-        this.questionTurns.set(draft.data.requestId, ownerTurn);
+        draft.turnId ??= this.correlatedToolTurn(draft.data.toolCallId, draft.data.subagentId);
+        this.questionTurns.set(draft.data.requestId, draft.turnId);
         await this.offerQuestion(draft.data);
-        if (!this.opts.routeQuestion) {
-          this.questions.add(draft.data.requestId);
-          this.questionRequests.set(draft.data.requestId, structuredClone({ ...draft.data, ts: this.now(), turnId: ownerTurn }));
-        }
         break;
-      }
-      case 'permission_request': {
-        const ownerTurn = draft.turnId ?? this.correlatedToolTurn(draft.data.toolCallId, draft.data.subagentId);
-        if (ownerTurn && !draft.turnId) draft.turnId = ownerTurn;
-        this.recordPermissionRequest(draft.data, ownerTurn);
+      case 'permission_request':
+        draft.turnId ??= this.correlatedToolTurn(draft.data.toolCallId, draft.data.subagentId);
+        this.recordPermissionRequest(draft.data, draft.turnId);
         break;
-      }
       case 'permission_resolved':
         this.permissionRequests.delete(draft.data.requestId);
-        if (!draft.turnId) {
-          const ownerTurn = this.permissions.get(draft.data.requestId)?.turnId;
-          if (ownerTurn) draft.turnId = ownerTurn;
-        }
+        draft.turnId ||= this.permissions.get(draft.data.requestId)?.turnId;
         break;
       case 'question_resolved':
         this.questionRequests.delete(draft.data.requestId);
-        if (!draft.turnId) {
-          const ownerTurn = this.questionTurns.get(draft.data.requestId);
-          if (ownerTurn) draft.turnId = ownerTurn;
-        }
+        draft.turnId ||= this.questionTurns.get(draft.data.requestId);
         break;
       case 'session_info':
         if (draft.data.capabilities && this.capabilities) {
@@ -1372,7 +1352,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     // Only applied provider work moves this clock. Admission, receipts,
     // usage and lifecycle telemetry do not establish turn progress.
     if (this.turnId && (!draft.turnId || draft.turnId === this.turnId)
-      && ['turn_started', 'turn_ended', 'agent_message_chunk', 'agent_message', 'agent_thought_chunk', 'agent_thought', 'tool_call', 'tool_call_update', 'plan', 'plan_document', 'subagent'].includes(draft.type)
+      && draft.type !== 'user_message' && TURN_SCOPED.has(draft.type)
       && (!('text' in draft.data) || typeof draft.data.text !== 'string' || draft.data.text.length > 0)) this.lastRealProgressAt = this.now();
     if (!draft.turnId && this.turnId && TURN_SCOPED.has(draft.type)) {
       draft.turnId = this.turnId;
@@ -1457,18 +1437,19 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   /**
-   * Give a new question to routeQuestion before it is written. It is marked
-   * open first, so an answer that comes back at once is taken.
+   * Give a new question to routeQuestion, if any, before it is written. It is
+   * marked open first, so an answer that comes back at once is taken.
    */
   private async offerQuestion(question: ChatEventDataMap['question']): Promise<void> {
-    if (!this.opts.routeQuestion) return;
     this.questions.add(question.requestId);
     let route: QuestionRoute | null = null;
-    try {
-      route = await this.opts.routeQuestion(question);
-    } catch (err) {
-      // telemetry-exempt: logged; the question falls back to the user
-      logFailure('core:chat', 'Question routing failed; asking the user', err, { agentId: this.agentId });
+    if (this.opts.routeQuestion) {
+      try {
+        route = await this.opts.routeQuestion(question);
+      } catch (err) {
+        // telemetry-exempt: logged; the question falls back to the user
+        logFailure('core:chat', 'Question routing failed; asking the user', err, { agentId: this.agentId });
+      }
     }
     // Gone while routing (answered, or the session ended or was cleared).
     if (!this.questions.has(question.requestId)) return;
@@ -2983,7 +2964,7 @@ export class ChatAgentRuntime implements AgentRuntime {
    */
   private takeVoiceContext(messageSource: MessageSource, blocks: readonly ContentBlock[]): VoiceCallContext[] {
     if (!this.voiceTranscript.size || !takesVoiceTranscript(messageSource) || isSlashMessage(blocks)) return [];
-    if (this.questions.size > 0 || [...this.permissions.values()].some((p) => !p.settled)) return [];
+    if (this.questions.size > 0 || this.hasUnsettledPermissions()) return [];
     return this.voiceTranscript.take();
   }
 
@@ -3035,7 +3016,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (this.session !== old) throw new Error('The original chat session changed.');
       const preparing = this.pendingDispatch;
       const preparationDone = preparing && old ? this.recordOf(old).drainDone : undefined;
-      const items = preparing ? [preparing, ...this.queued] : [...this.queued];
+      const items = this.heldItems();
       const markedForRestart = new Set(items.filter(item => !item.restartQueue));
       for (const item of items) item.restartQueue = true;
       this.pendingDispatch = undefined;
