@@ -109,6 +109,7 @@ import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
 import * as headlessTerminal from './pty-headless-terminal';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { backoff, socketLiveness } from './timing';
 
 import { parseRemoteAgentState, REMOTE_AGENT_OBSERVATION_VERSION, publishRemoteAgentEvent } from './remote-agent-event-feed';
@@ -916,9 +917,7 @@ async function seedFromSatellite(satelliteId: string, agentId: string): Promise<
     fetched = await fetchSatelliteBuffer(sat, agentId);
   } catch (err) {
     // telemetry-exempt: logged; the cache keeps serving the live stream
-    appLog('core:annex-client', 'warn', 'Agent buffer seed failed', {
-      meta: { satelliteId, agentId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex-client', 'Agent buffer seed failed', err, { satelliteId, agentId });
   }
   const during = state.seeding ?? [];
   state.seeding = null;
@@ -1220,9 +1219,7 @@ function pinnedTlsOptionsFor(fingerprint: string): tls.ConnectionOptions {
         fingerprint: peer.tlsCertificateFingerprint!,
       });
     } catch (err) { // telemetry-exempt: logged, and the peer then fails closed as needing pairing
-      appLog('core:annex-client', 'warn', 'Stored satellite certificate is unusable', {
-        meta: { fingerprint, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:annex-client', 'Stored satellite certificate is unusable', err, { fingerprint });
     }
   }
   return {
@@ -1401,9 +1398,7 @@ async function identifyService(service: RemoteService, signal: AbortSignal): Pro
     };
   } catch (err) {
     if (signal.aborted) return null; // discovery was stopped, not an unreachable device
-    appLog('core:annex-client', 'warn', 'Identity request error', {
-      meta: { host, port: pPort, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex-client', 'Identity request error', err, { host, port: pPort });
     recordDiscover(discoverStartMs, host, err instanceof SyntaxError ? 'identity_invalid' : 'identity_unreachable');
     return null;
   }
@@ -1646,7 +1641,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
         void import('./connection-card').then((m) => {
           if (satelliteStreamCurrent(sat, stream)) return m.rememberConnectionSnapshot(sat.fingerprint, incoming);
         }).catch((error) => {
-          appLog('core:annex', 'warn', 'Could not save the network connection directory', { meta: { error: error instanceof Error ? error.message : String(error) } });
+          logFailure('core:annex', 'Could not save the network connection directory', error);
         });
         broadcastSatellitesChanged();
         broadcastSatelliteEvent(sat.id, 'snapshot', incoming);
@@ -1899,9 +1894,7 @@ async function refetchOmittedCanvas(sat: SatelliteConnectionInternal, marker: Ca
     ({ state } = await satelliteHttpsRequest(sat.fingerprint, 'GET', key ? `/api/v1/mobile/canvas/${encodeURIComponent(key)}` : '/api/v1/mobile/canvas') as { state: unknown });
   } catch (err) {
     running.delete(key);
-    appLog('core:annex', 'warn', 'Could not fetch a canvas too large for a frame', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex', 'Could not fetch a canvas too large for a frame', err);
     return;
   }
   running.delete(key);
@@ -1943,9 +1936,7 @@ async function fetchOmittedCanvases(sat: SatelliteConnectionInternal): Promise<v
     // Try again on the next snapshot that leaves them out. Until then it keeps what it has.
     streamsWithCanvases.delete(stream);
     canvasEventsDuringFetch.delete(stream);
-    appLog('core:annex', 'warn', 'Could not fetch canvases a satellite left out of its snapshot', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex', 'Could not fetch canvases a satellite left out of its snapshot', err);
     return;
   }
   canvasEventsDuringFetch.delete(stream);
@@ -1985,9 +1976,7 @@ async function fetchNewProjectCanvases(sat: SatelliteConnectionInternal, stream:
         ({ state } = await satelliteHttpsRequest(sat.fingerprint, 'GET', `/api/v1/mobile/canvas/${encodeURIComponent(projectId)}`) as { state: unknown });
       } catch (err) {
         asked.delete(projectId);
-        appLog('core:annex', 'warn', 'Could not fetch canvases for a new project on a satellite', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'Could not fetch canvases for a new project on a satellite', err);
         return;
       }
       // Only onto a snapshot still missing them, as the first fetch does.

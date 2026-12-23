@@ -39,6 +39,7 @@ import * as annexSettings from './annex-settings';
 import * as annexTls from './annex-tls';
 import { WS_DEFLATE_OPTIONS } from './annex-wire';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { backoff, socketLiveness } from './timing';
 
 // ---------------------------------------------------------------------------
@@ -265,7 +266,7 @@ function sendHello(ch: Channel): void {
   try {
     self = localMember();
   } catch (err) { // telemetry-exempt: logged; a socket callback must never throw
-    appLog('core:annex', 'warn', 'Could not describe this machine for the Annex Network hello', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Could not describe this machine for the Annex Network hello', err);
     return;
   }
   if (!self) return;
@@ -353,7 +354,7 @@ function handle(ch: Channel, data: RawData, isBinary: boolean): void {
   }
   for (const listener of [...listeners]) {
     try { listener(ch.fingerprint, message); } catch (err) { // telemetry-exempt: logged; one listener must not stop the rest
-      appLog('core:annex', 'warn', 'Annex Network listener failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:annex', 'Annex Network listener failed', err);
     }
   }
 }

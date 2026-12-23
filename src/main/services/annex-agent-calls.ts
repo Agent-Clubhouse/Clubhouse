@@ -43,6 +43,7 @@ import { createDirectionExchange } from './annex-direction-exchange';
 import { peersFor } from './annex-direction-rows';
 import { onPairingRenewed } from './annex-pairing-renewal';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { createPeerReconnectScheduler, type PeerReconnectScheduler, type PeerReconnectSubscription } from './peer-reconnect-scheduler';
 import {
   boundedDeliveryResult, createAnnexDeliveryStore, DeliveryStoreError, deliveryFailure, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS,
@@ -1060,7 +1061,7 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
       return textResult(refusal.message, true);
     }
   } catch (err) {
-    appLog('core:annex', 'warn', 'An agent call to another machine failed', { meta: { tool: body.tool, error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'An agent call to another machine failed', err, { tool: body.tool });
   }
   if (isReadTool(body.tool)) return textResult(`No usable reply to the read from ${machineName}. Try again when the connection is available.`, true);
   return textResult(JSON.stringify({
@@ -1257,7 +1258,7 @@ async function syncThenFlush(machine: string): Promise<void> {
     else if (waitingFor(machine).length > 0) retryLater(machine);
   } catch (err) {
     // telemetry-exempt: logged; the next connect or retry tries again.
-    appLog('core:annex', 'warn', 'Could not catch up with another machine', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Could not catch up with another machine', err);
     if (generation === lifecycle && waitingFor(machine).length > 0) retryLater(machine);
   }
 }
@@ -1430,7 +1431,7 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
       catch (err) {
         tel.exception(Object.assign(new Error('annex_delivery_capability_failed'), { stack: undefined }), { origin: 'main', handled: true });
         if (generation !== lifecycle) return;
-        appLog('core:annex', 'warn', 'Could not negotiate durable agent delivery', { meta: { error: err instanceof Error ? err.message : String(err) } });
+        logFailure('core:annex', 'Could not negotiate durable agent delivery', err);
         // A check the old connection dropped says nothing about the new one.
         const retry = session.connectionGeneration?.(machine) !== negotiatedOn ? CONNECTION_CHANGED_RETRY_MS : RETRY_MS;
         await deliveries.update((file) => {
@@ -1486,7 +1487,7 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
         response = await session.post(machine, '/api/v1/network/agent-call', item.body as unknown as Record<string, unknown>);
       } catch (err) {
         tel.exception(Object.assign(new Error('annex_delivery_transport_failed'), { stack: undefined }), { origin: 'main', handled: true });
-        appLog('core:annex', 'warn', 'A durable agent delivery attempt failed', { meta: { callId: item.id, error: err instanceof Error ? err.message : String(err) } });
+        logFailure('core:annex', 'A durable agent delivery attempt failed', err, { callId: item.id });
       }
       if (generation !== lifecycle) return;
       const stillWaiting = deliveries.get().outbox.find(value => value.id === item.id);

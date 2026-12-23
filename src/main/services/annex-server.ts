@@ -247,6 +247,7 @@ import { injectPtyText } from './agent-runtime/pty-input';
 import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { spawnAgent, killAgent, getAvailableOrchestrators, isHeadlessAgent, resolveOrchestrator } from './agent-system';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { every, socketLiveness } from './timing';
 import { trackOperation } from './main-stall-monitor';
 import { buildChatPage } from './annex-chat-pages';
@@ -1453,7 +1454,7 @@ function dropUnconnectedPeers(now = Date.now()): void {
       membership.noteLocalRemoval(fingerprint);
     } catch (err) { // telemetry-exempt: logged; the pairing is kept for the person to remove
       // Its certificate couldn't be recorded: the pairing stays, for the person to remove.
-      appLog('core:annex', 'warn', 'Kept a pairing that never connected', { meta: { fingerprint, error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:annex', 'Kept a pairing that never connected', err, { fingerprint });
       continue;
     }
     if (annexPeers.removePeer(fingerprint)) {
@@ -1631,9 +1632,7 @@ async function catalogOrchestration(projectPath: string, durables: DurableConfig
   try {
     return await resolveOrchestrationPolicies(projectPath, durables);
   } catch (err) {
-    appLog('core:annex', 'warn', 'Could not resolve orchestration policies for the mobile catalog', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex', 'Could not resolve orchestration policies for the mobile catalog', err);
     return new Map<string, never>();
   }
 }
@@ -1853,7 +1852,7 @@ async function readSnapshotSourcesData() {
   const projects = await projectStore.list();
   try { await hydrateProjectLinks(); }
   catch (error) { // telemetry-exempt: optional link state must not prevent the phone catalog from loading
-    appLog('core:annex', 'warn', 'Project links could not be hydrated for a snapshot', { meta: { error: error instanceof Error ? error.message : String(error) } });
+    logFailure('core:annex', 'Project links could not be hydrated for a snapshot', error);
   }
   const durablesByProject: Record<string, DurableConfigs> = {};
   const policiesByProject: Record<string, Awaited<ReturnType<typeof catalogOrchestration>>> = {};
@@ -1914,7 +1913,7 @@ async function readSnapshotSourcesData() {
 function snapshotProjectLinks(): ReturnType<typeof mobileProjectLinks> {
   try { return mobileProjectLinks(); }
   catch (error) { // telemetry-exempt: the snapshot remains usable without unreadable display links
-    appLog('core:annex', 'warn', 'Project links could not be published', { meta: { error: error instanceof Error ? error.message : String(error) } });
+    logFailure('core:annex', 'Project links could not be published', error);
     return { projectLinks: [] };
   }
 }
@@ -2488,7 +2487,7 @@ function sendRendered(ws: WebSocket, render: () => RenderedPatch, seq?: number):
     else if (agent) phoneVisibleAgents.add(agent.key);
     return true;
   } catch (err) { // telemetry-exempt: logged, and a live one is counted as a failed send
-    appLog('core:annex', 'warn', 'Could not send a patch to a client', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Could not send a patch to a client', err);
     return false;
   }
 }
@@ -2709,7 +2708,7 @@ function sendTier1FromMemory(ws: WebSocket): void {
     const sources = peekSnapshotSources();
     if (sources) deliverTier1(ws, held, assembleSnapshot(sources), 'connect', snapshotDirtyRevision);
   } catch (err) { // telemetry-exempt: logged, and the build sends both tiers
-    appLog('core:annex', 'warn', 'Could not send a first snapshot from memory; the build sends it', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Could not send a first snapshot from memory; the build sends it', err);
   }
 }
 
@@ -2849,7 +2848,7 @@ async function sendRosterChange(ids: ChangedGroupIds): Promise<void> {
     if (changed.length > 0) sendGroupChange(ROSTER_CHANGED_EVENT, changed);
   } catch (err) {
     // telemetry-exempt: readers are told to look rather than left with an old roster; logged
-    appLog('core:annex', 'warn', 'Could not compare group project rosters', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Could not compare group project rosters', err);
     sendGroupChange(ROSTER_CHANGED_EVENT, ids);
   }
 }
@@ -2879,9 +2878,7 @@ function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?:
       } catch (err) {
         sendFailures++;
         if (audience) continue;
-        appLog('core:annex', 'warn', 'broadcastWs: failed to send to client', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:annex', 'broadcastWs: failed to send to client', err);
       }
     }
   }
@@ -6311,9 +6308,7 @@ async function handleGroupProjectDigestRoute(ctx: AnnexRouteContext, match: RegE
   try {
     since = decodeDigestSince(query.get('since'), query.get(SINCE_CHANNELS_PARAM));
   } catch (err) {
-    appLog('core:annex-server', 'warn', 'Rejected bulletin digest request with invalid since', {
-      meta: { gpId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex-server', 'Rejected bulletin digest request with invalid since', err, { gpId });
     sendJson(ctx.res, 400, { error: 'invalid_since' });
     return;
   }
@@ -6819,7 +6814,7 @@ async function handleReplicaNetworkRoute(ctx: AnnexRouteContext, replica: Networ
     }
   }
   catch (error) { // telemetry-exempt: do not return project identifiers or storage diagnostics
-    appLog('core:annex', 'warn', replica.logRefused, { meta: { error: error instanceof Error ? error.message : String(error) } });
+    logFailure('core:annex', replica.logRefused, error);
     const pausedError = paused();
     sendJson(ctx.res, pausedError ? 403 : current() ? 400 : 403, { error: pausedError ?? replica.refused });
   }
@@ -6833,7 +6828,7 @@ async function handleNetworkAgentDeliveryCapabilitiesRoute(ctx: AnnexRouteContex
   try { sendJson(ctx.res, 200, agentCalls.agentDeliveryCapabilities()); }
   catch (err) {
     tel.exception(Object.assign(new Error('annex_delivery_capabilities_unavailable'), { stack: undefined }), { origin: 'main', handled: true });
-    appLog('core:annex', 'warn', 'Durable delivery capabilities are unavailable', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Durable delivery capabilities are unavailable', err);
     sendJson(ctx.res, 503, { error: 'delivery_store_unavailable' });
   }
 }
@@ -6957,7 +6952,7 @@ async function handleGroupProjectNetworkRoute(ctx: AnnexRouteContext, kind: 'syn
       sendJson(ctx.res, 500, { error: 'failed', message: 'The group write outcome is unknown. Reconcile through group sync or changed reads; do not submit it again.' }); return;
     }
     if (!invalid) {
-      appLog('core:annex', 'warn', 'Network group project request failed', { meta: { kind, error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:annex', 'Network group project request failed', err, { kind });
     }
     // #3548: a roster failure says only that it failed: no message, no paths.
     if (kind === 'roster') { sendJson(ctx.res, invalid ? 400 : 500, { error: invalid ? 'invalid_request' : 'failed' }); return; }
@@ -8050,7 +8045,7 @@ async function handleMobileDispatcherSettingsRoute(ctx: AnnexRouteContext): Prom
     sendConditionalJson(ctx, authorized, { version: 1, epoch: mobileCommands.epoch, ...settings });
   } catch (err) {
     // telemetry-exempt: read errors are bounded in the API response, and logged here.
-    appLog('core:annex', 'warn', 'Dispatcher settings read failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Dispatcher settings read failed', err);
     sendJson(ctx.res, 500, { error: 'dispatcher_settings_failed' });
   }
 }
@@ -8114,7 +8109,7 @@ async function handleMobileHelperRoutingRoute(ctx: AnnexRouteContext): Promise<v
     sendConditionalJson(ctx, authorized, body, helperRoutingVersion(body));
   } catch (err) {
     // telemetry-exempt: read errors are bounded in the API response, and logged here.
-    appLog('core:annex', 'warn', 'Helper presets read failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Helper presets read failed', err);
     sendJson(ctx.res, 500, { error: 'helper_routing_failed' });
   }
 }
@@ -10422,9 +10417,7 @@ async function handleKillAgentWs(ws: WebSocket, agentId: string): Promise<void> 
     await stopAgentForAnnex(agentId, projectPath, registration?.orchestrator || info?.config.orchestrator, shellCwd !== undefined, controlFence(ws));
     safeSend(ws, JSON.stringify({ type: 'agent:kill:ack', payload: { agentId } }));
   } catch (err) {
-    appLog('core:annex', 'warn', 'Failed to stop remote agent', {
-      meta: { agentId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex', 'Failed to stop remote agent', err, { agentId });
     safeSend(ws, JSON.stringify({ type: 'error', payload: { message: err instanceof Error ? err.message : 'stop_failed' } }));
   }
 }
@@ -10996,7 +10989,7 @@ function startServer(strict = false): Promise<void> {
       }
     }).catch((err: unknown) => {
       // telemetry-exempt: logged; the snapshot below still carries the change
-      appLog('core:annex', 'warn', 'Grant request event failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:annex', 'Grant request event failed', err);
     });
     broadcastSnapshotRefresh();
   }));
@@ -11303,9 +11296,7 @@ function rememberBoundPorts(): void {
   const last = annexSettings.getLastPorts();
   if (last.mainPort === ports.mainPort && last.pairingPort === ports.pairingPort) return;
   Promise.resolve().then(() => annexSettings.saveLastPorts(ports)).catch((err) => {
-    appLog('core:annex', 'warn', 'Failed to remember Annex ports', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex', 'Failed to remember Annex ports', err);
   });
 }
 
@@ -11640,7 +11631,7 @@ function queuePatches(run: (current: () => boolean) => Promise<void>): void {
   const generation = serverGeneration;
   const current = () => !!wss && generation === serverGeneration;
   patchQueue = patchQueue.then(async () => { if (current()) await run(current); }).catch((err: unknown) => {
-    appLog('core:annex', 'warn', 'Could not send a change as a patch; sending a snapshot', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Could not send a change as a patch; sending a snapshot', err);
     if (current()) broadcastSnapshotRefresh();
   });
 }

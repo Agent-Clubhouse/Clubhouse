@@ -37,6 +37,7 @@ import * as annexTls from './annex-tls';
 import * as networkChannel from './annex-network-channel';
 import { devicesChanged } from './annex-device-signal';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { hostPortsWithFallback, isPrivateHost, shareableEndpoints } from './annex-reach';
 
 // ---------------------------------------------------------------------------
@@ -120,7 +121,7 @@ function save(next: MembershipState): void {
     next.removals = [...next.removals].sort((x, y) => Date.parse(y.removedAt) - Date.parse(x.removedAt)).slice(0, REMOVALS_KEPT);
   }
   void Promise.resolve(store.save(next)).catch((err: unknown) => {
-    appLog('core:annex', 'warn', 'Could not save Annex Network state', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Could not save Annex Network state', err);
   });
   devicesChanged();
   for (const listener of [...changeListeners]) {
