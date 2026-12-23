@@ -8,10 +8,8 @@
  */
 
 import { QUOTA_LOW_PERCENT, QUOTA_NEAR_LIMIT_PERCENT, type QuotaState, type QuotaUnknownReason, type QuotaView, type QuotaWindowName } from '../../../shared/helper-routing';
-import type { DecisionQuota } from '../../../shared/telemetry/helper-usage-contract';
 import { AUTO_WEEK_MS, decideAutoProvider, type AutoCandidate, type AutoDecision, type AutoPolicyInput, type AutoPolicyOptions } from '../helper-auto-policy';
 import { AUTO_FIVE_HOUR_MS, QuotaPacingTracker } from '../helper-quota-pacing';
-import { observeHelperBurn, predictHelperBurn, summarizeHelperBurn, type BurnCalibration, type ForecastEntry } from '../helper-auto-forecast';
 
 export const HOUR = 60 * 60_000;
 export const DAY = 24 * HOUR;
@@ -222,69 +220,4 @@ export function runReplay(config: SimConfig): SimResult {
   }
   result.meanSpreadBp = ticks > 0 ? Math.round(spreadSum / ticks) : 0;
   return result;
-}
-
-export type ForecastReplayEvent =
-  | { atMs: number; type: 'decision'; entry: ForecastEntry; baseline?: DecisionQuota }
-  | { atMs: number; type: 'quota'; provider: string; quota: QuotaView };
-
-export type ForecastCalibration = BurnCalibration;
-
-/** Availability time, not quota timestamp, orders events: a delayed read cannot train an earlier decision. */
-export function runForecastReplay(events: readonly ForecastReplayEvent[]): {
-  entries: ForecastEntry[];
-  calibration: Record<string, ForecastCalibration>;
-} {
-  const entries: ForecastEntry[] = [];
-  for (const event of [...events].sort((a, b) => a.atMs - b.atMs)) {
-    if (event.type === 'decision') {
-      const e = structuredClone(event.entry);
-      e.forecast = predictHelperBurn(e, entries, event.atMs, event.baseline);
-      entries.push(e);
-    } else {
-      for (const e of entries) {
-        if (e.provider !== event.provider) continue;
-        const observation = observeHelperBurn(e, entries, event.quota, event.atMs);
-        if (observation) e.burnObservation = observation;
-      }
-    }
-  }
-  const calibration: Record<string, ForecastCalibration> = {};
-  const now = Math.max(...events.map((event) => event.atMs));
-  for (const e of entries) {
-    for (const window of ['weekly', 'fiveHour'] as const) {
-      const key = `${e.forecast!.key ?? 'unknown_identity'}:${window}`;
-      calibration[key] ??= summarizeHelperBurn(entries, e.forecast!.key, window, now);
-    }
-  }
-  return { entries, calibration };
-}
-
-/** Simulated quota intervals, not a claim about live per-helper burn. No providers or paid prompts. */
-export function forecastReplayFixture(start: number, burns: readonly number[], identity: Partial<ForecastEntry> = {}): ForecastReplayEvent[] {
-  const events: ForecastReplayEvent[] = [];
-  const resetsAtMs = start + 7 * DAY;
-  let usedBp = 0;
-  burns.forEach((burn, i) => {
-    const atMs = start + i * HOUR;
-    const fiveResetsAtMs = start + (Math.floor(i / 5) + 1) * 5 * HOUR;
-    const e: ForecastEntry = {
-      decisionId: `forecast-${identity.provider ?? 'claude-code'}-${atMs}`, decidedAtMs: atMs,
-      provider: 'claude-code', model: 'opus', effort: 'high', difficulty: 'hard', mappingRevision: 'r1.0',
-      calibration: { revision: '11111111-1111-4111-8111-111111111111', model: 'claude-opus-5-5' },
-      spawn: 'started', ...identity,
-      forecastRun: { startedMs: atMs, endedMs: atMs + HOUR / 2, usageSamples: 1, usable: true },
-    };
-    events.push({ type: 'decision', atMs, entry: e, baseline: {
-      state: 'known', source: 'cli_query', quality: 'fresh', asOfMs: atMs - 1000,
-      windows: [{ name: 'weekly', usedBp, resetsAtMs }, { name: 'fiveHour', usedBp, resetsAtMs: fiveResetsAtMs }],
-    } });
-    usedBp += burn;
-    events.push({ type: 'quota', atMs: atMs + HOUR / 2, provider: e.provider!, quota: {
-      state: 'known', source: 'cli_query', asOf: new Date(atMs + HOUR / 2).toISOString(),
-      weekly: { usedPercent: usedBp / 100, resetsAt: new Date(resetsAtMs).toISOString() },
-      fiveHour: { usedPercent: usedBp / 100, resetsAt: new Date(fiveResetsAtMs).toISOString() },
-    } });
-  });
-  return events;
 }

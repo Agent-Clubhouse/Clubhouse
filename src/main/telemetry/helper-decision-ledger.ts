@@ -1,7 +1,7 @@
 import { replaceFile } from '../util/atomic-file';
 import type { PressureDecision, PressureOutcome } from '../../shared/helper-burn-pressure';
 import { readAutoBurnPacingReceipt, type AutoBurnPacingReceipt } from '../../shared/helper-quota-pacing';
-import { readPressure, readPressureOutcome } from '../services/helper-burn-pressure';
+import { readBurnCalibrationIdentity, readForecastRun, readPressure, readPressureOutcome, type ForecastRun } from '../services/helper-burn-pressure';
 /**
  * The join between a helper and the routing decision that started it (#2747).
  *
@@ -35,7 +35,6 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { HELPER_CALIBRATION_IDENTITY_REASONS, HELPER_SPAWN_RESULTS, HELPER_TASK_PROFILES, HELPER_TELEMETRY_LIMITS, type HelperCalibrationIdentity, type HelperCalibrationIdentityReason, type HelperSpawnResult, type HelperTaskProfile } from '../../shared/telemetry/helper-usage-contract';
 import { HELPER_DIFFICULTIES, HELPER_ROUTING_MODES, type HelperDifficulty } from '../../shared/helper-routing';
-import { readBurnCalibrationIdentity, readBurnForecast, readBurnObservation, readForecastRun, type BurnForecast, type BurnObservation, type ForecastRun } from '../services/helper-auto-forecast';
 
 export const LEDGER_FORMAT_VERSION = 1;
 
@@ -64,9 +63,7 @@ export interface LedgerEntry {
   pressure?: PressureDecision;
   pressureOutcome?: PressureOutcome;
   burnPacing?: AutoBurnPacingReceipt;
-  forecast?: BurnForecast;
   forecastRun?: ForecastRun;
-  burnObservation?: BurnObservation;
   /** What the start came to, once known. Absent while the start is unresolved. */
   spawn?: LedgerSpawn;
   /** `spawn` was taken from a run that began, not reported by routing. */
@@ -119,10 +116,8 @@ function readEntry(v: unknown): LedgerEntry | undefined {
   const pressure = readPressure(e.pressure);
   const pressureOutcome = readPressureOutcome(e.pressureOutcome);
   const burnPacing = readAutoBurnPacingReceipt(e.burnPacing);
-  const forecast = readBurnForecast(e.forecast);
   const calibration = readBurnCalibrationIdentity(e.calibration);
   const identityReason = HELPER_CALIBRATION_IDENTITY_REASONS.find((reason) => reason === e.calibrationIdentityReason);
-  const observation = readBurnObservation(e.burnObservation);
   const forecastRun = readForecastRun(e.forecastRun);
   return {
     helperId: e.helperId, decisionId: e.decisionId, decidedAtMs: e.decidedAtMs, touchedMs: e.touchedMs,
@@ -138,7 +133,6 @@ function readEntry(v: unknown): LedgerEntry | undefined {
     ...(HELPER_TASK_PROFILES.includes(e.taskProfile as never) && { taskProfile: e.taskProfile as HelperTaskProfile }),
     ...(pressure && { pressure, pressureOutcome: pressureOutcome ?? { atMs: now(), availableAtMs: now(), attribution: 'subscription_group_with_unknown_residual' as const, reason: 'restart' as const, windows: [] } }),
     ...(burnPacing && { burnPacing }),
-    ...(forecast && { forecast, burnObservation: observation ?? { atMs: now(), attribution: 'whole_login_unknown' as const, reason: 'restart' as const } }),
     ...(forecastRun?.endedMs !== undefined ? { forecastRun }
       : (forecastRun || e.spawn === undefined || e.spawn === 'started' || e.spawn === 'orphaned') ? {
         forecastRun: { startedMs: e.decidedAtMs, endedMs: Math.max(e.decidedAtMs, now()), usageSamples: 0, usable: false },
@@ -261,13 +255,6 @@ export function setForecastRun(helperId: string, evidence: ForecastRun): void {
   const entry = entries.get(helperId);
   if (!entry) return;
   entry.forecastRun = { ...evidence };
-  persist();
-}
-
-export function setBurnObservation(helperId: string, observation: BurnObservation): void {
-  const entry = entries.get(helperId);
-  if (!entry?.forecast || entry.burnObservation) return;
-  entry.burnObservation = observation;
   persist();
 }
 
