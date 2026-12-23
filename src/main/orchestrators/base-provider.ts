@@ -27,6 +27,7 @@ import type { StreamJsonEvent } from '../services/jsonl-parser';
 import { findBinaryInPath, findBinaryInPathAsync, parseJsonlFile, testBinaryOverride, testModelProbesDisabled } from './shared';
 import { getShellEnvironment, loadShellEnvironment } from '../util/shell';
 import { resolveProcessLaunch } from '../util/process-launch';
+import { DEFAULT_PASTE_TIMING } from './paste-timing';
 import type { ModelProbeContext } from './model-probes';
 import type { PlanQuotaReading } from '../../shared/helper-routing';
 import { unsupportedContextWindowOptions, type ContextWindowOptions } from '../../shared/context-window';
@@ -437,16 +438,8 @@ export abstract class BaseProvider implements OrchestratorProvider {
     return this.toolVerbs[toolName];
   }
 
-  /** Default paste submit timing — works for Claude Code's paste preview flow */
   getPasteSubmitTiming(): PasteSubmitTiming {
-    return {
-      initialDelayMs: 500,
-      retryDelayMs: 300,
-      finalCheckDelayMs: 250,
-      chunkSize: 512,
-      chunkDelayMs: 50,
-      postEndMarkerDelayMs: 150,
-    };
+    return DEFAULT_PASTE_TIMING;
   }
 }
 

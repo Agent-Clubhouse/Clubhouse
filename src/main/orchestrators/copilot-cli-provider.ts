@@ -23,6 +23,7 @@ import {
 } from './types';
 import type { McpServerDef } from '../../shared/types';
 import { BaseProvider, runForStdout } from './base-provider';
+import { QUIESCENT_PASTE_TIMING } from './paste-timing';
 import { probeCopilotModels, type ModelProbeContext } from './model-probes';
 import { cliStateDir, homePath, parseModelChoicesFromHelp, validateHookUrl, buildHookCurlCommand, mergeHookEntries, parseJsonlFile, firstSessionId } from './shared';
 import { isCopilotClubhouseHookEntry } from './copilot-hooks-document';
@@ -151,14 +152,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
    */
   override getPasteSubmitTiming(): PasteSubmitTiming {
     return {
-      initialDelayMs: 2500,       // raised cap; quiescence usually fires earlier
-      retryDelayMs: 800,
-      finalCheckDelayMs: 400,
-      chunkSize: 256,
-      chunkDelayMs: 120,
-      postEndMarkerDelayMs: 300,
-      quiescenceMs: 200,
-      quiescencePollMs: 50,
+      ...QUIESCENT_PASTE_TIMING,
       // Its userPromptSubmitted hook confirms submission; a repaint alone does not.
       confirmSubmit: { firstWaitMs: 1500, finalWaitMs: 5000 },
     };
