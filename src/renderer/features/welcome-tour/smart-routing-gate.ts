@@ -53,11 +53,7 @@ export function smartRoutingClis(clis: readonly CliReadiness[], options: { copil
 }
 
 /** Two or more to pick between, and at least one whose plan Clubhouse can read. */
-export function smartRoutingSceneShows(clis: readonly CliReadiness[], options: { copilotAllowed: boolean }): boolean {
-  return showsFor(smartRoutingClis(clis, options));
-}
-
-function showsFor(ready: readonly string[]): boolean {
+export function smartRoutingSceneShows(ready: readonly string[]): boolean {
   return ready.length >= 2 && ready.some(hasQuotaReader);
 }
 
@@ -85,7 +81,7 @@ export async function readSmartRoutingClis(): Promise<string[]> {
       allOrchestrators.map((o) => ({ id: o.id, installed: availability[o.id]?.available === true, turnedOn: enabled.includes(o.id) })),
       { copilotAllowed },
     );
-    return showsFor(ready) ? ready : [];
+    return smartRoutingSceneShows(ready) ? ready : [];
   } catch {
     // telemetry-exempt: the Orchestrators step keeps its one scene.
     return [];

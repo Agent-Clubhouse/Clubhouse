@@ -308,8 +308,8 @@ function isCopyName(name: string, of: string): boolean {
  * skill, MCP server, or imported managed plugin (#6004) in the library, who
  * uses it, and what it holds.
  */
-export function PartLibraryView({ kind, initialTab = 'parts' }: { kind: ManagedPartKind; initialTab?: 'parts' | 'plugins' }) {
-  const [libraryTab, setLibraryTab] = useState<'parts' | 'plugins'>(initialTab);
+export function PartLibraryView({ kind }: { kind: ManagedPartKind }) {
+  const [libraryTab, setLibraryTab] = useState<'parts' | 'plugins'>('parts');
   const tabsId = useId();
   const { value: loaded, error } = useManagedParts(kind, libraryTab === 'parts');
   // What a read after a failed rename found, shown until the list is next loaded.

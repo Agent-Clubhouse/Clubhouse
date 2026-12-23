@@ -3,7 +3,8 @@ import { Button } from '../../components/Button';
 import { useWelcomeTourStore } from './welcomeTourStore';
 import { STEP_NAMES, isLastPosition, stepScenes, tourSteps } from './tour-model';
 import { playScene, prefersReducedMotion } from './scene-engine';
-import { SCENES, type SceneDef } from './scenes';
+import { SCENES } from './scenes';
+import type { SceneDef } from './scenes/types';
 
 /**
  * The 1.0 welcome tour (#2814), in the pane. It's never a modal: the sidebar
@@ -91,7 +92,6 @@ export function WelcomeTour() {
   const atStart = position.step === 0 && position.scene === 0;
 
   // Focus moves in when the tour opens and goes back where it was when it closes.
-  const rootRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -113,7 +113,6 @@ export function WelcomeTour() {
 
   return (
     <div
-      ref={rootRef}
       data-testid="welcome-tour"
       data-variant={variant}
       data-step={step}
