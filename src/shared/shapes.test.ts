@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  closedRecord, copyFields, exactRecord, isBoolean, isString, listOf, matching, nullable, oneOf, openRecord, optional, text, whole, type Checked,
+  closedRecord, copyFields, exactRecord, isBoolean, isFiniteNumber, isString, listOf, mapOf, matching, nullable, oneOf, openRecord, optional, text, whole, type Checked,
 } from './shapes';
 
 describe('single values', () => {
@@ -9,6 +9,11 @@ describe('single values', () => {
     expect([undefined, null, 1, ['a'], Object('a')].some(isString)).toBe(false);
     expect([true, false].every(isBoolean)).toBe(true);
     expect([undefined, null, 0, 'true'].some(isBoolean)).toBe(false);
+  });
+
+  it('takes any number but NaN and the infinite ones', () => {
+    expect([0, -1.5, 2 ** 60].every(isFiniteNumber)).toBe(true);
+    expect([NaN, Infinity, '1', null, undefined, [1]].some(isFiniteNumber)).toBe(false);
   });
 
   it('bounds text at both ends', () => {
@@ -59,6 +64,14 @@ describe('listOf', () => {
   it('gives a check the item alone, not its place in the list', () => {
     const atMost = (value: unknown, max = 10): value is number => typeof value === 'number' && value <= max;
     expect(listOf(atMost)([5, 5])).toBe(true);
+  });
+});
+
+describe('mapOf', () => {
+  it('checks every value under any name, and refuses lists', () => {
+    const sizes = mapOf(whole(0));
+    expect([{}, { a: 1, 'b c': 2 }].every(sizes)).toBe(true);
+    expect([{ a: 1, b: '2' }, { a: undefined }, [1], [], null, undefined, 'a'].some(sizes)).toBe(false);
   });
 });
 

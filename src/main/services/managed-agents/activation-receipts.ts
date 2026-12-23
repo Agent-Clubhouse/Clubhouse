@@ -3,50 +3,31 @@ import { appendSettingsAudit, currentSettingsOrigin } from '../settings-audit';
 import { appLog } from '../log-service';
 import { isCatalogId } from '../asset-catalog/validation';
 import { ManagedError } from './service';
-import { isRecord } from '../../../shared/records';
+import { oneOfText } from '../../../shared/remote-page';
+import { copyFields, isBoolean, isString, listOf, openRecord, optional, whole, type Checked } from '../../../shared/shapes';
 
-export interface ManagedPartRevision {
-  id: string;
-  revision: number;
-}
+const isDate = (value: unknown): value is string => isString(value) && Number.isFinite(Date.parse(value));
+const isPartRevision = openRecord({ id: isCatalogId, revision: whole(1, Infinity) });
+const receiptFields = {
+  id: isCatalogId, agentId: isCatalogId, requestedAt: isDate, whenTurnEnds: isBoolean, fresh: isBoolean,
+  outcome: oneOfText('requested', 'completed', 'failed'), requestedParts: listOf(isPartRevision),
+  actorId: optional(isCatalogId), finishedAt: optional(isDate),
+};
+const isReceipt = openRecord(receiptFields);
 
-export interface ManagedRestartReceipt {
-  id: string;
-  agentId: string;
-  actorId?: string;
-  requestedAt: string;
-  finishedAt?: string;
-  whenTurnEnds: boolean;
-  fresh: boolean;
-  outcome: 'requested' | 'completed' | 'failed';
-  requestedParts: ManagedPartRevision[];
-  resumed?: boolean;
-  noSession?: boolean;
-  failure?: 'restart_failed';
-}
-
-function revisions(value: unknown): value is ManagedPartRevision[] {
-  return Array.isArray(value) && value.every((p) => isRecord(p)
-    && isCatalogId(p.id) && typeof p.revision === 'number' && Number.isInteger(p.revision) && p.revision > 0);
-}
+export type ManagedPartRevision = Checked<typeof isPartRevision>;
+export type ManagedRestartReceipt = Checked<typeof isReceipt> & { resumed?: boolean; noSession?: boolean; failure?: 'restart_failed' };
 
 /** Reconstruct the allowlisted shape; persisted history never carries config content or errors. */
 export function readRestartReceipt(value: unknown): ManagedRestartReceipt | null {
-  if (!isRecord(value) || !isCatalogId(value.id) || !isCatalogId(value.agentId)
-    || (value.actorId !== undefined && !isCatalogId(value.actorId))
-    || typeof value.requestedAt !== 'string' || !Number.isFinite(Date.parse(value.requestedAt))
-    || (value.finishedAt !== undefined && (typeof value.finishedAt !== 'string' || !Number.isFinite(Date.parse(value.finishedAt))))
-    || typeof value.whenTurnEnds !== 'boolean' || typeof value.fresh !== 'boolean'
-    || !['requested', 'completed', 'failed'].includes(String(value.outcome)) || !revisions(value.requestedParts)) return null;
+  if (!isReceipt(value)) return null;
+  const { resumed, noSession, failure } = value as ManagedRestartReceipt;
   return {
-    id: value.id, agentId: value.agentId, requestedAt: value.requestedAt,
-    whenTurnEnds: value.whenTurnEnds, fresh: value.fresh, outcome: value.outcome as ManagedRestartReceipt['outcome'],
+    ...copyFields(receiptFields, value),
     requestedParts: value.requestedParts.map(({ id, revision }) => ({ id, revision })),
-    ...(typeof value.actorId === 'string' && { actorId: value.actorId }),
-    ...(typeof value.finishedAt === 'string' && { finishedAt: value.finishedAt }),
-    ...(typeof value.resumed === 'boolean' && { resumed: value.resumed }),
-    ...(value.noSession === true && { noSession: true }),
-    ...(value.failure === 'restart_failed' && { failure: value.failure }),
+    ...(typeof resumed === 'boolean' && { resumed }),
+    ...(noSession === true && { noSession }),
+    ...(failure === 'restart_failed' && { failure }),
   };
 }
 
