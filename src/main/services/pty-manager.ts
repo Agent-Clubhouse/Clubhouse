@@ -598,37 +598,27 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
 
   const isWin = process.platform === 'win32';
 
-  const baseEnv = unresolvedEnv ?? getShellEnvironment();
-  const spawnEnv = cleanSpawnEnv(
-    extraEnv
-      ? { ...baseEnv, ...extraEnv }
-      : { ...baseEnv },
-  );
+  const spawnEnv = cleanSpawnEnv({ ...(unresolvedEnv ?? getShellEnvironment()), ...extraEnv });
 
   let proc: pty.IPty;
-  let pendingCommand: string | undefined;
+  let pendingCommand: string;
 
   try {
-    if (isWin) {
-      // On Windows, spawn cmd.exe interactively and use the pendingCommand
-      // mechanism (like macOS/Linux) to write the command on first resize.
-      // This avoids cmd.exe /c argument-quoting issues that cause the mission
-      // text to be mangled or lost when passed directly in the args array.
-      const shellCmd = buildWindowsCmdLine(binary, args);
-      pendingCommand = commandPrefix ? `${validateCommandPrefix(commandPrefix)} & ${shellCmd}` : shellCmd;
+    // On Windows, spawn cmd.exe interactively and use the pendingCommand
+    // mechanism (like macOS/Linux) to write the command on first resize.
+    // This avoids cmd.exe /c argument-quoting issues that cause the mission
+    // text to be mangled or lost when passed directly in the args array.
+    const shellCmd = isWin
+      ? buildWindowsCmdLine(binary, args)
+      : `exec ${[binary, ...args].map(a => `'${a.replace(/'/g, "'\\''")}'`).join(' ')}`;
+    pendingCommand = commandPrefix
+      ? `${validateCommandPrefix(commandPrefix)} ${isWin ? '&' : '&&'} ${shellCmd}`
+      : shellCmd;
 
-      managed?.beforeCreate();
-      proc = createPty('cmd.exe', ['/v:off'], cwd, spawnEnv);
-    } else {
-      const shellCmd = [binary, ...args].map(a => `'${a.replace(/'/g, "'\\''")}'`).join(' ');
-      const shell = process.env.SHELL || '/bin/zsh';
-      pendingCommand = commandPrefix
-        ? `${validateCommandPrefix(commandPrefix)} && exec ${shellCmd}`
-        : `exec ${shellCmd}`;
-
-      managed?.beforeCreate();
-      proc = createPty(shell, ['-il'], cwd, spawnEnv);
-    }
+    managed?.beforeCreate();
+    proc = isWin
+      ? createPty('cmd.exe', ['/v:off'], cwd, spawnEnv)
+      : createPty(process.env.SHELL || '/bin/zsh', ['-il'], cwd, spawnEnv);
   } catch (err) {
     reportSpawnFailure(err, 'Failed to spawn PTY process', { agentId, binary: binaryName(binary), cwd }, logRedactor);
     throw err;
