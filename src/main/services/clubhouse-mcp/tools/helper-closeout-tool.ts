@@ -15,10 +15,10 @@ import type { McpToolResult } from '../types';
 import { currentRemoteCaller } from '../../annex-agent-calls';
 import { agentRegistry } from '../../agent-registry';
 import * as agentConfig from '../../agent-config';
-import { listHelpersEverywhere, type HelperEntry } from '../../helper-index';
+import { listHelpersEverywhere } from '../../helper-index';
 import { getHelperEvalsStore } from '../../helper-evals-store';
 import { appLog } from '../../log-service';
-import { isDisposedAgent } from '../../../../shared/agent-helpers';
+import { isDisposedAgent, pickHelper } from '../../../../shared/agent-helpers';
 import {
   HELPER_ARTIFACT_KINDS,
   HELPER_CLOSEOUT_MAX_ARTIFACTS,
@@ -33,7 +33,7 @@ import {
 } from '../../../../shared/helper-evals';
 import type { DurableAgentConfig } from '../../../../shared/types';
 import { errorResult, jsonResult } from '../tool-result';
-import { objectSchema } from '../input-schema';
+import { enumField, listField, numberField, objectSchema, stringField } from '../input-schema';
 import { McpArgError } from './validation';
 
 const ALLOWED_ARG_KEYS = new Set(['helper', 'summary', 'artifacts', 'learnings', 'gotchas', 'reviewFeedback']);
@@ -180,20 +180,8 @@ async function resolveAuthorizedCloseoutTarget(
   // Otherwise, caller must be the direct parent of the named helper.
   const helpers = await listHelpersEverywhere(callerProjectPath, callerId, { includeDisposed: true });
   const directHelpers = helpers.filter((entry) => entry.config.parentAgentId === callerId);
-  const byId = directHelpers.find((entry) => entry.config.id === helperRef);
-  let matched: HelperEntry | undefined = byId;
-  if (!matched) {
-    const wanted = helperRef.toLowerCase();
-    const byName = directHelpers.filter((entry) => entry.config.name.toLowerCase() === wanted);
-    const live = byName.filter((entry) => !isDisposedAgent(entry.config));
-    if (live.length === 1) matched = live[0];
-    else if (live.length > 1) {
-      throw new McpArgError(`More than one of your helpers is named "${helperRef}". Use its id.`);
-    } else if (byName.length === 1) {
-      matched = byName[0];
-    }
-  }
-
+  const matched = pickHelper(directHelpers, helperRef);
+  if (matched === 'several') throw new McpArgError(`More than one of your helpers is named "${helperRef}". Use its id.`);
   if (!matched) {
     throw new McpArgError(`"${helperRef}" is not one of your direct helpers. Only a helper itself or its direct parent may write a closeout.`);
   }
@@ -264,64 +252,19 @@ export function registerHelperCloseoutTool(): void {
         'Callable by a helper for itself (omit helper) or by its direct parent orchestrator for its own direct helper (pass helper). ' +
         'Strictly optional and never required for hand_off or dispose_helper; capped at 16 KiB UTF-8 after secret and local-path scrubbing.',
       inputSchema: objectSchema({
-        helper: {
-          type: 'string',
-          description: 'Optional helper id or name when a direct parent writes a closeout for its own helper. Omit when a helper writes its own closeout.',
-        },
-        summary: {
-          type: 'string',
-          minLength: 1,
-          maxLength: HELPER_CLOSEOUT_MAX_SUMMARY_CHARS,
-          description: 'Concise outcome summary (required, max 2000 characters).',
-        },
-        artifacts: {
-          type: 'array',
-          maxItems: HELPER_CLOSEOUT_MAX_ARTIFACTS,
-          items: {
-            type: 'object',
-            properties: {
-              kind: {
-                type: 'string',
-                enum: [...HELPER_ARTIFACT_KINDS],
-                description: 'Artifact reference kind.',
-              },
-              ref: {
-                type: 'string',
-                maxLength: 500,
-                description: 'Scrubbed URL, commit SHA, branch name, or repo-relative path (never an absolute local path).',
-              },
-            },
-            required: ['kind', 'ref'],
-          },
-          description: 'Optional links and artifacts (max 20 items).',
-        },
-        learnings: {
-          type: 'array',
-          maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,
-          items: { type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS },
-          description: 'Optional bulleted learnings (max 10 items, 400 characters each).',
-        },
-        gotchas: {
-          type: 'array',
-          maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,
-          items: { type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS },
-          description: 'Optional bulleted pitfalls or environment quirks (max 10 items, 400 characters each).',
-        },
+        helper: stringField('Optional helper id or name when a direct parent writes a closeout for its own helper. Omit when a helper writes its own closeout.'),
+        summary: stringField('Concise outcome summary (required, max 2000 characters).', { minLength: 1, maxLength: HELPER_CLOSEOUT_MAX_SUMMARY_CHARS }),
+        artifacts: listField(objectSchema({
+          kind: enumField([...HELPER_ARTIFACT_KINDS], 'Artifact reference kind.'),
+          ref: stringField('Scrubbed URL, commit SHA, branch name, or repo-relative path (never an absolute local path).', { maxLength: 500 }),
+        }, ['kind', 'ref']), 'Optional links and artifacts (max 20 items).', { maxItems: HELPER_CLOSEOUT_MAX_ARTIFACTS }),
+        learnings: listField({ type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS }, 'Optional bulleted learnings (max 10 items, 400 characters each).', { maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS }),
+        gotchas: listField({ type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS }, 'Optional bulleted pitfalls or environment quirks (max 10 items, 400 characters each).', { maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS }),
         reviewFeedback: {
           type: 'object',
           properties: {
-            rounds: {
-              type: 'number',
-              minimum: 0,
-              maximum: HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS,
-              description: 'Optional number of review rounds (non-negative integer).',
-            },
-            notes: {
-              type: 'array',
-              maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,
-              items: { type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS },
-              description: 'Optional review feedback notes (max 10 items, 400 characters each).',
-            },
+            rounds: numberField('Optional number of review rounds (non-negative integer).', { minimum: 0, maximum: HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS }),
+            notes: listField({ type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS }, 'Optional review feedback notes (max 10 items, 400 characters each).', { maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS }),
           },
           description: 'Optional structured review feedback.',
         },

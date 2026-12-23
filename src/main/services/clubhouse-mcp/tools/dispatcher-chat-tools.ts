@@ -35,7 +35,7 @@ import { capabilitiesText } from '../../../../shared/dispatcher-teaching';
 import { errorText } from '../../../../shared/error-text';
 import { guardedAnswer } from '../guarded-answer';
 import { jsonResult, textResult } from '../tool-result';
-import { objectSchema } from '../input-schema';
+import { enumField, objectSchema, stringField, stringListField } from '../input-schema';
 
 /** One request or report: long enough for a plan, short enough to stay a message. */
 export const MAX_CHANNEL_TEXT = 8_000;
@@ -91,8 +91,8 @@ export function registerDispatcherChatTools(): void {
         'For the user\'s answer to a question about a request, a change to it, or trying it again, pass its request_id. ' +
         'Tell the user in a few words, in the first person, what you\'re doing, such as "I\'ll set that up."',
       inputSchema: objectSchema({
-        request: { type: 'string', description: 'What the user wants done, in plain words, with what they said about it.' },
-        request_id: { type: 'string', description: 'The id of an earlier request this follows up on or tries again. Leave it out for something new.' },
+        request: stringField('What the user wants done, in plain words, with what they said about it.'),
+        request_id: stringField('The id of an earlier request this follows up on or tries again. Leave it out for something new.'),
       }, ['request']),
     },
     async (agentId, args) => {
@@ -121,7 +121,7 @@ export function registerDispatcherChatTools(): void {
         'With no page, returns the index and the list of pages; with a page such as agents/webapp-lead.md, ' +
         'that page. Read only.',
       inputSchema: objectSchema({
-        page: { type: 'string', description: 'A page from the list, relative to memory. Leave it out for the index.' },
+        page: stringField('A page from the list, relative to memory. Leave it out for the index.'),
       }),
     },
     (agentId, args) => guardedAnswer('read_memory', agentId, async () => jsonResult(await readDispatcherMemory(optionalString(args, 'page'))),
@@ -134,8 +134,8 @@ export function registerDispatcherChatTools(): void {
     {
       description: 'Replace a memory page with plain markdown. Read it first, keep its sources and unknown headers, and edit only Notes on an agent page, never its Card. Topic pages need Status and Source headers; Created is preserved and Updated is stamped for you. Previous versions are kept in bounded history.',
       inputSchema: objectSchema({
-        page: { type: 'string', description: 'The .md page relative to memory, such as topics/checkout.md. History and archive are read only.' },
-        text: { type: 'string', description: 'The whole page, including its headers and any unchanged sections.' },
+        page: stringField('The .md page relative to memory, such as topics/checkout.md. History and archive are read only.'),
+        text: stringField('The whole page, including its headers and any unchanged sections.'),
       }, ['page', 'text']),
     },
     async (agentId, args) => {
@@ -170,24 +170,16 @@ export function registerDispatcherChatTools(): void {
         'For an agent\'s news, set `from` and name the agent in your own voice. Skip low-value news and keep agent discussions private. ' +
         'With present_url or present_artifact_path, message explains why; the Dispatcher chat decides whether to show it in its panel, mention it, or drop it.',
       inputSchema: objectSchema({
-        message: { type: 'string', description: 'One or two plain sentences. With `from`, the facts from that agent the user needs. For a check-in, what changed overall.' },
-        present_url: { type: 'string', description: 'Optional HTTP(S) URL to ask the Dispatcher chat to present in its panel (no credentials).' },
-        present_artifact_path: { type: 'string', description: 'Optional normalized absolute artifact folder path to ask the Dispatcher chat to present in its panel.' },
-        present_title: { type: 'string', description: 'Optional short title for the presentation request (requires present_url or present_artifact_path).' },
-        kind: {
-          type: 'string',
-          enum: [...NEWS_KINDS],
-          description: 'needs_user: theirs to answer or decide, or a problem that needs them. answer: the outcome of their request. ' +
-            'routine: can wait for a check-in. check_in: your check-in summary. Default needs_user.',
-        },
-        from: { type: 'string', description: 'The agent whose news this is, by id or name. Leave it out for your own words and check-ins.' },
-        request_id: { type: 'string', description: 'The request id from the hand-off this is about. Set it for a request\'s outcome and for a question about one.' },
-        done: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Steps of the request that are finished, one short line each, such as "Cloned acme/web into ~/src/web". '
-            + 'Kept with the request, so trying it again skips them. Needs request_id.',
-        },
+        message: stringField('One or two plain sentences. With `from`, the facts from that agent the user needs. For a check-in, what changed overall.'),
+        present_url: stringField('Optional HTTP(S) URL to ask the Dispatcher chat to present in its panel (no credentials).'),
+        present_artifact_path: stringField('Optional normalized absolute artifact folder path to ask the Dispatcher chat to present in its panel.'),
+        present_title: stringField('Optional short title for the presentation request (requires present_url or present_artifact_path).'),
+        kind: enumField([...NEWS_KINDS], 'needs_user: theirs to answer or decide, or a problem that needs them. answer: the outcome of their request. ' +
+          'routine: can wait for a check-in. check_in: your check-in summary. Default needs_user.'),
+        from: stringField('The agent whose news this is, by id or name. Leave it out for your own words and check-ins.'),
+        request_id: stringField('The request id from the hand-off this is about. Set it for a request\'s outcome and for a question about one.'),
+        done: stringListField('Steps of the request that are finished, one short line each, such as "Cloned acme/web into ~/src/web". '
+          + 'Kept with the request, so trying it again skips them. Needs request_id.'),
       }, ['message']),
     },
     async (agentId, args) => {

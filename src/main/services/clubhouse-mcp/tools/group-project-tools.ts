@@ -31,11 +31,11 @@ import type { GrantCallTarget } from '../../../../shared/agent-grants';
 import { GROUP_AGENT_CALL_ACTIVATED } from '../../annex-group-agent-calls';
 import { captureGroupCallRegistration } from '../../group-call-registration';
 import { compactResult, errorResult } from '../tool-result';
-import { objectSchema } from '../input-schema';
+import { booleanField, numberField, objectSchema, stringField, stringListField } from '../input-schema';
 
 const groupFollowUpSchema = {
-  group_call_id: { type: 'string', description: 'Only after a known needs_approval reply and the human answer: the original opaque callId. Unknown outcomes must not be resubmitted.' },
-  approval_request_ids: { type: 'array', items: { type: 'string' }, description: 'Exact opaque requestIds from that needs_approval reply. This does not supply permission.' },
+  group_call_id: stringField('Only after a known needs_approval reply and the human answer: the original opaque callId. Unknown outcomes must not be resubmitted.'),
+  approval_request_ids: stringListField('Exact opaque requestIds from that needs_approval reply. This does not supply permission.'),
 };
 
 /** The follow-up fields belong to a member on another computer. A member here never takes them. */
@@ -184,17 +184,10 @@ function projectSystemInstructions(): string {
 
 /** Register all group-project tool templates. */
 export function registerGroupProjectTools(): void {
-  const connectedMemberSchema = {
-    type: 'object' as const,
-    properties: {
-      target_agent_id: {
-        type: 'string',
-        description: 'The agentId of the connected agent (from list_members).',
-      },
-      ...(GROUP_AGENT_CALL_ACTIVATED && groupFollowUpSchema),
-    },
-    required: ['target_agent_id'],
-  };
+  const connectedMemberSchema = objectSchema({
+    target_agent_id: stringField('The agentId of the connected agent (from list_members).'),
+    ...(GROUP_AGENT_CALL_ACTIVATED && groupFollowUpSchema),
+  }, ['target_agent_id']);
 
   // group__<name>_<hash>__list_members
   registerToolTemplate('group-project', 'list_members', {
@@ -225,15 +218,9 @@ export function registerGroupProjectTools(): void {
         'Your identity is set automatically. The "system" channel is reserved. ' +
         'Keep messages concise — plain text or short markdown beats large JSON payloads.',
     inputSchema: objectSchema({
-      topic: {
-        type: 'string',
-        description: 'Channel name. "system" is reserved. Use short-kebab-case for new work channels.',
-      },
-      urgent: { type: 'boolean', description: 'Send the notice next in line, bypassing batching and notice rate limits.' },
-      body: {
-        type: 'string',
-        description: 'Message body (up to ~100KB).',
-      },
+      topic: stringField('Channel name. "system" is reserved. Use short-kebab-case for new work channels.'),
+      urgent: booleanField('Send the notice next in line, bypassing batching and notice rate limits.'),
+      body: stringField('Message body (up to ~100KB).'),
     }, ['topic', 'body']),
   }, async (targetId: string, agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
     const topic = requireString(args, 'topic');
@@ -289,15 +276,8 @@ export function registerGroupProjectTools(): void {
       'Only drill into a channel with read_topic when its newMessageCount > 0.\n\n' +
       'Ignoring unrelated chatter is the whole point — do not read every channel on the board.',
     inputSchema: objectSchema({
-      since: {
-        type: 'string',
-        description: 'ISO 8601 timestamp. If provided, newMessageCount reflects only messages after this time.',
-      },
-      channels: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Optional allow-list of channel names to include in the digest. Omit for all channels.',
-      },
+      since: stringField('ISO 8601 timestamp. If provided, newMessageCount reflects only messages after this time.'),
+      channels: stringListField('Optional allow-list of channel names to include in the digest. Omit for all channels.'),
     }),
   }, async (targetId: string, _agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
     const since = optionalString(args, 'since');
@@ -316,22 +296,10 @@ export function registerGroupProjectTools(): void {
       'Use summary=true on large channels to get truncated bodies (~200 chars); then call read_message by id for any full body you actually need.\n\n' +
       'Returns a compact JSON array of {id, sender, topic, body, timestamp}.',
     inputSchema: objectSchema({
-      topic: {
-        type: 'string',
-        description: 'Channel name to read.',
-      },
-      since: {
-        type: 'string',
-        description: 'ISO 8601 timestamp. Only return messages after this time.',
-      },
-      limit: {
-        type: 'number',
-        description: 'Max messages to return (default 50).',
-      },
-      summary: {
-        type: 'boolean',
-        description: 'If true, truncate message bodies to ~200 chars. Use read_message to get the full body of specific messages.',
-      },
+      topic: stringField('Channel name to read.'),
+      since: stringField('ISO 8601 timestamp. Only return messages after this time.'),
+      limit: numberField('Max messages to return (default 50).'),
+      summary: booleanField('If true, truncate message bodies to ~200 chars. Use read_message to get the full body of specific messages.'),
     }, ['topic']),
   }, async (targetId: string, _agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
     const topic = requireString(args, 'topic');
@@ -367,10 +335,7 @@ export function registerGroupProjectTools(): void {
       'Returns a JSON object with { id, name, scope, description, instructions, members[] }. ' +
       'Scope is null for a legacy group project awaiting migration.',
     inputSchema: objectSchema({
-      include_members: {
-        type: 'boolean',
-        description: 'Include the list of connected members (default true).',
-      },
+      include_members: booleanField('Include the list of connected members (default true).'),
     }),
   }, async (targetId: string, _agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
     const project = await groupProjectRegistry.get(targetId);
@@ -407,21 +372,12 @@ export function registerGroupProjectTools(): void {
       'Returns the agent status after the wake attempt.' +
       (GROUP_AGENT_CALL_ACTIVATED ? ' Remote wake supports resume but does not accept a first mission message.' : ''),
     inputSchema: objectSchema({
-      target_agent_id: {
-        type: 'string',
-        description: 'The agentId of the sleeping agent to wake (from list_members).',
-      },
-      message: {
-        type: 'string',
-        description: 'Optional mission or message to send to the agent after waking.',
-      },
-      resume: {
-        type: 'boolean',
-        description: 'Resume the agent\'s previous CLI session instead of starting fresh. Defaults to false. '
-          + 'Resuming reloads its whole earlier conversation, which costs tokens and brings stale context. '
-          + 'Resume only to follow up on an open task this agent already worked on: fixes after a review, a re-review after a fix, finishing an interrupted task. '
-          + 'For new work (a new issue or task, a first review, a first judge pass) leave this out and put everything the agent needs in message.',
-      },
+      target_agent_id: stringField('The agentId of the sleeping agent to wake (from list_members).'),
+      message: stringField('Optional mission or message to send to the agent after waking.'),
+      resume: booleanField('Resume the agent\'s previous CLI session instead of starting fresh. Defaults to false. '
+        + 'Resuming reloads its whole earlier conversation, which costs tokens and brings stale context. '
+        + 'Resume only to follow up on an open task this agent already worked on: fixes after a review, a re-review after a fix, finishing an interrupted task. '
+        + 'For new work (a new issue or task, a first review, a first judge pass) leave this out and put everything the agent needs in message.'),
       ...(GROUP_AGENT_CALL_ACTIVATED && groupFollowUpSchema),
     }, ['target_agent_id']),
   }, onMember(async (member, args) => {
@@ -489,14 +445,8 @@ export function registerGroupProjectTools(): void {
       'agent in the Terminal view, whose turn state is unknown. Running helpers of the target are listed in the result. ' +
       'Use list_members first; the target_agent_id must be a member of this project.',
     inputSchema: objectSchema({
-      target_agent_id: {
-        type: 'string',
-        description: 'The agentId of the connected agent to stop (from list_members).',
-      },
-      force: {
-        type: 'boolean',
-        description: 'Stop it even if it is mid-turn or its turn state is unknown. The turn in progress is lost. Defaults to false.',
-      },
+      target_agent_id: stringField('The agentId of the connected agent to stop (from list_members).'),
+      force: booleanField('Stop it even if it is mid-turn or its turn state is unknown. The turn in progress is lost. Defaults to false.'),
       ...(GROUP_AGENT_CALL_ACTIVATED && groupFollowUpSchema),
     }, ['target_agent_id']),
   }, onMember(({ id, name }, args, callerId) => sleepAgent({ callerId, targetId: id, targetName: name, force: args.force === true })),
@@ -512,8 +462,8 @@ export function registerGroupProjectTools(): void {
         'Subscribe to a work channel you are part of, or unsubscribe from one you no longer follow. ' +
         'A burst of posts arrives as one notice. Returns your subscribed channels. Omit `topic` to list them.',
     inputSchema: objectSchema({
-      topic: { type: 'string', description: 'Channel name.' },
-      subscribe: { type: 'boolean', description: 'true to hear about it (default), false to stop.' },
+      topic: stringField('Channel name.'),
+      subscribe: booleanField('true to hear about it (default), false to stop.'),
     }),
   }, async (targetId: string, agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
     const topic = optionalString(args, 'topic');
@@ -542,10 +492,7 @@ export function registerGroupProjectTools(): void {
       'that need full content. This avoids fetching entire topic histories.\n\n' +
       'Returns a single {id, sender, topic, body, timestamp} object, or null if not found.',
     inputSchema: objectSchema({
-      message_id: {
-        type: 'string',
-        description: 'The message ID to fetch (from read_topic results).',
-      },
+      message_id: stringField('The message ID to fetch (from read_topic results).'),
     }, ['message_id']),
   }, async (targetId: string, _agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
     const messageId = requireString(args, 'message_id');
@@ -571,10 +518,7 @@ export function registerGroupProjectTools(): void {
       'Destructive — all messages in the channel are permanently removed.\n\n' +
       'The "system" channel cannot be deleted, and protected channels ("general", "control", and any "inbox-<name>") will still be recreated automatically when used.',
     inputSchema: objectSchema({
-      topic: {
-        type: 'string',
-        description: 'Topic name to delete.',
-      },
+      topic: stringField('Topic name to delete.'),
     }, ['topic']),
   }, async (targetId: string, agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
     const topic = requireString(args, 'topic');
@@ -622,15 +566,8 @@ export function registerGroupProjectTools(): void {
       'to delete. Returns the count of successfully deleted messages.\n\n' +
       'Get message IDs from read_topic results.',
     inputSchema: objectSchema({
-      topic: {
-        type: 'string',
-        description: 'Topic containing the messages.',
-      },
-      message_ids: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Array of message IDs to delete.',
-      },
+      topic: stringField('Topic containing the messages.'),
+      message_ids: stringListField('Array of message IDs to delete.'),
     }, ['topic', 'message_ids']),
   }, async (targetId: string, agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
     const topic = requireString(args, 'topic');
@@ -658,8 +595,8 @@ export function registerGroupProjectTools(): void {
       'omitted fields are left unchanged. Returns the updated { description, instructions }.\n\n' +
       'This is a privileged tool. It is only available to agents granted admin on this group project. Lead is a separate grant and does not include it.',
     inputSchema: objectSchema({
-      description: { type: 'string', description: 'New project description (purpose of the group).' },
-      instructions: { type: 'string', description: 'New project instructions (rules members must follow).' },
+      description: stringField('New project description (purpose of the group).'),
+      instructions: stringField('New project instructions (rules members must follow).'),
     }),
   }, async (targetId: string, agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
     const project = await groupProjectRegistry.get(targetId);

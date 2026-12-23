@@ -336,6 +336,8 @@ const HOUR_MS = 60 * 60 * 1000;
 const BOARD_DETAILS: ReadonlySet<string> = new Set((['group_project.message_posted', 'group_project.member_joined', 'group_project.member_left', 'group_project.board_idle'] as const)
   .map((kind) => `A group project ${eventPhrase(kind)}`));
 
+const SOURCE_UNREADABLE = 'The source permission or read access is no longer available';
+
 /** State kept per action, dropped with the action. */
 const PER_ACTION_STATE = ['lastFiredDate', 'throttleStarts', 'hourlyStarts', 'idleFiredAt'] as const;
 
@@ -1447,10 +1449,8 @@ export class ActionsEngine {
       case 'agent.asleep':
         return f.agentExists(event.agentId) ? [agentOcc('agent.slept', event.agentId)] : [];
       case 'agent.created':
-      case 'agent.deleted': {
-        const kind = event.type === 'agent.created' ? 'agent.created' : 'agent.deleted';
-        return [{ kind, agentId: event.agentId, projectId: f.projectIdForPath(event.projectPath), subject: this.agentSubject(event.agentId, event.name) }];
-      }
+      case 'agent.deleted':
+        return [{ kind: event.type, agentId: event.agentId, projectId: f.projectIdForPath(event.projectPath), subject: this.agentSubject(event.agentId, event.name) }];
       case 'turn.started':
         return noProgress(event.agentId);
       case 'turn.ended': {
@@ -1460,11 +1460,9 @@ export class ActionsEngine {
         return out;
       }
       case 'agent.waiting':
-        return f.agentExists(event.agentId) ? [agentOcc('agent.waiting', event.agentId)] : [];
       case 'agent.error':
-        return f.agentExists(event.agentId) ? [agentOcc('agent.error', event.agentId)] : [];
       case 'agent.compacted':
-        return f.agentExists(event.agentId) ? [agentOcc('agent.compacted', event.agentId)] : [];
+        return f.agentExists(event.agentId) ? [agentOcc(event.type, event.agentId)] : [];
       case 'agent.quick_finished':
         return f.agentExists(event.agentId) ? [agentOcc('agent.quick_finished', event.agentId, event.name)] : [];
       case 'helper.finished':
@@ -1731,8 +1729,9 @@ export class ActionsEngine {
       case 'agent.message_queued': return !!agentId && !!wait.messageId && f.agentExists(agentId)
         && f.isMessageStillQueued?.(agentId, wait.messageId) === true;
       case 'agent.no_progress': return !!agentId && f.agentExists(agentId) && f.isRunning(agentId);
-      case 'agent.slept': return !!agentId && (parseAgentAddress(agentId).machine && f.remoteSleeping ? f.remoteSleeping(agentId) : !f.isRunning(agentId));
-      case 'agent.woke': return !!agentId && f.isRunning(agentId);
+      case 'agent.slept':
+      case 'agent.woke':
+      case 'agent.waiting': return !!agentId && this.agentStateHoldsNow(kind, agentId);
       // Still idle: no newer turn, and running or asleep only because it was idle (an automatic idle
       // sleep keeps e.g. the Dispatcher's idle upkeep). A Stop, another agent's sleep, a crash, an
       // exit or a deletion ends it; so does a sleep whose reason isn't known, as after a restart (#5506).
@@ -1742,7 +1741,6 @@ export class ActionsEngine {
         && (f.isRunning(agentId) || f.sleepReason?.(agentId) === 'idle');
       case 'agent.created': return !!agentId && f.agentExists(agentId);
       case 'agent.deleted': return !!agentId && !f.agentExists(agentId);
-      case 'agent.waiting': return !!agentId && f.isWaiting?.(agentId) === true;
       case 'agent.turn_ended':
       case 'agent.turn_failed':
       case 'agent.error':
@@ -2096,7 +2094,7 @@ export class ActionsEngine {
     }
     action = this.actions.get(action.id) ?? action;
     const readable = this.readableTurnTrigger(action, trigger);
-    if (!readable) return this.recordOnly(action, this.redactedTrigger(trigger), [], 'skipped', 'rights_refused', 'The source permission or read access is no longer available');
+    if (!readable) return this.recordOnly(action, this.redactedTrigger(trigger), [], 'skipped', 'rights_refused', SOURCE_UNREADABLE);
     trigger = readable;
     if (chain.includes(action.id)) {
       this.observe(action, { type: 'limit', what: 'self', chainDepth: chain.length });
@@ -2164,8 +2162,7 @@ export class ActionsEngine {
     action = this.actions.get(actionId) ?? action;
     const readable = this.readableTurnTrigger(action, trigger);
     if (!readable) {
-      const reason = 'The source permission or read access is no longer available';
-      this.recordOnly(action, this.redactedTrigger(trigger), [], 'cancelled', 'rights_refused', reason);
+      this.recordOnly(action, this.redactedTrigger(trigger), [], 'cancelled', 'rights_refused', SOURCE_UNREADABLE);
       return this.nextQueued(actionId);
     }
     trigger = readable;
@@ -2218,18 +2215,18 @@ export class ActionsEngine {
       stepResults: run.steps.map((s) => ({ kind: s.kind, outcome: s.outcome })),
       chainDepth: chain.length, durationMs: endedAt - run.startedAt, ...why,
     });
+    const refuse = (reason: string) => {
+      failure = reason;
+      failureCode = 'rights_refused';
+    };
     // What it watches is checked again on every run too: a mechanical failure, like a step.
     const sourceRefused = this.deps.rights.checkSource(action.owner, action.trigger, this.deletionWitnessFor(trigger));
-    if (sourceRefused) {
-      failure = `Couldn’t run: ${sourceRefused}`;
-      failureCode = 'rights_refused';
-    }
+    if (sourceRefused) refuse(`Couldn’t run: ${sourceRefused}`);
     for (const step of sourceRefused ? [] : action.steps) {
       const currentTrigger = this.readableTurnTrigger(action, trigger);
       if (!currentTrigger) {
         run.trigger = this.redactedTrigger(trigger);
-        failure = 'The source permission or read access is no longer available';
-        failureCode = 'rights_refused';
+        refuse(SOURCE_UNREADABLE);
         break;
       }
       trigger = currentTrigger;
@@ -2237,14 +2234,12 @@ export class ActionsEngine {
       // Rights are checked again on every run: what was allowed may not be now.
       const refused = this.deps.rights.checkStep(action.owner, step);
       if (step.kind === 'quick' && action.owner.kind === 'group_project' && action.quickAccess !== 'full_access') {
-        failure = 'Couldn’t run: This Action was not authorized to start quick agents.';
-        failureCode = 'rights_refused';
+        refuse('Couldn’t run: This Action was not authorized to start quick agents.');
         run.steps.push({ kind: step.kind, outcome: 'failed', detail: failure, refusal: 'rights_refused' });
         break;
       }
       if (refused) {
-        failure = `Couldn’t run: ${refused}`;
-        failureCode = 'rights_refused';
+        refuse(`Couldn’t run: ${refused}`);
         run.steps.push({ kind: step.kind, outcome: 'failed', detail: refused, refusal: 'rights_refused' });
         break;
       }
@@ -2351,8 +2346,9 @@ export class ActionsEngine {
       return null;
     }
     if (!latest.enabled && nextRun.trigger.kind !== 'manual') {
-      this.recordOnly(latest, nextRun.trigger, nextRun.chain, 'cancelled', 'turned_off', 'The action was turned off before this run started');
-      for (const rest of queue?.splice(0) ?? []) this.recordOnly(latest, rest.trigger, rest.chain, 'cancelled', 'turned_off', 'The action was turned off before this run started');
+      for (const dropped of [nextRun, ...(queue?.splice(0) ?? [])]) {
+        this.recordOnly(latest, dropped.trigger, dropped.chain, 'cancelled', 'turned_off', 'The action was turned off before this run started');
+      }
       return null;
     }
     if (!this.underHourlyLimit(actionId)) {

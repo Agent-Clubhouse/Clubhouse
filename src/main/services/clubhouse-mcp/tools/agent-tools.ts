@@ -37,7 +37,7 @@ import { dispatcherDisplayName, isDispatcherAgentId, isDispatcherEnabled } from 
 import { noteAgentReached } from '../../dispatcher/dispatcher-requests';
 import type { AgentRuntime, MessageDelivery, RoutedMessagePart, RuntimeSendResult } from '../../../../shared/chat';
 import { compactResult, errorResult, jsonResult, textResult } from '../tool-result';
-import { objectSchema } from '../input-schema';
+import { booleanField, numberField, objectSchema, stringField } from '../input-schema';
 
 /** The Dispatcher messaged or woke an agent: that agent's news is for the request it is working on (#3204). */
 function noteDispatcherReached(callerId: string, targetId: string): void {
@@ -259,18 +259,18 @@ export function registerAgentTools(): void {
         : 'Preview a provider change for this connected agent: active versus saved provider, local CLI availability, instruction compatibility, reset settings, any existing move provenance, moveHandoff status on disk, and an expectedState token. Pass contractVersion: 2 (or optional target model/effort) for v2 managed transitions across all supported CLI providers (terminal or chat, with or without managed skills) and catalog-validated model/effort selection. Pass requireHandoff: true (or a specific handoffId) to block with move_handoff_missing until the agent writes a verified handoff via write_move_handoff. Sleep separately first; unavailable or incompatible targets are blocked.',
       inputSchema: { type: 'object', additionalProperties: false,
         properties: {
-          provider: { type: 'string', description: 'Target CLI provider id.' },
+          provider: stringField('Target CLI provider id.'),
           ...(change ? {
-            expectedState: { type: 'string', description: 'From preview_provider for the same target and options.' },
-            reason: { type: 'string', minLength: 1, maxLength: 128, description: 'Optional short reason for the move (for example quota_exhausted, manual, move_back). Stored in move provenance and audit.' },
+            expectedState: stringField('From preview_provider for the same target and options.'),
+            reason: stringField('Optional short reason for the move (for example quota_exhausted, manual, move_back). Stored in move provenance and audit.', { minLength: 1, maxLength: 128 }),
             resetsAt: { type: 'string', format: 'date-time', maxLength: 64, description: 'Optional ISO-8601 timestamp when the previous provider quota resets, enabling optional move-back.' },
-            bootstrap: { type: 'boolean', description: 'Whether to deliver a bounded, deterministic transcript bootstrap on the next wake under the new provider. Defaults to true on cross-provider moves.' },
+            bootstrap: booleanField('Whether to deliver a bounded, deterministic transcript bootstrap on the next wake under the new provider. Defaults to true on cross-provider moves.'),
           } : {}),
-          contractVersion: { type: 'number', minimum: 2, maximum: 2, description: 'Pass 2 to opt into v2 provider control (managed instruction preparation on macOS/Linux and v2 receipt). Automatically enabled when model or effort is provided.' },
+          contractVersion: numberField('Pass 2 to opt into v2 provider control (managed instruction preparation on macOS/Linux and v2 receipt). Automatically enabled when model or effort is provided.', { minimum: 2, maximum: 2 }),
           model: { anyOf: [{ type: 'string', minLength: 1, maxLength: 256 }, { type: 'null' }], description: 'Optional target model id from list_models (not "default"), or null for provider default. Enables v2 provider control.' },
           effort: { anyOf: [{ type: 'string', minLength: 1, maxLength: 64 }, { type: 'null' }], description: 'Optional target reasoning effort from list_models, or null for provider default. Enables v2 provider control.' },
-          requireHandoff: { type: 'boolean', description: 'When true, blocks with move_handoff_missing unless the agent has a verified move handoff on disk written via write_move_handoff.' },
-          handoffId: { type: 'string', minLength: 1, maxLength: 128, description: 'Optional specific handoffId from write_move_handoff to require and bind into expectedState.' },
+          requireHandoff: booleanField('When true, blocks with move_handoff_missing unless the agent has a verified move handoff on disk written via write_move_handoff.'),
+          handoffId: stringField('Optional specific handoffId from write_move_handoff to require and bind into expectedState.', { minLength: 1, maxLength: 128 }),
         },
         required: change ? ['provider', 'expectedState'] : ['provider'] },
     }, async (targetId, callerId, args) => {
@@ -310,31 +310,15 @@ export function registerAgentTools(): void {
       'Use check_connectivity to determine the connection direction if unsure.\n\n' +
       'A sleeping Dispatcher is woken to take the message, if you have permission to wake it.',
     inputSchema: objectSchema({
-      message: {
-        type: 'string',
-        description: 'The message to send to the agent.',
-      },
-      task_id: {
-        type: 'string',
-        description:
-          'Optional correlation ID. If provided, the message is prefixed with [TASK:<task_id>] ' +
-          'so the target agent knows to tag its response with TASK_RESULT:<task_id>. ' +
-          'If omitted, one is auto-generated and returned.',
-      },
-      caused_by: {
-        type: 'string', description: 'For Dispatcher federation: select an incoming request/news/reply id delivered into this turn. Omission still inherits this turn’s remote causation.',
-      },
-      idempotency_key: {
-        type: 'string',
-        description: 'For cross-machine delivery: a stable key (up to 200 characters). Retry the exact same content with the same key; task_id is the fallback key. Receipts confirm runtime acceptance, not model execution.',
-      },
-      force_submit: {
-        type: 'boolean',
-        description:
-          'Whether to send a delayed Enter keystroke after the message to force submission. ' +
-          'Defaults to true. Set to false to inject text into the agent\'s input without submitting ' +
-          '(useful for building up multi-part inputs).',
-      },
+      message: stringField('The message to send to the agent.'),
+      task_id: stringField('Optional correlation ID. If provided, the message is prefixed with [TASK:<task_id>] ' +
+        'so the target agent knows to tag its response with TASK_RESULT:<task_id>. ' +
+        'If omitted, one is auto-generated and returned.'),
+      caused_by: stringField('For Dispatcher federation: select an incoming request/news/reply id delivered into this turn. Omission still inherits this turn’s remote causation.'),
+      idempotency_key: stringField('For cross-machine delivery: a stable key (up to 200 characters). Retry the exact same content with the same key; task_id is the fallback key. Receipts confirm runtime acceptance, not model execution.'),
+      force_submit: booleanField('Whether to send a delayed Enter keystroke after the message to force submission. ' +
+        'Defaults to true. Set to false to inject text into the agent\'s input without submitting ' +
+        '(useful for building up multi-part inputs).'),
     }, ['message']),
   }, async (targetId, agentId, args): Promise<McpToolResult> => {
     const message = requireString(args, 'message');
@@ -522,10 +506,7 @@ export function registerAgentTools(): void {
         'Tip: start with fewer lines (50) and increase if needed. The buffer is circular so very ' +
         'old output may have been evicted.',
     inputSchema: objectSchema({
-      lines: {
-        type: 'number',
-        description: 'Number of lines to read (default 50, max 500).',
-      },
+      lines: numberField('Number of lines to read (default 50, max 500).'),
     }),
   }, async (targetId, agentId, args): Promise<McpToolResult> => {
     const reg = agentRegistry.get(targetId);
@@ -638,28 +619,12 @@ export function registerAgentTools(): void {
         '- You want to send structured data (JSON, code, etc.) without terminal mangling\n\n' +
         'Deliveries are retained for 30 days within a 256 MiB budget; oldest files are removed first.',
     inputSchema: objectSchema({
-      content: {
-        type: 'string',
-        description: 'The content to write to the file and deliver to the agent.',
-      },
-      task_id: {
-        type: 'string',
-        description:
-          'Optional correlation ID. Works the same as send_message task_id.',
-      },
-      caused_by: {
-        type: 'string', description: 'For Dispatcher federation: select an incoming request/news/reply id delivered into this turn. Omission still inherits this turn’s remote causation.',
-      },
-      idempotency_key: {
-        type: 'string',
-        description: 'For cross-machine delivery: a stable key (up to 200 characters). Retry only the same content with the same key; task_id is the fallback key.',
-      },
-      filename: {
-        type: 'string',
-        description:
-          'Optional filename hint (e.g. "plan.md", "data.json"). ' +
-          'Kept in delivery metadata; Clubhouse generates the private storage name.',
-      },
+      content: stringField('The content to write to the file and deliver to the agent.'),
+      task_id: stringField('Optional correlation ID. Works the same as send_message task_id.'),
+      caused_by: stringField('For Dispatcher federation: select an incoming request/news/reply id delivered into this turn. Omission still inherits this turn’s remote causation.'),
+      idempotency_key: stringField('For cross-machine delivery: a stable key (up to 200 characters). Retry only the same content with the same key; task_id is the fallback key.'),
+      filename: stringField('Optional filename hint (e.g. "plan.md", "data.json"). ' +
+        'Kept in delivery metadata; Clubhouse generates the private storage name.'),
     }, ['content']),
   }, async (targetId, agentId, args): Promise<McpToolResult> => {
     const content = requireString(args, 'content');
@@ -767,10 +732,7 @@ export function registerAgentTools(): void {
       'The result says whether it is running, already_running, starting or still stopping, and, ' +
       'when you sent a message, messageDelivered.',
     inputSchema: objectSchema({
-      message: {
-        type: 'string',
-        description: 'Optional first prompt for the agent.',
-      },
+      message: stringField('Optional first prompt for the agent.'),
     }),
   }, async (targetId, agentId, args): Promise<McpToolResult> => {
     const message = optionalString(args, 'message');
@@ -802,10 +764,7 @@ export function registerAgentTools(): void {
       'Only use force when losing the turn in progress is fine, and ask the user if you are not sure. ' +
       'Running helpers of the agent are listed in the result; they keep running.',
     inputSchema: objectSchema({
-      force: {
-        type: 'boolean',
-        description: 'Stop it even if it is mid-turn or its turn state is unknown. The turn in progress is lost. Defaults to false.',
-      },
+      force: booleanField('Stop it even if it is mid-turn or its turn state is unknown. The turn in progress is lost. Defaults to false.'),
     }),
   }, async (targetId, agentId, args): Promise<McpToolResult> => {
     const targetName = senderOf(agentId, targetId).targetName;
@@ -829,8 +788,8 @@ export function registerAgentTools(): void {
         'tools). Pass target (the connected agent, helper, or group project id), tool (the unprefixed action such as ' +
         'send_message, read_output, get_status, read_topic, or post_bulletin), and arguments. A wrong target lists your connections.',
       inputSchema: objectSchema({
-        target: { type: 'string', description: 'The id on the other end of the connection, such as an agent id or helper id.' },
-        tool: { type: 'string', description: 'The tool to call, without its prefix: send_message, read_output, get_status and so on.' },
+        target: stringField('The id on the other end of the connection, such as an agent id or helper id.'),
+        tool: stringField('The tool to call, without its prefix: send_message, read_output, get_status and so on.'),
         arguments: { type: 'object', description: 'The tool\'s arguments.' },
       }, ['target', 'tool']),
     },

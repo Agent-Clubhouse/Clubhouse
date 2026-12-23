@@ -22,7 +22,7 @@ import {
 } from '../../provider-move-handoff';
 import { guardedAnswer } from '../guarded-answer';
 import { compactResult, errorResult } from '../tool-result';
-import { objectSchema } from '../input-schema';
+import { objectSchema, stringField } from '../input-schema';
 
 export function registerMoveHandoffTools(): void {
   // Spelled out: the telemetry tool list test reads registrations from source.
@@ -34,12 +34,7 @@ export function registerMoveHandoffTools(): void {
         'Automatically snapshots your live owned helpers and read-only worktree status without modifying any repository files. ' +
         'Required before a handoff-gated provider switch can proceed, and delivered into your fresh session on wake.',
       inputSchema: objectSchema({
-        summary: {
-          type: 'string',
-          minLength: 1,
-          maxLength: MAX_MOVE_HANDOFF_SUMMARY_CHARS,
-          description: 'Your in-flight work, key decisions, open items, and next steps for the next session.',
-        },
+        summary: stringField('Your in-flight work, key decisions, open items, and next steps for the next session.', { minLength: 1, maxLength: MAX_MOVE_HANDOFF_SUMMARY_CHARS }),
       }, ['summary']),
     },
     async (agentId, args): Promise<McpToolResult> => {

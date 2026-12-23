@@ -34,7 +34,7 @@ export const HELPER_WIRE_SOURCE_ID = 'helper-wires';
  * directions start like any new connection: send and wake, no clear or
  * compact (#3333).
  */
-function pairBindings(
+export function helperPairBindings(
   parent: DurableAgentConfig,
   helper: DurableAgentConfig,
   helperProjectName?: string,
@@ -107,7 +107,7 @@ export async function helperWiresAcrossProjects(projects: readonly ProjectAgents
         continue;
       }
       const parent = home.byId.get(helper.parentAgentId);
-      if (parent) wires.bindings.push(...pairBindings(parent, helper, project.name, home.project.name));
+      if (parent) wires.bindings.push(...helperPairBindings(parent, helper, project.name, home.project.name));
     }
   }
   return out;

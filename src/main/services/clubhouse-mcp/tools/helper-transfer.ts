@@ -33,7 +33,6 @@ import {
   type ConnectionReadEvidence,
   type TemplateGrant,
 } from '../../../../shared/agent-grant-changes';
-import { AUTOMATIC_CONNECTION_SWITCHES } from '../../../../shared/connection-grants';
 import {
   APPROVAL_POLICIES,
   SANDBOX_MODES,
@@ -82,7 +81,7 @@ import { isHelperSpawning } from '../../helper-activity';
 import { hasPendingDisposeRequest } from '../../helper-dispose-requests';
 import { findParent, listHelpersEverywhere } from '../../helper-index';
 import { deliverToOwner } from '../../helper-ownership/owner-delivery';
-import { HELPER_WIRE_SOURCE_ID } from '../../helper-wire-source';
+import { HELPER_WIRE_SOURCE_ID, helperPairBindings } from '../../helper-wire-source';
 import { logFailure } from '../../log-failure';
 import { appLog } from '../../log-service';
 import {
@@ -95,8 +94,6 @@ import {
   claimSourceBinding,
   rebuildPersistedBindings,
   releaseSourceBinding,
-  startingTools,
-  type PersistedBinding,
 } from '../../persisted-bindings';
 import * as projectStore from '../../project-store';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
@@ -109,6 +106,7 @@ import { samePath } from '../../../util/same-path';
 /** Maximum transfer note length kept for notifications and result payload. */
 export const TRANSFER_NOTE_MAX_LENGTH = 1000;
 const MAX_ANCESTOR_WALK = 16;
+const NOT_THE_DISPATCHER = 'Helpers can only be transferred to a project orchestrator, not the Dispatcher.';
 
 /** A refusal meant for the caller, as is. */
 export class HelperTransferError extends Error {
@@ -164,6 +162,10 @@ function higherFiveLevel(a: AccessLevel, b: AccessLevel | undefined): AccessLeve
   return FIVE_LEVELS.indexOf(a) >= FIVE_LEVELS.indexOf(b) ? a : b;
 }
 
+function isAnyDispatcher(id: string): boolean {
+  return isDispatcherAgentId(id) || isDispatcherCoordinatorId(id) || isTrackedDispatcher(id) || isTrackedDispatcherChat(id);
+}
+
 /** Collect every readable project path to search (caller's project, registered projects, and optionally controller store). */
 async function searchableProjectPaths(callerProjectPath: string, projects: readonly Project[], includeControllerStore: boolean): Promise<string[]> {
   const seen: string[] = [];
@@ -210,33 +212,23 @@ async function locateAgent(
   if (byId) return byId;
 
   const lower = wanted.toLowerCase();
-  const matchName = (pool: LocatedAgent[]) => {
+  /** The one agent of that name in `pool`, live before disposed. */
+  const only = (pool: LocatedAgent[], label: string): LocatedAgent | undefined => {
     const exact = pool.filter((e) => e.config.name === wanted);
     const matches = exact.length > 0 ? exact : pool.filter((e) => e.config.name.toLowerCase() === lower);
     const live = matches.filter((e) => !isDisposedAgent(e.config));
-    return live.length > 0 ? live : matches;
+    const found = live.length > 0 ? live : matches;
+    if (found.length > 1) {
+      throw new HelperTransferError(`More than one ${label} is named "${ref}". Use its id: ${found.map((e) => e.config.id).join(', ')}.`);
+    }
+    return found[0];
   };
 
-  if (options.preferParentId) {
-    const own = matchName(entries.filter((e) => e.config.parentAgentId === options.preferParentId));
-    if (own.length === 1) return own[0];
-    if (own.length > 1) {
-      throw new HelperTransferError(`More than one of your helpers is named "${ref}". Use its id: ${own.map((e) => e.config.id).join(', ')}.`);
-    }
-  }
-  if (options.preferredProjectPath) {
-    const inPreferred = matchName(entries.filter((e) => samePath(e.projectPath, options.preferredProjectPath!)));
-    if (inPreferred.length === 1) return inPreferred[0];
-    if (inPreferred.length > 1) {
-      throw new HelperTransferError(`More than one ${options.label} is named "${ref}". Use its id: ${inPreferred.map((e) => e.config.id).join(', ')}.`);
-    }
-  }
-  const all = matchName(entries);
-  if (all.length === 1) return all[0];
-  if (all.length > 1) {
-    throw new HelperTransferError(`More than one ${options.label} is named "${ref}". Use its id: ${all.map((e) => e.config.id).join(', ')}.`);
-  }
-  return null;
+  const { preferParentId, preferredProjectPath, label } = options;
+  return (preferParentId && only(entries.filter((e) => e.config.parentAgentId === preferParentId), 'of your helpers'))
+    || (preferredProjectPath && only(entries.filter((e) => samePath(e.projectPath, preferredProjectPath)), label))
+    || only(entries, label)
+    || null;
 }
 
 /** Resolve an optional project reference to its registered path. */
@@ -508,27 +500,7 @@ async function rewireHelperBindings(
   releaseSourceBinding(HELPER_WIRE_SOURCE_ID, helper.id, oldParentId);
 
   // Establish new automatic wires immediately with standard helper connection switches.
-  const parentToHelper: PersistedBinding = {
-    agentId: target.id,
-    targetId: helper.id,
-    targetKind: 'agent',
-    label: helper.name,
-    agentName: target.name,
-    targetName: helper.name,
-    ...(helperProjectName ? { projectName: helperProjectName } : {}),
-    ...startingTools(AUTOMATIC_CONNECTION_SWITCHES.parentToHelper),
-  };
-  const helperToParent: PersistedBinding = {
-    agentId: helper.id,
-    targetId: target.id,
-    targetKind: 'agent',
-    label: target.name,
-    agentName: helper.name,
-    targetName: target.name,
-    ...(targetProjectName ? { projectName: targetProjectName } : {}),
-    ...startingTools(AUTOMATIC_CONNECTION_SWITCHES.helperToParent),
-  };
-  for (const binding of [parentToHelper, helperToParent]) {
+  for (const binding of helperPairBindings(target, helper, helperProjectName, targetProjectName)) {
     const outcome = claimSourceBinding(HELPER_WIRE_SOURCE_ID, binding);
     if (outcome === 'created' && binding.startingTools) {
       bindingManager.restoreDisabledTools(binding.agentId, binding.targetId, binding.disabledTools ?? [], {
@@ -553,7 +525,9 @@ async function rewireHelperBindings(
 }
 
 /** Notify old manager, new manager, and running helper cleanly without interrupting work. */
-function sendTransferNotifications(opts: {
+function sendTransferNotifications({
+  callerId, helper, helperRunning, helperProjectName, oldParentId, oldParentName, target, sameProject, questionsRerouted, note,
+}: {
   callerId: string;
   helper: DurableAgentConfig;
   helperRunning: boolean;
@@ -565,18 +539,6 @@ function sendTransferNotifications(opts: {
   questionsRerouted: number;
   note?: string;
 }): void {
-  const {
-    callerId,
-    helper,
-    helperRunning,
-    helperProjectName,
-    oldParentId,
-    oldParentName,
-    target,
-    sameProject,
-    questionsRerouted,
-    note,
-  } = opts;
   const branchPart = helper.branch ? ` on branch ${helper.branch}` : '';
   const projectPart = sameProject ? '' : ` in project ${helperProjectName}`;
   const notePart = note ? ` Note: ${note}` : '';
@@ -584,28 +546,20 @@ function sendTransferNotifications(opts: {
     ? ` ${questionsRerouted} open helper question${questionsRerouted === 1 ? ' was' : 's were'} re-routed to you.`
     : '';
 
-  if (oldParentId !== callerId) {
-    const oldText = `[Clubhouse] Helper "${helper.name}" (${helper.id}) was transferred to "${target.name}" (${target.id}). You are no longer its managing orchestrator.${notePart}`;
-    void deliverToOwner(oldParentId, {
-      kind: 'message',
-      text: oldText,
-      routed: [{ fromClubhouse: true, text: oldText }],
-      helperId: helper.id,
-      helperName: helper.name,
+  const tellManager = (managerId: string, text: string) => {
+    void deliverToOwner(managerId, {
+      kind: 'message', text, routed: [{ fromClubhouse: true, text }], helperId: helper.id, helperName: helper.name,
     });
+  };
+
+  if (oldParentId !== callerId) {
+    tellManager(oldParentId, `[Clubhouse] Helper "${helper.name}" (${helper.id}) was transferred to "${target.name}" (${target.id}). You are no longer its managing orchestrator.${notePart}`);
   }
 
   if (target.id !== callerId) {
     const stateLabel = helperRunning ? 'running' : 'sleeping';
-    const newText = `[Clubhouse] Helper "${helper.name}" (${helper.id}, ${stateLabel}${branchPart}${projectPart}) was transferred to you from "${oldParentName}". ` +
-      `Its worktree and branch were kept intact; manage it with list_helpers, wake_helper, sleep_helper, hand_off and dispose_helper.${questionPart}${notePart}`;
-    void deliverToOwner(target.id, {
-      kind: 'message',
-      text: newText,
-      routed: [{ fromClubhouse: true, text: newText }],
-      helperId: helper.id,
-      helperName: helper.name,
-    });
+    tellManager(target.id, `[Clubhouse] Helper "${helper.name}" (${helper.id}, ${stateLabel}${branchPart}${projectPart}) was transferred to you from "${oldParentName}". ` +
+      `Its worktree and branch were kept intact; manage it with list_helpers, wake_helper, sleep_helper, hand_off and dispose_helper.${questionPart}${notePart}`);
   }
 
   if (helperRunning) {
@@ -696,8 +650,8 @@ export async function transferHelper(params: TransferHelperParams): Promise<Tran
   assertTransferable(initialHelper, helperPath);
 
   // Locate receiving manager.
-  if (isDispatcherAgentId(targetRef) || isDispatcherCoordinatorId(targetRef) || isTrackedDispatcher(targetRef) || isTrackedDispatcherChat(targetRef)) {
-    throw new HelperTransferError('Helpers can only be transferred to a project orchestrator, not the Dispatcher.');
+  if (isAnyDispatcher(targetRef)) {
+    throw new HelperTransferError(NOT_THE_DISPATCHER);
   }
   const foundTarget = await locateAgent(targetRef, targetSearchPaths, {
     preferredProjectPath: projectRef ? targetSearchPaths[0] : callerReg.projectPath,
@@ -707,12 +661,8 @@ export async function transferHelper(params: TransferHelperParams): Promise<Tran
     throw new HelperTransferError(`Target manager "${targetRef}" not found.`);
   }
   const { projectPath: targetPath } = foundTarget;
-  if (isDispatcherPath(targetPath) || isDispatcherHelpersPath(targetPath)
-    || isDispatcherAgentId(foundTarget.config.id)
-    || isDispatcherCoordinatorId(foundTarget.config.id)
-    || isTrackedDispatcher(foundTarget.config.id)
-    || isTrackedDispatcherChat(foundTarget.config.id)) {
-    throw new HelperTransferError('Helpers can only be transferred to a project orchestrator, not the Dispatcher.');
+  if (isDispatcherPath(targetPath) || isDispatcherHelpersPath(targetPath) || isAnyDispatcher(foundTarget.config.id)) {
+    throw new HelperTransferError(NOT_THE_DISPATCHER);
   }
 
   const oldParentId = initialHelper.parentAgentId;
