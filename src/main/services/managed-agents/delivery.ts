@@ -54,7 +54,6 @@ import { ANTIGRAVITY_GLOBAL_PATHS, ANTIGRAVITY_PATHS } from '../../../shared/pro
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import {
   commitAntigravityInstructions,
-  evaluateAntigravityInstructionsBudget,
   planAntigravityInstructions,
   removeAntigravityInstructionsBlock,
   type AntigravityInstructionsReceipt,
@@ -1660,17 +1659,7 @@ export async function previewManagedSetup(params: {
       ? await projectOwnSkills(params.projectOwnFrom, params.provider, resolved.skills, [])
       : new Set<string>();
   const antigravityBudget = providerDescriptor(params.provider?.id)?.managedMcpMergeModel === 'shared_user_file'
-    ? evaluateAntigravityInstructionsBudget(
-        instructions,
-        resolved.blocks.map((b) => ({
-          source: b.pluginId ? ('plugin_rule' as const) : ('block' as const),
-          id: b.id,
-          name: b.name,
-          ...(b.pluginId && { pluginId: b.pluginId }),
-          ...(b.constituentKey && { constituentKey: b.constituentKey }),
-          bytes: Buffer.byteLength(replaceManagedWildcards(b.content, ctx), 'utf8'),
-        })),
-      )
+    ? resolved.pluginProjection?.antigravityBudget
     : undefined;
   const previewServers = mcpServersOf(resolved);
   const nativeInputPreflight = worktree && params.provider
