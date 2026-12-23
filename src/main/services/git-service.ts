@@ -31,7 +31,7 @@ import {
   readIndexEntries as readGitIndexEntries,
   readSessionConfigDiskFile,
   readSessionConfigIndexEntries,
-  readSessionConfigTreeBlob as readTreeBlob,
+  readSessionConfigTreeBlob,
   withinPath,
   type IndexEntry,
   type SessionConfigGit,
@@ -217,7 +217,7 @@ async function readLinkBlob(gitCwd: string, oid: string, repoRel: string): Promi
 async function readSessionConfigTreeSide(gitCwd: string, ref: string, repoRel: string): Promise<(SessionConfigSide & { mode: string; oid: string }) | null> {
   const git = sessionGit(gitCwd);
   try {
-    const entry = await readTreeBlob(git, ref, repoRel);
+    const entry = await readSessionConfigTreeBlob(git, ref, repoRel);
     return entry && { ...entry, link: null };
   } catch (err) {
     if (!(err instanceof SessionConfigRefusalError) || err.reason !== 'session_config_unsupported_mode') throw err;
@@ -225,10 +225,6 @@ async function readSessionConfigTreeSide(gitCwd: string, ref: string, repoRel: s
     if (entry?.mode !== '120000') throw err;
     return { mode: entry.mode, oid: entry.oid, link: await readLinkBlob(gitCwd, entry.oid, repoRel), raw: null };
   }
-}
-
-async function readSessionConfigTreeBlob(gitCwd: string, ref: string, repoRel: string): Promise<Buffer | null> {
-  return (await readTreeBlob(sessionGit(gitCwd), ref, repoRel))?.raw ?? null;
 }
 
 /** `reconcileSessionConfigDiffOrThrow` for sides that can be links, which compare by where they lead. */
@@ -298,17 +294,14 @@ async function readSessionConfigSide(topRoot: string, rel: string, from: 'index'
   }
 }
 
-/**
- * The config file a diff shows for the worktree. Like git, it counts a file as
- * gone once a link has taken one of its folders' place.
- */
-async function readDiffWorktreeSide(topRoot: string, rel: string): Promise<SessionConfigSide | null> {
+/** Whether a link has taken the place of one of the file's folders. Git then counts the file as gone. */
+async function isBehindFolderLink(topRoot: string, rel: string): Promise<boolean> {
   const folders = rel.split('/').slice(0, -1);
   for (let i = 1; i <= folders.length; i++) {
     const stat = await fs.promises.lstat(path.join(topRoot, ...folders.slice(0, i))).catch((): null => null);
-    if (stat?.isSymbolicLink()) return null;
+    if (stat?.isSymbolicLink()) return true;
   }
-  return readSessionConfigSide(topRoot, rel, 'worktree');
+  return false;
 }
 
 /**
@@ -1050,11 +1043,12 @@ async function readFileDiff(
     : await resolveLocalDiffTarget(dirPath, filePath, pathScope ?? (base ? 'cwd' : 'repo'));
 
   if (isSessionConfigPath(target.repoRel)) {
-    const originalRaw = await readSessionConfigTreeBlob(target.gitCwd, ref, target.repoRel);
-    const modifiedRaw = staged ? await readSessionConfigIndexBlob(target.gitCwd, target.repoRel)
-      : readWorking ? await readWorking()
-        : await readSessionConfigWorkingBlob(target.workRoot, target.repoRel);
-    const { original, modified } = reconcileSessionConfigDiffOrThrow(target.repoRel, originalRaw, modifiedRaw);
+    const before = await readSessionConfigTreeSide(target.gitCwd, ref, target.repoRel);
+    const after = staged ? await readSessionConfigSide(target.gitCwd, target.repoRel, 'index')
+      : readWorking ? { link: null, raw: await readWorking() }
+        : await isBehindFolderLink(target.workRoot, target.repoRel) ? null
+          : { link: null, raw: await readSessionConfigWorkingBlob(target.workRoot, target.repoRel) };
+    const { original, modified } = reconcileSessionConfigSides(target.repoRel, before, after);
     return { original, modified };
   }
 
@@ -1233,15 +1227,17 @@ async function readCommit(dirPath: string, hash: string, pathPrefix?: string): P
       continue;
     }
     const beforeTarget = entry.origPath ?? entry.path;
-    const beforeRaw = await readSessionConfigTreeBlob(topRoot, `${hash}^`, beforeTarget);
-    const afterRaw = await readSessionConfigTreeBlob(topRoot, hash, entry.path);
+    const before = await readSessionConfigTreeSide(topRoot, `${hash}^`, beforeTarget);
+    const after = await readSessionConfigTreeSide(topRoot, hash, entry.path);
     if (pathIsSession && (!entry.origPath || origIsSession)) {
-      if (!reconcileSessionConfigDiffOrThrow(entry.path, beforeRaw, afterRaw).changed) continue;
+      // A link that moved leads to the same path, so only its name tells.
+      const movedLink = entry.origPath !== undefined && typeof before?.link === 'string';
+      if (!reconcileSessionConfigSides(entry.path, before, after).changed && !movedLink) continue;
     } else {
       // Renamed between a session config path and a non-session-config path.
       const sessionPath = origIsSession ? entry.origPath! : entry.path;
-      filterSessionConfigSideOrThrow(sessionPath, beforeRaw, beforeTarget);
-      filterSessionConfigSideOrThrow(sessionPath, afterRaw, entry.path);
+      filterSessionConfigSideOrThrow(sessionPath, before?.raw ?? null, beforeTarget);
+      filterSessionConfigSideOrThrow(sessionPath, after?.raw ?? null, entry.path);
     }
     files.push(entry);
   }
@@ -1263,9 +1259,9 @@ async function readCommitFileDiff(dirPath: string, hash: string, filePath: strin
 
   if (isSessionConfigPath(repoRel)) {
     const topRoot = await resolveRepoTopRoot(dirPath, 'diff');
-    const originalRaw = await readSessionConfigTreeBlob(topRoot, `${hash}^`, repoRel);
-    const modifiedRaw = await readSessionConfigTreeBlob(topRoot, hash, repoRel);
-    const { original, modified } = reconcileSessionConfigDiffOrThrow(repoRel, originalRaw, modifiedRaw);
+    const before = await readSessionConfigTreeSide(topRoot, `${hash}^`, repoRel);
+    const after = await readSessionConfigTreeSide(topRoot, hash, repoRel);
+    const { original, modified } = reconcileSessionConfigSides(repoRel, before, after);
     return { original, modified };
   }
 
@@ -1522,7 +1518,8 @@ export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?
         continue;
       }
       const before = await readSessionConfigTreeSide(root, ref, entry.path);
-      const reconciled = reconcileSessionConfigSides(entry.path, before, await readDiffWorktreeSide(root, entry.path));
+      const after = await isBehindFolderLink(root, entry.path) ? null : await readSessionConfigSide(root, entry.path, 'worktree');
+      const reconciled = reconcileSessionConfigSides(entry.path, before, after);
       if (!reconciled.changed) continue;
       const diff = readOnlyTextDiff(reconciled.original, reconciled.modified, entry.path);
       if (!diff) throw new SessionConfigRefusalError('session_config_diff_too_large', entry.path);
@@ -1880,9 +1877,9 @@ export async function getBranchFilePatch(
   }
   const from = options?.resolvedFrom ?? (await resolveMergeBase(root, base))?.sha ?? 'HEAD';
   if (isSessionConfigPath(repoRel)) {
-    const fromRaw = await readSessionConfigTreeBlob(root, from, repoRel);
-    const workingRaw = await readSessionConfigWorkingBlob(root, repoRel);
-    const reconciled = reconcileSessionConfigDiffOrThrow(repoRel, fromRaw, workingRaw);
+    const before = await readSessionConfigTreeSide(root, from, repoRel);
+    const workingRaw = await isBehindFolderLink(root, repoRel) ? null : await readSessionConfigWorkingBlob(root, repoRel);
+    const reconciled = reconcileSessionConfigSides(repoRel, before, { link: null, raw: workingRaw });
     if (!reconciled.changed) return { patch: '' };
     const diff = readOnlyTextDiff(reconciled.original, reconciled.modified, repoRel, 2_000_000, BRANCH_PATCH_MAX_BYTES);
     if (!diff) return { tooLarge: true };

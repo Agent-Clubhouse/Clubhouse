@@ -8,7 +8,7 @@ import { removeTestTempDirSync } from '../../../test/temp-dir';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
-import { getBranchChanges, getDiffNumstat, getGitInfo, stage, stageAll } from './git-service';
+import { getBranchChanges, getBranchFilePatch, getCommitFileDiff, getDiffNumstat, getFileDiff, getGitInfo, showCommit, stage, stageAll } from './git-service';
 
 const MINE = { command: 'npx', args: ['-y', '@example/user-mcp'] };
 const GENERATED = {
@@ -342,6 +342,7 @@ describe.skipIf(process.platform === 'win32')('a link at a config path', () => {
       { path: '.codex/config.toml', added: 0, removed: 1, binary: false },
       { path: '.codex', added: 0, removed: 0, binary: false },
     ]);
+    expect(await getFileDiff(repo, '.codex/config.toml', false)).toEqual({ original: 'model = "o3"\n', modified: '' });
     expect(await stageAll(repo)).toMatchObject({ ok: true });
     expect(git('diff', '--cached', '--name-status', '--no-renames')).toBe('A\t.codex\nD\t.codex/config.toml');
   });
@@ -353,6 +354,36 @@ describe.skipIf(process.platform === 'win32')('a link at a config path', () => {
     await expect(getGitInfo(repo)).rejects.toThrow('JSON syntax');
     expect(await stageAll(repo)).toMatchObject({ ok: false, message: expect.stringContaining('JSON syntax') });
     expect(git('ls-files', '--stage')).toBe(index);
+  });
+
+  it.each(['HEAD', 'main'])('opens the diff of a link in %s that was deleted or replaced', async (ref) => {
+    write('shared.json', ONLY_MINE); put('link'); commit('Link'); git('branch', 'main');
+    write('work.txt', 'work\n'); commit('Work');
+    const diff = (inIndex: boolean) => getFileDiff(repo, '.mcp.json', inIndex, ref);
+    put('none');
+    expect(await diff(false)).toEqual({ original: 'shared.json', modified: '' });
+    expect((await getBranchFilePatch(repo, '.mcp.json', 'main')).patch).toContain('-shared.json');
+    put('mixed');
+    const mixed = await diff(false);
+    expect(mixed.original).toBe('shared.json');
+    expect(JSON.parse(mixed.modified)).toEqual({ mcpServers: { mine: MINE } });
+    put('generated');
+    expect(await diff(false)).toEqual({ original: 'shared.json', modified: '' });
+    put('other'); git('add', '.mcp.json');
+    expect(await diff(true)).toEqual({ original: 'shared.json', modified: 'other.json' });
+    expect(await getDiffNumstat(repo, ref)).toContainEqual({ path: '.mcp.json', added: 1, removed: 1, binary: false });
+    await expect(diff(false)).rejects.toThrow('symbolic link');
+  });
+
+  it('opens commits that add, delete or move a link', async () => {
+    write('shared.json', ONLY_MINE); put('link'); git('add', '.mcp.json'); git('commit', '-q', '-m', 'Add');
+    expect((await showCommit(repo, git('rev-parse', 'HEAD'))).files).toEqual([{ status: 'A', path: '.mcp.json' }]);
+    expect(await getCommitFileDiff(repo, git('rev-parse', 'HEAD'), '.mcp.json')).toEqual({ original: '', modified: 'shared.json' });
+    fs.mkdirSync(path.join(repo, 'app')); git('mv', '.mcp.json', 'app/.mcp.json'); git('commit', '-q', '-m', 'Move');
+    expect((await showCommit(repo, git('rev-parse', 'HEAD'))).files).toMatchObject([{ origPath: '.mcp.json', path: 'app/.mcp.json' }]);
+    git('rm', '-q', 'app/.mcp.json'); git('commit', '-q', '-m', 'Delete');
+    expect((await showCommit(repo, git('rev-parse', 'HEAD'))).files).toEqual([{ status: 'D', path: 'app/.mcp.json' }]);
+    expect(await getCommitFileDiff(repo, git('rev-parse', 'HEAD'), 'app/.mcp.json')).toEqual({ original: 'shared.json', modified: '' });
   });
 
   it('shows a link moved to another config path', async () => {
