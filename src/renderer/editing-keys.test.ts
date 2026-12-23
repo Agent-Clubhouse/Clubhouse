@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { bindingChord, EDITING_KEYS, eventChord, isEditingKeyEvent, isTextInputTarget, KEY_PLATFORMS, keyPlatform } from './editing-keys';
+import { EDITING_KEYS, eventChord, isEditingKeyEvent, isTextInputTarget, KEY_PLATFORMS, keyPlatform } from './editing-keys';
 import { chordEventInit } from './editing-keys.testing';
 
 /** The issue's matrix (#2314), as physical chords, with Shift where it selects. */
@@ -90,14 +90,6 @@ describe('EDITING_KEYS', () => {
 
   it('has the same matrix on Windows and Linux', () => {
     expect([...EDITING_KEYS.linux]).toEqual([...EDITING_KEYS.win32]);
-  });
-});
-
-describe('bindingChord', () => {
-  it('maps Meta to Cmd on macOS and Ctrl elsewhere', () => {
-    expect(bindingChord('Meta+Shift+ArrowLeft', 'darwin')).toBe('Meta+Shift+ArrowLeft');
-    expect(bindingChord('Meta+Shift+ArrowLeft', 'win32')).toBe('Ctrl+Shift+ArrowLeft');
-    expect(bindingChord('Meta+Alt+R', 'linux')).toBe('Ctrl+Alt+R');
   });
 });
 

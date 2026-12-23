@@ -2,7 +2,29 @@ import { describe, it, expect } from 'vitest';
 import { getBuiltinPlugins } from './index';
 import { CHROME_SHORTCUTS } from '../../stores/keyboardShortcutsStore';
 import { getCommandActions } from '../../features/command-palette/command-actions';
-import { bindingChord, bindingClaimsEditingKey, KEY_PLATFORMS } from '../../editing-keys';
+import { EDITING_KEYS, KEY_PLATFORMS, type KeyPlatform } from '../../editing-keys';
+
+/**
+ * The chord a user presses for a binding on a platform: `Meta` in a binding is
+ * Cmd on macOS and Ctrl elsewhere.
+ */
+function bindingChord(binding: string, platform: KeyPlatform): string {
+  const parts = binding.split('+');
+  const key = parts.pop()!;
+  const mods = new Set(parts);
+  const out: string[] = [];
+  if (mods.has('Meta') && platform === 'darwin') out.push('Meta');
+  if (mods.has('Meta') && platform !== 'darwin') out.push('Ctrl');
+  if (mods.has('Alt')) out.push('Alt');
+  if (mods.has('Shift')) out.push('Shift');
+  out.push(key);
+  return out.join('+');
+}
+
+/** True when pressing this binding on the platform would be an editing key. */
+function bindingClaimsEditingKey(binding: string, platform: KeyPlatform): boolean {
+  return !!binding && EDITING_KEYS[platform].has(bindingChord(binding, platform));
+}
 
 // plugin-hotkeys drops a plugin binding that collides with an app shortcut or
 // another plugin's, so a colliding default ships as a silently dead shortcut.
@@ -59,5 +81,13 @@ describe('global default shortcuts and editing keys', () => {
     expect(bindingClaimsEditingKey('Meta+ArrowLeft', 'darwin')).toBe(true);
     expect(bindingClaimsEditingKey('Meta+ArrowLeft', 'win32')).toBe(true);
     expect(bindingClaimsEditingKey('Meta+ArrowLeft', 'linux')).toBe(true);
+  });
+});
+
+describe('bindingChord', () => {
+  it('maps Meta to Cmd on macOS and Ctrl elsewhere', () => {
+    expect(bindingChord('Meta+Shift+ArrowLeft', 'darwin')).toBe('Meta+Shift+ArrowLeft');
+    expect(bindingChord('Meta+Shift+ArrowLeft', 'win32')).toBe('Ctrl+Shift+ArrowLeft');
+    expect(bindingChord('Meta+Alt+R', 'linux')).toBe('Ctrl+Alt+R');
   });
 });
