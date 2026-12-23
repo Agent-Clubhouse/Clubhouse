@@ -104,7 +104,6 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "managed:is-working": {"kind":"remote","equivalent":{"route":{"method":"POST","path":"/api/v1/agents/agent/managed"}},"reason":"The authenticated host route invokes isAgentWorking(agentId) for the selected agent with operation working."},
   "managed:restart": {"kind":"remote","equivalent":{"command":"agent.restart"},"reason":"Existing human UI command on the target host."},
   "managed:set-clubhouse-features": { kind: 'host-only', reason: HOST_LIBRARY },
-  "managed:dismiss-migration-notice": {"kind":"host-only","reason":"Dismisses this desktop\u2019s post-update migration notice; the managed migration marker remains."},
   "managed:persona-copies": { kind: 'host-only', reason: HOST_LIBRARY },
   "managed:remove-persona-copies": { kind: 'host-only', reason: HOST_LIBRARY },
   "managed:restore-part-revision": { kind: 'host-only', reason: HOST_LIBRARY },

@@ -63,7 +63,6 @@ import {
   readProjectAgentDefaults, writeProjectAgentDefaults, projectSettingsMutationState,
   readWrapperCatalogSnapshot, writeWrapperCatalogSnapshot,
   readMcpConfigs,
-  readSourceMissionContent,
   SettingsConventions,
 } from './agent-settings-service';
 import type { WrapperCatalogSnapshot } from '../../shared/types';
@@ -272,48 +271,6 @@ describe('writePermissions', () => {
 });
 
 // --- Skill content CRUD ---
-
-describe('readSourceMissionContent', () => {
-  beforeEach(() => { vi.clearAllMocks(); });
-
-  it('reads the mission .md file body', async () => {
-    const missionFile = path.join('/project', '.clubhouse', 'missions', 'implement.md');
-    mockSafeFs({
-      dirs: ['/project', path.join('/project', '.clubhouse'), path.join('/project', '.clubhouse', 'missions')],
-      files: { [missionFile]: '# Mission steps' },
-    });
-    const result = await readSourceMissionContent('/project', 'implement');
-    expect(result).toBe('# Mission steps');
-    expect(fsp.open).toHaveBeenCalledWith(path.resolve(missionFile), expect.any(Number));
-  });
-
-  it('returns empty string when mission file does not exist', async () => {
-    mockSafeFs({
-      dirs: ['/project', path.join('/project', '.clubhouse'), path.join('/project', '.clubhouse', 'missions')],
-    });
-    expect(await readSourceMissionContent('/project', 'missing')).toBe('');
-  });
-
-  it('returns empty string for empty mission id without touching disk', async () => {
-    expect(await readSourceMissionContent('/project', '')).toBe('');
-    expect(fsp.open).not.toHaveBeenCalled();
-    expect(fsp.lstat).not.toHaveBeenCalled();
-  });
-
-  it('returns empty string for invalid mission id without touching disk or leaking id', async () => {
-    expect(await readSourceMissionContent('/project', '../../secret-id')).toBe('');
-    expect(fsp.open).not.toHaveBeenCalled();
-    expect(fsp.lstat).not.toHaveBeenCalled();
-    expect(fsp.readFile).not.toHaveBeenCalled();
-    expect(appLog).toHaveBeenCalledWith(
-      'core:agent-settings',
-      'warn',
-      'Skipped invalid mission identifier',
-      { meta: { reason: 'invalid_name' } },
-    );
-    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('secret-id');
-  });
-});
 
 describe('deleteSkill', () => {
   beforeEach(() => { vi.clearAllMocks(); });

@@ -15,9 +15,8 @@ vi.mock('fs/promises', async original => { const actual = await original<typeof 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: fixture.deny }));
 vi.mock('./free-agent-settings', () => ({ accessForNewAgent: fixture.deny, agentAccess: fixture.deny, getPermissionMode: () => false, getDefaultAccess: () => 'ask' }));
-vi.mock('./orchestration-policy', () => ({ carryPersonaOrchestration: fixture.deny, setOrchestrationPolicy: fixture.deny }));
+vi.mock('./orchestration-policy', () => ({ setOrchestrationPolicy: fixture.deny }));
 vi.mock('./settings-audit', async original => ({ ...await original<typeof import('./settings-audit')>(), auditChanged: vi.fn(), auditChanges: vi.fn() }));
-vi.mock('./managed-agents/legacy-migration', () => ({ legacyClubhouseModeEnabled: () => false, materializedDefaults: fixture.deny, materializedInstructions: fixture.deny }));
 vi.mock('./managed-agents/changed-notice', () => ({ noteManagedSettingsChanged: vi.fn() }));
 vi.mock('./managed-agents', () => ({ managedAgents: fixture.deny }));
 vi.mock('./agent-grants-service', () => ({ applyTemplateGrants: fixture.deny }));

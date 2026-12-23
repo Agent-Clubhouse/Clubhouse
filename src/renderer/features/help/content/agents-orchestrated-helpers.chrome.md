@@ -16,7 +16,7 @@ A helper in another project sits in that project's list. A line under its name s
 
 The quickest way is the built-in Orchestrator template in **New agent**. Its blocks tell the agent how to plan, start helpers, review their work and hand it off.
 
-For any durable agent, turn on **Let this agent orchestrate** on the **Helpers** page of its settings, or in the **Orchestration** card in its **Details**. In a template, the same switch is **Orchestration**, and in New agent it's **Can start helpers**. When it's on, the agent gets the helper tools at its next start. An agent that used the Orchestrator persona keeps the switch on when it switches to managed.
+For any durable agent, turn on **Let this agent orchestrate** on the **Helpers** page of its settings, or in the **Orchestration** card in its **Details**. In a template, the same switch is **Orchestration**, and in New agent it's **Can start helpers**. When it's on, the agent gets the helper tools at its next start.
 
 If you turn it off while the agent has helpers, Clubhouse asks whether to keep them as normal agents or delete them.
 

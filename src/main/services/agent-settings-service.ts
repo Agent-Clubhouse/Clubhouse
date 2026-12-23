@@ -285,66 +285,6 @@ async function resolveExistingRoot(
   return { canonicalBase, canonicalRoot: current, witness };
 }
 
-async function readSafeLeafFile(
-  canonicalRoot: string,
-  witness: readonly DirWitnessEntry[],
-  leafPath: string,
-  kind: SafeEntryKind,
-  logLabel: string,
-): Promise<string> {
-  if (!isContainedPath(canonicalRoot, leafPath)) {
-    throw invalidEntryPath(kind);
-  }
-  // Only the sanitized errno code is logged. A missing file is simply empty.
-  const unread = (err: unknown): string => {
-    if (!isEnoent(err)) appLog(LOG_NS, 'warn', `Failed to read ${logLabel}`, { meta: { code: errCode(err) } });
-    return '';
-  };
-  let before: BigIntStats;
-  try {
-    before = await fsp.lstat(leafPath, { bigint: true });
-  } catch (err) {
-    // telemetry-exempt: unread logs it.
-    return unread(err);
-  }
-  if (before.isSymbolicLink() || !before.isFile()) {
-    throw invalidEntryPath(kind);
-  }
-
-  let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
-  try {
-    handle = await fsp.open(
-      leafPath,
-      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
-    );
-  } catch (err) {
-    if (errCode(err) === 'ELOOP') throw invalidEntryPath(kind);
-    // telemetry-exempt: unread logs it.
-    return unread(err);
-  }
-
-  try {
-    const opened = await handle.stat({ bigint: true });
-    if (!opened.isFile() || !sameExactFileIdentity(before, opened)) {
-      throw invalidEntryPath(kind);
-    }
-    const content = await handle.readFile('utf-8');
-    await assertDirWitnessUnchanged(witness, kind);
-    const after = await fsp.lstat(leafPath, { bigint: true });
-    if (after.isSymbolicLink() || !after.isFile() || !sameExactFileIdentity(opened, after)) {
-      throw invalidEntryPath(kind);
-    }
-    return content;
-  } catch (err) {
-    if (err instanceof InvalidEntryPathError && err.kind === kind) throw err;
-    appLog(LOG_NS, 'warn', `Failed to read ${logLabel}`, { meta: { code: errCode(err) } });
-    return '';
-  } finally {
-    await handle.close().catch((): undefined => undefined);
-  }
-}
-
-
 async function writeSafeEntryContent(
   baseDir: string,
   rootSegments: readonly string[],
@@ -768,33 +708,6 @@ export function writeSourceAgentTemplateContent(projectPath: string, agentName: 
 /** Delete a source agent template directory. */
 export function deleteSourceAgentTemplate(projectPath: string, agentName: string): Promise<void> {
   return deleteSourceEntry(projectPath, 'agent template', agentName);
-}
-
-/**
- * Read the content of a mission file at .clubhouse/missions/<id>.md.
- * Returns empty string when the mission file does not exist or fails to read.
- */
-export async function readSourceMissionContent(projectPath: string, missionId: string): Promise<string> {
-  if (!missionId) return '';
-  if (!isProviderSkillName(missionId) || WINDOWS_RESERVED_NAME_RE.test(missionId)) {
-    appLog(LOG_NS, 'warn', 'Skipped invalid mission identifier', { meta: { reason: 'invalid_name' } });
-    return '';
-  }
-  try {
-    const root = await resolveExistingRoot(projectPath, ['.clubhouse', 'missions'], 'mission');
-    if (!root) return '';
-    return await readSafeLeafFile(
-      root.canonicalRoot,
-      root.witness,
-      path.join(root.canonicalRoot, `${missionId}.md`),
-      'mission',
-      'mission content',
-    );
-  } catch {
-    // telemetry-exempt: legacy migration treats invalid mission paths as empty without disclosing id or path.
-    appLog(LOG_NS, 'warn', 'Skipped invalid mission path', { meta: { reason: 'invalid_path' } });
-    return '';
-  }
 }
 
 /**
