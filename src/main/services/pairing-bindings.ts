@@ -277,17 +277,13 @@ export function capturePairing(peer: string): () => boolean {
  * as it is now. Refused when a peer has no approved saved pairing.
  * Callers must have checked that a person in a local window asked.
  */
-export function rebindRecord(store: BindingStore, key: string, peers: readonly string[], options: { wherePaired?: boolean } = {}): void {
+export function rebindRecord(store: BindingStore, key: string, peers: readonly string[]): void {
   if (!host) return;
   const current = writable();
   const bindings = { ...current.bindings };
   for (const peer of peers) {
     const value = currentIncarnation(peer);
-    if (!value || incarnationEnded(current, peer, value)) {
-      // `wherePaired`: a computer not paired now keeps its old binding, so that half stays off.
-      if (options.wherePaired) continue;
-      throw new PairingNotCurrentError();
-    }
+    if (!value || incarnationEnded(current, peer, value)) throw new PairingNotCurrentError();
     bindings[entryKey(store, key, peer)] = value;
   }
   write({ ...current, bindings });

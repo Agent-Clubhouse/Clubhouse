@@ -490,7 +490,7 @@ export function PartLibraryTabs({ value, partsLabel, tabsId, onChange }: {
  * Displays imported managed plugins, their immutable snapshot & provenance inspection,
  * active vs inert Phase 1 constituents, and the inert import dialog.
  */
-export function PluginLibrarySection({ onImportOpenChange }: { onImportOpenChange?: (open: boolean) => void } = {}) {
+export function PluginLibrarySection() {
   const { value: plugins, error, reload } = useManagedPlugins(true);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
@@ -526,11 +526,6 @@ export function PluginLibrarySection({ onImportOpenChange }: { onImportOpenChang
   };
 
 
-  const openImport = (next: boolean) => {
-    setImporting(next);
-    onImportOpenChange?.(next);
-  };
-
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return (plugins ?? []).filter((p) => !q || p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q));
@@ -549,7 +544,7 @@ export function PluginLibrarySection({ onImportOpenChange }: { onImportOpenChang
         <span className="text-xs text-ctp-overlay1">
           Delivers skills and always-on rules. Scoped rules, bundled MCPs, and hooks stay inert.
         </span>
-        <Button kind="primary" className="ml-auto" onClick={() => openImport(true)} data-testid="managed-plugin-import-btn">
+        <Button kind="primary" className="ml-auto" onClick={() => setImporting(true)} data-testid="managed-plugin-import-btn">
           Import plugin
         </Button>
       </div>
@@ -604,7 +599,7 @@ export function PluginLibrarySection({ onImportOpenChange }: { onImportOpenChang
       <PluginImpactDialog preview={impact} busy={busy} error={lifecycleError} onConfirm={() => void commit()} onCancel={() => setImpact(null)} />
       <PluginImportDialog
         open={importing}
-        onClose={() => openImport(false)}
+        onClose={() => setImporting(false)}
         onImported={(imported) => {
           setSelected(imported.id);
           reload();

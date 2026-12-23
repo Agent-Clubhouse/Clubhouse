@@ -21,7 +21,7 @@ export interface BuilderAgent {
  * handle and use the arrow keys, to reorder. Editing a block edits it for
  * every agent that uses it; Save, Discard and Fork-instead sit in the block.
  */
-export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFork, onBackToShared, onWrite, wildcardValues, disabled, notice }: {
+export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFork, onBackToShared, onWrite, disabled, notice }: {
   blocks: string[];
   parts: ManagedPartSummary[] | null;
   error?: string | null;
@@ -33,7 +33,6 @@ export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFo
   onBackToShared?: (id: string) => Promise<void> | void;
   /** Open the New block dialog for text only this agent uses. */
   onWrite: () => void;
-  wildcardValues?: Partial<Record<string, string>>;
   disabled?: boolean;
   /** Said in the list's live region, such as "Identity added." from the library. `seq` makes a repeat count. */
   notice?: { text: string; seq: number };
@@ -111,7 +110,6 @@ export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFo
                 onRemove={() => remove(index)}
                 onFork={() => onFork(id)}
                 onBackToShared={onBackToShared && part?.forkedFrom ? () => onBackToShared(id) : undefined}
-                wildcardValues={wildcardValues}
               />
             </li>
           );
@@ -132,7 +130,7 @@ export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFo
   );
 }
 
-function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, onDragEnd, onMove, onRemove, onFork, onBackToShared, wildcardValues }: {
+function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, onDragEnd, onMove, onRemove, onFork, onBackToShared }: {
   index: number;
   id: string;
   part: ManagedPartSummary | undefined;
@@ -145,7 +143,6 @@ function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, o
   onRemove: () => void;
   onFork: () => Promise<string | undefined>;
   onBackToShared?: () => void;
-  wildcardValues?: Partial<Record<string, string>>;
 }) {
   const [editing, setEditing] = useState<{ text: string; revision: number } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -278,7 +275,7 @@ function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, o
             onChange={(text) => setEditing({ ...editing, text })}
             disabled={busy}
           />
-          <WildcardBar values={wildcardValues} />
+          <WildcardBar />
           <div className="flex flex-wrap items-center gap-2">
             <Button kind="primary" onClick={requestSave} disabled={busy} data-testid="managed-block-save">
               {part.usedBy.length > 1 ? `Save for ${part.usedBy.length} agents` : 'Save'}

@@ -91,7 +91,7 @@ The review covers the controls in `AppAgentSettings`:
 
 `app.orchestrators.source-control-provider` (the app-wide Source control provider row) was retired in #4747: the UI row and its unused `source_control` settings channels were removed, while the store, the startup copy and the resolution order are unchanged.
 
-`app.orchestrators.prompt-for-session-name` (the sleep-time session name prompt and its Settings rows) was retired in #4747: the sleep-time prompt dialog, trigger, renderer store and app/project/remote Settings rows were removed, while the persisted `session-settings.json` store, IPC channels and Annex paired-host routes remain for backward compatibility with older peers.
+`app.orchestrators.prompt-for-session-name` (the sleep-time session name prompt and its Settings rows) was retired in #4747: the sleep-time prompt dialog, trigger, renderer store and app/project/remote Settings rows were removed, while the persisted `session-settings.json` store and its Annex paired-host routes remain for backward compatibility with older peers.
 
 Each row names its persisted file and field, default, inheritance, lifecycle,
 local write channel, audit key and revision behavior. Its remote reads are the

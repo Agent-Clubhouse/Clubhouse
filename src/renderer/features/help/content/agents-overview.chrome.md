@@ -35,7 +35,6 @@ Right-click a row, or use its **⋯** button, for:
 
 - **Sleep** for a running durable agent, or **Stop** for a quick one, and for a sleeping agent **Wake & Resume** to continue the last session or **Wake with a fresh session** to start over
 - **Pop Out**, which opens the agent in its own window and stays in sync with the main one
-- **Quick Agent**, to start a quick agent from this one
 - **Settings**, for a durable agent's name, model, instructions and more
 - **Restart** and **Restart with a new session**, for a running managed agent
 - **Change CLI**, for an agent that couldn't start

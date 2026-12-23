@@ -247,7 +247,6 @@ it('backs the #4140/#4674 logging and read-only app settings channels with regis
     [IPC.APP.GET_ORCHESTRATOR_SETTINGS, 'GET', '/api/v1/app/orchestrators'],
     [IPC.APP.GET_HEADLESS_SETTINGS, 'GET', '/api/v1/app/headless-settings'],
     [IPC.APP.GET_ORCHESTRATION_SETTINGS, 'GET', '/api/v1/app/orchestration-settings'],
-    [IPC.APP.GET_SESSION_SETTINGS, 'GET', '/api/v1/app/session-settings'],
     [IPC.APP.GET_EXPERIMENTAL_SETTINGS, 'GET', '/api/v1/app/experimental-settings'],
     [IPC.APP.IS_EXPERIMENTAL_SETTINGS_UNREADABLE, 'GET', '/api/v1/app/experimental-settings'],
     [IPC.APP.GET_HELPER_ROUTING, 'GET', '/api/v1/mobile/helper-routing'],
@@ -270,7 +269,6 @@ it('backs the #4140/#4674 app settings write channels and leaves zero unclassifi
     [IPC.APP.SAVE_HEADLESS_SETTINGS, 'PATCH', '/api/v1/app/headless-settings'],
     [IPC.APP.SET_DEFAULT_ACCESS, 'POST', '/api/v1/app/default-access'],
     [IPC.APP.SAVE_ORCHESTRATION_SETTINGS, 'PATCH', '/api/v1/app/orchestration-settings'],
-    [IPC.APP.SAVE_SESSION_SETTINGS, 'PATCH', '/api/v1/app/session-settings'],
     [IPC.APP.SAVE_EXPERIMENTAL_SETTINGS, 'PATCH', '/api/v1/app/settings'],
   ];
   for (const [channel, method, routePath] of expected) {

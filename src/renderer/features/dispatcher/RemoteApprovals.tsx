@@ -90,11 +90,10 @@ function ConnectionDetails({ view }: { view: ConnectionApprovalView }) {
  * requests come and go (#3606). Requests that can only be answered on their own
  * computer don't hold up the ones behind them: they're a line each computer.
  */
-export function RemoteApprovals({ reviewsOnly = false, machine }: { reviewsOnly?: boolean; machine?: string } = {}) {
+export function RemoteApprovals({ machine }: { machine?: string } = {}) {
   const everyItem = useFollowerApprovals();
   // Only one computer's, when asked (a voice call's screen shows its host's).
-  const allItems = useMemo(() => (machine ? everyItem.filter((item) => item.machine === machine.toLowerCase()) : everyItem), [everyItem, machine]);
-  const items = reviewsOnly ? allItems.filter((item) => item.request?.browserEvaluateReview || item.request?.deleteReview || item.request?.remoteCreateReview || item.request?.grantChangeReview || item.request?.reviewUnavailable) : allItems;
+  const items = useMemo(() => (machine ? everyItem.filter((item) => item.machine === machine.toLowerCase()) : everyItem), [everyItem, machine]);
   // Answered here, until their computer's next snapshot drops them: no second answer, and they don't hold the head.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState(false);

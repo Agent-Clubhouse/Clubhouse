@@ -116,7 +116,7 @@ export function AgentContextMenu({ actions, position, onClose }: {
 
 // ── Hook ───────────────────────────────────────────────────────────
 
-export function useAgentRowActions(agent: Agent, { onSpawnQuickChild }: { onSpawnQuickChild?: (agentId: string) => void } = {}): ActionDef[] {
+export function useAgentRowActions(agent: Agent): ActionDef[] {
   const isRemote = isRemoteAgentId(agent.id);
   const remoteParts = useMemo(() => isRemote ? parseNamespacedId(agent.id) : null, [agent.id, isRemote]);
 
@@ -224,10 +224,6 @@ export function useAgentRowActions(agent: Agent, { onSpawnQuickChild }: { onSpaw
   const handleRestart = useCallback(() => restartManaged(false), [restartManaged]);
   const handleRestartFresh = useCallback(() => restartManaged(true), [restartManaged]);
 
-  const handleSpawnChild = useCallback(() => {
-    if (onSpawnQuickChild) onSpawnQuickChild(agent.id);
-  }, [agent.id, onSpawnQuickChild]);
-
   // ── Build ordered action list (highest priority first) ─────────
 
   const actions: ActionDef[] = useMemo(() => {
@@ -292,22 +288,6 @@ export function useAgentRowActions(agent: Agent, { onSpawnQuickChild }: { onSpaw
       visible: true,
       handler: handlePopOut,
     });
-
-    // Priority 3: Quick Agent
-    if (isDurable && onSpawnQuickChild) {
-      list.push({
-        id: 'spawn',
-        label: 'Quick Agent',
-        icon: (
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
-          </svg>
-        ),
-        hoverColor: 'hover:text-status-warning',
-        visible: true,
-        handler: handleSpawnChild,
-      });
-    }
 
     // Priority 4: Settings
     if (isDurable) {
@@ -433,7 +413,7 @@ export function useAgentRowActions(agent: Agent, { onSpawnQuickChild }: { onSpaw
     }
 
     return list;
-  }, [agent.id, agent.name, activeProject, agent.status, agent.kind, agent.creationFailed, isDurable, isRemote, isDispatcher, isRestartDispatcher, isCreating, onSpawnQuickChild, handleStopOrRemove, handleWake, handleWakeNewSession, handlePopOut, handleSpawnChild, handleSettings, handleChangeCli, handleClearChat, handleStartFresh, handleSetUp, canRestartManaged, handleRestart, handleRestartFresh, handleDelete]);
+  }, [agent.id, agent.name, activeProject, agent.status, agent.kind, agent.creationFailed, isDurable, isRemote, isDispatcher, isRestartDispatcher, isCreating, handleStopOrRemove, handleWake, handleWakeNewSession, handlePopOut, handleSettings, handleChangeCli, handleClearChat, handleStartFresh, handleSetUp, canRestartManaged, handleRestart, handleRestartFresh, handleDelete]);
 
   return actions;
 }

@@ -22,7 +22,6 @@ import * as autoUpdateService from '../services/auto-update-service';
 import { saveUpdatePreferences } from '../services/update-settings-control';
 import * as soundService from '../services/sound-service';
 import { readImageSafe } from '../services/clipboard-guard';
-import * as sessionSettings from '../services/session-settings';
 import * as fsp from 'fs/promises';
 import * as logSettings from '../services/log-settings';
 import { isPreviewEligible } from '../services/preview-eligible';
@@ -502,19 +501,6 @@ export function registerAppHandlers(): void {
       await soundService.saveSettings(settings);
       settingsChanged('sound');
     }, IPC.APP.SAVE_SOUND_SETTINGS,
-  ));
-
-  // --- Session Settings ---
-  ipcMain.handle(IPC.APP.GET_SESSION_SETTINGS, withHostSender(() => {
-    return sessionSettings.getSettings();
-  }, IPC.APP.GET_SESSION_SETTINGS));
-
-  ipcMain.handle(IPC.APP.SAVE_SESSION_SETTINGS, withHostValidatedArgs(
-    [objectArg<sessionSettings.SessionSettings>()],
-    async (_event, settings) => {
-      await sessionSettings.saveSettings(settings);
-      settingsChanged('session');
-    }, IPC.APP.SAVE_SESSION_SETTINGS,
   ));
 
   // --- App Restart ---

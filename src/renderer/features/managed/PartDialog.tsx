@@ -93,13 +93,12 @@ function draftSnapshot(name: string, description: string, content: ManagedPartCo
  * it's saved to the library and `onCreated` adds it to the agent. Editing a
  * part others use asks first (#2897).
  */
-export function PartDialog({ open, kind, editId, agentName, wildcardValues, onClose, onCreated }: {
+export function PartDialog({ open, kind, editId, agentName, onClose, onCreated }: {
   open: boolean;
   kind: ManagedPartKind;
   /** Edit this part instead of creating one. */
   editId?: string;
   agentName?: string;
-  wildcardValues?: Partial<Record<string, string>>;
   onClose: () => void;
   onCreated?: (part: ManagedPartSummary) => void;
 }) {
@@ -379,7 +378,7 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
           {content.kind === 'block' && (
             <div className="min-w-0 flex flex-col gap-2">
               <InstructionEditor label="Block text" value={content.content} onChange={(text) => setContent({ kind: 'block', content: text })} disabled={busy} />
-              <WildcardBar values={wildcardValues} />
+              <WildcardBar />
             </div>
           )}
 

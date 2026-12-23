@@ -1058,7 +1058,7 @@ function broadcastSatellitesChanged(): void {
   const groupsCaughtUp = noteChangePeers('groupChangeEvents', connections);
   const importsCaughtUp = noteChangePeers('importChangeEvents', connections);
   noteRosterConnections(connections);
-  broadcastToAllWindows(IPC.ANNEX_CLIENT?.SATELLITES_CHANGED || 'annex-client:satellites-changed', connections);
+  broadcastToAllWindows(IPC.ANNEX_CLIENT.SATELLITES_CHANGED, connections);
   // Its events begin here, so anything before them was missed: whatever is open from it reads again.
   for (const id of groupsCaughtUp) {
     hostRosterChanged(id, null);
@@ -1111,7 +1111,7 @@ function broadcastSatelliteEvent(satelliteId: string, type: string, payload: unk
   receiveRemoteShellReply(satelliteId, type, payload);
   receiveRemoteReorder(satelliteId, type, payload);
   broadcastToAllWindows(
-    IPC.ANNEX_CLIENT?.SATELLITE_EVENT || 'annex-client:satellite-event',
+    IPC.ANNEX_CLIENT.SATELLITE_EVENT,
     { satelliteId, type, payload },
   );
 }

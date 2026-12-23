@@ -12,5 +12,4 @@ const store = createSettingsStore<SessionSettings>('session-settings.json', {
 }, undefined, { audit: { key: 'session' } });
 
 export const getSettings = store.get;
-export const saveSettings = store.save;
 export const updateSettings = store.update;
