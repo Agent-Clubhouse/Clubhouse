@@ -9,14 +9,12 @@ import { getAttributeSpec } from '../../../shared/telemetry/attributes';
 import { buildToolName, dispatcherToolActions, grantToolMap, listToolGrants, registerToolTemplate, _resetForTesting } from './tool-registry';
 import { bindingManager } from './binding-manager';
 import { defaultGrants } from '../../../shared/default-grants';
-import { mcpAdapter } from './mcp-adapter';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { describeToolGrant, isToolGrantPassThrough, toolGrantDeclarations, TOOL_GRANT_TARGETS } from './tool-grants';
 
 /** Registers every tool the way the app does at startup (mcp-binding-handlers). */
 function registerAll() {
   _resetForTesting();
-  mcpAdapter._resetForTesting();
   registerClubhouseMcpTools();
   return listToolGrants();
 }

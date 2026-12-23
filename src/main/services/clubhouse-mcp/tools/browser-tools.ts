@@ -12,8 +12,8 @@ import { callerGrants, connectionToolOff } from '../grant-check';
 import { BROWSER_WEBVIEW_PARTITION } from '../../../../shared/browser-partition';
 import { bindingManager } from '../binding-manager';
 import { panelBrowserOwner, isReservedPanelBrowserTargetId, parsePanelBrowserTargetId } from '../../../../shared/panel-browser';
-import type { McpCommandDefinition } from '../mcp-adapter';
-import { mcpAdapter } from '../mcp-adapter';
+import { registerToolTemplate, type ToolRegistrationOptions } from '../tool-registry';
+import type { McpToolDefinition, McpToolResult } from '../types';
 import { appLog } from '../../log-service';
 import { requireString, numberWithDefault, stringWithDefault } from './validation';
 import { errorResult, textResult } from '../tool-result';
@@ -77,8 +77,13 @@ export function setBrowserTakenOver(targetId: string, takenOver: boolean): void 
 function assertBrowserControl(targetId: string): void {
   if (isBrowserTakenOver(targetId)) throw new Error(BROWSER_TAKEN_OVER_MESSAGE);
 }
-function registerBrowserCommand(def: McpCommandDefinition): void {
-  mcpAdapter.registerMcpCommand({ ...def, handler: async (targetId, agentId, args) => {
+function registerBrowserCommand(
+  nameSuffix: string,
+  definition: Omit<McpToolDefinition, 'name'>,
+  handler: (targetId: string, agentId: string, args: Record<string, unknown>) => Promise<McpToolResult>,
+  options: ToolRegistrationOptions,
+): void {
+  registerToolTemplate('browser', nameSuffix, definition, async (targetId, agentId, args) => {
     assertAgentBoundToWidget(agentId, targetId);
     if (isBrowserTakenOver(targetId)) return errorResult(BROWSER_TAKEN_OVER_MESSAGE);
     const epoch = targetEpochs.get(targetId);
@@ -86,13 +91,13 @@ function registerBrowserCommand(def: McpCommandDefinition): void {
     const activity = Symbol();
     for (const listener of activityListeners) listener(targetId, true, activity);
     try {
-      const result = await def.handler(targetId, agentId, args);
+      const result = await handler(targetId, agentId, args);
       return paused() ? errorResult(BROWSER_TAKEN_OVER_MESSAGE) : result;
     } catch (err) {
       if (paused()) return errorResult(BROWSER_TAKEN_OVER_MESSAGE);
       throw err;
     } finally { for (const listener of activityListeners) listener(targetId, false, activity); }
-  } });
+  }, options);
 }
 
 /** Console log buffer per webContentsId. */
@@ -314,11 +319,7 @@ export function _resetForTesting(): void {
 /** Register all browser widget tool templates. */
 export function registerBrowserTools(): void {
   // browser__<id>__navigate
-  registerBrowserCommand({
-    id: 'browser.navigate',
-    category: 'browser',
-    label: 'Navigate',
-    mcp: { targetKind: 'browser', nameSuffix: 'navigate', grant: { actions: ['browser.act'], target: 'bound' } },
+  registerBrowserCommand('navigate', {
     description: 'Navigate the browser widget to a URL.',
     inputSchema: {
       type: 'object',
@@ -327,7 +328,7 @@ export function registerBrowserTools(): void {
       },
       required: ['url'],
     },
-    handler: async (targetId, agentId, args) => {
+  }, async (targetId, agentId, args) => {
     assertAgentBoundToWidget(agentId, targetId);
     const url = requireString(args, 'url');
     if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
@@ -343,18 +344,13 @@ export function registerBrowserTools(): void {
       // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
       return errorResult(`Navigation failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-    },
-  });
+  }, { grant: { actions: ['browser.act'], target: 'bound' } });
 
   // browser__<id>__screenshot
-  registerBrowserCommand({
-    id: 'browser.screenshot',
-    category: 'browser',
-    label: 'Screenshot',
-    mcp: { targetKind: 'browser', nameSuffix: 'screenshot', grant: { actions: ['browser.read'], target: 'bound' } },
+  registerBrowserCommand('screenshot', {
     description: 'Take a screenshot of the browser widget.',
     inputSchema: { type: 'object', properties: {} },
-    handler: async (targetId, agentId) => {
+  }, async (targetId, agentId) => {
     assertAgentBoundToWidget(agentId, targetId);
     const wc = getWebContents(targetId);
     if (!wc) return errorResult(notReadyMessage(targetId));
@@ -377,15 +373,10 @@ export function registerBrowserTools(): void {
       // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
       return errorResult(`Screenshot failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-    },
-  });
+  }, { grant: { actions: ['browser.read'], target: 'bound' } });
 
   // browser__<id>__get_console
-  registerBrowserCommand({
-    id: 'browser.get_console',
-    category: 'browser',
-    label: 'Get Console',
-    mcp: { targetKind: 'browser', nameSuffix: 'get_console', grant: { actions: ['browser.read'], target: 'bound' } },
+  registerBrowserCommand('get_console', {
     description: 'Get recent console log messages from the browser widget.',
     inputSchema: {
       type: 'object',
@@ -393,7 +384,7 @@ export function registerBrowserTools(): void {
         limit: { type: 'number', description: 'Number of entries to return (default 50).' },
       },
     },
-    handler: async (targetId, agentId, args) => {
+  }, async (targetId, agentId, args) => {
     assertAgentBoundToWidget(agentId, targetId);
     const wc = getWebContents(targetId);
     if (!wc) return errorResult(notReadyMessage(targetId));
@@ -403,15 +394,10 @@ export function registerBrowserTools(): void {
     const limit = Math.min(Math.max(Math.floor(numberWithDefault(args, 'limit', 50)), 1), 500);
     const entries = buffer.slice(-limit);
     return textResult(JSON.stringify(entries, null, 2));
-    },
-  });
+  }, { grant: { actions: ['browser.read'], target: 'bound' } });
 
   // browser__<id>__click
-  registerBrowserCommand({
-    id: 'browser.click',
-    category: 'browser',
-    label: 'Click',
-    mcp: { targetKind: 'browser', nameSuffix: 'click', grant: { actions: ['browser.act'], target: 'bound' } },
+  registerBrowserCommand('click', {
     description: 'Click an element in the browser widget by CSS selector.',
     inputSchema: {
       type: 'object',
@@ -420,7 +406,7 @@ export function registerBrowserTools(): void {
       },
       required: ['selector'],
     },
-    handler: async (targetId, agentId, args) => {
+  }, async (targetId, agentId, args) => {
     assertAgentBoundToWidget(agentId, targetId);
     const selector = requireString(args, 'selector');
     const wc = getWebContents(targetId);
@@ -451,15 +437,10 @@ export function registerBrowserTools(): void {
       // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
       return errorResult(`Click failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-    },
-  });
+  }, { grant: { actions: ['browser.act'], target: 'bound' } });
 
   // browser__<id>__type
-  registerBrowserCommand({
-    id: 'browser.type',
-    category: 'browser',
-    label: 'Type',
-    mcp: { targetKind: 'browser', nameSuffix: 'type', grant: { actions: ['browser.act'], target: 'bound' } },
+  registerBrowserCommand('type', {
     description: 'Type text into a focused element in the browser widget.',
     inputSchema: {
       type: 'object',
@@ -469,7 +450,7 @@ export function registerBrowserTools(): void {
       },
       required: ['selector', 'text'],
     },
-    handler: async (targetId, agentId, args) => {
+  }, async (targetId, agentId, args) => {
     assertAgentBoundToWidget(agentId, targetId);
     const selector = requireString(args, 'selector');
     const text = requireString(args, 'text');
@@ -500,15 +481,10 @@ export function registerBrowserTools(): void {
       // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
       return errorResult(`Type failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-    },
-  });
+  }, { grant: { actions: ['browser.act'], target: 'bound' } });
 
   // browser__<id>__evaluate
-  registerBrowserCommand({
-    id: 'browser.evaluate',
-    category: 'browser',
-    label: 'Evaluate JavaScript',
-    mcp: { targetKind: 'browser', nameSuffix: 'evaluate', grant: { actions: ['browser.act'], target: 'bound' } },
+  registerBrowserCommand('evaluate', {
     description: 'Evaluate a JavaScript expression in the browser widget page context.',
     inputSchema: {
       type: 'object',
@@ -517,7 +493,7 @@ export function registerBrowserTools(): void {
       },
       required: ['expression'],
     },
-    handler: async (targetId, agentId, args) => {
+  }, async (targetId, agentId, args) => {
     assertAgentBoundToWidget(agentId, targetId);
     const expression = requireString(args, 'expression');
     const wc = getWebContents(targetId);
@@ -605,15 +581,10 @@ export function registerBrowserTools(): void {
       // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
       return errorResult(`Evaluate failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-    },
-  });
+  }, { grant: { actions: ['browser.act'], target: 'bound' } });
 
   // browser__<id>__get_page_content
-  registerBrowserCommand({
-    id: 'browser.get_page_content',
-    category: 'browser',
-    label: 'Get Page Content',
-    mcp: { targetKind: 'browser', nameSuffix: 'get_page_content', grant: { actions: ['browser.read'], target: 'bound' } },
+  registerBrowserCommand('get_page_content', {
     description: 'Get the HTML content of the page or a specific element.',
     inputSchema: {
       type: 'object',
@@ -621,7 +592,7 @@ export function registerBrowserTools(): void {
         selector: { type: 'string', description: 'CSS selector (optional, defaults to document body).' },
       },
     },
-    handler: async (targetId, agentId, args) => {
+  }, async (targetId, agentId, args) => {
     assertAgentBoundToWidget(agentId, targetId);
     const selector = stringWithDefault(args, 'selector', 'body');
     const wc = getWebContents(targetId);
@@ -648,15 +619,10 @@ export function registerBrowserTools(): void {
       // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
       return errorResult(`Failed to get content: ${err instanceof Error ? err.message : String(err)}`);
     }
-    },
-  });
+  }, { grant: { actions: ['browser.read'], target: 'bound' } });
 
   // browser__<id>__get_accessibility_tree
-  registerBrowserCommand({
-    id: 'browser.get_accessibility_tree',
-    category: 'browser',
-    label: 'Get Accessibility Tree',
-    mcp: { targetKind: 'browser', nameSuffix: 'get_accessibility_tree', grant: { actions: ['browser.read'], target: 'bound' } },
+  registerBrowserCommand('get_accessibility_tree', {
     description: 'Get the accessibility tree of the browser widget page.',
     inputSchema: {
       type: 'object',
@@ -664,7 +630,7 @@ export function registerBrowserTools(): void {
         depth: { type: 'number', description: 'Maximum depth to traverse (default 5).' },
       },
     },
-    handler: async (targetId, agentId, args) => {
+  }, async (targetId, agentId, args) => {
     assertAgentBoundToWidget(agentId, targetId);
     const depth = Math.min(Math.max(Math.floor(numberWithDefault(args, 'depth', 5)), 1), 10);
     const wc = getWebContents(targetId);
@@ -684,6 +650,5 @@ export function registerBrowserTools(): void {
       // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
       return errorResult(`Failed to get accessibility tree: ${err instanceof Error ? err.message : String(err)}`);
     }
-    },
-  });
+  }, { grant: { actions: ['browser.read'], target: 'bound' } });
 }

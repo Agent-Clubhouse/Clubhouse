@@ -545,7 +545,8 @@ export function sanitizeWireInstruction(instruction: string): string {
 /**
  * Register a tool template for a target kind.
  * When an agent is bound to a target of this kind, a tool will be generated
- * using a human-readable name pattern.
+ * using a human-readable name pattern. The handler is reached only through
+ * callTool's gates and grant check (#2974).
  */
 export function registerToolTemplate(
   targetKind: BindingTargetKind,

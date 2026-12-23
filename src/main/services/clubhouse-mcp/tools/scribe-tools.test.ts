@@ -37,7 +37,6 @@ import { agentRegistry } from '../../agent-registry';
 import { updateAgentGrantChanges } from '../../agent-grants-store';
 import { bindingManager } from '../binding-manager';
 import { setDispatcherAgent, setDispatcherChatAgent, _resetDispatcherGateForTesting } from '../dispatcher-gate';
-import { mcpAdapter } from '../mcp-adapter';
 import { setMcpCaller, _resetMcpCallGateForTesting } from '../mcp-call-gate';
 import { _resetOrchestrationGateForTesting } from '../orchestration-gate';
 import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry';
@@ -85,7 +84,6 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
     _resetScribeEventCollectorForTesting();
     _resetScribeStoreForTesting();
     _resetForTesting();
-    mcpAdapter._resetForTesting();
     bindingManager._resetForTesting();
     _resetMcpCallGateForTesting();
     _resetOrchestrationGateForTesting();
