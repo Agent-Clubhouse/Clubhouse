@@ -36,6 +36,7 @@ const h = vi.hoisted(() => ({
   hasQueuedMessage: undefined as ((messageId: string) => boolean) | undefined,
   queuedMessages: [] as Array<{ messageId: string; queuedAt: number }>,
   chatState: undefined as string | undefined,
+  realRuntime: undefined as ((agentId: string) => unknown) | undefined,
   transcript: undefined as ChatEvent[] | undefined,
   transcriptFailed: false,
   transcriptReads: 0,
@@ -60,7 +61,7 @@ vi.mock('electron', async () => {
     BrowserWindow: { getFocusedWindow: () => h.focused ? {} : null },
   };
 });
-vi.mock('os', () => ({ uptime: () => performance.now() / 1000 + h.sleepSeconds }));
+vi.mock('os', async (importOriginal) => ({ ...await importOriginal<typeof import('os')>(), uptime: () => performance.now() / 1000 + h.sleepSeconds }));
 // Exercise the actual remote feed adapter, with only the host caches/transport faked.
 vi.mock('../annex-client', () => ({ getSatellite: () => h.remote, getSatellites: () => h.remote ? [h.remote] : [] }));
 vi.mock('../annex-identity', () => ({ getIdentity: () => ({ fingerprint: h.localMachine }) }));
@@ -99,7 +100,7 @@ vi.mock('../agent-runtime', () => {
       return { events: h.transcript ?? [] };
     },
   };
-  return { getAgentRuntime: () => (h.chatState ? runtime : undefined), isAgentStoppingError: () => false };
+  return { getAgentRuntime: (id: string) => (h.realRuntime ? h.realRuntime(id) : h.chatState ? runtime : undefined), isAgentStoppingError: () => false };
 });
 vi.mock('../app-event-bus', () => ({
   onAppEvent: (fn: (event: AppEvent) => void) => { h.events.add(fn); return () => { h.events.delete(fn); }; },
@@ -253,6 +254,7 @@ beforeEach(async () => {
   h.idle = 0;
   h.sleepSeconds = 0;
   h.chatState = undefined;
+  h.realRuntime = undefined;
   h.queuedMessages = [];
   h.hasQueuedMessage = undefined;
   h.transcript = undefined;
@@ -400,6 +402,29 @@ describe('stall alert delivery (#5508)', () => {
     expect(summary).toContain('Pending permission: Run hook command');
     expect(summary).toContain('echo hook');
     expect(summary).not.toContain('hook-secret');
+  });
+
+  it.each(['same run', 'another run', 'another permission'] as const)('keeps a terminal agent\'s pending permission in the alert until it changes: %s', async (change) => {
+    const { getAgentRuntime } = await vi.importActual<typeof import('../agent-runtime')>('../agent-runtime');
+    const { agentRegistry } = await import('../agent-registry');
+    const registration = () => ({ projectPath: 'project-folder', orchestrator: 'claude-code' as const, runtime: 'pty' as const });
+    const registered = vi.spyOn(agentRegistry, 'get').mockReturnValue(registration());
+    try {
+      h.realRuntime = getAgentRuntime;
+      h.allowDispatcherSelf = true;
+      h.running.add('disp');
+      h.hookWaiting.add('disp');
+      const permission = (requestId: string): PendingPermissionInfo => ({ agentId: 'disp', requestId, toolName: 'Shell', message: 'Run hook command', createdAt: Date.now(), timeoutMs: 60 * 60_000 });
+      h.permissions = [permission('hook')];
+      createAction({ trigger: waitTrigger, steps: message('Triage') }, { kind: 'dispatcher' });
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(deliveredSummary()).toContain('Pending permission: Run hook command');
+      const request = vi.mocked(h.deliver).mock.calls[0][0];
+      expect(request.admission()).toBe(true);
+      if (change === 'another run') registered.mockReturnValue(registration());
+      if (change === 'another permission') h.permissions = [permission('later')];
+      expect(request.admission()).toBe(change === 'same run');
+    } finally { registered.mockRestore(); }
   });
 
   it.each(['resolved', 'read revoked'] as const)('omits pending text when %s during the transcript read', async (change) => {

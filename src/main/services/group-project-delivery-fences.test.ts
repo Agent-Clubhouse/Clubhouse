@@ -579,7 +579,7 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const gp = await createGroupWithDev();
     await initializeNotified(gp.id, 'dev', gp.seq!);
     watchGroupProjectDelivery();
-    // A lookup that builds a new wrapper each time, as getAgentRuntime does for a terminal agent.
+    // A lookup that builds a new wrapper each time, as getAgentRuntime does for a terminal that isn't registered yet.
     const wrapper = () => {
       const r = { kind: 'chat' as const, isRunning: () => true, getState: () => 'idle', sendMessage: vi.fn(async () => ({ delivery: 'prompt' as const, messageId: 'qm-wrapper' })) };
       fx.runtimes.set('dev', r as unknown as AgentRuntime);
