@@ -109,6 +109,7 @@ import {
   resolveHelpersForDelete,
   getDurableConfig,
   updateDurableConfig,
+  setDeletionCleanup,
   setManagedSetup,
   renameDurable,
 } from './agent-config';
@@ -593,7 +594,11 @@ describe('startDurableCreation (#2226)', () => {
     const slow = slowWorktreeAdd();
     const started = await startDurableCreation(PROJECT_PATH, { name: 'deleted', color: 'indigo' });
     await slow.reached;
-    await deleteDurable(PROJECT_PATH, started.agentId);
+    const ended = vi.fn(async () => {});
+    const undo = setDeletionCleanup(ended);
+    try { await deleteDurable(PROJECT_PATH, started.agentId); } finally { undo(); }
+    // What is saved for it elsewhere ends too, such as a connection.
+    expect(ended.mock.calls).toEqual([[started.agentId]]);
     expect(await started.done).toBe('cancelled');
     expect((await listDurable(PROJECT_PATH)).some((a) => a.id === started.agentId)).toBe(false);
   });

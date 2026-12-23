@@ -25,7 +25,7 @@ vi.mock('./agent-config', () => ({
   projectKey: async (p: string) => p,
   peekDurableConfigs: async (p: string) => W.rows[p] ?? [],
   peekDurableConfigsChecked: async (p: string) => ({ agents: W.rows[p] ?? [], readable: true }),
-  setDisposalCleanup: (cleanup: (id: string) => Promise<void>) => { W.cleanup = cleanup; return () => { W.cleanup = undefined; }; },
+  setDeletionCleanup: (cleanup: (id: string) => Promise<void>) => { W.cleanup = cleanup; return () => { W.cleanup = undefined; }; },
   onAgentConfigChanged: () => () => {},
 }));
 W.base = fs.mkdtempSync(path.join(os.tmpdir(), 'disposed-connections-'));
@@ -72,6 +72,7 @@ describe('a disposed helper’s connections (#4598)', () => {
     stop = startDisposedHelperCleanup();
     await connectBoth();
     expect(remoteEnds('helper')).toEqual([true, true, true, true]);
+    W.rows = { '/p': [row('lead'), row('helper', DISPOSED), row('other')] };
     await W.cleanup!('helper');
     expect(remoteEnds('helper')).toEqual([false, false, false, false]);
     // Saved, with when it ended: that is what tells the other computer.
@@ -96,6 +97,18 @@ describe('a disposed helper’s connections (#4598)', () => {
     const after = saved();
     expect(await endDisposedHelperConnections()).toBe(0);
     expect(saved()).toBe(after);
+  });
+
+  it('are not touched while another project lists the same helper and it isn’t deleted there', async () => {
+    await setConnectionLink(here('helper'), far('linked'), true);
+    W.rows = { '/p': [row('helper', DISPOSED)], '/copy-of-p': [row('helper')] };
+    expect(await endDisposedHelperConnections()).toBe(0);
+    stop = startDisposedHelperCleanup();
+    await W.cleanup!('helper');
+    expect(on(here('helper'), far('linked'))).toBe(true);
+    W.rows = { '/copy-of-p': [] };
+    await W.cleanup!('helper');
+    expect(on(here('helper'), far('linked'))).toBe(false);
   });
 
   it('between agents here go in one write, however many helpers there are', async () => {
