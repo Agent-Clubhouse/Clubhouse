@@ -13,7 +13,7 @@ import { pluginHotkeyRegistry } from '../../plugins/plugin-hotkeys';
 import { pluginCommandRegistry } from '../../plugins/plugin-commands';
 import { CATEGORY, type CommandItem } from './command-registry';
 import { useSettingsCategories } from '../../panels/AccessoryPanel';
-import { openNewAgentOrDialog, openQuickPrompt } from '../../chrome/startPage';
+import { openNewAgent, openQuickPrompt } from '../../chrome/startPage';
 import { useChromeStore } from '../../chrome/chromeStore';
 import { agentDot, groupProjectAgents } from '../../chrome/sidebar/treeModel';
 import { DOT_LABEL } from '../agents/agent-status';
@@ -371,7 +371,7 @@ export function useCommandSource(): CommandItem[] {
       label: 'New agent',
       shortcut: getShortcut(shortcuts, 'new-quick-agent'),
       keywords: ['agent', 'durable', 'create'],
-      execute: () => openNewAgentOrDialog('durable'),
+      execute: () => openNewAgent('durable'),
     });
     items.push({
       id: 'action:new-quick-agent',

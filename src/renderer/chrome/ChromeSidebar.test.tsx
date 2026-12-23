@@ -221,7 +221,6 @@ describe('ChromeSidebar', () => {
       await act(async () => { fireEvent.click(screen.getByTestId('chrome-new')); });
       await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Quick agent/ })); });
       expect(useChromeStore.getState().newAgent).toMatchObject({ kind: 'quick' });
-      expect(useUIStore.getState().quickAgentDialogOpen).toBe(false);
       await act(async () => { fireEvent.click(screen.getByTestId('chrome-new')); });
       await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Durable agent/ })); });
       expect(useChromeStore.getState().newAgent).toMatchObject({ kind: 'durable' });

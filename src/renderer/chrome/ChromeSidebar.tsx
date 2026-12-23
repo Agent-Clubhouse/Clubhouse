@@ -44,7 +44,7 @@ import { LinkSuggestionLine } from './sidebar/LinkSuggestionLine';
 import { PopupMenu, type MenuItem } from '../components/PopupMenu';
 import { useClickOutside } from './sidebar/useClickOutside';
 import { hostOf, returnToThisMachine, switchHost } from './hosts';
-import { openNewAgentOrDialog } from './startPage';
+import { openNewAgent } from './startPage';
 import { useChromeStore, appRowShowsLabels, APP_ROW_ICON_BUTTON_PX } from './chromeStore';
 import { CHROME_CORE_APP_ITEMS, GROUP_PROJECTS_VIEW_ID, CANVAS_VIEW_ID, CANVAS_HUB_VIEW_ID } from './coreAppItems';
 import { openGroupProjectsHub } from '../features/group-projects/groupProjectsNav';
@@ -823,7 +823,7 @@ export function ChromeSidebar() {
 
   // A project's +, and each New menu item, open the New agent page with that kind chosen (#2031).
   const onNewAgent = useCallback((projectId: string) => {
-    openNewAgentOrDialog('durable', projectId);
+    openNewAgent('durable', projectId);
     reportChromeFeature('new_agent_open');
   }, []);
   const newAgentBinding = useKeyboardShortcutsStore((s) => s.shortcuts['new-quick-agent']?.currentBinding);
@@ -846,9 +846,9 @@ export function ChromeSidebar() {
     {
       label: 'Durable agent…',
       shortcut: newAgentBinding ? formatShortcut(newAgentBinding) : undefined,
-      onSelect: () => { openNewAgentOrDialog('durable'); reportChromeFeature('new_agent_open'); },
+      onSelect: () => { openNewAgent('durable'); reportChromeFeature('new_agent_open'); },
     },
-    { label: 'Quick agent…', onSelect: () => { openNewAgentOrDialog('quick'); reportChromeFeature('new_agent_open'); } },
+    { label: 'Quick agent…', onSelect: () => { openNewAgent('quick'); reportChromeFeature('new_agent_open'); } },
   ];
 
   // The breadcrumb, or Esc inside the sidebar, returns from Settings or Help to Agents (spec §4.6).
