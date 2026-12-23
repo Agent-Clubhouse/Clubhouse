@@ -4,6 +4,7 @@
  */
 
 import { isMachineFingerprint } from './agent-address';
+import { hasAsciiControl } from './ascii-control';
 import { QUOTA_CALIBRATION_PLANS } from './helper-burn-pressure';
 import { isRecord, onlyKeys } from './records';
 
@@ -72,14 +73,10 @@ export interface PersistedPacingCohort {
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const bp = (v: unknown): v is number => finite(v) && Number.isInteger(v) && v >= 0 && v <= 10_000;
-function publicKey(v: unknown): v is string {
-  if (typeof v !== 'string' || v.length === 0 || v.length > 200
-    || ['__proto__', 'constructor', 'prototype'].includes(v)) return false;
-  for (let i = 0; i < v.length; i++) {
-    const code = v.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f || v[i] === '@' || v[i] === '/' || v[i] === '\\') return false;
-  }
-  return true;
+/** A provider, pool or window name that is safe as an object key and holds no path or address. */
+export function isQuotaKey(v: unknown): v is string {
+  return typeof v === 'string' && v.length > 0 && v.length <= 200
+    && !['__proto__', 'constructor', 'prototype'].includes(v) && !hasAsciiControl(v) && !/[@/\\]/.test(v);
 }
 
 /** The same bounded allowlist protects disk loads and tracker imports. */
@@ -87,7 +84,7 @@ export function normalizePacingCohorts(raw: unknown, now: number): PersistedPaci
   if (!Array.isArray(raw)) return [];
   const cohorts = new Map<string, PersistedPacingCohort>();
   for (const row of raw) {
-    if (!isRecord(row) || !publicKey(row.provider) || !publicKey(row.modelGroup)
+    if (!isRecord(row) || !isQuotaKey(row.provider) || !isQuotaKey(row.modelGroup)
       || typeof row.plan !== 'string' || (row.plan !== 'unknown' && !QUOTA_CALIBRATION_PLANS.some((p) => p === row.plan))
       || !finite(row.touchedAtMs) || row.touchedAtMs < now - PACING_COHORT_RETENTION_MS || row.touchedAtMs > now || !Array.isArray(row.pairs)) continue;
     const pairs = row.pairs.filter((p): p is PersistedPacingCohort['pairs'][number] => isRecord(p)
@@ -278,7 +275,7 @@ function parsePeerFiveHour(raw: unknown): PeerFiveHourSnapshot {
 
 function parsePeerPoolForecast(raw: unknown): PeerPoolForecast {
   if (!isRecord(raw) || !onlyKeys(raw, POOL_KEYS)
-    || !publicKey(raw.provider) || !publicKey(raw.pool) || !publicKey(raw.windowKey)
+    || !isQuotaKey(raw.provider) || !isQuotaKey(raw.pool) || !isQuotaKey(raw.windowKey)
     || !isCalibrationPlanOrNull(raw.calibrationPlan)
     || !nonNegInt(raw.asOfMs) || !bp(raw.usedBp) || !nullableTimestamp(raw.resetsAtMs)
     || (raw.limitReached !== undefined && typeof raw.limitReached !== 'boolean')
@@ -340,7 +337,7 @@ export function normalizeSharedQuotaPools(raw: unknown): SharedQuotaPoolsSetting
     if (!isMachineFingerprint(normalizedMachine)) continue;
     const value = raw[key];
     if (!Array.isArray(value)) continue;
-    const providers = [...new Set(value.filter((p): p is string => publicKey(p)))].sort().slice(0, SHARED_QUOTA_MAX_PROVIDERS_PER_PEER);
+    const providers = [...new Set(value.filter((p): p is string => isQuotaKey(p)))].sort().slice(0, SHARED_QUOTA_MAX_PROVIDERS_PER_PEER);
     if (!providers.length) continue;
     if (!Object.prototype.hasOwnProperty.call(out, normalizedMachine)) {
       if (peerCount >= SHARED_QUOTA_MAX_PEERS) break;
@@ -364,7 +361,7 @@ const BURN_RECEIPT_KEYS = [
 /** Strict allowlisted reader for persisted `AutoBurnPacingReceipt` entries in the decision ledger. */
 export function readAutoBurnPacingReceipt(raw: unknown): AutoBurnPacingReceipt | undefined {
   if (!isRecord(raw) || !onlyKeys(raw, BURN_RECEIPT_KEYS)) return undefined;
-  if (!isConfidence(raw.confidence) || typeof raw.usedForRanking !== 'boolean' || !publicKey(raw.pool)
+  if (!isConfidence(raw.confidence) || typeof raw.usedForRanking !== 'boolean' || !isQuotaKey(raw.pool)
     || !bp(raw.effectiveUsedBp) || (raw.effectiveFiveHourUsedBp !== undefined && !bp(raw.effectiveFiveHourUsedBp))
     || !bp(raw.usableWeeklyBp)
     || !nullableRate(raw.localFixedRateBpPerHr) || !nullableRate(raw.localHelperRateBpPerHr)
