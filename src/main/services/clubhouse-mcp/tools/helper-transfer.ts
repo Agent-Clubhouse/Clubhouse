@@ -83,6 +83,7 @@ import { hasPendingDisposeRequest } from '../../helper-dispose-requests';
 import { findParent, listHelpersEverywhere } from '../../helper-index';
 import { deliverToOwner } from '../../helper-ownership/owner-delivery';
 import { HELPER_WIRE_SOURCE_ID } from '../../helper-wire-source';
+import { logFailure } from '../../log-failure';
 import { appLog } from '../../log-service';
 import {
   getOrchestrationPolicy,
@@ -547,9 +548,7 @@ async function rewireHelperBindings(
     await rebuildPersistedBindings();
   } catch (err) {
     // telemetry-exempt: logged; live bindings were already updated above
-    appLog('core:orchestration', 'warn', 'transfer_helper: persisted binding rebuild failed after rewire', {
-      meta: { helperId: helper.id, oldParentId, newParentId: target.id, error: errorText(err) },
-    });
+    logFailure('core:orchestration', 'transfer_helper: persisted binding rebuild failed after rewire', err, { helperId: helper.id, oldParentId, newParentId: target.id });
   }
 }
 
@@ -614,9 +613,7 @@ function sendTransferNotifications(opts: {
       `Your worktree and current work are unchanged; message_parent now reports to ${target.name}.${notePart}`;
     void deliverHelperUpdate(helper.id, helperText, { fromClubhouse: true, text: helperText }).catch((err: unknown) => {
       // telemetry-exempt: logged; transfer already succeeded
-      appLog('core:orchestration', 'warn', 'transfer_helper: could not notify running helper', {
-        meta: { helperId: helper.id, error: errorText(err) },
-      });
+      logFailure('core:orchestration', 'transfer_helper: could not notify running helper', err, { helperId: helper.id });
     });
   }
 }

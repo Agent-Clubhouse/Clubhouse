@@ -4054,9 +4054,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       try {
         await appendChatEvent(event);
       } catch (err) { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */
-        appLog('core:chat', 'error', 'Transcript append failed', {
-          meta: { agentId: this.agentId, error: errorText(err) },
-        });
+        logFailure('core:chat', 'Transcript append failed', err, { agentId: this.agentId }, 'error');
       }
       if (stale?.()) return;
       if (stale) {

@@ -1752,9 +1752,7 @@ async function spawnPtyAgent(
       void outsideRemoteManagementCall(() => enforceAntigravityBridgeIdentity(params.agentId, nonce, spawnedAt)).catch((err: unknown) => {
         // The check itself failed: fail closed, as if the bridge never authenticated,
         // unless a newer run (new nonce) has replaced this one.
-        appLog('core:mcp', 'error', 'Antigravity bridge identity check failed; stopping the run', {
-          meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:mcp', 'Antigravity bridge identity check failed; stopping the run', err, { agentId: params.agentId }, 'error');
         if (agentRegistry.get(params.agentId)?.nonce !== nonce) return;
         broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, params.agentId, 'Clubhouse could not check this agent\'s Clubhouse MCP connection, so it was stopped.');
         ptyManager.kill(params.agentId);
