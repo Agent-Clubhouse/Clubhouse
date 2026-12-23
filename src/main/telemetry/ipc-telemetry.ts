@@ -20,6 +20,7 @@ import type { IpcMain, IpcMainInvokeEvent } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { replaySpan, telemetryLevel } from './facade';
+import { observeFlow } from '../../shared/telemetry/flow';
 import { errorTypeOf } from './types';
 
 type Listener = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown;
@@ -49,10 +50,6 @@ function record(attrs: ReturnType<typeof ATTR.ipcChannel>[], startMs: number, er
   });
 }
 
-function isPromiseLike(v: unknown): v is PromiseLike<unknown> {
-  return !!v && typeof (v as { then?: unknown }).then === 'function';
-}
-
 /** Wrap a handler so Detailed-level telemetry times each invoke. Exported for tests. */
 export function timedHandler(channel: string, listener: Listener): Listener {
   const attrs = [ATTR.ipcChannel(channel)];
@@ -70,23 +67,12 @@ export function timedHandler(channel: string, listener: Listener): Listener {
   return (event, ...args) => {
     if (telemetryLevel() !== 'detailed') return listener(event, ...args);
     const startMs = Date.now();
-    let result: unknown;
-    try {
-      result = listener(event, ...args);
-    } catch (err) {
-      record(attrs, startMs, err, true);
-      throw err;
-    }
-    if (isPromiseLike(result)) {
-      // Observe without changing what the renderer receives.
-      Promise.resolve(result).then(
-        () => recordSuccess(startMs, args[0]),
-        (err) => record(attrs, startMs, err, true),
-      );
-      return result;
-    }
-    recordSuccess(startMs, args[0]);
-    return result;
+    return observeFlow(
+      () => listener(event, ...args),
+      undefined,
+      () => recordSuccess(startMs, args[0]),
+      (err) => record(attrs, startMs, err, true),
+    );
   };
 }
 

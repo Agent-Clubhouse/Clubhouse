@@ -19,7 +19,6 @@ import {
   levelAllows,
   type EventName,
   type MetricName,
-  type Outcome,
   type SpanName,
   type TelAttr,
 } from '../../shared/telemetry/attributes';
@@ -29,13 +28,15 @@ import {
   MAX_RENDERER_STACK_CHARS,
   RENDERER_PROTOCOL_VERSION,
   parseTelemetryState,
-  type ErrorTypeValue,
   type RendererItem,
   type RendererReadyMarks,
   type TelemetryState,
 } from '../../shared/telemetry/renderer-protocol';
 import { DIAG_MAX_STRING_CHARS, type DiagLevel } from '../../shared/telemetry/diag';
+import { NOOP_SPAN, observeFlow, outcomeOf, type Classification, type FlowExtras, type FlowOptions, type SpanHandle } from '../../shared/telemetry/flow';
 import { stableErrorTypeName } from '../../shared/telemetry/error-type-name';
+
+export type { Classification } from '../../shared/telemetry/flow';
 
 export const FLUSH_INTERVAL_MS = 2000;
 export const FLUSH_AT_ITEMS = 50;
@@ -43,22 +44,6 @@ export const FLUSH_AT_ITEMS = 50;
 export const MAX_QUEUED_ITEMS = 500;
 /** Diag lines held until main's first state reply (startup); extra lines are dropped. */
 export const MAX_EARLY_DIAG_ITEMS = 200;
-
-export interface SpanHandle {
-  set(...attrs: TelAttr[]): void;
-}
-
-export interface FlowOptions {
-  attrs?: TelAttr[];
-  /** Marks the flow `cancelled` if it aborts before `fn` settles. */
-  signal?: AbortSignal;
-}
-
-export type Classification = 'ok' | { error: ErrorTypeValue } | { outcome: Exclude<Outcome, 'error'> };
-
-export interface FlowExtras<T> {
-  classify?: (result: Awaited<T>) => Classification;
-}
 
 export interface ExceptionOptions {
   origin?: 'renderer' | 'plugin';
@@ -73,8 +58,6 @@ interface Bridge {
   rendererReady(marks?: RendererReadyMarks): void;
 }
 
-const NOOP_SPAN: SpanHandle = { set: () => {} };
-
 let state: TelemetryState = DISABLED_STATE;
 let bridge: Bridge | null = null;
 let queue: RendererItem[] = [];
@@ -84,10 +67,6 @@ let readySent = false;
 /** False until the first state arrives; diag lines before that wait in `earlyDiag` (#2302). */
 let stateKnown = false;
 let earlyDiag: RendererItem[] = [];
-
-function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
-  return !!value && typeof (value as { then?: unknown }).then === 'function';
-}
 
 /** Whether the current state takes this item: diag items follow `diag`, the rest `enabled`. */
 function accepts(s: TelemetryState, item: RendererItem): boolean {
@@ -190,29 +169,8 @@ function runSpan<T>(name: SpanName, opts: FlowOptions, fn: (s: SpanHandle) => T,
   const attrs: TelAttr[] = [...(opts.attrs ?? [])];
   const handle: SpanHandle = { set: (...a) => attrs.push(...a) };
   const finish = (c: Classification): void => {
-    const item: Extract<RendererItem, { t: 'span' }> = {
-      t: 'span',
-      name,
-      startMs,
-      endMs: Date.now(),
-      attrs,
-      outcome: 'ok',
-    };
-    if (opts.signal?.aborted) item.outcome = 'cancelled';
-    else if (c !== 'ok') {
-      if ('error' in c) {
-        item.outcome = 'error';
-        item.errorType = c.error;
-      } else item.outcome = c.outcome;
-    }
+    const item: Extract<RendererItem, { t: 'span' }> = { t: 'span', name, startMs, endMs: Date.now(), attrs, ...outcomeOf(c, opts.signal) };
     enqueue(item);
-  };
-  const classify = (r: Awaited<T>): Classification => {
-    try {
-      return extras?.classify ? extras.classify(r) : 'ok';
-    } catch {
-      return 'ok';
-    }
   };
   const onError = (err: unknown): void => {
     if (opts.signal?.aborted) {
@@ -222,19 +180,7 @@ function runSpan<T>(name: SpanName, opts: FlowOptions, fn: (s: SpanHandle) => T,
     tel.exception(err, { handled: false });
     finish({ error: 'unknown' });
   };
-  let result: T;
-  try {
-    result = fn(handle);
-  } catch (err) {
-    onError(err);
-    throw err;
-  }
-  if (isPromiseLike<Awaited<T>>(result)) {
-    Promise.resolve(result).then((r) => finish(classify(r)), onError);
-    return result;
-  }
-  finish(classify(result as Awaited<T>));
-  return result;
+  return observeFlow(() => fn(handle), extras, finish, onError);
 }
 
 export const tel = {

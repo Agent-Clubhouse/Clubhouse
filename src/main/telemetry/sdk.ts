@@ -91,7 +91,8 @@ import type {
   SpanHandle,
   TelemetryRuntime,
 } from './types';
-import { errorTypeName, errorTypeOf } from './types';
+import { observeFlow } from '../../shared/telemetry/flow';
+import { errorTypeName, errorTypeOf, NOOP_SPAN } from './types';
 
 export interface SdkOptions {
   /**
@@ -132,11 +133,6 @@ const EVENT_SEVERITY: Record<EventSeverity, { number: SeverityNumber; text: stri
   fatal: { number: SeverityNumber.FATAL, text: 'FATAL' },
 };
 const METRIC_CARDINALITY_LIMIT = 200;
-
-
-function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
-  return !!value && typeof (value as { then?: unknown }).then === 'function';
-}
 
 import { parseWireTraceparent, scoped } from './trace-context';
 
@@ -452,16 +448,9 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
     fn: (s: SpanHandle) => T,
     extras?: FlowExtras<T>,
   ): T {
-    if (!levelAllows(spanLevel, SPANS[name].level)) return fn({ set: () => {} });
+    if (!levelAllows(spanLevel, SPANS[name].level)) return fn(NOOP_SPAN);
     return tracer.startActiveSpan(name, { kind, attributes: { ...toAttributes(opts2.attrs), ...userAttrs } }, kind === SpanKind.SERVER ? rootFlowParent() : context.active(), (span) => {
-      const classifyResult = (r: Awaited<T>): Classification => {
-        if (opts2.signal?.aborted) return { outcome: 'cancelled' };
-        try {
-          return extras?.classify ? extras.classify(r) : 'ok';
-        } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
-          return 'ok';
-        }
-      };
+      const settled = (c: Classification): void => finish(span, opts2.signal?.aborted ? { outcome: 'cancelled' } : c);
       const onError = (err: unknown): void => {
         if (opts2.signal?.aborted) {
           finish(span, { outcome: 'cancelled' });
@@ -470,23 +459,7 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
         recordException(span, err, { origin: 'main', handled: false });
         finish(span, { error: errorTypeOf(err) });
       };
-      let result: T;
-      try {
-        result = fn(handleFor(span));
-      } catch (err) {
-        onError(err);
-        throw err;
-      }
-      if (isPromiseLike<Awaited<T>>(result)) {
-        // Observe without altering the caller's promise chain.
-        Promise.resolve(result).then(
-          (r) => finish(span, classifyResult(r)),
-          (err) => onError(err),
-        );
-        return result;
-      }
-      finish(span, classifyResult(result as Awaited<T>));
-      return result;
+      return observeFlow(() => fn(handleFor(span)), extras, settled, onError);
     });
   }
 

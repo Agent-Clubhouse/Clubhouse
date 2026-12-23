@@ -25,6 +25,7 @@ import {
   type TelAttr,
   type TelemetryLevel,
 } from '../../shared/telemetry/attributes';
+import { isPromiseLike, observeFlow, outcomeOf } from '../../shared/telemetry/flow';
 import { AsyncLocalStorage } from 'async_hooks';
 import { scoped } from './trace-context';
 import { wireTraceparent } from './trace-context';
@@ -92,10 +93,6 @@ function exportPending(itemLevel: TelemetryLevel, span = false): boolean {
   return pending !== null && exported(itemLevel, span);
 }
 
-function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
-  return !!value && typeof (value as { then?: unknown }).then === 'function';
-}
-
 function buffer(item: Pending): void {
   if (pending && pending.length < PENDING_BUFFER_CAP) pending.push(item);
 }
@@ -106,42 +103,13 @@ function bufferedSpan<T>(name: SpanName, opts: FlowOptions, fn: (s: SpanHandle) 
   const attrs: TelAttr[] = [...(opts.attrs ?? [])];
   const handle: SpanHandle = { set: (...a) => attrs.push(...a) };
   const record = (c: Classification): void => {
-    const span: ReplaySpan = { name, startMs, endMs: Date.now(), attrs, outcome: 'ok' };
-    if (opts.signal?.aborted) span.outcome = 'cancelled';
-    else if (c === 'ok') span.outcome = 'ok';
-    else if ('error' in c) {
-      span.outcome = 'error';
-      span.errorType = c.error;
-    } else span.outcome = c.outcome;
+    const span: ReplaySpan = { name, startMs, endMs: Date.now(), attrs, ...outcomeOf(c, opts.signal) };
     buffer((rt) => rt.replaySpan(span));
   };
-  const classify = (r: Awaited<T>): Classification => {
-    try {
-      return extras?.classify ? extras.classify(r) : 'ok';
-    } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
-      return 'ok';
-    }
-  };
-  let result: T;
-  try {
-    result = fn(handle);
-  } catch (err) {
+  return observeFlow(() => fn(handle), extras, record, (err) => {
     record({ error: errorTypeOf(err) });
     buffer((rt) => rt.exception(err, { origin: 'main', handled: false }));
-    throw err;
-  }
-  if (isPromiseLike<Awaited<T>>(result)) {
-    Promise.resolve(result).then(
-      (r) => record(classify(r)),
-      (err) => {
-        record({ error: errorTypeOf(err) });
-        buffer((rt) => rt.exception(err, { origin: 'main', handled: false }));
-      },
-    );
-    return result;
-  }
-  record(classify(result as Awaited<T>));
-  return result;
+  });
 }
 
 // --- Active flow tracking (§4.15 blocked-flow attribution) -----------------
@@ -152,20 +120,10 @@ const activeFlows: SpanName[] = [];
 function trackFlow<T>(name: SpanName, fn: (span: SpanHandle) => T): (span: SpanHandle) => T {
   return (span) => {
     activeFlows.push(name);
-    const done = (): void => {
+    return scoped(() => fn(span), () => {
       const i = activeFlows.lastIndexOf(name);
       if (i >= 0) activeFlows.splice(i, 1);
-    };
-    let result: T;
-    try {
-      result = fn(span);
-    } catch (err) {
-      done();
-      throw err;
-    }
-    if (isPromiseLike(result)) Promise.resolve(result).then(done, done);
-    else done();
-    return result;
+    });
   };
 }
 
