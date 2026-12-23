@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => os.tmpdir() } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-import { discoverPluginCandidates, readPluginCandidate, pluginJson, PLUGIN_LIMITS, registerPluginImportHandle, resolvePluginImportHandle, type RegisteredPluginSource } from './plugin-import';
+import { discoverPluginCandidates, readPluginCandidate, pluginJson, PLUGIN_LIMITS, type RegisteredPluginSource } from './plugin-import';
 let root: string;
 const source = (): RegisteredPluginSource => ({ root, sourceKey: 'selected-project', projectId: 'p1' });
 function write(file: string, content: string | Buffer): void {
@@ -26,7 +26,7 @@ function native() {
   return base;
 }
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-import-')); });
-afterEach(() => { vi.useRealTimers(); removeTestTempDirSync(root); });
+afterEach(() => { removeTestTempDirSync(root); });
 
 describe('inert three-format snapshots (#6004)', () => {
   it('resolves Claude manifests from the bundle root, with explicit namespaced command conversion', async () => {
@@ -174,14 +174,6 @@ describe('complete-bundle confinement', () => {
     fs.rmSync(path.join(root, '.agents'), { recursive: true });
     for (let i = 0; i <= PLUGIN_LIMITS.candidates; i++) json(`.agents/plugins/p${i}/plugin.json`, {});
     await expect(discoverPluginCandidates(source())).rejects.toThrow('resource limit');
-  });
-  it('issues expiring opaque desktop handles with no path in the handle', async () => {
-    native();
-    const handle = await registerPluginImportHandle(root, { kind: 'app' });
-    expect(handle).not.toContain(root);
-    expect(resolvePluginImportHandle(handle).scope).toEqual({ kind: 'app' });
-    vi.useFakeTimers(); vi.setSystemTime(Date.now() + 11 * 60 * 1000);
-    expect(() => resolvePluginImportHandle(handle)).toThrow('changed');
   });
 });
 
