@@ -35,7 +35,7 @@ import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { beginOperation, trackOperation } from './main-stall-monitor';
 import * as projectStore from './project-store';
-import { every } from './timing';
+import { every, pendingCall } from './timing';
 import { fsWatch, watchWithBackstop, type BackstopWatch, type WatchFn } from './watch-with-backstop';
 
 export const GIT_WATCH_DEBOUNCE_MS = 500;
@@ -330,7 +330,7 @@ interface Group {
   refDirs: string[];
   pollsSinceRead: number;
   watchers: Map<string, BackstopWatch>;
-  timer: ReturnType<typeof setTimeout> | null;
+  rescan: ReturnType<typeof pendingCall>;
   scanning: Promise<void> | null;
   updating: Promise<void> | null;
   dirty: boolean;
@@ -492,15 +492,11 @@ export class GitWatcher {
     if (this.closed) return;
     const startedAt = performance.now();
     const before = { created: this.watchersCreated, closed: this.watchersClosed, syncMs: this.watchSyncMs };
-    const counts = { added: 0, removed: 0, kept: 0, repos: 0, watched: 0 };
+    const counts = { repos: 0, watched: 0, groupsAdded: 0, groupsRemoved: 0, groupsKept: 0 };
     await trackOperation('git watcher rebuild', () => this.rebuild(paths, counts));
     if (this.closed) return;
     const stats: RebuildStats = {
-      repos: counts.repos,
-      watched: counts.watched,
-      groupsAdded: counts.added,
-      groupsRemoved: counts.removed,
-      groupsKept: counts.kept,
+      ...counts,
       watchersCreated: this.watchersCreated - before.created,
       watchersClosed: this.watchersClosed - before.closed,
       watchSyncMs: Math.round(this.watchSyncMs - before.syncMs),
@@ -512,7 +508,7 @@ export class GitWatcher {
 
   private async rebuild(
     paths: readonly string[],
-    counts: { added: number; removed: number; kept: number; repos: number; watched: number },
+    counts: Pick<RebuildStats, 'repos' | 'watched' | 'groupsAdded' | 'groupsRemoved' | 'groupsKept'>,
   ): Promise<void> {
     const unique = new Map<string, string>();
     for (const p of paths) if (p && !unique.has(keyOf(p))) unique.set(keyOf(p), p);
@@ -565,14 +561,14 @@ export class GitWatcher {
       if (!wanted.has(key)) {
         this.dispose(g);
         this.groups.delete(key);
-        counts.removed++;
+        counts.groupsRemoved++;
       }
     }
     const scans: Promise<void>[] = [];
     for (const [key, w] of wanted) {
       const existing = this.groups.get(key);
       if (existing) {
-        counts.kept++;
+        counts.groupsKept++;
         const same = existing.paths.size === w.paths.size
           && [...w.paths.values()].every((p) => existing.paths.get(p.key)?.gitDir === p.gitDir);
         if (!same) scans.push(this.updateWorktrees(existing, w.paths));
@@ -581,10 +577,10 @@ export class GitWatcher {
         const g: Group = {
           key, commonDir: w.commonDir, paths: w.paths, snapshot: null,
           signature: null, signaturePaths: [], refDirs: [], pollsSinceRead: 0, watchers: new Map(),
-          timer: null, scanning: null, updating: null, dirty: false, wantFull: false, disposed: false, dirCapLogged: false,
+          rescan: pendingCall(() => void this.scan(g, true)), scanning: null, updating: null, dirty: false, wantFull: false, disposed: false, dirCapLogged: false,
         };
         this.groups.set(key, g);
-        counts.added++;
+        counts.groupsAdded++;
         scans.push(this.scan(g, true));
       }
     }
@@ -648,8 +644,7 @@ export class GitWatcher {
 
   private dispose(g: Group): void {
     g.disposed = true;
-    if (g.timer) clearTimeout(g.timer);
-    g.timer = null;
+    g.rescan.clear();
     for (const w of g.watchers.values()) w.stop();
     g.watchers.clear();
   }
@@ -671,12 +666,8 @@ export class GitWatcher {
 
   private schedule(g: Group): void {
     if (g.disposed) return;
-    if (g.timer) clearTimeout(g.timer);
-    g.timer = setTimeout(() => {
-      g.timer = null;
-      void this.scan(g, true);
-    }, this.debounceMs);
-    g.timer.unref?.();
+    g.rescan.clear();
+    g.rescan.start(this.debounceMs);
   }
 
   private scan(g: Group, full: boolean): Promise<void> {
@@ -921,7 +912,7 @@ export class GitWatcher {
 /** How long to gather project and agent config changes before re-reading the paths. */
 const REFRESH_DEBOUNCE_MS = 1_000;
 
-let active: { watcher: GitWatcher; unsubs: Array<() => void>; timer: ReturnType<typeof setTimeout> | null } | null = null;
+let active: { watcher: GitWatcher; unsubs: Array<() => void> } | null = null;
 /** Where each durable agent works: its worktree, or the project root. */
 const agentHomes = new Map<string, string>();
 
@@ -968,22 +959,18 @@ async function refresh(): Promise<void> {
   }
 }
 
+const nextRefresh = pendingCall(() => void refresh());
 function scheduleRefresh(): void {
-  const current = active;
-  if (!current) return;
-  if (current.timer) clearTimeout(current.timer);
-  current.timer = setTimeout(() => {
-    current.timer = null;
-    void refresh();
-  }, REFRESH_DEBOUNCE_MS);
-  current.timer.unref?.();
+  if (!active) return;
+  nextRefresh.clear();
+  nextRefresh.start(REFRESH_DEBOUNCE_MS);
 }
 
 /** Start watching every project and agent worktree. Resolves once the baselines are read. */
 export async function startGitWatcher(options: Omit<GitWatcherOptions, 'agentCwd'> = {}): Promise<void> {
   if (active) return;
   const watcher = new GitWatcher({ ...options, agentCwd: (id) => getAgentCwd(id) ?? agentHomes.get(id) });
-  active = { watcher, unsubs: [], timer: null };
+  active = { watcher, unsubs: [] };
   active.unsubs.push(
     projectStore.onProjectsChanged(scheduleRefresh),
     onAgentConfigChanged(scheduleRefresh),
@@ -997,7 +984,7 @@ export async function startGitWatcher(options: Omit<GitWatcherOptions, 'agentCwd
 
 export function stopGitWatcher(): void {
   if (!active) return;
-  if (active.timer) clearTimeout(active.timer);
+  nextRefresh.clear();
   for (const u of active.unsubs) u();
   active.watcher.close();
   active = null;
