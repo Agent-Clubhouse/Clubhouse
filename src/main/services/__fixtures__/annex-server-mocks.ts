@@ -218,10 +218,6 @@ vi.mock('../annex-project-files', async (original) => ({
   ...await original<typeof import('../annex-project-files')>(),
   projectFileOperation: vi.fn(),
 }));
-vi.mock('../sound-pack-import-host', () => {
-  const ops = { capabilities: vi.fn(), catalog: vi.fn(), review: vi.fn(), commit: vi.fn(), status: vi.fn(), requireSupported: vi.fn(), receive: vi.fn() };
-  return { soundPackImportHost: () => ({ ...ops, operations: ops }) };
-});
 vi.mock('../annex-agent-helper-template-host', () => ({
   annexAgentHelperTemplates: { read: vi.fn(), admit: vi.fn(), submit: vi.fn(), status: vi.fn() },
 }));
