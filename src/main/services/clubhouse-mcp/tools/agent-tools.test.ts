@@ -80,8 +80,10 @@ const dispatcherDelivery = vi.hoisted(() => ({
 vi.mock('./dispatcher-delivery', () => dispatcherDelivery);
 const remoteHeldInput = vi.hoisted(() => ({ capture: vi.fn<() => (() => void) | undefined>(() => undefined) }));
 const remoteWakeAdmission = vi.hoisted(() => ({ capture: vi.fn<() => (() => boolean) | undefined>(() => undefined) }));
-const remoteCaller = vi.hoisted(() => ({ value: undefined as undefined | { name: string; machineName: string; projectName?: string; targetName?: string } }));
-vi.mock('../../annex-agent-calls', async (original) => ({ ...await original<typeof import('../../annex-agent-calls')>(), currentRemoteCaller: () => remoteCaller.value, captureRemoteCallAdmission: remoteWakeAdmission.capture, captureHeldMessageInput: remoteHeldInput.capture }));
+const remoteCaller = vi.hoisted(() => ({ value: undefined as undefined | { name: string; machineName: string; projectName?: string; targetName?: string; agentId?: string; machineId?: string } }));
+const pairing = vi.hoisted(() => ({ current: true }));
+vi.mock('../../annex-agent-calls', async (original) => ({ ...await original<typeof import('../../annex-agent-calls')>(), currentRemoteCaller: () => remoteCaller.value, captureRemoteCallAdmission: remoteWakeAdmission.capture, captureHeldMessageInput: remoteHeldInput.capture,
+  captureControllerPublication: () => ({ epoch: { sender: 's', receiver: 'r' }, current: () => pairing.current }) }));
 
 const directTurn = vi.hoisted(() => ({ enabled: false, accepted: vi.fn(), notSubmitted: vi.fn() }));
 vi.mock('../../remote-turn-provenance', async (importOriginal) => {
@@ -105,6 +107,7 @@ import type { McpBinding } from '../types';
 import * as runtimes from '../../agent-runtime';
 import { publishFromHookEvent, resetAppEventBus } from '../../app-event-bus';
 import { terminalPromptState } from '../../terminal-prompt-state';
+import { setFederationMessageLookup } from '../../dispatcher-federation-policy';
 import type { AgentRuntime, ChatSessionState } from '../../../../shared/chat';
 
 function makeBinding(overrides: Partial<McpBinding> & { agentId: string; targetId: string; targetKind: McpBinding['targetKind'] }): McpBinding {
@@ -1642,6 +1645,27 @@ describe('AgentTools', () => {
         else expect(result).not.toHaveProperty('annexDelivery');
         expect(dispatcherDelivery.deliverToDispatcher).toHaveBeenCalledTimes(1);
       } finally { remoteCaller.value = undefined; }
+    });
+
+    it.each(['send_message', 'send_file'] as const)('%s from a linked computer whose pairing is not current neither wakes nor reaches the Dispatcher', async tool => {
+      const unlink = setFederationMessageLookup(() => ({ enabled: true } as unknown as ReturnType<Parameters<typeof setFederationMessageLookup>[0]>));
+      remoteCaller.value = { name: 'Scout', machineName: 'Studio', agentId: 'sender', machineId: 'studio' };
+      pairing.current = false;
+      try {
+        for (const registered of [false, true]) {
+          // Asleep first, then running: a running Dispatcher takes nothing from it either.
+          mockAgentRegistryGet.mockImplementation((id: string) => (registered && id === 'disp' ? { runtime: 'pty' } : undefined));
+          const result = await runAgentToolForRemoteCaller(tool, 'disp', 'sender@studio', { message: 'hi', content: 'hi' });
+          expect(result).toMatchObject({ isError: true, annexDelivery: { state: 'refused', reason: 'authorization_revoked' } });
+          expect(result.content[0].text).toContain('still paired');
+        }
+        expect(dispatcherDelivery.deliverToDispatcher).not.toHaveBeenCalled();
+        expect(mockWriteFile).not.toHaveBeenCalled();
+        // Still allowed: the same caller once its pairing is current.
+        pairing.current = true;
+        expect(await runAgentToolForRemoteCaller(tool, 'disp', 'sender@studio', { message: 'hi', content: 'hi' })).toMatchObject({ annexDelivery: { state: 'delivered' } });
+        expect(dispatcherDelivery.deliverToDispatcher).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ wakeAsReceiver: true, admission: expect.any(Function) }));
+      } finally { pairing.current = true; unlink(); remoteCaller.value = undefined; }
     });
 
     it('keeps an interrupted wake message unknown instead of claiming it was not delivered', async () => {

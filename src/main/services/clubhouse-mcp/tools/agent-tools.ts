@@ -187,12 +187,18 @@ interface SendCall {
   taskId: string;
 }
 
-/** The caller on another computer, if any, and whether its Dispatcher still reaches this one. */
+/**
+ * The caller on another computer, if any. `receiverWake`: it may wake this
+ * Dispatcher, which takes a link, a pairing that is still current and the
+ * Dispatcher being on. `revoked`: it is linked, but the rest no longer holds.
+ */
 function remoteSender(targetId: string) {
   const remote = currentRemoteCaller();
   const publication = remote?.machineId ? captureControllerPublication(remote.machineId) : undefined;
   const linked = () => !!remote && !!federationMessageDirection({ agentId: remote.agentId, machineId: remote.machineId }, { agentId: targetId });
-  return { remote, linked, receiverAdmission: () => !!publication?.current() && isDispatcherEnabled() && linked() };
+  const receiverAdmission = () => !!publication?.current() && isDispatcherEnabled() && linked();
+  const receiverWake = isDispatcherTarget(targetId) && receiverAdmission();
+  return { remote, receiverAdmission, receiverWake, revoked: isDispatcherTarget(targetId) && !receiverWake && linked() };
 }
 
 type RemoteTurn = ReturnType<typeof prepareDirectRemoteWireInput>;
@@ -234,6 +240,11 @@ function sendToDispatcher(delivery: 'queued' | 'prompt', req: DispatcherDelivery
     else turn?.notSubmitted();
     return outcome;
   });
+}
+
+/** The answer when a linked computer's caller may no longer reach this Dispatcher. */
+function senderRevoked(targetName: string, what: string): AgentToolRunResult {
+  return remoteDelivery(errorResult(`The ${what} was not delivered: this computer no longer accepts input for ${targetName} from yours. Check that both computers are still paired and that the Dispatcher is on here, then send it again.`), 'refused', 'authorization_revoked');
 }
 
 /** The answer when the target's CLI shows its own prompt: nothing was typed, and nothing is kept to send later. */
@@ -352,8 +363,8 @@ export function registerAgentTools(): void {
         : `Message sent to ${targetName}. task_id=${taskId} — ` +
           `poll read_output for TASK_RESULT:${taskId}.${wokeNote}${submitNote}`;
     };
-    const { remote, linked, receiverAdmission } = remoteSender(targetId);
-    const receiverWake = isDispatcherTarget(targetId) && linked();
+    const { remote, receiverAdmission, receiverWake, revoked } = remoteSender(targetId);
+    if (revoked) return senderRevoked(senderOf(agentId, targetId).targetName, 'message');
     const notReady = remoteInputPreflight(targetId, receiverWake, true);
     if (notReady) return notReady;
 
@@ -615,8 +626,8 @@ export function registerAgentTools(): void {
     const filename = path.basename(rawFilename);
 
     const reg = agentRegistry.get(targetId);
-    const { receiverAdmission } = remoteSender(targetId);
-    const receiverWake = isDispatcherTarget(targetId) && receiverAdmission();
+    const { receiverAdmission, receiverWake, revoked } = remoteSender(targetId);
+    if (revoked) return senderRevoked(senderOf(agentId, targetId).targetName, 'file notice');
     if (!reg && !isDispatcherTarget(targetId)) {
       return sleepingError(agentId, targetId, 'sending files', true);
     }
