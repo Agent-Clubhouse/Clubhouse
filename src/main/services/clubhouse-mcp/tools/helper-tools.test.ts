@@ -239,6 +239,8 @@ const sent = new Map<string, string[]>();
 const refusing = new Set<string>();
 /** Terminal agents whose CLI doesn't confirm what it is sent. */
 const unconfirmed = new Set<string>();
+/** Agents whose send fails before anything reaches them. */
+const failing = new Set<string>();
 vi.mock('../../agent-runtime', () => ({
   getAgentRuntime: (id: string) => (running.has(id)
     ? {
@@ -249,6 +251,7 @@ vi.mock('../../agent-runtime', () => ({
       sendMessage: async (text: string) => {
         if (refusing.has(id)) throw new AgentStoppingError(id);
         guardTerminalInput(id)();
+        if (failing.has(id)) throw new Error('write failed');
         if (unconfirmed.has(id)) throw new SubmitUnconfirmedError(id);
         sent.set(id, [...(sent.get(id) ?? []), text]);
         return { delivered: true };
@@ -445,6 +448,7 @@ beforeEach(() => {
   stopping.clear();
   refusing.clear();
   unconfirmed.clear();
+  failing.clear();
   sent.clear();
   for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
   _resetForTesting();
@@ -3462,6 +3466,16 @@ describe('message_parent', () => {
       expect(result.content[0].text).toContain('Orch is running, but Clubhouse couldn\'t confirm that your message arrived. It is kept');
       expect(result.content[0].text).not.toContain('asleep');
       expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', unconfirmed: 1 })]);
+    });
+
+    it('says a message that failed for a running parent was not delivered, rather than unconfirmed', async () => {
+      addAgent({ id: 'mine', name: 'Mine', parentAgentId: 'orch' });
+      runAgent('mine', false);
+      failing.add('orch');
+      const result = await callTool('mine', 'message_parent', { text: 'hi' });
+      expect(result.content[0].text).toContain('Orch is running, but your message wasn\'t delivered. It is kept');
+      expect(result.content[0].text).not.toContain('confirm');
+      expect(listPending()).toEqual([expect.not.objectContaining({ unconfirmed: 1 })]);
     });
 
     it('keeps the message for a sleeping parent instead of dropping it', async () => {

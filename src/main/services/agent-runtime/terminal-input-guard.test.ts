@@ -3,13 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const terminal = vi.hoisted(() => ({ write: vi.fn(), getBuffer: vi.fn(() => 'unchanged'), isStopping: vi.fn(() => false) }));
 vi.mock('../pty-manager', () => terminal);
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-const queue = vi.hoisted(() => ({ listPendingForAgent: vi.fn((): unknown[] => []) }));
+const queue = vi.hoisted(() => ({
+  listPendingForAgent: vi.fn((): unknown[] => []),
+  listPending: vi.fn((): unknown[] => []),
+  onChange: vi.fn((_listener: () => void) => () => {}),
+}));
 vi.mock('../annex-permission-queue', () => queue);
 
 import { terminalPromptState } from '../terminal-prompt-state';
 import { injectPtyText, writeLineThenEnter } from './pty-input';
 import { SubmitUnconfirmedError } from './submit-unconfirmed';
-import { AgentWaitingError, TypedNotSubmittedError } from './terminal-input-guard';
+import { AgentWaitingError, onWaitOver, TypedNotSubmittedError } from './terminal-input-guard';
 
 const timing = { initialDelayMs: 10, retryDelayMs: 10, finalCheckDelayMs: 10, chunkSize: 4, chunkDelayMs: 1 };
 const writes = () => terminal.write.mock.calls.map((call) => call[1]);
@@ -81,5 +85,53 @@ describe('text Clubhouse types while the CLI shows its own prompt', () => {
     terminalPromptState.hookTimedOut('b');
     try { expect(await outcome(injectPtyText('a', 'hello', timing))).toBe('sent'); }
     finally { terminalPromptState.clear('b'); }
+  });
+});
+
+describe('when a terminal agent no longer waits', () => {
+  /** The open requests change to these, as [agent, chat request]. */
+  function open(...requests: Array<[string, string?]>) {
+    const list = requests.map(([agentId, chatRequestId]) => ({ agentId, chatRequestId }));
+    queue.listPending.mockReturnValue(list);
+    queue.listPendingForAgent.mockImplementation(((id: string) => list.filter((r) => r.agentId === id)) as () => unknown[]);
+    queue.onChange.mock.calls.at(-1)?.[0]();
+  }
+  afterEach(() => { queue.listPending.mockReturnValue([]); queue.listPendingForAgent.mockReturnValue([]); });
+
+  it('tells once its last open request is settled, but not for a chat or while its prompt shows', async () => {
+    const over: string[] = [];
+    const off = onWaitOver((id) => over.push(id));
+    open(['a'], ['a'], ['c', 'chat-1']);
+    open(['a']);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(over).toEqual([]);
+    open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(over).toEqual(['a']);
+
+    // Nobody answered: the CLI's own prompt takes over in the same step.
+    open(['a']);
+    open();
+    terminalPromptState.hookTimedOut('a');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(over).toEqual(['a']);
+    terminalPromptState.clear('a');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(over).toEqual(['a', 'a']);
+    off();
+  });
+
+  it('does not tell while a request is still open when the prompt on the screen is over', async () => {
+    const over: string[] = [];
+    const off = onWaitOver((id) => over.push(id));
+    open(['a']);
+    terminalPromptState.hookTimedOut('a');
+    terminalPromptState.clear('a');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(over).toEqual([]);
+    open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(over).toEqual(['a']);
+    off();
   });
 });

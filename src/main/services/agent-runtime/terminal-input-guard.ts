@@ -42,13 +42,31 @@ export function mayHaveLanded(err: unknown): boolean {
   return isSubmitUnconfirmedError(err) || (err as { code?: unknown } | null)?.code === 'chat_input_outcome_unknown';
 }
 
+/** Calls `listener` when a terminal agent no longer waits for an answer: its prompt is over, or its last open request is settled. */
+export function onWaitOver(listener: (agentId: string) => void): () => void {
+  const tell = (agentId: string) => { if (!waitsForAnswer(agentId)) listener(agentId); };
+  const asking = () => new Set(permissionQueue.listPending().filter((request) => !request.chatRequestId).map((request) => request.agentId));
+  let asked = asking();
+  const offPrompt = terminalPromptState.onAnswered(tell);
+  const offQueue = permissionQueue.onChange(() => {
+    const before = asked;
+    asked = asking();
+    for (const agentId of before) {
+      if (asked.has(agentId)) continue;
+      // After this step: a request nobody answered goes on as the CLI's own prompt.
+      void Promise.resolve().then(() => tell(agentId));
+    }
+  });
+  return () => { offPrompt(); offQueue(); };
+}
+
 /** Calls `retry` when a terminal agent that was waiting may take text again: its prompt is over, or its turn moved on. */
 export function onMayTakeInput(retry: (agentId: string) => void): () => void {
-  const offAnswered = terminalPromptState.onAnswered(retry);
+  const offWait = onWaitOver(retry);
   const offTurn = onAppEvent((event) => {
     if ((event.type === 'turn.ended' || event.type === 'turn.started') && event.via === 'hook') retry(event.agentId);
   });
-  return () => { offAnswered(); offTurn(); };
+  return () => { offWait(); offTurn(); };
 }
 
 /** Whether a terminal agent waits for an answer: its CLI shows a prompt, or a permission request is open. */

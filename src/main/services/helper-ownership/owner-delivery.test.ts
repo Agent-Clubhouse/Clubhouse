@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DurableAgentConfig } from '../../../shared/types';
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+const stopping = vi.hoisted(() => new Set<string>());
+vi.mock('../pty-manager', () => ({ isStopping: (id: string) => stopping.has(id) }));
 
 const agents = new Map<string, DurableAgentConfig>();
 vi.mock('../agent-config', () => ({ getDurableConfig: vi.fn(async (_p: string, id: string) => agents.get(id) ?? null) }));
@@ -22,7 +24,7 @@ vi.mock('../clubhouse-mcp/grant-check', () => ({ holdsGrant: () => true }));
 const running = new Set<string>();
 const sent = vi.hoisted(() => ({ updates: [] as Array<{ to: string; text: string }>, dispatcher: [] as Array<{ text: string; toolName: string }> }));
 vi.mock('../agent-runtime', () => ({
-  getAgentRuntime: (id: string) => (running.has(id) ? { isRunning: () => true, hasPendingQuestion: () => true } : undefined),
+  getAgentRuntime: (id: string) => (running.has(id) ? { kind: 'pty', isRunning: () => running.has(id), hasPendingQuestion: () => true } : undefined),
 }));
 vi.mock('../clubhouse-mcp/tools/helper-delivery', () => ({
   deliverHelperUpdate: vi.fn(async (to: string, text: string) => {
@@ -73,6 +75,7 @@ beforeEach(() => {
   _setOwnerInboxDepsForTesting({ file: () => path.join(dir, 'inbox.json'), now: () => Date.now() });
   agents.clear();
   running.clear();
+  stopping.clear();
   sent.updates = [];
   sent.dispatcher = [];
   disp.id = 'disp';
@@ -190,7 +193,7 @@ describe('an item its owner may already have', () => {
     ['cut off by a Restart', () => Object.assign(new Error('unknown'), { code: 'chat_input_outcome_unknown' })],
   ] as const)('is sent again as a possible repeat after a send that was %s, even after a restart', async (_name, error) => {
     failing.error = error;
-    expect(await report()).toBe('queued');
+    expect(await report()).toBe('unconfirmed');
     await flushOwnerInbox();
     _reloadOwnerInboxForTesting();
     failing.on = false;
@@ -272,9 +275,67 @@ describe('an item its owner may already have', () => {
     expect(sent.updates[0].text).not.toContain(REPEAT);
   });
 
+  it('goes right after a drain that was running when its turn came, without repeating what may have landed', async () => {
+    failing.error = () => new AgentWaitingError('orch');
+    await report('first');
+    let finish!: (error: Error) => void;
+    vi.mocked(deliverHelperUpdate).mockImplementationOnce((_to, text) => { failing.sends.push(text); return new Promise((_resolve, reject) => { finish = reject; }); });
+    failing.sends = [];
+    await turnEnds();
+    expect(failing.sends).toHaveLength(1);
+    await report('second');
+    failing.on = false;
+    await turnEnds();
+    await turnEnds();
+    finish(new SubmitUnconfirmedError('orch'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.updates).toEqual([{ to: 'orch', text: expect.stringContaining('second') }]);
+    expect(sent.updates[0].text).not.toContain('first');
+    expect(listPending()).toEqual([expect.objectContaining({ text: 'first', unconfirmed: 1 })]);
+  });
+
+  it('tries once more at most, however often it is asked meanwhile', async () => {
+    failing.error = () => new AgentWaitingError('orch');
+    await report();
+    failing.sends = [];
+    vi.mocked(deliverHelperUpdate).mockImplementation(async (_to, text) => {
+      failing.sends.push(text);
+      publishAppEvent({ type: 'turn.started', agentId: 'orch', via: 'hook' });
+      throw new AgentWaitingError('orch');
+    });
+    await turnEnds();
+    expect(failing.sends).toHaveLength(2);
+  });
+
+  it.each([
+    ['asleep', () => { running.delete('disp'); }],
+    ['being stopped', () => { stopping.add('disp'); }],
+  ] as const)('does not wake a Dispatcher that was %s at its prompt', async (_name, stop) => {
+    running.add('disp');
+    vi.mocked(deliverHelperUpdate).mockRejectedValueOnce(new AgentWaitingError('disp'));
+    terminalPromptState.hookTimedOut('disp');
+    expect(await deliverToOwner('disp', { kind: 'message', text: 'report', helperId: 'h1' })).toBe('queued');
+    stop();
+    terminalPromptState.clear('disp');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.dispatcher).toEqual([]);
+    expect(listPending()).toHaveLength(1);
+
+    running.add('disp');
+    stopping.clear();
+    publishAppEvent({ type: 'agent.awake', agentId: 'disp' });
+    await vi.waitFor(() => expect(sent.dispatcher).toHaveLength(1));
+    // It is checked again right before the delivery.
+    const { admission } = sent.dispatcher[0] as unknown as { admission: () => boolean };
+    expect(admission()).toBe(true);
+    running.delete('disp');
+    expect(admission()).toBe(false);
+  });
+
   it('is marked for the Dispatcher too', async () => {
     vi.mocked(deliverToDispatcher).mockRejectedValueOnce(new SubmitUnconfirmedError('disp'));
-    expect(await deliverToOwner('disp', { kind: 'message', text: 'report', helperId: 'h1' })).toBe('queued');
+    expect(await deliverToOwner('disp', { kind: 'message', text: 'report', helperId: 'h1' })).toBe('unconfirmed');
+    running.add('disp');
     publishAppEvent({ type: 'agent.awake', agentId: 'disp' });
     await vi.waitFor(() => expect(sent.dispatcher).toHaveLength(1));
     expect(sent.dispatcher[0]).toMatchObject({ text: expect.stringContaining(`${REPEAT}\nreport`), routed: [{ fromClubhouse: true, text: REPEAT }, { fromClubhouse: true, text: 'report' }] });
