@@ -4017,8 +4017,11 @@ async function pairOverTls(target: {
     return { success: false, error: "That's this computer." };
   }
   const localSettings = annexSettings.getSettings();
-  // Checked before the other computer hears of this one, when it's known which that is.
-  if (target.expectedFingerprint && annexSettings.networkEnabled(localSettings) && membership.refusesNewMember(target.expectedFingerprint)) {
+  // Checked before the other computer hears of this one. Without a fingerprint, a saved device is known by its
+  // certificate; one that isn't counts as new.
+  const knownAs = target.expectedFingerprint
+    ?? annexPeers.listPeers().find((p) => annexTls.sameCertificateFingerprint(p.tlsCertificateFingerprint, target.pinned.fingerprint))?.fingerprint ?? '';
+  if (annexSettings.networkEnabled(localSettings) && membership.refusesNewMember(knownAs)) {
     return { success: false, error: 'This computer was removed from its network. Choose Leave network in Settings > Annex Network, then pair again.' };
   }
   let res: { status: number; body: string };
@@ -4064,7 +4067,7 @@ async function pairOverTls(target: {
   const color = typeof body.color === 'string' && body.color ? body.color : 'indigo';
   // As a member: the server's pairing into the network, never a stamp of this machine's own (#3107).
   const joined = body.network === 1 && annexSettings.networkEnabled(localSettings);
-  // Again now: it may only be known from the answer, or the removal arrived meanwhile. The other computer has saved this one by then.
+  // Again now: the removal may have arrived meanwhile. The other computer has saved this one by then.
   if (joined && membership.refusesNewMember(fingerprint)) {
     return { success: false, error: `This computer was removed from its network, so nothing was saved here. Remove this computer on ${alias}, choose Leave network here in Settings > Annex Network, then pair again.` };
   }

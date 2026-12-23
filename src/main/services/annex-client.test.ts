@@ -10079,6 +10079,34 @@ describe('annex-client', () => {
       }
     });
 
+    it('without a link, tells a member by its saved certificate before sending, and takes any other device as new', async () => {
+      const membershipMod = await import('./annex-network-membership');
+      const saved = { fingerprint: SAT_FP, publicKey: 'sat-pk', alias: 'Mini', icon: 'server', color: 'teal', pairedAt: '', lastSeen: '', role: 'member' as const };
+      vi.mocked(membershipMod.refusesNewMember).mockImplementation((f) => f !== SAT_FP);
+      try {
+        for (const peers of [[], [{ ...saved, tlsCertificateFingerprint: 'cd'.repeat(32) }], [saved]]) {
+          vi.mocked(annexPeers.listPeers).mockReturnValue(peers);
+          expect(await annexClient.pairWithEndpoint('127.0.0.1:7443', '123456', CERT)).toEqual({
+            success: false, error: 'This computer was removed from its network. Choose Leave network in Settings > Annex Network, then pair again.',
+          });
+        }
+        expect(posted).toHaveLength(0);
+        expect(annexPeers.addPeer).not.toHaveBeenCalled();
+
+        vi.mocked(annexPeers.listPeers).mockReturnValue([{ ...saved, tlsCertificateFingerprint: CERT_COLONS }]);
+        expect(await annexClient.pairWithEndpoint('127.0.0.1:7443', '123456', CERT)).toMatchObject({ success: true });
+        expect(posted).toHaveLength(1);
+
+        // With Annex Network off it pairs one-to-one, as before.
+        vi.mocked(annexPeers.listPeers).mockReturnValue([]);
+        vi.mocked(annexSettings.getSettings).mockReturnValue({ enableClient: true, alias: 'Test Mac', icon: 'computer', color: 'indigo', networkEnabled: false } as any);
+        expect(await annexClient.pairWithEndpoint('127.0.0.1:7443', '123456', CERT)).toMatchObject({ success: true });
+        expect(annexPeers.addPeer).toHaveBeenLastCalledWith(expect.objectContaining({ role: 'satellite' }));
+      } finally {
+        vi.mocked(membershipMod.refusesNewMember).mockImplementation(() => false);
+      }
+    });
+
     it('sends nothing to an address showing another certificate, and tries the next', async () => {
       vi.mocked(annexTls.probePeerCertificate)
         .mockResolvedValueOnce({ certPem: 'OTHER', fingerprint: 'CD'.repeat(32) })
