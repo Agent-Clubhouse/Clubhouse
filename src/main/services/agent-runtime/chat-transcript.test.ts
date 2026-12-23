@@ -591,6 +591,8 @@ describe('transcript hardening (#2198)', () => {
   });
 
   it('appends without rewriting the index or re-checking the file each time', async () => {
+    // The index is saved on a one-second timer, which a slow computer can reach before the last append.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     await appendChatEvent(ev(1));
     vi.mocked(fsp.rename).mockClear();
     vi.mocked(fsp.writeFile).mockClear();
