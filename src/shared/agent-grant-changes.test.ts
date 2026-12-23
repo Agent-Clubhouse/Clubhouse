@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  GRANT_ACTION_LABELS, applyGrantChanges, connectionReadScope, connectionReadDecision, connectionReadTarget, hasConnectionRead, connectionReadSummary, carriedGrants, grantKey, grantRows, grantTargetLabel, isFixedGrant, normalizeGrantChanges, normalizeTemplateGrants,
+  applyGrantChanges, connectionReadScope, connectionReadDecision, connectionReadTarget, hasConnectionRead, connectionReadSummary, carriedGrants, grantKey, grantRows, grantTargetLabel, isFixedGrant, normalizeGrantChanges, normalizeTemplateGrants,
   isExplicitDefaultGrantChoice, withGrantChange, withoutOwnChanges, withTemplateGrants,
 } from './agent-grant-changes';
-import { GRANT_ACTIONS, type Grant, type GrantAction } from './agent-grants';
+import { GRANT_ACTION_LABELS, GRANT_ACTIONS, type Grant, type GrantAction } from './agent-grants';
 import { defaultGrants } from './default-grants';
 
 const helperDefaults = defaultGrants({ dispatcher: false, helper: true, orchestrates: false, crossProject: false });

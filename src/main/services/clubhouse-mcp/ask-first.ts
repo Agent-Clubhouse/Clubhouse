@@ -5,7 +5,7 @@
  * the same arguments, which goes through once. Declining tells the agent too.
  */
 
-import { GRANT_ACTION_LABELS } from '../../../shared/agent-grant-changes';
+import { GRANT_ACTION_LABELS } from '../../../shared/agent-grants';
 import { noteAskOutcome } from './ask-outcome-observer';
 import { remoteAskOrigin } from './ask-origin';
 import { GRANT_REQUEST_DETAILS_MAX, GRANT_REQUEST_REASON_MAX, type GrantRequest } from '../../../shared/grant-requests';

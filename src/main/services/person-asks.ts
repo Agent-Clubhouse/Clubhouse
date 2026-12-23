@@ -8,7 +8,7 @@
  */
 import * as path from 'path';
 import type { VoiceBrokerCardKind } from '../../shared/voice-broker';
-import { GRANT_ACTION_LABELS } from '../../shared/agent-grant-changes';
+import { GRANT_ACTION_LABELS } from '../../shared/agent-grants';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import { getAgentRuntime, listChatRuntimes } from './agent-runtime';
 import { ChatAgentRuntime, type PendingPermissionRequest } from './agent-runtime/chat-runtime';

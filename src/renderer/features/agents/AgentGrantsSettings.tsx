@@ -7,9 +7,9 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import type { Agent } from '../../../shared/types';
-import type { GrantTarget } from '../../../shared/agent-grants';
+import { GRANT_ACTION_LABELS, type GrantTarget } from '../../../shared/agent-grants';
 import {
-  GRANT_ACTION_LABELS, isExplicitDefaultGrantChoice, grantKey, grantTargetLabel, targetKey,
+  isExplicitDefaultGrantChoice, grantKey, grantTargetLabel, targetKey,
   type AgentGrantsView, type GrantChange, type GrantChangeHistoryEntry, type GrantChangeMode, type GrantRow, type GrantToolMap,
 } from '../../../shared/agent-grant-changes';
 import { GRANT_MODE_LABELS } from '../../../shared/grant-requests';

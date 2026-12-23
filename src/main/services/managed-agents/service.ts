@@ -48,8 +48,8 @@ import { formatContextChoice } from '../../../shared/context-window';
 import { isEffortValue } from '../../../shared/agent-helpers';
 import { normalizeIdleSleep } from '../../../shared/idle-sleep';
 import { validateOrchestrationPatch } from '../../../shared/orchestration-policy';
-import { GRANT_ACTION_LABELS, grantKey, grantTargetLabel, isFixedGrant, isHelperControlRow, normalizeTemplateGrants, type GrantChange, type TemplateGrant } from '../../../shared/agent-grant-changes';
-import type { GrantAction } from '../../../shared/agent-grants';
+import { grantKey, grantTargetLabel, isFixedGrant, isHelperControlRow, normalizeTemplateGrants, type GrantChange, type TemplateGrant } from '../../../shared/agent-grant-changes';
+import { GRANT_ACTION_LABELS, type GrantAction } from '../../../shared/agent-grants';
 import { carriedAgentGrants, templateLayerGrants } from '../agent-grants-service';
 import {
   CLUBHOUSE_MCP_PART_ID,
