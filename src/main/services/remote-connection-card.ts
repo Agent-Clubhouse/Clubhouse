@@ -75,7 +75,8 @@ function connectionsOf(selected: string, { pairs, wires }: Awaited<ReturnType<ty
     const other = parseAgentAddress(from === selected ? to : from), id = formatAgentAddress(other);
     let connection = connections.get(id);
     if (!connection) connections.set(id, connection = { id, machine: other.machine, family: id === family?.parentId ? 'orchestrator' : family?.helperIds.has(id) ? 'helper' : undefined });
-    return { connection, direction: connection[from === selected ? 'to' : 'from'] ??= { sources: new Map() } };
+    const direction: Direction = connection[from === selected ? 'to' : 'from'] ??= { sources: new Map() };
+    return { connection, direction };
   };
   for (const binding of bindingManager.getAllBindings()) {
     const outgoing = binding.agentId === selected;
