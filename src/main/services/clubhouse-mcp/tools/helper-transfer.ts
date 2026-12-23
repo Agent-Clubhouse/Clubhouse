@@ -102,6 +102,7 @@ import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { errorText } from '../../../../shared/error-text';
 import { guardedAnswer } from '../guarded-answer';
 import { jsonResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 import { samePath } from '../../../util/same-path';
 
 /** Maximum transfer note length kept for notifications and result payload. */
@@ -948,16 +949,12 @@ export function registerHelperTransferTools(): void {
         'Callable by the helper\'s current managing orchestrator (which must be connected to the receiving orchestrator) or by the Dispatcher. ' +
         'Enforces the receiving orchestrator\'s orchestration policy, helper limit, cross-project rule, access ceiling, execution policy and permission ceiling, ' +
         'rewires automatic parent-helper connections immediately, and re-routes any open helper questions to the new manager.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          helper: { type: 'string', description: 'The helper\'s agent id or name.' },
-          to: { type: 'string', description: 'The receiving managing orchestrator\'s agent id or name.' },
-          project: { type: 'string', description: 'Optional project name or path to disambiguate the receiving orchestrator when given by name.' },
-          note: { type: 'string', description: `Optional handoff note for the receiving orchestrator. Up to ${TRANSFER_NOTE_MAX_LENGTH} characters.` },
-        },
-        required: ['helper', 'to'],
-      },
+      inputSchema: objectSchema({
+        helper: { type: 'string', description: 'The helper\'s agent id or name.' },
+        to: { type: 'string', description: 'The receiving managing orchestrator\'s agent id or name.' },
+        project: { type: 'string', description: 'Optional project name or path to disambiguate the receiving orchestrator when given by name.' },
+        note: { type: 'string', description: `Optional handoff note for the receiving orchestrator. Up to ${TRANSFER_NOTE_MAX_LENGTH} characters.` },
+      }, ['helper', 'to']),
     },
     transferHelperTool,
     {

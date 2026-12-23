@@ -134,6 +134,7 @@ import { applyTemplateGrants } from '../../agent-grants-service';
 import { errorText } from '../../../../shared/error-text';
 import { guardedAnswer } from '../guarded-answer';
 import { jsonResult, textResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 import { samePath } from '../../../util/same-path';
 import { serialQueue } from '../../../util/serial-queue';
 
@@ -1971,7 +1972,7 @@ export function registerHelperTools(): void {
         'List your helpers in every project: project, status (creating, starting, running, idle, waiting, stopping, ' +
         'sleeping or failed), the model and effort set for it (none means its CLI picks), how a start decided them ("routing"), branch, worktree, commits ahead of and behind its remote branch, uncommitted files, ' +
         'last commit and last activity.',
-      inputSchema: { type: 'object', properties: {} },
+      inputSchema: objectSchema({}),
     },
     (agentId) => guarded('list_helpers', agentId, () => listOwnHelpers(agentId)),
     { group: 'orchestration', grant: { actions: ['agent.read'], target: 'my_helpers' } },
@@ -1981,11 +1982,7 @@ export function registerHelperTools(): void {
     'sleep_helper',
     {
       description: 'Put one of your helpers to sleep. Returns once it has stopped. Its worktree and session stay; wake_helper resumes it.',
-      inputSchema: {
-        type: 'object',
-        properties: { helper: { type: 'string', description: 'The helper\'s id or name.' } },
-        required: ['helper'],
-      },
+      inputSchema: objectSchema({ helper: { type: 'string', description: 'The helper\'s id or name.' } }, ['helper']),
     },
     (agentId, args) => guarded('sleep_helper', agentId, () => sleepHelper(agentId, args)),
     { group: 'orchestration', grant: { actions: ['agent.sleep'], target: 'my_helpers' } },
@@ -1997,14 +1994,10 @@ export function registerHelperTools(): void {
       description:
         'Wake one of your sleeping helpers, resuming its last session (or starting a fresh session if an Auto-routed helper switches CLI), optionally with a message. ' +
         'A running helper just gets the message.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          helper: { type: 'string', description: 'The helper\'s id or name.' },
-          message: { type: 'string', description: 'Optional message for the helper.' },
-        },
-        required: ['helper'],
-      },
+      inputSchema: objectSchema({
+        helper: { type: 'string', description: 'The helper\'s id or name.' },
+        message: { type: 'string', description: 'Optional message for the helper.' },
+      }, ['helper']),
     },
     (agentId, args) => guarded('wake_helper', agentId, () => wakeHelper(agentId, args)),
     { group: 'orchestration', grant: [{ actions: ['agent.wake'], target: 'my_helpers' }, { actions: ['agent.message'], target: 'my_helpers', ifArgs: ['message'] }] },
@@ -2017,7 +2010,7 @@ export function registerHelperTools(): void {
         'List registered Clubhouse projects (name, path, default branch). Omit machine for this computer; name a paired computer for its authorized catalog, labelled by computer and observation time, even when its Dispatcher is off. Hidden rows are counted without names or paths. Recipient Ask returns opaque operationId/requestId/expiry; only after a human answer, explicitly repeat with those exact IDs and the original computer’s full fingerprint (aliases are not accepted for follow-up). Uncertain outcomes never auto-retry. ' +
         'Local helper markers say which can take a helper from you: your own project is marked "yours"; ' +
         'projects marked "sameRepository" (the same git repository as yours) or "notGit" can\'t take a helper from you.',
-      inputSchema: { type: 'object', properties: { machine: { type: 'string', description: 'Paired computer name or full fingerprint. Omit for this computer; an invalid or unavailable remote never falls back locally.' }, operationId: { type: 'string', description: 'Original opaque pending read operation; only for explicit follow-up.' }, requestId: { type: 'string', description: 'Original recipient approval request; requires operationId and machine.' } } },
+      inputSchema: objectSchema({ machine: { type: 'string', description: 'Paired computer name or full fingerprint. Omit for this computer; an invalid or unavailable remote never falls back locally.' }, operationId: { type: 'string', description: 'Original opaque pending read operation; only for explicit follow-up.' }, requestId: { type: 'string', description: 'Original recipient approval request; requires operationId and machine.' } }),
     },
     (agentId, args) => guarded('list_projects', agentId, () => listProjects(agentId, args)),
     // The Dispatcher (#2536) gets it too; it is in no project, so nothing is "yours". Its chat (#3913)
@@ -2040,13 +2033,10 @@ export function registerHelperTools(): void {
       description:
         'For helper agents: send a message to the agent that started you (your parent), such as ' +
         'progress, a question or your result. Agents without a parent get an error.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          text: { type: 'string', description: 'The message.' },
-          message: { type: 'string', description: 'Same as text, for callers that use that name.' },
-        },
-      },
+      inputSchema: objectSchema({
+        text: { type: 'string', description: 'The message.' },
+        message: { type: 'string', description: 'Same as text, for callers that use that name.' },
+      }),
     },
     (agentId, args) => guarded('message_parent', agentId, () => messageParent(agentId, args)),
     { grant: { actions: ['agent.message'], target: 'parent' } },

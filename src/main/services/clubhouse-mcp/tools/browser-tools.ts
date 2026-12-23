@@ -18,6 +18,7 @@ import type { McpToolDefinition, McpToolResult } from '../types';
 import { appLog } from '../../log-service';
 import { requireString, numberWithDefault, stringWithDefault } from './validation';
 import { errorResult, textResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 
 /**
  * Read-only expressions that are safe to auto-allow without user confirmation.
@@ -341,13 +342,9 @@ export function registerBrowserTools(): void {
   // browser__<id>__navigate
   registerBrowserCommand('navigate', {
     description: 'Navigate the browser widget to a URL.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        url: { type: 'string', description: 'The URL to navigate to (http/https only).' },
-      },
-      required: ['url'],
-    },
+    inputSchema: objectSchema({
+      url: { type: 'string', description: 'The URL to navigate to (http/https only).' },
+    }, ['url']),
   }, async (targetId, _agentId, args) => {
     const url = requireString(args, 'url');
     if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
@@ -362,7 +359,7 @@ export function registerBrowserTools(): void {
   // browser__<id>__screenshot
   registerBrowserCommand('screenshot', {
     description: 'Take a screenshot of the browser widget.',
-    inputSchema: { type: 'object', properties: {} },
+    inputSchema: objectSchema({}),
   }, async (targetId) => {
     return onPage(targetId, 'Screenshot failed', async (wc) => {
       const image = await wc.capturePage();
@@ -384,12 +381,9 @@ export function registerBrowserTools(): void {
   // browser__<id>__get_console
   registerBrowserCommand('get_console', {
     description: 'Get recent console log messages from the browser widget.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        limit: { type: 'number', description: 'Number of entries to return (default 50).' },
-      },
-    },
+    inputSchema: objectSchema({
+      limit: { type: 'number', description: 'Number of entries to return (default 50).' },
+    }),
   }, async (targetId, _agentId, args) => {
     const wc = getWebContents(targetId);
     if (!wc) return errorResult(notReadyMessage(targetId));
@@ -404,13 +398,9 @@ export function registerBrowserTools(): void {
   // browser__<id>__click
   registerBrowserCommand('click', {
     description: 'Click an element in the browser widget by CSS selector.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        selector: { type: 'string', description: 'CSS selector of the element to click.' },
-      },
-      required: ['selector'],
-    },
+    inputSchema: objectSchema({
+      selector: { type: 'string', description: 'CSS selector of the element to click.' },
+    }, ['selector']),
   }, async (targetId, _agentId, args) => {
     const selector = requireString(args, 'selector');
     return onPage(targetId, 'Click failed', async (wc) => {
@@ -435,14 +425,10 @@ export function registerBrowserTools(): void {
   // browser__<id>__type
   registerBrowserCommand('type', {
     description: 'Type text into a focused element in the browser widget.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        selector: { type: 'string', description: 'CSS selector of the element to type into.' },
-        text: { type: 'string', description: 'The text to type.' },
-      },
-      required: ['selector', 'text'],
-    },
+    inputSchema: objectSchema({
+      selector: { type: 'string', description: 'CSS selector of the element to type into.' },
+      text: { type: 'string', description: 'The text to type.' },
+    }, ['selector', 'text']),
   }, async (targetId, _agentId, args) => {
     const selector = requireString(args, 'selector');
     const text = requireString(args, 'text');
@@ -467,13 +453,9 @@ export function registerBrowserTools(): void {
   // browser__<id>__evaluate
   registerBrowserCommand('evaluate', {
     description: 'Evaluate a JavaScript expression in the browser widget page context.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        expression: { type: 'string', description: 'The JavaScript expression to evaluate.' },
-      },
-      required: ['expression'],
-    },
+    inputSchema: objectSchema({
+      expression: { type: 'string', description: 'The JavaScript expression to evaluate.' },
+    }, ['expression']),
   }, async (targetId, agentId, args) => {
     const expression = requireString(args, 'expression');
     return onPage(targetId, 'Evaluate failed', async (wc) => {
@@ -560,12 +542,9 @@ export function registerBrowserTools(): void {
   // browser__<id>__get_page_content
   registerBrowserCommand('get_page_content', {
     description: 'Get the HTML content of the page or a specific element.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        selector: { type: 'string', description: 'CSS selector (optional, defaults to document body).' },
-      },
-    },
+    inputSchema: objectSchema({
+      selector: { type: 'string', description: 'CSS selector (optional, defaults to document body).' },
+    }),
   }, async (targetId, _agentId, args) => {
     const selector = stringWithDefault(args, 'selector', 'body');
     return onPage(targetId, 'Failed to get content', async (wc) => {
@@ -586,12 +565,9 @@ export function registerBrowserTools(): void {
   // browser__<id>__get_accessibility_tree
   registerBrowserCommand('get_accessibility_tree', {
     description: 'Get the accessibility tree of the browser widget page.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        depth: { type: 'number', description: 'Maximum depth to traverse (default 5).' },
-      },
-    },
+    inputSchema: objectSchema({
+      depth: { type: 'number', description: 'Maximum depth to traverse (default 5).' },
+    }),
   }, async (targetId, _agentId, args) => {
     const depth = Math.min(Math.max(Math.floor(numberWithDefault(args, 'depth', 5)), 1), 10);
     return onPage(targetId, 'Failed to get accessibility tree', async (wc) => {

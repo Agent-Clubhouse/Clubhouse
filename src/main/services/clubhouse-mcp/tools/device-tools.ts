@@ -17,6 +17,7 @@ import { appLog } from '../../log-service';
 import { requireString } from './validation';
 import { describeCallsForAsk } from '../ask-first';
 import { textResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 
 /** What the tools act through; set at startup (main's Annex services), tests set fakes. */
 export interface DeviceToolHost {
@@ -88,7 +89,7 @@ export function registerDeviceTools(): void {
     'list_devices',
     {
       description: 'List the devices in this computer\'s Annex Network and the ones paired with it: each one\'s id, name, kind and whether it is online.',
-      inputSchema: { type: 'object', properties: {} },
+      inputSchema: objectSchema({}),
     },
     async () => {
       if (!host) return textResult('Annex Network is not available.', true);
@@ -101,14 +102,10 @@ export function registerDeviceTools(): void {
     'rename_device',
     {
       description: 'Rename a computer or phone in the Annex Network. The new name shows on every device in it.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          id: { type: 'string', description: 'The device id from list_devices.' },
-          name: { type: 'string', description: 'The new name, up to 200 characters.' },
-        },
-        required: ['id', 'name'],
-      },
+      inputSchema: objectSchema({
+        id: { type: 'string', description: 'The device id from list_devices.' },
+        name: { type: 'string', description: 'The new name, up to 200 characters.' },
+      }, ['id', 'name']),
     },
     async (agentId, args) => {
       const id = requireString(args, 'id');
@@ -131,7 +128,7 @@ export function registerDeviceTools(): void {
     'reconnect_device',
     {
       description: 'Try connecting to a computer this one connects to, now, instead of waiting for the next try.',
-      inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The device id from list_devices.' } }, required: ['id'] },
+      inputSchema: objectSchema({ id: { type: 'string', description: 'The device id from list_devices.' } }, ['id']),
     },
     async (agentId, args) => {
       const id = requireString(args, 'id');
@@ -154,7 +151,7 @@ export function registerDeviceTools(): void {
     'remove_device',
     {
       description: 'Remove a device. One in the network is removed from every device in it, and the ones that are off hear when they next connect. It has to be paired again to come back.',
-      inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The device id from list_devices.' } }, required: ['id'] },
+      inputSchema: objectSchema({ id: { type: 'string', description: 'The device id from list_devices.' } }, ['id']),
     },
     async (agentId, args) => {
       const id = requireString(args, 'id');
@@ -174,7 +171,7 @@ export function registerDeviceTools(): void {
       description:
         'Open Settings > Annex Network on this computer so a person can add a computer or phone. ' +
         'Only a person at the new device can finish pairing: you get no code, link or certificate.',
-      inputSchema: { type: 'object', properties: {} },
+      inputSchema: objectSchema({}),
     },
     async (agentId) => {
       if (!host) return textResult('Annex Network is not available.', true);

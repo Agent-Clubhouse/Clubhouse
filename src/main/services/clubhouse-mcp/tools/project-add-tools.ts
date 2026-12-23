@@ -13,6 +13,7 @@ import * as projectStore from '../../project-store';
 import { checkProjectFolder, describeFolderGit, registerProjectFolder } from '../../project-add';
 import { appLog } from '../../log-service';
 import { compactResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 
 const DISPLAY_NAME_MAX = 200;
 
@@ -98,16 +99,12 @@ export function registerProjectAddTools(): void {
         'A new project gets Clubhouse\'s lines in its .gitignore, reported as "gitignore". ' +
         'If naming or .gitignore updates fail after registration, partial: true keeps the registered project id and reports the unfinished step; reuse that project rather than cloning again. ' +
         'Agent worktrees and Clubhouse\'s own folders are refused. dryRun checks without changing anything.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          machine: { type: 'string', description: 'Optional paired computer name or fingerprint. Uses the receiving Dispatcher permissions and approval.' },
-          path: { type: 'string', description: 'The folder\'s absolute path.' },
-          displayName: { type: 'string', description: 'Optional name to show for a new project, up to 200 characters.' },
-          dryRun: { type: 'boolean', description: 'Check the folder and say what would happen, without adding it. Default false.' },
-        },
-        required: ['path'],
-      },
+      inputSchema: objectSchema({
+        machine: { type: 'string', description: 'Optional paired computer name or fingerprint. Uses the receiving Dispatcher permissions and approval.' },
+        path: { type: 'string', description: 'The folder\'s absolute path.' },
+        displayName: { type: 'string', description: 'Optional name to show for a new project, up to 200 characters.' },
+        dryRun: { type: 'boolean', description: 'Check the folder and say what would happen, without adding it. Default false.' },
+      }, ['path']),
     },
     async (agentId, args) => {
       try {

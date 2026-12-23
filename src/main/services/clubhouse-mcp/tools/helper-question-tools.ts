@@ -54,6 +54,7 @@ import { isDispatcherEnabled } from '../../dispatcher/dispatcher-settings';
 import { errorText } from '../../../../shared/error-text';
 import { guardedAnswer } from '../guarded-answer';
 import { textResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 
 type QuestionData = ChatEventDataMap['question'];
 type QuestionRoute = NonNullable<QuestionData['routedTo']>;
@@ -472,20 +473,16 @@ export function registerHelperQuestionTools(): void {
         'waits until you answer. Give answer for a single question, or answers keyed by question number ' +
         'for several. For an option, give its label; for a pick-several question, a list. If the user ' +
         'should decide, set escalate: true and the question goes to them instead.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          requestId: { type: 'string', description: 'The requestId from the question message.' },
-          answer: { type: 'string', description: 'The answer, when there is one question that takes one answer.' },
-          answers: {
-            type: 'object',
-            description:
-              'Answers keyed by question number ("1", "2", ...), each text or, for a pick-several question, a list of text.',
-          },
-          escalate: { type: 'boolean', description: 'Pass the question to the user instead of answering it.' },
+      inputSchema: objectSchema({
+        requestId: { type: 'string', description: 'The requestId from the question message.' },
+        answer: { type: 'string', description: 'The answer, when there is one question that takes one answer.' },
+        answers: {
+          type: 'object',
+          description:
+            'Answers keyed by question number ("1", "2", ...), each text or, for a pick-several question, a list of text.',
         },
-        required: ['requestId'],
-      },
+        escalate: { type: 'boolean', description: 'Pass the question to the user instead of answering it.' },
+      }, ['requestId']),
     },
     (agentId, args) => guardedAnswer('answer_helper_question', agentId, () => answerHelperQuestion(agentId, args), { refusals: [McpArgError, QuestionToolError] }),
     { group: 'orchestration', grant: { actions: ['agent.message'], target: 'my_helpers' } },

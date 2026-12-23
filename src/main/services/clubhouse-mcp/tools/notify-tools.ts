@@ -11,6 +11,7 @@
 
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
+import { objectSchema } from '../input-schema';
 import { IPC } from '../../../../shared/ipc-channels';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { appLog } from '../../log-service';
@@ -46,20 +47,16 @@ export function registerNotifyTools(): void {
         '(a decision, missing input, sign-off). Do NOT use it for routine progress, ' +
         'for going idle, or after finishing work (those are handled automatically). ' +
         'Clicking the notification jumps the user to your view.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          message: {
-            type: 'string',
-            description: 'The notification body — a short, actionable sentence about what you need.',
-          },
-          title: {
-            type: 'string',
-            description: 'Optional notification title. Defaults to "<agent name> needs you".',
-          },
+      inputSchema: objectSchema({
+        message: {
+          type: 'string',
+          description: 'The notification body — a short, actionable sentence about what you need.',
         },
-        required: ['message'],
-      },
+        title: {
+          type: 'string',
+          description: 'Optional notification title. Defaults to "<agent name> needs you".',
+        },
+      }, ['message']),
     },
     async (agentId: string, args: Record<string, unknown>): Promise<McpToolResult> => {
       const rawMessage = typeof args.message === 'string' ? args.message.trim() : '';

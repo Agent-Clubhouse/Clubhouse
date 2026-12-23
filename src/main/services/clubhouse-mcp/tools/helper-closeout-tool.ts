@@ -33,6 +33,7 @@ import {
 } from '../../../../shared/helper-evals';
 import type { DurableAgentConfig } from '../../../../shared/types';
 import { errorResult, jsonResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 import { McpArgError } from './validation';
 
 const ALLOWED_ARG_KEYS = new Set(['helper', 'summary', 'artifacts', 'learnings', 'gotchas', 'reviewFeedback']);
@@ -262,73 +263,69 @@ export function registerHelperCloseoutTool(): void {
         'Optional: write a concise, sanitized Markdown closeout report for a helper (stored strictly in Clubhouse local app data, never inside a git worktree). ' +
         'Callable by a helper for itself (omit helper) or by its direct parent orchestrator for its own direct helper (pass helper). ' +
         'Strictly optional and never required for hand_off or dispose_helper; capped at 16 KiB UTF-8 after secret and local-path scrubbing.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          helper: {
-            type: 'string',
-            description: 'Optional helper id or name when a direct parent writes a closeout for its own helper. Omit when a helper writes its own closeout.',
-          },
-          summary: {
-            type: 'string',
-            minLength: 1,
-            maxLength: HELPER_CLOSEOUT_MAX_SUMMARY_CHARS,
-            description: 'Concise outcome summary (required, max 2000 characters).',
-          },
-          artifacts: {
-            type: 'array',
-            maxItems: HELPER_CLOSEOUT_MAX_ARTIFACTS,
-            items: {
-              type: 'object',
-              properties: {
-                kind: {
-                  type: 'string',
-                  enum: [...HELPER_ARTIFACT_KINDS],
-                  description: 'Artifact reference kind.',
-                },
-                ref: {
-                  type: 'string',
-                  maxLength: 500,
-                  description: 'Scrubbed URL, commit SHA, branch name, or repo-relative path (never an absolute local path).',
-                },
-              },
-              required: ['kind', 'ref'],
-            },
-            description: 'Optional links and artifacts (max 20 items).',
-          },
-          learnings: {
-            type: 'array',
-            maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,
-            items: { type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS },
-            description: 'Optional bulleted learnings (max 10 items, 400 characters each).',
-          },
-          gotchas: {
-            type: 'array',
-            maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,
-            items: { type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS },
-            description: 'Optional bulleted pitfalls or environment quirks (max 10 items, 400 characters each).',
-          },
-          reviewFeedback: {
+      inputSchema: objectSchema({
+        helper: {
+          type: 'string',
+          description: 'Optional helper id or name when a direct parent writes a closeout for its own helper. Omit when a helper writes its own closeout.',
+        },
+        summary: {
+          type: 'string',
+          minLength: 1,
+          maxLength: HELPER_CLOSEOUT_MAX_SUMMARY_CHARS,
+          description: 'Concise outcome summary (required, max 2000 characters).',
+        },
+        artifacts: {
+          type: 'array',
+          maxItems: HELPER_CLOSEOUT_MAX_ARTIFACTS,
+          items: {
             type: 'object',
             properties: {
-              rounds: {
-                type: 'number',
-                minimum: 0,
-                maximum: HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS,
-                description: 'Optional number of review rounds (non-negative integer).',
+              kind: {
+                type: 'string',
+                enum: [...HELPER_ARTIFACT_KINDS],
+                description: 'Artifact reference kind.',
               },
-              notes: {
-                type: 'array',
-                maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,
-                items: { type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS },
-                description: 'Optional review feedback notes (max 10 items, 400 characters each).',
+              ref: {
+                type: 'string',
+                maxLength: 500,
+                description: 'Scrubbed URL, commit SHA, branch name, or repo-relative path (never an absolute local path).',
               },
             },
-            description: 'Optional structured review feedback.',
+            required: ['kind', 'ref'],
           },
+          description: 'Optional links and artifacts (max 20 items).',
         },
-        required: ['summary'],
-      },
+        learnings: {
+          type: 'array',
+          maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,
+          items: { type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS },
+          description: 'Optional bulleted learnings (max 10 items, 400 characters each).',
+        },
+        gotchas: {
+          type: 'array',
+          maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,
+          items: { type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS },
+          description: 'Optional bulleted pitfalls or environment quirks (max 10 items, 400 characters each).',
+        },
+        reviewFeedback: {
+          type: 'object',
+          properties: {
+            rounds: {
+              type: 'number',
+              minimum: 0,
+              maximum: HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS,
+              description: 'Optional number of review rounds (non-negative integer).',
+            },
+            notes: {
+              type: 'array',
+              maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,
+              items: { type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS },
+              description: 'Optional review feedback notes (max 10 items, 400 characters each).',
+            },
+          },
+          description: 'Optional structured review feedback.',
+        },
+      }, ['summary']),
     },
     (agentId, args) => writeHelperCloseoutTool(agentId, args),
     {
