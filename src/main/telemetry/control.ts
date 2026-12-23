@@ -67,6 +67,8 @@ import {
   validateDestination,
   withDestination,
   withoutIdleSuspension,
+  withoutLegacyDestination,
+  withoutSuspension,
   type TelemetrySettings,
 } from './settings';
 import type { ExportRecord } from './types';
@@ -296,11 +298,7 @@ export async function saveAzureConnectionString(
 async function dropLegacyDestination(kind: TelemetryDestinationEntry['kind']): Promise<void> {
   const legacy = getTelemetrySettings().legacyDestination;
   if (!legacy || (legacy.kind === 'otlp' ? 'otlp' : 'azure') !== kind) return;
-  await updateTelemetrySettings((s) => {
-    const next = { ...s };
-    delete next.legacyDestination;
-    return next;
-  });
+  await updateTelemetrySettings(withoutLegacyDestination);
 }
 
 export async function clearAzureConnectionString(
@@ -558,11 +556,7 @@ export async function resumeExport(preconditions?: TelemetryResumePreconditions)
   }
   preconditions?.onCommitted?.();
   // The flag now reads true, so if this save fails the next load clears the pause anyway.
-  await updateTelemetrySettings((s) => {
-    const next = { ...s };
-    delete next.exportSuspended;
-    return next;
-  }).catch((err) => {
+  await updateTelemetrySettings(withoutSuspension).catch((err) => {
     // telemetry-exempt: logged; the saved flag resolves it on the next load.
     appLog('telemetry:control', 'warn', 'Could not save that telemetry export resumed', {
       meta: { code: (err as NodeJS.ErrnoException)?.code ?? 'unknown' },
