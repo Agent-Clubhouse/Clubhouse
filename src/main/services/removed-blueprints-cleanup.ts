@@ -135,21 +135,12 @@ export async function cleanupRemovedBlueprintData(opts: RemovedBlueprintsCleanup
       }
     }
 
-    if (result.removed.length > 0) {
-      appLog('core:startup', 'info', 'Deleted saved blueprints (blueprints were removed)', {
-        meta: { removed: result.removed },
-      });
-    }
-    if (result.keptTracked.length > 0) {
-      appLog('core:startup', 'info', 'Left saved blueprints in place because git tracks them; delete the folder yourself', {
-        meta: { kept: result.keptTracked },
-      });
-    }
-    if (result.keptLinked.length > 0) {
-      appLog('core:startup', 'info', 'Left saved blueprints in place because the project\'s .clubhouse folder is a link', {
-        meta: { kept: result.keptLinked },
-      });
-    }
+    const say = (dirs: string[], message: string, key: 'removed' | 'kept') => {
+      if (dirs.length > 0) appLog('core:startup', 'info', message, { meta: { [key]: dirs } });
+    };
+    say(result.removed, 'Deleted saved blueprints (blueprints were removed)', 'removed');
+    say(result.keptTracked, 'Left saved blueprints in place because git tracks them; delete the folder yourself', 'kept');
+    say(result.keptLinked, 'Left saved blueprints in place because the project\'s .clubhouse folder is a link', 'kept');
     if (result.failed.length === 0) {
       await fsp.mkdir(path.dirname(opts.markerFile), { recursive: true });
       await fsp.writeFile(opts.markerFile, JSON.stringify({ completedAt: new Date().toISOString(), removed: result.removed, keptTracked: result.keptTracked, keptLinked: result.keptLinked }), 'utf-8');
