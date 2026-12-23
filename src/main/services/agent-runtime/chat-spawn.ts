@@ -937,35 +937,27 @@ async function runChatStart(
       return { ok: true };
     } catch (err) {
       stopIdleWatch();
-      const cleanupGuardFailure = async () => {
+      // Killed or replaced mid-start.
+      const cancelled = signal.aborted || runtime.wasStopped;
+      // stop() already ended a killed one the usual way. A replaced or failed one is
+      // closed here without firing onEnded: another start or a fallback reuses this
+      // agent id, and a late untrack/exit broadcast would hit it.
+      if (!cancelled || !start.confirmRestartExit) {
+        await runtime.abandon();
+        unregisterChatRuntime(params.agentId, runtime);
+      }
+      if (guardFailed) {
         start.prepared = false;
         agentRegistry.setRuntime(params.agentId, 'pty');
         await configPipeline.restoreForAgent(params.agentId);
         if (!sessionStarted) {
           for (const notice of prepared.nextStartNotices) noteNextStartNotice(params.agentId, notice);
         }
-      };
-      if (signal.aborted || runtime.wasStopped) {
-        // Killed or replaced mid-start. stop() already ended it the usual way;
-        // a replaced start is abandoned here, without onEnded.
-        if (!start.confirmRestartExit) {
-          await runtime.abandon();
-          unregisterChatRuntime(params.agentId, runtime);
-        }
-        if (guardFailed) {
-          await cleanupGuardFailure();
-          throw err;
-        }
+        throw err;
+      }
+      if (cancelled) {
         if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') throw err;
         throw new ChatStartCancelledError();
-      }
-      // Close the chat CLI without firing onEnded: a fallback reuses this
-      // agent id, and a late untrack/exit broadcast would hit it.
-      await runtime.abandon();
-      unregisterChatRuntime(params.agentId, runtime);
-      if (guardFailed) {
-        await cleanupGuardFailure();
-        throw err;
       }
       const message = errorText(err);
       appLog('core:chat', 'warn', 'Chat start failed', { meta: { agentId: params.agentId, driver: driver.id, error: new LogRedactor([], [params.mission ?? '', params.systemPrompt ?? '']).text(message), sessionStarted } });
