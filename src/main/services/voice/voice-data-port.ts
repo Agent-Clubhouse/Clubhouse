@@ -7,7 +7,6 @@
  *   `createOffer`, bound to:
  *   - senderId (WebContents.id)
  *   - windowId (BrowserWindow.id)
- *   - generation (monotonic per-port id)
  *   - mediaDigest (SHA-256 of the offer SDP once claimed by start)
  *   - sessionId (once the backend session starts)
  * - Every inbound event (`open`, `frame`, `ack`, `close`) checks senderId,
@@ -74,11 +73,8 @@ function digestOffer(offerSdp: string): string {
   return createHash('sha256').update(offerSdp, 'utf8').digest('hex');
 }
 
-let nextGeneration = 0;
-
 class ManagedDataPort {
   readonly id: string;
-  readonly generation: number;
   readonly senderId: number;
   readonly windowId: number;
   private readonly sender: VoiceDataPortSender;
@@ -105,7 +101,6 @@ class ManagedDataPort {
 
   constructor(sender: VoiceDataPortSender, onDispose: () => void, ttlMs: number) {
     this.id = `vdp_${randomUUID().replace(/-/g, '')}`;
-    this.generation = ++nextGeneration;
     this.senderId = sender.senderId;
     this.windowId = sender.windowId;
     this.sender = sender;
@@ -116,9 +111,6 @@ class ManagedDataPort {
   }
 
   get isClosed(): boolean { return this.closed; }
-  get isClaimed(): boolean { return this.claimed; }
-  get isAttached(): boolean { return this.attached; }
-  get boundSessionId(): string | null { return this.sessionId; }
 
   matchesCaller(caller: VoiceDataPortCaller): boolean {
     if (this.closed) return false;
@@ -195,27 +187,19 @@ class ManagedDataPort {
   handleInboundFrame(caller: VoiceDataPortCaller, seq: number, frame: string): boolean {
     if (!this.matchesCaller(caller)) return false;
     if (!Number.isInteger(seq) || seq !== this.expectedInboundSeq) {
-      appLog(NS, 'warn', 'Voice data port closed: out-of-order inbound frame');
-      this.close('out_of_order');
-      return false;
+      return this.refuseInbound('Voice data port closed: out-of-order inbound frame', 'out_of_order');
     }
     if (typeof frame !== 'string') {
-      appLog(NS, 'warn', 'Voice data port closed: non-string inbound frame');
-      this.close('invalid_frame');
-      return false;
+      return this.refuseInbound('Voice data port closed: non-string inbound frame', 'invalid_frame');
     }
     const bytes = Buffer.byteLength(frame, 'utf8');
     if (bytes > VOICE_DATA_PORT_MAX_FRAME_BYTES) {
-      appLog(NS, 'warn', 'Voice data port closed: inbound frame exceeded size limit');
-      this.close('frame_too_large');
-      return false;
+      return this.refuseInbound('Voice data port closed: inbound frame exceeded size limit', 'frame_too_large');
     }
     this.expectedInboundSeq++;
     if (this.frameListeners.size === 0) {
       if (this.inboundQueue.length >= DATA_PORT_MAX_INBOUND_QUEUE || this.inboundQueuedBytes + bytes > DATA_PORT_MAX_INBOUND_BYTES) {
-        appLog(NS, 'warn', 'Voice data port closed: inbound backpressure bound exceeded');
-        this.close('inbound_backpressure');
-        return false;
+        return this.refuseInbound('Voice data port closed: inbound backpressure bound exceeded', 'inbound_backpressure');
       }
       this.inboundQueue.push(frame);
       this.inboundQueuedBytes += bytes;
@@ -223,6 +207,13 @@ class ManagedDataPort {
     }
     this.deliverFrame(frame);
     return !this.closed;
+  }
+
+  /** Fail closed on an inbound frame the port can't take. */
+  private refuseInbound(message: string, reason: string): false {
+    appLog(NS, 'warn', message);
+    this.close(reason);
+    return false;
   }
 
   handleOutboundAck(caller: VoiceDataPortCaller, seq: number): boolean {
@@ -327,6 +318,7 @@ class ManagedDataPort {
   }
 }
 
+/** Keyed by ids made here only, so any other id (or an id of the wrong shape) finds no port. */
 const portsById = new Map<string, ManagedDataPort>();
 const activePortBySender = new Map<number, string>();
 /** Live session ports whose SESSION_ENDED has already fired, so backend/teardown closes never surface as connection_lost. */
@@ -347,7 +339,7 @@ export function markVoiceDataPortSessionEnded(portId: string): void {
 export function createVoiceDataPort(
   sender: VoiceDataPortSender,
   ttlMs: number = DATA_PORT_UNCLAIMED_TTL_MS,
-): { portId: string; generation: number } {
+): { portId: string } {
   const existingId = activePortBySender.get(sender.senderId);
   if (existingId) {
     portsById.get(existingId)?.close('replaced');
@@ -360,53 +352,42 @@ export function createVoiceDataPort(
   }, ttlMs);
   portsById.set(port.id, port);
   activePortBySender.set(sender.senderId, port.id);
-  return { portId: port.id, generation: port.generation };
+  return { portId: port.id };
 }
 
 /** Bind a prepared port to a start call's sender, window and offer SDP. */
 export function claimVoiceDataPort(portId: string, caller: VoiceDataPortCaller, offerSdp: string): boolean {
-  if (!isVoiceDataPortId(portId)) return false;
-  const port = portsById.get(portId);
-  return port ? port.claim(caller, offerSdp) : false;
+  return portsById.get(portId)?.claim(caller, offerSdp) ?? false;
 }
 
 /** Bind the started session id onto the claimed port. */
 export function bindVoiceDataPortSession(portId: string, sessionId: string): boolean {
-  if (!isVoiceDataPortId(portId)) return false;
-  const port = portsById.get(portId);
-  return port ? port.bindSession(sessionId) : false;
+  return portsById.get(portId)?.bindSession(sessionId) ?? false;
 }
 
 /** Called once by the Azure backend's create() to attach to the claimed, offer-bound port. */
 export function attachVoiceDataPort(portId: string, offerSdp: string): AzureVoiceLiveDataChannel | null {
-  if (!isVoiceDataPortId(portId)) return null;
-  const port = portsById.get(portId);
-  return port ? port.attachChannel(offerSdp) : null;
+  return portsById.get(portId)?.attachChannel(offerSdp) ?? null;
 }
 
 export function notifyVoiceDataPortOpen(portId: string, caller: VoiceDataPortCaller): boolean {
-  if (!isVoiceDataPortId(portId)) return false;
   return portsById.get(portId)?.handleOpen(caller) ?? false;
 }
 
 export function relayVoiceDataPortFrame(portId: string, caller: VoiceDataPortCaller, seq: number, frame: string): boolean {
-  if (!isVoiceDataPortId(portId)) return false;
   return portsById.get(portId)?.handleInboundFrame(caller, seq, frame) ?? false;
 }
 
 export function ackVoiceDataPortOutbound(portId: string, caller: VoiceDataPortCaller, seq: number): boolean {
-  if (!isVoiceDataPortId(portId)) return false;
   return portsById.get(portId)?.handleOutboundAck(caller, seq) ?? false;
 }
 
 export function closeVoiceDataPortFromRenderer(portId: string, caller: VoiceDataPortCaller): boolean {
-  if (!isVoiceDataPortId(portId)) return false;
   return portsById.get(portId)?.handleRendererClose(caller) ?? false;
 }
 
 /** Close a port from main (call end, failed start, page leave, or session teardown). */
 export function closeVoiceDataPort(portId: string, reason = 'closed'): void {
-  if (!isVoiceDataPortId(portId)) return;
   portsById.get(portId)?.close(reason);
 }
 

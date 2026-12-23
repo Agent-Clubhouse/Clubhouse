@@ -1,6 +1,6 @@
 /**
  * Per-call data-port relay tests:
- * - binding of sender, BrowserWindow, session, media offer, and generation;
+ * - binding of sender, BrowserWindow, session and media offer;
  * - rejection of wrong sender, wrong window, wrong session, wrong offer SDP, and port reuse;
  * - strict ordering, 1 MiB frame cap, inbound/outbound backpressure bounds;
  * - fail-closed teardown with zero frames delivered after close.
