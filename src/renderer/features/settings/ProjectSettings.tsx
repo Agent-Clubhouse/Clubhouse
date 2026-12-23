@@ -30,6 +30,7 @@ import {
 import { Button } from '../../components/Button';
 import { HandoffSecretSettingsSection } from './HandoffSecretSettingsSection';
 import { LinkedProjectsSection } from './LinkedProjectsSection';
+import { joinNames } from '../../../shared/join-names';
 
 function NameField({ projectId }: { projectId: string }) {
   const { projects, updateProject } = useProjectStore();
@@ -416,11 +417,9 @@ const MCP_STATE_WORDS = {
   removed: { label: 'Removed from the catalog', cls: 'text-ctp-error' },
 } as const;
 
-/** "a", "a and b", "a, b and c". */
+/** The parts that say something, joined. */
 function joinCounts(parts: string[]): string {
-  const list = parts.filter(Boolean);
-  if (list.length <= 1) return list.join('');
-  return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
+  return joinNames(parts.filter(Boolean));
 }
 
 function RefreshIcon() {

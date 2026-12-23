@@ -12,6 +12,7 @@ import { AgentHoverCard } from './AgentHoverCard';
 import type { AgentDot } from './treeModel';
 import { StatusDot } from '../../features/agents/agent-status';
 import { Tooltip } from '../../components/Tooltip';
+import { joinNames } from '../../../shared/join-names';
 
 /**
  * One 30px agent row (docs/chrome-redesign-spec.md §2): status dot, 18px
@@ -88,7 +89,7 @@ export function onComputer(name: string, machine: string | undefined, offline = 
 /** Computers in a sentence: "Studio (offline) and Desk". */
 function computerList(machines: readonly MachineInfo[]): string {
   const names = machines.map((m) => `${m.fullName ?? m.label}${m.offline ? ' (offline)' : ''}`);
-  return names.length > 2 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names.join(' and ');
+  return joinNames(names);
 }
 
 /** A project header's accessible name: on one computer as for a row, on several (a linked group) naming each with its own offline state. */

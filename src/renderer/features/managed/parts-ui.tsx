@@ -2,6 +2,7 @@ import { initialsTextColor } from '../../../shared/agent-avatar';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import { WILDCARDS } from './managedApi';
 import { Button } from '../../components/Button';
+import { joinNames } from '../../../shared/join-names';
 
 export function PartCatalogStatus({ error, onRetry }: { error?: string | null; onRetry?: () => void }) {
   return error ? (
@@ -57,8 +58,7 @@ export function CheckIcon() {
 /** What to do about env values an MCP part was stored with, which Clubhouse no longer uses (D46). */
 export function droppedEnvText(names: string[]): string {
   if (names.length === 1) return `Set ${names[0]} in your environment. Clubhouse no longer stores this value.`;
-  const list = `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-  return `Set ${list} in your environment. Clubhouse no longer stores these values.`;
+  return `Set ${joinNames(names)} in your environment. Clubhouse no longer stores these values.`;
 }
 
 export function DroppedEnvNote({ names, testId, className = '' }: { names?: string[]; testId: string; className?: string }) {

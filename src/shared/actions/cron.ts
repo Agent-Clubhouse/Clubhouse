@@ -1,3 +1,5 @@
+import { joinNames } from '../join-names';
+
 /**
  * A minimal 5-field cron parser for Actions schedules (#2918), in local time.
  *
@@ -277,11 +279,6 @@ function sorted(set: ReadonlySet<number>): number[] {
   return [...set].sort((a, b) => a - b);
 }
 
-function joinWords(words: string[]): string {
-  if (words.length <= 1) return words.join('');
-  return `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
-}
-
 function ordinal(n: number): string {
   const rem100 = n % 100;
   if (rem100 >= 11 && rem100 <= 13) return `${n}th`;
@@ -299,7 +296,7 @@ function everyN(values: number[], min: number, max: number): number | null {
 function describeDays(spec: CronSpec): string {
   const dows = sorted(spec.dayOfWeek);
   const doms = sorted(spec.dayOfMonth);
-  const monthText = spec.month.size === 12 ? '' : ` in ${joinWords(sorted(spec.month).map((m) => MONTH_WORDS[m - 1]))}`;
+  const monthText = spec.month.size === 12 ? '' : ` in ${joinNames(sorted(spec.month).map((m) => MONTH_WORDS[m - 1]))}`;
   // Standard cron: a day field starting with `*` doesn't restrict; two restricted fields match either.
   const dowRestricts = !spec.anyDayOfWeek && dows.length < 7;
   const domRestricts = !spec.anyDayOfMonth && doms.length < 31;
@@ -310,9 +307,9 @@ function describeDays(spec: CronSpec): string {
   const dowText = (() => {
     if (dows.join() === '1,2,3,4,5') return 'weekdays';
     if (dows.join() === '0,6') return 'weekends';
-    return joinWords(dows.map((d) => `${DAY_WORDS[d]}s`));
+    return joinNames(dows.map((d) => `${DAY_WORDS[d]}s`));
   })();
-  const domText = `the ${joinWords(doms.map(ordinal))}`;
+  const domText = `the ${joinNames(doms.map(ordinal))}`;
   if (!spec.anyDayOfWeek && !spec.anyDayOfMonth) return `on ${domText} or on ${dowText}${monthText}`;
   if (spec.anyDayOfWeek) return `on ${domText} of the month${monthText}`;
   return `on ${dowText}${monthText}`;
@@ -340,7 +337,7 @@ export function describeCron(expression: string): string {
     if (minutes.length === 1) {
       return minutes[0] === 0 ? `Every hour${onDays}` : `Every hour at ${minutes[0]} minutes past${onDays}`;
     }
-    return `Every hour at ${joinWords(minutes.map(String))} minutes past${onDays}`;
+    return `Every hour at ${joinNames(minutes.map(String))} minutes past${onDays}`;
   }
   // Every N hours.
   const hourStep = everyN(hours, 0, 23);
@@ -351,13 +348,13 @@ export function describeCron(expression: string): string {
   // Set times of day.
   if (minutes.length * hours.length <= 6) {
     const times = hours.flatMap((h) => minutes.map((m) => formatClock(h, m)));
-    const at = `at ${joinWords(times)}`;
+    const at = `at ${joinNames(times)}`;
     if (everyDay) return `Every day ${at}`;
     if (days === 'on weekdays') return `Weekdays ${at}`;
     if (days === 'on weekends') return `Weekends ${at}`;
     const capital = days.charAt(0).toUpperCase() + days.slice(1);
     return `${capital} ${at}`;
   }
-  const minuteText = minutes.length === 60 ? 'every minute' : `at ${joinWords(minutes.map(String))} minutes past`;
-  return `${minuteText.charAt(0).toUpperCase() + minuteText.slice(1)} during ${joinWords(hours.map((h) => formatClock(h, 0)))}${onDays}`;
+  const minuteText = minutes.length === 60 ? 'every minute' : `at ${joinNames(minutes.map(String))} minutes past`;
+  return `${minuteText.charAt(0).toUpperCase() + minuteText.slice(1)} during ${joinNames(hours.map((h) => formatClock(h, 0)))}${onDays}`;
 }

@@ -182,7 +182,6 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/agents/settings/agentSections.tsx"},
     {"file":"src/renderer/features/agents/settings/agentWrites.ts"},
     {"file":"src/renderer/features/agents/settings/confirmedWrite.ts"},
-    {"file":"src/renderer/features/agents/settings/joinNames.ts"},
     {"file":"src/renderer/features/agents/settings/pageSubtitles.tsx"},
     {"file":"src/renderer/features/agents/settings/quickDefaultsDraft.ts"},
     {"file":"src/renderer/features/agents/settings/sameSaved.ts"},

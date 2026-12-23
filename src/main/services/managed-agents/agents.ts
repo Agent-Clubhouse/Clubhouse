@@ -50,6 +50,7 @@ import { backupMcpFile, hasMcpFileToKeep, MCP_BACKUP_DIR, mcpBackupPath } from '
 import { appLog } from '../log-service';
 import { skillsFolderOf } from '../../../shared/skills-folder';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
+import { joinNames } from '../../../shared/join-names';
 import { applyTemplateGrants, type TemplateGrantCap } from '../agent-grants-service';
 
 export interface CreateManagedAgentInput {
@@ -470,7 +471,7 @@ async function planConvert(projectPath: string, agent: DurableAgentConfig, workt
   }
   const leftover = keepInstructions ? leftoverWildcards(instructions) : [];
   if (leftover.length > 0) {
-    notes.push(`Its instructions still have ${joinAnd(leftover)}, which a managed agent doesn't fill in. Edit the block after the switch.`);
+    notes.push(`Its instructions still have ${joinNames(leftover)}, which a managed agent doesn't fill in. Edit the block after the switch.`);
   }
 
   // What Clubhouse Mode would deliver at the next wake, merged with the folder's own; the folder's copy wins.
@@ -622,10 +623,6 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(value, (_k, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v)
     ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([x], [y]) => x.localeCompare(y)))
     : v));
-}
-
-function joinAnd(items: string[]): string {
-  return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
 }
 
 /**

@@ -9,6 +9,7 @@ import { useState } from 'react';
 import type { ManagedPersonaCopies, ManagedPersonaCopiesRemoval } from '../../../shared/managed-agents-types';
 import { Button } from '../../components/Button';
 import { errorText, managed, unwrap, useManagedPersonaCopies } from './managedApi';
+import { joinNames } from '../../../shared/join-names';
 
 /** "820 bytes", "12 KB". */
 export function sizeText(bytes: number): string {
@@ -20,8 +21,7 @@ const times = (n: number) => (n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times
 /** "clever-panda notes repeats the Orchestrator persona 21 times." */
 export function repeatsLine(offer: ManagedPersonaCopies): string {
   const list = offer.personas.map((p) => `the ${p.name} persona ${times(p.copies)}`);
-  const joined = list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
-  return `${offer.blockName} repeats ${joined}.`;
+  return `${offer.blockName} repeats ${joinNames(list)}.`;
 }
 
 /** "Removing 20 copies keeps one and saves 124 KB. Your own text in the block stays as it is." */
