@@ -17,7 +17,6 @@ import {
   type GroupProjectMembershipOptions,
   type GroupProjectMembershipView,
   type GroupProjectOperations,
-  type GroupProjectScope,
   type RemoteCreateOutcome,
 } from '../../shared/group-project-types';
 import type { PasteSubmitTiming } from '../orchestrators';
@@ -48,6 +47,7 @@ import { isForbiddenAnnexDeviceNameCode, sanitizeAnnexDeviceName } from '../../s
 import { answerWith, changing, refuse, whileAuthorized, type ParityAccess } from './annex-parity-access';
 import { bodyFields, cappedOk, countFrom, emptyBody, idFrom, invalidBody, invalidQuery, pageFrom, pageOf, queryValues } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
+import { lazyFunctions } from '../util/lazy-functions';
 
 export type GroupParityRuntimeHandle = import('./deliver-to-agent').DeliveryRuntime;
 
@@ -59,35 +59,18 @@ const DEFAULT_PASTE_SUBMIT_TIMING: PasteSubmitTiming = {
   chunkDelayMs: 30,
 };
 
-/** For a change made while its group project is already held, or whose caller reconciles the members itself. */
-type RunOptions = { withinExclusive?: boolean; skipReconcile?: boolean };
-
 function getDefaultDeps() {
   return {
+    ...lazyFunctions(async () => (await import('./group-project-host')).groupProjectHost,
+      'scopeOptions', 'operations', 'estimateTrim', 'dismissRefusals', 'setRetention'),
+    ...lazyFunctions(() => import('./group-project-membership'), 'describeMembership', 'previewAutoJoin', 'answerAutoJoinOffer',
+      'addMember', 'excludeMember', 'confirmUnlinkedMembers', 'setAutomaticMembership'),
     listGroups: async () => (await import('./group-project-host')).groupProjectHost.list(),
     getGroup: async (id: string) => (await import('./group-project-host')).groupProjectHost.get(id),
     getRegistryGroup: async (id: string) => (await import('./group-project-registry')).groupProjectRegistry.get(id),
     touchRegistry: async () => { (await import('./group-project-registry')).groupProjectRegistry.touch(); },
-    scopeOptions: async () => (await import('./group-project-host')).groupProjectHost.scopeOptions(),
-    operations: async (id: string) => (await import('./group-project-host')).groupProjectHost.operations(id),
-    estimateTrim: async (id: string, maxPerTopic: number, maxTotal: number) => (await import('./group-project-host')).groupProjectHost.estimateTrim(id, maxPerTopic, maxTotal),
-    describeMembership: async (id: string) => (await import('./group-project-membership')).describeMembership(id),
-    previewAutoJoin: async (scope: GroupProjectScope, options?: GroupProjectMembershipOptions) => (await import('./group-project-membership')).previewAutoJoin(scope, options),
     listCoverage: async (groupProjectId?: string) => (await import('./group-project-coverage')).listCoverage(groupProjectId),
     describeRoster: async (id: string) => (await import('./group-project-roster')).groupProjectRoster.describe(id),
-    dismissRefusals: async (id: string) => (await import('./group-project-host')).groupProjectHost.dismissRefusals(id),
-    setRetention: async (id: string, maxPerTopic: number, maxTotal: number, options?: { withinExclusive?: boolean }) => (
-      (await import('./group-project-host')).groupProjectHost.setRetention(id, maxPerTopic, maxTotal, options)
-    ),
-    answerAutoJoinOffer: async (id: string, accept: boolean, options?: RunOptions) => (await import('./group-project-membership')).answerAutoJoinOffer(id, accept, options),
-    addMember: async (id: string, agentId: string, options?: RunOptions) => (await import('./group-project-membership')).addMember(id, agentId, options),
-    excludeMember: async (id: string, agentId: string, options?: RunOptions) => (await import('./group-project-membership')).excludeMember(id, agentId, options),
-    confirmUnlinkedMembers: async (id: string, confirmLeaving: string[], options?: RunOptions) => (
-      (await import('./group-project-membership')).confirmUnlinkedMembers(id, confirmLeaving, options)
-    ),
-    setAutomaticMembership: async (id: string, options: GroupProjectMembershipOptions, runOptions?: RunOptions) => (
-      (await import('./group-project-membership')).setAutomaticMembership(id, options, runOptions)
-    ),
     listCreateHosts: async () => (await import('./group-project-remote-create')).groupProjectRemoteCreate.listHosts(),
     createOnHost: async (
       host: string, name: string, options: GroupProjectCreateOptions | undefined, retryOf: string | undefined, commitGuard: RemoteCreateCommitGuard,

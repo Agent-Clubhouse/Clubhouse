@@ -1,13 +1,10 @@
-/** A newly accepted pairing (#4129): lets per-pairing lifetimes restart without importing the pairing code. */
-const listeners = new Set<(fingerprint: string) => void>();
+import { listenerSet } from '../util/listener-set';
 
-export function onPairingRenewed(listener: (fingerprint: string) => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+/** A newly accepted pairing (#4129): lets per-pairing lifetimes restart without importing the pairing code. */
+const listeners = listenerSet<[fingerprint: string]>();
+
+export const onPairingRenewed = listeners.on;
 
 export function notePairingRenewed(fingerprint: string): void {
-  for (const listener of [...listeners]) {
-    try { listener(fingerprint.toLowerCase()); } catch { /* telemetry-exempt: one listener failing must not stop the others. */ }
-  }
+  listeners.emitToCurrent(fingerprint.toLowerCase());
 }

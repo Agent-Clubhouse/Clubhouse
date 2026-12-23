@@ -32,11 +32,7 @@ import { isValidParityId } from '../../shared/remote-agent-parity';
 import { ok, refuse, revoked, saving, whileAuthorized, type ParityAccess, type Saving } from './annex-parity-access';
 import { bodyFields, emptyBody, idFrom, invalidBody, invalidId, isSafeName, jsonBytes, noLarger, okUnlessCut, roomIn } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
-import {
-  writeDefaultMcps as writeDefaultMcpsService,
-  writeLaunchWrapper as writeLaunchWrapperService,
-  writeMcpCatalog as writeMcpCatalogService,
-} from './agent-settings-service';
+import * as agentSettingsService from './agent-settings-service';
 import { isInsideGitRepo } from './git-service';
 import { assertAllowedPath } from './path-sandbox';
 import { ImportError } from './project-import/types';
@@ -50,6 +46,7 @@ import { resetProjectDirectory } from './project-reset';
 import * as projectStateStore from './project-state-store';
 import * as projectStore from './project-store';
 import { isPlainRecord } from '../../shared/records';
+import { lazyFunctions } from '../util/lazy-functions';
 
 export interface ConfinedClubhouseFilesResult {
   files: string[];
@@ -252,6 +249,7 @@ export async function listClubhouseFilesConfined(
 
 /** Resolved when used, never eager references. */
 const defaults = {
+  ...lazyFunctions(() => agentSettingsService, 'writeLaunchWrapper', 'writeMcpCatalog', 'writeDefaultMcps'),
   listProjects: () => projectStore.list(),
   reorderProjects: (orderedIds: string[], precondition?: () => void) => projectStore.reorder(orderedIds, precondition),
   repoKeysFor: (projects: ReadonlyArray<{ id: string; path: string }>) => repoKeysFor(projects),
@@ -262,13 +260,6 @@ const defaults = {
   isProjectStateReady: () => projectStateStore.isProjectStateReady(),
   applyProjectStateChange: (op: ProjectStateOp) => projectStateStore.applyProjectStateChange(op),
   getProjectState: () => projectStateStore.getProjectState(),
-  writeLaunchWrapper: (
-    projectPath: string, wrapper: LaunchWrapperConfig | undefined, precondition?: () => void, options?: { clearCatalogSnapshot?: boolean },
-  ) => writeLaunchWrapperService(projectPath, wrapper, precondition, options),
-  writeMcpCatalog: (projectPath: string, catalog: McpCatalogEntry[], precondition?: () => void) =>
-    writeMcpCatalogService(projectPath, catalog, precondition),
-  writeDefaultMcps: (projectPath: string, mcpIds: string[], precondition?: () => void) =>
-    writeDefaultMcpsService(projectPath, mcpIds, precondition),
   applyProjectLinks: (op: ProjectLinksOp, current: () => boolean) => changeProjectLinksFromController(op, current),
   clubhouseDirExists: async (projectPath: string) => {
     try {

@@ -61,6 +61,7 @@ import type {
   TelemetrySecretAndSettingsPreconditions,
 } from '../telemetry/control';
 import { redactSecretValues } from '../telemetry/diag-redaction';
+import { lazyFunctions } from '../util/lazy-functions';
 import type { SettingsCommitPrecondition } from './settings-store';
 import { isRouteAnswer, ok, saving, whileAuthorized, type ParityAccess, type Saving } from './annex-parity-access';
 import { bodyFields, emptyBody, invalidBody, isSafeName, okUnlessCut, roomIn } from './annex-parity-input';
@@ -433,19 +434,12 @@ export function createAnnexTelemetryParityHost(deps: AnnexTelemetryParityDeps) {
 export function createDefaultAnnexTelemetryParityHost(broadcastSnapshotRefresh: () => void) {
   const control = () => import('../telemetry/control');
   return createAnnexTelemetryParityHost({
-    getStatus: async () => (await control()).getStatus(),
+    ...lazyFunctions(control, 'getStatus', 'setFilter', 'setAdvanced', 'sendTest', 'getPreview', 'resetInstallId',
+      'clearOfflineQueue', 'deleteLocalData', 'resumeExport'),
     saveAzure: async (...args) => (await control()).saveAzureConnectionString(...args),
     clearAzure: async (...args) => (await control()).clearAzureConnectionString(...args),
     saveOtlp: async (...args) => (await control()).saveOtlpConfig(...args),
     clearOtlp: async (...args) => (await control()).clearOtlpConfig(...args),
-    setFilter: async (...args) => (await control()).setFilter(...args),
-    setAdvanced: async (...args) => (await control()).setAdvanced(...args),
-    sendTest: async (...args) => (await control()).sendTest(...args),
-    getPreview: async () => (await control()).getPreview(),
-    resetInstallId: async (...args) => (await control()).resetInstallId(...args),
-    clearOfflineQueue: async (...args) => (await control()).clearOfflineQueue(...args),
-    deleteLocalData: async (...args) => (await control()).deleteLocalData(...args),
-    resumeExport: async (...args) => (await control()).resumeExport(...args),
     broadcastSnapshotRefresh,
   });
 }

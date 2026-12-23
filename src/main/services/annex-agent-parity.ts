@@ -32,7 +32,7 @@ import { answerWith, refuse, whileAuthorized, type ParityAccess } from './annex-
 import { bodyFields, emptyBody, idFrom, invalidBody, invalidId, invalidQuery, queryValues } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 import { AgentNotFoundError, OrchestratorNotFoundError } from './agent-errors';
-import { GrantUndoError, readAgentGrants, resetAgentGrants, setAgentGrant, undoAgentGrantChange } from './agent-grants-service';
+import * as agentGrants from './agent-grants-service';
 import { grantToolMap } from './clubhouse-mcp/tool-registry';
 import { isDispatcherIdentityAgentId, isDispatcherPath } from './dispatcher/dispatcher-service';
 import { removeDisposedHelpersOf } from './disposed-helper-cleanup';
@@ -42,38 +42,26 @@ import * as orchestrationPolicy from './orchestration-policy';
 import * as projectStore from './project-store';
 import { redactDurableConfigForRemote } from './remote-durable-config-redaction';
 import { redactSecretValues } from '../telemetry/diag-redaction';
+import { lazyFunctions } from '../util/lazy-functions';
 import { pathKey } from '../util/same-path';
 import type { HelperInProjectWithOwnership } from '../../shared/helper-ownership';
 import { helperOwnershipStatus } from './helper-ownership/helper-tap-watcher';
 import { agentRegistry } from './agent-registry';
 
 const DEFAULT_DEPS = {
+  ...lazyFunctions(() => agentConfig, 'getDisposeChecks', 'resolveHelpersForDelete', 'getBackupInfo', 'getDurableConfig',
+    'deleteUnregister', 'updateSessionName', 'restoreFromBackup'),
+  ...lazyFunctions(() => orchestrationPolicy, 'resolveHelperLaunchSettings', 'turnOffOrchestration'),
+  ...lazyFunctions(() => agentGrants, 'readAgentGrants', 'setAgentGrant', 'resetAgentGrants', 'undoAgentGrantChange'),
   /** Helper ownership: a helper's state as the desktop's Helpers row shows it. */
   helperOwnership: (agentId: string) => helperOwnershipStatus(agentId, !!agentRegistry.get(agentId)),
   listProjects: () => projectStore.list(),
   dispatcherFolderProject: (id: string) => dispatcherFolderProject(id),
   listHelpersEverywhere: (projectPath: string, agentId: string, options?: { recursive?: boolean; includeDisposed?: boolean }) =>
     listHelpersEverywhere(projectPath, agentId, options),
-  getDisposeChecks: (projectPath: string, agentId: string) => agentConfig.getDisposeChecks(projectPath, agentId),
-  resolveHelpersForDelete: (projectPath: string, agentId: string, choice: HelperDeleteChoice, options?: { force?: boolean; dryRun?: boolean }) =>
-    agentConfig.resolveHelpersForDelete(projectPath, agentId, choice, options),
-  resolveHelperLaunchSettings: (projectPath: string, agentId: string, options?: { helperProvider?: string }) =>
-    orchestrationPolicy.resolveHelperLaunchSettings(projectPath, agentId, options),
-  readAgentGrants: (projectPath: string, agentId: string) => readAgentGrants(projectPath, agentId),
   grantToolMap: () => grantToolMap(),
-  getBackupInfo: (projectPath: string) => agentConfig.getBackupInfo(projectPath),
-  getDurableConfig: (projectPath: string, agentId: string) => agentConfig.getDurableConfig(projectPath, agentId),
-  deleteUnregister: (projectPath: string, agentId: string) => agentConfig.deleteUnregister(projectPath, agentId),
   removeDisposedHelpersOf: (projectPath: string, orchestratorId: string) => removeDisposedHelpersOf(projectPath, orchestratorId),
   isDispatcherAgent: (projectPath: string, agentId: string) => isDispatcherPath(projectPath) || isDispatcherIdentityAgentId(agentId),
-  turnOffOrchestration: (projectPath: string, agentId: string, choice: OrchestrationOffChoice, options?: { force?: boolean }) =>
-    orchestrationPolicy.turnOffOrchestration(projectPath, agentId, choice, options),
-  updateSessionName: (projectPath: string, agentId: string, sessionId: string, friendlyName: string | null) =>
-    agentConfig.updateSessionName(projectPath, agentId, sessionId, friendlyName),
-  setAgentGrant: (projectPath: string, agentId: string, change: Omit<GrantChange, 'by' | 'at'>) => setAgentGrant(projectPath, agentId, change),
-  resetAgentGrants: (projectPath: string, agentId: string) => resetAgentGrants(projectPath, agentId),
-  undoAgentGrantChange: (projectPath: string, agentId: string, historyEntryId: string) => undoAgentGrantChange(projectPath, agentId, historyEntryId),
-  restoreFromBackup: (projectPath: string) => agentConfig.restoreFromBackup(projectPath),
   broadcastSnapshotRefresh: () => {},
 };
 type DefaultDeps = typeof DEFAULT_DEPS;
@@ -132,9 +120,9 @@ function refusedSaying(status: number, code: string, known: ReadonlySet<string>,
 const grantRefused = refusedSaying(400, 'grant_refused', KNOWN_GRANT_REFUSAL_MESSAGES, 'Grant change was refused.');
 const restoreRefused = refusedSaying(409, 'restore_refused', KNOWN_RESTORE_REFUSAL_MESSAGES, 'Could not restore agent settings from backup.');
 
-const UNDO_STATUS: Partial<Record<GrantUndoError['code'], number>> = { grant_change_not_found: 404, grant_change_already_undone: 409 };
+const UNDO_STATUS: Partial<Record<agentGrants.GrantUndoError['code'], number>> = { grant_change_not_found: 404, grant_change_already_undone: 409 };
 function undoRefused(err: unknown): ParityReply | undefined {
-  if (err instanceof GrantUndoError) {
+  if (err instanceof agentGrants.GrantUndoError) {
     if (err.code === 'agent_not_found') return refuse(404, 'agent_not_found');
     const status = UNDO_STATUS[err.code];
     if (status) return refuseSaying(status, err.code, err.message);

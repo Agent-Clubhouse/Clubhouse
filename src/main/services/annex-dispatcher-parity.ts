@@ -19,15 +19,12 @@
  * authorization re-checks before and after every await.
  */
 import { cleanCardEdit, type AgentCardFields, type AgentCardView } from '../../shared/dispatcher-agent-card';
-import { isDispatcherBehavior, type DispatcherBehavior, type DispatcherBehaviorAuto } from '../../shared/dispatcher-behavior';
+import { isDispatcherBehavior } from '../../shared/dispatcher-behavior';
 import { peerLeadState } from '../../shared/dispatcher-lead';
 import type { ConnectableAgent } from '../../shared/dispatcher-settings-page';
 import {
   cleanSetupInput,
   cleanTryItOutRequest,
-  type DispatcherSetupInput,
-  type DispatcherSetupStatus,
-  type TryItOutRequest,
   type TryItOutResult,
 } from '../../shared/dispatcher-setup';
 import type { DispatcherTeaching } from '../../shared/dispatcher-teaching';
@@ -50,30 +47,16 @@ import { REDACTED, redactSecretValues } from '../telemetry/diag-redaction';
 import { answerWith, ok, refuse, whileAuthorized } from './annex-parity-access';
 import { bodyFields, invalidBody, invalidId } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
+import { lazyFunctions } from '../util/lazy-functions';
 
-export interface AnnexDispatcherParityHostDeps {
-  listConnectableAgents: () => Promise<ConnectableAgent[]>;
-  readAgentCardView: (agentId: string) => Promise<AgentCardView | null>;
-  saveAgentCardEdit: (agentId: string, fields: Partial<AgentCardFields>) => Promise<AgentCardView>;
-  readDispatcherTeaching: () => Promise<DispatcherTeaching>;
-  checkDispatcherBehavior: (provider: string, level: DispatcherBehavior) => Promise<DispatcherBehaviorAuto>;
-  setDispatcherSetupStatus: (status: Exclude<DispatcherSetupStatus, 'pending'>) => Promise<DispatcherState>;
-  completeDispatcherSetup: (input: DispatcherSetupInput, options?: { assertCurrent?: () => void }) => Promise<DispatcherState>;
-  tryDispatcherPersonality: (req: TryItOutRequest) => Promise<TryItOutResult>;
-}
-
-function getDefaultDeps(): AnnexDispatcherParityHostDeps {
-  return {
-    listConnectableAgents: async () => (await import('./dispatcher/dispatcher-connected-agents')).listConnectableAgents(),
-    readAgentCardView: async (agentId) => (await import('./dispatcher/dispatcher-agent-card-source')).readAgentCardView(agentId),
-    saveAgentCardEdit: async (agentId, fields) => (await import('./dispatcher/dispatcher-agent-card-source')).saveAgentCardEdit(agentId, fields),
-    readDispatcherTeaching: async () => (await import('./dispatcher/dispatcher-teaching')).readDispatcherTeaching(),
-    checkDispatcherBehavior: async (provider, level) => (await import('./dispatcher/dispatcher-setup')).checkDispatcherBehavior(provider, level),
-    setDispatcherSetupStatus: async (status) => (await import('./dispatcher/dispatcher-service')).setDispatcherSetupStatus(status),
-    completeDispatcherSetup: async (input, options) => (await import('./dispatcher/dispatcher-service')).completeDispatcherSetup(input, options),
-    tryDispatcherPersonality: async (req) => (await import('./dispatcher/dispatcher-setup')).tryDispatcherPersonality(req),
-  };
-}
+const defaultDeps = {
+  ...lazyFunctions(() => import('./dispatcher/dispatcher-connected-agents'), 'listConnectableAgents'),
+  ...lazyFunctions(() => import('./dispatcher/dispatcher-agent-card-source'), 'readAgentCardView', 'saveAgentCardEdit'),
+  ...lazyFunctions(() => import('./dispatcher/dispatcher-teaching'), 'readDispatcherTeaching'),
+  ...lazyFunctions(() => import('./dispatcher/dispatcher-setup'), 'checkDispatcherBehavior', 'tryDispatcherPersonality'),
+  ...lazyFunctions(() => import('./dispatcher/dispatcher-service'), 'setDispatcherSetupStatus', 'completeDispatcherSetup'),
+};
+export type AnnexDispatcherParityHostDeps = typeof defaultDeps;
 
 const LEAD_RETIRED = 'Lead is no longer available. Each computer runs its own Dispatcher.';
 const NOT_FOLLOWING = 'This computer isn\u2019t following another computer\u2019s Dispatcher.';
@@ -211,7 +194,7 @@ function cleanedFrom<T extends { provider: string }>(raw: unknown, allowed: read
 
 const agentIdFrom = (agentId: string): string => (isSafeRemoteDispatcherId(agentId) ? agentId : invalidId());
 
-export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostDeps = getDefaultDeps()) {
+export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostDeps = defaultDeps) {
   const activeTryPeers = new Set<string>();
 
   const listConnectableAgentsForRemote = (authorized: () => boolean) => whileAuthorized(authorized, async ({ step }) => {
@@ -331,5 +314,5 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
 }
 
 export function createDefaultAnnexDispatcherParityHost() {
-  return createAnnexDispatcherParityHost(getDefaultDeps());
+  return createAnnexDispatcherParityHost();
 }

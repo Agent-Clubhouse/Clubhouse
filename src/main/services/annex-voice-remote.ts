@@ -31,6 +31,7 @@ import { VOICE_DISCLOSURE_VERSION, VOICE_OFFER_MAX_CHARS } from '../../shared/vo
 import {
   VOICE_BROKER_HEARTBEAT_MS, VOICE_BROKER_HEARTBEAT_SEQ_MAX, isVoiceBrokerHeartbeat, type VoiceBrokerGroupCue, type VoiceBrokerGroupRelay, type VoiceBrokerGroupStart, type VoiceBrokerHeartbeat,
 } from '../../shared/voice-broker';
+import { listenerSet } from '../util/listener-set';
 
 export interface RemoteVoiceRequest {
   method: 'GET' | 'POST' | 'DELETE';
@@ -86,11 +87,9 @@ interface Session {
   heartbeat: ReturnType<typeof setInterval> | null;
 }
 
-type Listener = (owner: RemoteVoiceOwner, machine: string, event: RemoteVoiceEvent) => void;
-
 export class RemoteVoiceCaller {
   private readonly sessions = new Map<string, Session>();
-  private readonly listeners = new Set<Listener>();
+  private readonly listeners = listenerSet<[owner: RemoteVoiceOwner, machine: string, event: RemoteVoiceEvent]>();
   private readonly newId: () => string;
   private readonly now: () => number;
 
@@ -99,10 +98,7 @@ export class RemoteVoiceCaller {
     this.now = deps.now ?? Date.now;
   }
 
-  onEvent(listener: Listener): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
-  }
+  readonly onEvent = this.listeners.on;
 
   /**
    * Starts a call, or resumes the owner's dropped one when resumeOf names it.
@@ -334,9 +330,7 @@ export class RemoteVoiceCaller {
       session.ended = true;
       this.deps.log('info', 'Remote voice call ended by its host', { machine: machineKey, reason: event.reason });
     }
-    for (const listener of [...this.listeners]) {
-      try { listener(session.owner, machineKey, event); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-    }
+    this.listeners.emitToCurrent(session.owner, machineKey, event);
     if (event.type === 'voice.ended') this.forget(event.sessionId);
     return true;
   }
