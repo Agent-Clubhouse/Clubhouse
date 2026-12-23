@@ -46,11 +46,12 @@ export function isManagedPartAdmission(v: unknown, change: ManagedPartChange): v
   return isHostOperationAdmission(v, (s): s is ManagedPartSummary => isRecord(s) && onlyKeys(s, ['action', 'draft', 'shared']) && s.action === change.action && s.shared === (change.action === 'update')
     && isManagedBlockDraft(s.draft) && (!change.draft || JSON.stringify(s.draft) === JSON.stringify(cleanedManagedBlock(change.draft))) && fits(s));
 }
-export function isManagedPartReceipt(v: unknown, target: ManagedPartTarget, operation: string): v is ManagedPartReceipt {
-  return isHostOperationReceipt(v, operation, MANAGED_PARTS_PREFIX, isManagedPartTarget, (r): r is ManagedPartResult => isRecord(r)
-    && onlyKeys(r, ['partId', 'complete', 'catalog', 'metadata', 'selection']) && (r.partId === undefined || id(r.partId)) && typeof r.complete === 'boolean'
+/** Checks a receipt for a change to an instruction block, skill or MCP server; only the prefix of its error codes differs. */
+export const managedPartReceiptCheck = (prefix: string) => (v: unknown, target: ManagedPartTarget, operation: string): v is ManagedPartReceipt =>
+  isHostOperationReceipt(v, operation, prefix, isManagedPartTarget, (r): r is ManagedPartResult => isRecord(r)
+    && onlyKeys(r, ['partId', 'complete', 'catalog', 'metadata', 'selection']) && (r.partId === undefined || isManagedPartTarget({ ...target, partId: r.partId })) && typeof r.complete === 'boolean'
     && ['committed', 'not_changed', 'unknown'].includes(String(r.catalog)) && ['saved', 'not_changed', 'unknown'].includes(String(r.metadata))
     && ['observed', 'not_requested', 'unknown', 'conflict'].includes(String(r.selection))
     && (!r.complete || !!r.partId && r.catalog !== 'unknown' && r.metadata !== 'unknown' && (r.selection === 'observed' || r.selection === 'not_requested')))
     && sameManagedPartTarget(v.subject, target) && (v.applied !== true || v.result !== undefined) && (v.applied !== false || v.result === undefined);
-}
+export const isManagedPartReceipt = managedPartReceiptCheck(MANAGED_PARTS_PREFIX);
