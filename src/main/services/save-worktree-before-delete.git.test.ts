@@ -132,7 +132,7 @@ describe('what the save does with the user’s own changes to session config', (
 });
 
 describe('a branch that can not be pushed by its name', () => {
-  it.each([['work:main', 'the branch name "work:main" can\'t be pushed'], ['--force', 'the branch name "--force" can\'t be pushed'], [undefined, "the agent has no branch name that can't be pushed"]])('%s stops after the commit and sends nothing', async (branch, message) => {
+  it.each([['work:main', 'the branch name "work:main" can\'t be pushed'], ['--force', 'the branch name "--force" can\'t be pushed'], ['refs/heads/*', 'the branch name "refs/heads/*" can\'t be pushed'], [undefined, "the agent has no branch name that can't be pushed"]])('%s stops after the commit and sends nothing', async (branch, message) => {
     const remote = fs.mkdtempSync(path.join(base, 'remote-'));
     execFileSync('git', ['init', '-q', '--bare', remote]); git('remote', 'add', 'origin', remote);
     write('work.txt', 'work\n');

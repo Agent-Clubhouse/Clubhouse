@@ -271,6 +271,41 @@ export async function assertNoUnpushedSessionConfigCommits(
   }
 }
 
+/** Whether git reads `branch` as one source to push: not an option, a src:dst refspec or a pattern. */
+function isPushableBranchName(branch: string | undefined): branch is string {
+  return Boolean(branch) && !branch.startsWith('-') && !/[:*]/.test(branch);
+}
+
+/** The commit `git push origin <branch>` would send, or null when git has nothing by that name and the push itself will say so. */
+async function commitToPush(wt: string, branch: string): Promise<string | null> {
+  // A leading + asks for a forced push of the name after it.
+  const name = branch.replace(/^\+/, '');
+  if (!name || name.startsWith('-')) return null;
+  for (const ref of [`refs/heads/${name}`, name]) {
+    try {
+      const oid = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], wt)).trim();
+      if (/^[0-9a-f]{40,64}$/i.test(oid)) return oid;
+    } catch (err) {
+      // telemetry-exempt: git exits with a status when the name is missing; without one it never answered.
+      if (typeof (err as { code?: unknown } | null)?.code !== 'number') throw new SessionConfigRefusalError('session_config_git_read_failed');
+    }
+  }
+  return null;
+}
+
+/** Checks the commits the push would send when the worktree is on another branch, or on none. HEAD's own are checked separately. */
+async function assertPushedBranchSessionConfig(wt: string, branch: string): Promise<void> {
+  const tip = await commitToPush(wt, branch);
+  if (!tip || tip === await commitToPush(wt, 'HEAD')) return;
+  try {
+    await assertNoUnpushedSessionConfigCommits(wt, tip);
+  } catch (err) {
+    // The file may not be in the worktree at all, so say where it is.
+    if (err instanceof SessionConfigRefusalError) err.message = `On the branch ${branch}: ${err.message}`;
+    throw err;
+  }
+}
+
 /**
  * Commits everything in the worktree and pushes it, before a delete that
  * removes the worktree (#4348). Throws, leaving the worktree alone, unless the
@@ -303,6 +338,7 @@ export async function saveWorktreeBeforeDelete(
   const plan = await planWorktreeSessionConfigSave(wt);
   if (hasRemote) {
     await assertNoUnpushedSessionConfigCommits(wt, 'HEAD');
+    if (isPushableBranchName(branch)) await assertPushedBranchSessionConfig(wt, branch);
   }
 
   await stage(['add', '-A', '--', '.', ...SESSION_CONFIG_EXCLUDE_SPECS], stageFailure);
@@ -365,8 +401,8 @@ export async function saveWorktreeBeforeDelete(
 
   if (!hasRemote) return { committed, pushed: false };
   // A branch read back from agents.json predates strict names; never let
-  // one be read as an option or a src:dst refspec.
-  if (!branch || branch.startsWith('-') || branch.includes(':')) {
+  // one be read as an option, a src:dst refspec or a pattern.
+  if (!isPushableBranchName(branch)) {
     throw new Error(`The work is committed locally, but ${branch ? `the branch name "${branch}"` : 'the agent has no branch name that'} can't be pushed`);
   }
   try {

@@ -420,3 +420,65 @@ describe('deleteWithCleanupBranch preflights an existing cleanup branch before c
     expect(fs.existsSync(wt)).toBe(true);
   });
 });
+
+describe('deleteCommitAndPush when the worktree is on another branch than the one it pushes', () => {
+  const standby = `${NAME}/standby`;
+  /** Commits `.mcp.json` on the agent's branch, takes it out again, and leaves the worktree on a clean branch of its own. */
+  function leaveAgentBranch(mcp: unknown): string {
+    writeWt('.mcp.json', JSON.stringify(mcp, null, 2));
+    git(['add', '.mcp.json'], wt);
+    git(['commit', '-q', '-m', 'add mcp'], wt);
+    git(['rm', '-q', '.mcp.json'], wt);
+    git(['commit', '-q', '-m', 'remove mcp'], wt);
+    const tip = git(['rev-parse', 'HEAD'], wt);
+    git(['checkout', '-q', '-b', 'side', 'main'], wt);
+    writeWt('work.txt', 'side work\n');
+    return tip;
+  }
+
+  it.each([['on a branch', false], ['on no branch', true]])('refuses before staging when the pushed branch holds generated config and the worktree is %s', async (_where, detached) => {
+    const remote = setupRemote();
+    leaveAgentBranch({ mcpServers: { clubhouse: BRIDGE_SERVER } });
+    if (detached) git(['checkout', '-q', '--detach'], wt);
+    const before = { status: git(['status', '--porcelain'], wt), head: git(['rev-parse', 'HEAD'], wt), objects: allObjectIds() };
+
+    const result = await deleteCommitAndPush(project, AGENT_ID);
+    await flushAllAgentConfigs();
+
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain(`On the branch ${standby}:`);
+    expect(result.message).toMatch(/unpushed commit/i);
+    expect(result.message).toContain('Nothing was deleted');
+    expect(result.message).not.toContain(SYNTHETIC_NONCE);
+    expect({ status: git(['status', '--porcelain'], wt), head: git(['rev-parse', 'HEAD'], wt), objects: allObjectIds() }).toEqual(before);
+    expect((await agentRow())?.worktreePath).toBe(wt);
+    expect(git(['for-each-ref'], remote)).toBe('');
+  });
+
+  it('pushes the branch when it holds only the user’s own entries', async () => {
+    const remote = setupRemote();
+    const tip = leaveAgentBranch({ mcpServers: { mine: USER_SERVER } });
+
+    const result = await deleteCommitAndPush(project, AGENT_ID);
+    await flushAllAgentConfigs();
+
+    expect(result.ok).toBe(true);
+    expect(revOrNull(`refs/heads/${standby}`, remote)).toBe(tip);
+    expect(JSON.parse(git(['show', `${tip}~1:.mcp.json`], remote))).toEqual({ mcpServers: { mine: USER_SERVER } });
+    expect(git(['show', 'side:work.txt'])).toBe('side work');
+  });
+
+  it('still reports git’s own push failure when the branch is gone', async () => {
+    setupRemote();
+    leaveAgentBranch({ mcpServers: { clubhouse: BRIDGE_SERVER } });
+    git(['branch', '-q', '-D', standby]);
+
+    const result = await deleteCommitAndPush(project, AGENT_ID);
+    await flushAllAgentConfigs();
+
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain(`Committed to ${standby} locally, but the push failed`);
+    expect(result.message).toContain('src refspec');
+    expect(fs.existsSync(wt)).toBe(true);
+  });
+});
