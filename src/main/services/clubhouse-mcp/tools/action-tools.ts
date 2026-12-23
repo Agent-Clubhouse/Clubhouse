@@ -24,7 +24,7 @@ import { resolveArgTargets } from '../arg-targets';
 import type { GrantCallTarget } from '../../../../shared/agent-grants';
 import { groupProjectRegistry } from '../../group-project-registry';
 import { groupProjectHost } from '../../group-project-host';
-import type { McpToolResult } from '../types';
+import type { McpToolDefinition, McpToolResult } from '../types';
 import { isDispatcherAgent } from '../dispatcher-gate';
 import { mcpCallerKind, mcpCallAccess } from '../mcp-call-gate';
 import { knownAgent } from '../../app-event-sources';
@@ -589,19 +589,13 @@ async function remoteActionsRead(callerId: string, args: Obj): Promise<McpToolRe
 
 export function registerActionTools(): void {
   registerActionOwnerLookup(actionOwnerFromArgs);
-  registerGlobalTool(
-    'create_action',
-    {
-      description:
-        'Create an action: a workflow Clubhouse runs on a schedule, when something happens, or once, whenever the app is open. ' +
-        'You own it, and its usage counts toward you. It shows in Settings > Actions with you as owner. Dispatcher changes also show a summary in its chat. ' +
-        'An agent may own up to 20 actions, a helper 5 and the Dispatcher 50. ' +
-        RESULT_NOTE,
-      inputSchema: objectSchema(ACTION_FIELDS, ['trigger', 'steps']),
-    },
-    (callerId, args) => guarded('create_action', callerId, args, createAction),
-    CREATE,
-  );
+  const actionTool = (name: ActionToolName, description: string, inputSchema: McpToolDefinition['inputSchema'], handler: Handler, options: Parameters<typeof registerGlobalTool>[3]) =>
+    registerGlobalTool(name, { description: description + RESULT_NOTE, inputSchema }, (callerId, args) => guarded(name, callerId, args, handler), options);
+  actionTool('create_action',
+    'Create an action: a workflow Clubhouse runs on a schedule, when something happens, or once, whenever the app is open. ' +
+    'You own it, and its usage counts toward you. It shows in Settings > Actions with you as owner. Dispatcher changes also show a summary in its chat. ' +
+    'An agent may own up to 20 actions, a helper 5 and the Dispatcher 50. ',
+    objectSchema(ACTION_FIELDS, ['trigger', 'steps']), createAction, CREATE);
   registerGlobalTool(
     'list_actions',
     {
@@ -623,78 +617,35 @@ export function registerActionTools(): void {
       return { refuse: true, code: 'read_unavailable', message: 'The original Actions read handle is unavailable. No read or approval was requested.' };
     } },
   );
-  registerGlobalTool(
-    'update_action',
-    {
-      description:
-        'Change an action. Pass only the fields to change; the rest keep their current value. trigger and steps replace the whole ' +
-        'trigger or step list. Pass just enabled to turn it on or off. The owner never changes, and its rights are checked again. ' +
-        'Pass an empty name to get a suggested one. ' + RESULT_NOTE,
-      inputSchema: objectSchema({ ...ID_FIELD, ...ACTION_FIELDS }, ['id']),
-    },
-    (callerId, args) => guarded('update_action', callerId, args, updateAction),
-    UPDATE_ONE,
-  );
-  registerGlobalTool(
-    'delete_action',
-    {
-      description:
-        'Delete an action. Its run history stays until it ages out. To stop it for now and keep it, use update_action with enabled false. ' +
-        RESULT_NOTE,
-      inputSchema: objectSchema(ID_FIELD, ['id']),
-    },
-    (callerId, args) => guarded('delete_action', callerId, args, deleteAction),
-    WRITE_ONE,
-  );
-  registerGlobalTool(
-    'run_action',
-    {
-      description:
-        'Run an action now, as a normal run, to test it. Works on an action that is off. The usual limits apply: a run still going is ' +
-        'skipped or queued by its overlap rule, and an action runs at most 60 times an hour. ' + RESULT_NOTE,
-      inputSchema: objectSchema(ID_FIELD, ['id']),
-    },
-    (callerId, args) => guarded('run_action', callerId, args, runAction),
-    RUN_ONE,
-  );
-  registerGlobalTool(
-    'action_history',
-    {
-      description:
-        'Read an action\'s recent runs, newest first: what set it off, the outcome (done, failed, cancelled, skipped, throttled or expired) with one line ' +
-        'of reason, and what each step did. History keeps at most the last 10 runs within 72 hours. ' + RESULT_NOTE,
-      inputSchema: objectSchema(ID_FIELD, ['id']),
-    },
-    (callerId, args) => guarded('action_history', callerId, args, actionHistory),
-    LIST,
-  );
-  registerGlobalTool(
-    'subscribe',
-    {
-      description:
-        'Subscribe to an event. Clubhouse messages you what happened with your note, waking you if needed. ' +
-        'Watching any readable agent, including quick agents, is allowed by default for the Dispatcher and can be turned off in its Clubhouse permissions. ' +
-        'You own the action in Settings > Actions. Stop it with delete_action, or pause it with update_action and enabled false. ' + RESULT_NOTE,
-      inputSchema: objectSchema({
-        event: TRIGGER_SCHEMA.properties.event,
-        source: {
-          ...TRIGGER_SCHEMA.properties.source,
-          description:
-            'Agent or project by id. Any: turns/quick finishes, needs agent.watch and agent.read. Device: optional deviceId/deviceKind, needs device.read. Default: your project, app or devices.',
-        },
-        branch: TRIGGER_SCHEMA.properties.branch,
-        delayMinutes: TRIGGER_SCHEMA.properties.delayMinutes,
-        delaySeconds: TRIGGER_SCHEMA.properties.delaySeconds,
-        absenceMinutes: TRIGGER_SCHEMA.properties.absenceMinutes,
-        afterLocalTime: TRIGGER_SCHEMA.properties.afterLocalTime,
-        oncePerDay: TRIGGER_SCHEMA.properties.oncePerDay,
-        coalesceSeconds: TRIGGER_SCHEMA.properties.coalesceSeconds,
-        throttle: TRIGGER_SCHEMA.properties.throttle,
-        note: stringField('Optional. What the message should remind you of, e.g. "Tag the release." Left out, it says you asked to be told.'),
-        name: ACTION_FIELDS.name,
-      }, ['event']),
-    },
-    (callerId, args) => guarded('subscribe', callerId, args, subscribe),
-    SUBSCRIBE,
-  );
+  actionTool('update_action',
+    'Change an action. Pass only the fields to change; the rest keep their current value. trigger and steps replace the whole ' +
+    'trigger or step list. Pass just enabled to turn it on or off. The owner never changes, and its rights are checked again. ' +
+    'Pass an empty name to get a suggested one. ',
+    objectSchema({ ...ID_FIELD, ...ACTION_FIELDS }, ['id']), updateAction, UPDATE_ONE);
+  actionTool('delete_action',
+    'Delete an action. Its run history stays until it ages out. To stop it for now and keep it, use update_action with enabled false. ',
+    objectSchema(ID_FIELD, ['id']), deleteAction, WRITE_ONE);
+  actionTool('run_action',
+    'Run an action now, as a normal run, to test it. Works on an action that is off. The usual limits apply: a run still going is ' +
+    'skipped or queued by its overlap rule, and an action runs at most 60 times an hour. ',
+    objectSchema(ID_FIELD, ['id']), runAction, RUN_ONE);
+  actionTool('action_history',
+    'Read an action\'s recent runs, newest first: what set it off, the outcome (done, failed, cancelled, skipped, throttled or expired) with one line ' +
+    'of reason, and what each step did. History keeps at most the last 10 runs within 72 hours. ',
+    objectSchema(ID_FIELD, ['id']), actionHistory, LIST);
+  actionTool('subscribe',
+    'Subscribe to an event. Clubhouse messages you what happened with your note, waking you if needed. ' +
+    'Watching any readable agent, including quick agents, is allowed by default for the Dispatcher and can be turned off in its Clubhouse permissions. ' +
+    'You own the action in Settings > Actions. Stop it with delete_action, or pause it with update_action and enabled false. ',
+    objectSchema({
+      event: TRIGGER_SCHEMA.properties.event,
+      source: {
+        ...TRIGGER_SCHEMA.properties.source,
+        description:
+          'Agent or project by id. Any: turns/quick finishes, needs agent.watch and agent.read. Device: optional deviceId/deviceKind, needs device.read. Default: your project, app or devices.',
+      },
+      ...given(TRIGGER_SCHEMA.properties, TRIGGER_OPTIONS),
+      note: stringField('Optional. What the message should remind you of, e.g. "Tag the release." Left out, it says you asked to be told.'),
+      name: ACTION_FIELDS.name,
+    }, ['event']), subscribe, SUBSCRIBE);
 }
