@@ -26,6 +26,23 @@ export function briefDisposedAgent(config: DurableAgentConfig): DurableAgentConf
 }
 
 /**
+ * The helper `ref` names: by id, else by case-insensitive name, live before
+ * disposed. `'several'` when more than one live helper has that name.
+ */
+export function pickHelper<T extends { config: Pick<DurableAgentConfig, 'id' | 'name' | 'disposedAt'> }>(
+  helpers: readonly T[],
+  ref: string,
+): T | 'several' | undefined {
+  const byId = helpers.find((h) => h.config.id === ref);
+  if (byId) return byId;
+  const wanted = ref.trim().toLowerCase();
+  const byName = helpers.filter((h) => h.config.name.toLowerCase() === wanted);
+  const live = byName.filter((h) => !isDisposedAgent(h.config));
+  if (live.length > 1) return 'several';
+  return live[0] ?? (byName.length === 1 ? byName[0] : undefined);
+}
+
+/**
  * Why `childId` can't take `parentId` as its parent, or null when it can.
  * Rejects self-parenting, unknown agents and any link that would make the
  * child its own ancestor.

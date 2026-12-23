@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isDisposedAgent, parentLinkError } from './agent-helpers';
+import { isDisposedAgent, parentLinkError, pickHelper } from './agent-helpers';
 
 describe('isDisposedAgent', () => {
   it('is true only when disposedAt is set', () => {
@@ -7,6 +7,29 @@ describe('isDisposedAgent', () => {
     expect(isDisposedAgent({})).toBe(false);
     expect(isDisposedAgent(null)).toBe(false);
     expect(isDisposedAgent(undefined)).toBe(false);
+  });
+});
+
+describe('pickHelper', () => {
+  const helper = (id: string, name: string, disposedAt?: string) => ({ config: { id, name, ...(disposedAt && { disposedAt }) } });
+  const gone = '2026-10-18T00:00:00.000Z';
+
+  it('takes an id before a name, and a name in any case', () => {
+    const [byName, byId] = [helper('h1', 'h2'), helper('h2', 'Other')];
+    expect(pickHelper([byName, byId], 'h2')).toBe(byId);
+    expect(pickHelper([byName, byId], ' OTHER ')).toBe(byId);
+    expect(pickHelper([byName, byId], 'none')).toBeUndefined();
+  });
+
+  it('takes the live helper of a name before disposed ones', () => {
+    const [old, live] = [helper('h1', 'Same', gone), helper('h2', 'same')];
+    expect(pickHelper([old, live], 'same')).toBe(live);
+    expect(pickHelper([old], 'same')).toBe(old);
+    expect(pickHelper([old, helper('h3', 'same', gone)], 'same')).toBeUndefined();
+  });
+
+  it('says when several live helpers share the name', () => {
+    expect(pickHelper([helper('h1', 'Same'), helper('h2', 'same')], 'same')).toBe('several');
   });
 });
 

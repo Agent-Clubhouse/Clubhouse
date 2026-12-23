@@ -15,10 +15,10 @@ import type { McpToolResult } from '../types';
 import { currentRemoteCaller } from '../../annex-agent-calls';
 import { agentRegistry } from '../../agent-registry';
 import * as agentConfig from '../../agent-config';
-import { listHelpersEverywhere, type HelperEntry } from '../../helper-index';
+import { listHelpersEverywhere } from '../../helper-index';
 import { getHelperEvalsStore } from '../../helper-evals-store';
 import { appLog } from '../../log-service';
-import { isDisposedAgent } from '../../../../shared/agent-helpers';
+import { isDisposedAgent, pickHelper } from '../../../../shared/agent-helpers';
 import {
   HELPER_ARTIFACT_KINDS,
   HELPER_CLOSEOUT_MAX_ARTIFACTS,
@@ -180,20 +180,8 @@ async function resolveAuthorizedCloseoutTarget(
   // Otherwise, caller must be the direct parent of the named helper.
   const helpers = await listHelpersEverywhere(callerProjectPath, callerId, { includeDisposed: true });
   const directHelpers = helpers.filter((entry) => entry.config.parentAgentId === callerId);
-  const byId = directHelpers.find((entry) => entry.config.id === helperRef);
-  let matched: HelperEntry | undefined = byId;
-  if (!matched) {
-    const wanted = helperRef.toLowerCase();
-    const byName = directHelpers.filter((entry) => entry.config.name.toLowerCase() === wanted);
-    const live = byName.filter((entry) => !isDisposedAgent(entry.config));
-    if (live.length === 1) matched = live[0];
-    else if (live.length > 1) {
-      throw new McpArgError(`More than one of your helpers is named "${helperRef}". Use its id.`);
-    } else if (byName.length === 1) {
-      matched = byName[0];
-    }
-  }
-
+  const matched = pickHelper(directHelpers, helperRef);
+  if (matched === 'several') throw new McpArgError(`More than one of your helpers is named "${helperRef}". Use its id.`);
   if (!matched) {
     throw new McpArgError(`"${helperRef}" is not one of your direct helpers. Only a helper itself or its direct parent may write a closeout.`);
   }

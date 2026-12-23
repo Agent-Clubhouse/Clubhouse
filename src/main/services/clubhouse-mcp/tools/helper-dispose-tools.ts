@@ -33,7 +33,7 @@ import { LANDING_COMMIT_PATTERN } from '../../agent-loss-checks';
 import { getOrchestrationPolicy, withAgentLock } from '../../orchestration-policy';
 import { isAgentRunning, killAgent } from '../../agent-system';
 import { recordDisposeRequest } from '../../helper-dispose-requests';
-import { listHelpersEverywhere, type HelperEntry } from '../../helper-index';
+import { listHelpersEverywhere } from '../../helper-index';
 import * as projectStore from '../../project-store';
 import { appLog } from '../../log-service';
 import { captureHelperEval, type HelperHandoffReview } from '../../helper-evals-store';
@@ -42,7 +42,7 @@ import { recordHelperDisposed } from '../../../telemetry/helper-usage';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { findMainWindow } from '../../../ipc/window-handlers';
 import { IPC } from '../../../../shared/ipc-channels';
-import { isDisposedAgent } from '../../../../shared/agent-helpers';
+import { isDisposedAgent, pickHelper } from '../../../../shared/agent-helpers';
 import {
   HELPER_HANDOFF_HOWS,
   type DurableAgentConfig,
@@ -84,16 +84,9 @@ async function findOwnHelper(
   callerId: string,
   ref: string,
 ): Promise<{ helper: DurableAgentConfig; helperPath: string } | { error: string }> {
-  const helpers = await listHelpersEverywhere(homePath, callerId, { includeDisposed: true });
-  const found = (entry: HelperEntry) => ({ helper: entry.config, helperPath: entry.projectPath });
-  const byId = helpers.find((h) => h.config.id === ref);
-  if (byId) return found(byId);
-  const wanted = ref.trim().toLowerCase();
-  const byName = helpers.filter((h) => h.config.name.toLowerCase() === wanted);
-  const live = byName.filter((h) => !isDisposedAgent(h.config));
-  if (live.length === 1) return found(live[0]);
-  if (live.length > 1) return { error: `More than one of your helpers is named "${ref}". Use its id.` };
-  if (byName.length === 1) return found(byName[0]);
+  const found = pickHelper(await listHelpersEverywhere(homePath, callerId, { includeDisposed: true }), ref);
+  if (found === 'several') return { error: `More than one of your helpers is named "${ref}". Use its id.` };
+  if (found) return { helper: found.config, helperPath: found.projectPath };
   return { error: `"${ref}" is not one of your helpers. Only an agent's own direct helpers can be handed off or disposed.` };
 }
 

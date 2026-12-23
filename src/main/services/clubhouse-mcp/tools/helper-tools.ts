@@ -75,7 +75,7 @@ import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { appLog } from '../../log-service';
 import { IPC } from '../../../../shared/ipc-channels';
 import { AGENT_COLORS } from '../../../../shared/name-generator';
-import { isDisposedAgent, isEffortValue } from '../../../../shared/agent-helpers';
+import { isDisposedAgent, isEffortValue, pickHelper } from '../../../../shared/agent-helpers';
 import { HELPER_DIFFICULTIES, isHelperDifficulty, type HelperAutoView, type HelperDifficulty, type HelperContextStatus, type HelperRouting, type HelperStartWarning } from '../../../../shared/helper-routing';
 import {
   ACCESS_LEVELS,
@@ -177,13 +177,9 @@ async function resolveCaller(agentId: string, forLaunch = false): Promise<Caller
 
 /** One of the caller's live direct helpers in any project, by id or (case-insensitive) name. */
 async function resolveOwnHelper(caller: Caller, ref: string): Promise<HelperEntry> {
-  const helpers = await listHelpersEverywhere(caller.projectPath, caller.config.id);
-  const byId = helpers.find((h) => h.config.id === ref);
-  if (byId) return byId;
-  const lower = ref.toLowerCase();
-  const byName = helpers.filter((h) => h.config.name.toLowerCase() === lower);
-  if (byName.length === 1) return byName[0];
-  if (byName.length > 1) throw new HelperToolError(`More than one of your helpers is named "${ref}". Use its id.`);
+  const helper = pickHelper(await listHelpersEverywhere(caller.projectPath, caller.config.id), ref);
+  if (helper === 'several') throw new HelperToolError(`More than one of your helpers is named "${ref}". Use its id.`);
+  if (helper) return helper;
   throw new HelperToolError(`"${ref}" is not one of your helpers. Call list_helpers to see them.`);
 }
 
