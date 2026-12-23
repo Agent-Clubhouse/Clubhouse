@@ -7,10 +7,7 @@ export type ParityEntry = { kind: 'remote'; equivalent: RemoteEquivalent; reason
 
 /** Shown to people as the reason (remoteCapabilityReasons.ts). The low-level library routes nothing used are gone (#4662). */
 const HOST_LIBRARY = 'Its Dispatcher can also change library parts, templates and agents there if you ask it to.';
-const AGENT_PART: ParityEntry = {
-  kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/managed-parts/operations' } },
-  reason: 'You can do this from the settings of an agent that uses the part. Its Dispatcher can also do it if you ask it to.',
-};
+const AGENT_PART = 'You can do this from the settings of an agent that uses the part. Its Dispatcher can also do it if you ask it to.';
 
 /** Explicit snapshot: never derive entries from IPC at runtime. New channels must be classified.
  * Route paths are concrete matching examples; IDs stand in for a host-resolved target.
@@ -75,9 +72,9 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "managed:revoke-plugin-mcp": { kind: 'host-only', reason: 'Bundled MCP governance is pinned to this host, owner and session. Approval records never travel; all installation routes remain disabled (#6004 Phase 3).' },
   "managed:list-parts": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/app/managed-library' } }, reason: 'Lists the library parts of a kind a page at a time, with secrets redacted and folders left out.' },
   "managed:get-part": { kind: 'host-only', reason: HOST_LIBRARY },
-  "managed:create-part": AGENT_PART,
-  "managed:update-part": AGENT_PART,
-  "managed:fork-part": AGENT_PART,
+  "managed:create-part": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/managed-parts/operations' } }, reason: AGENT_PART },
+  "managed:update-part": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/managed-parts/operations' } }, reason: AGENT_PART },
+  "managed:fork-part": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/managed-parts/operations' } }, reason: AGENT_PART },
   "managed:back-to-shared": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/managed-parts/operations' } }, reason: 'Reviewed back_to_shared action calls the same managed service for the selected agent’s block; skills and MCP servers use their matching managed-skills and managed-mcps operations.' },
   "managed:delete-part": { kind: 'host-only', reason: HOST_LIBRARY },
   "managed:consumers": { kind: 'host-only', reason: HOST_LIBRARY },
