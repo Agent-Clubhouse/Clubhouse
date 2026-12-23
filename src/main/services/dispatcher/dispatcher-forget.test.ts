@@ -117,9 +117,7 @@ describe('Forget everything (#3046)', () => {
     await recordMemoryRead('topics/release.md', memory());
     expect(fs.existsSync(path.join(memory(), 'history'))).toBe(true);
     expect(Object.keys(await readMemoryAccess(memory()))).toContain('topics/release.md');
-    await forgetEverything({ refreshInstructions: async () => {
-      await recordMemoryRead('index.md', memory());
-    } });
+    await forgetEverything(() => recordMemoryRead('index.md', memory()));
     expect(fs.existsSync(path.join(memory(), 'history'))).toBe(false);
     expect(fs.existsSync(memoryAccessPath(memory()))).toBe(false);
     expect(await readMemoryAccess(memory())).toEqual({});
