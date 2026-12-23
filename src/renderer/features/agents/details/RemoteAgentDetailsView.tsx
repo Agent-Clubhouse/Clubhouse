@@ -11,7 +11,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { RemoteAgentDetails, RemoteDetailsCardId } from '../../../../shared/remote-agent-details';
 import type { ControllerReadResult } from '../../../../shared/controller-chat';
 import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
-import { relevantUsageLimits, resolveActiveChatModel } from '../../../../shared/chat';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { Button } from '../../../components/Button';
@@ -21,7 +20,7 @@ import { RemoteSettingsCard, type RemoteSettingsResult } from './RemoteSettingsC
 import type { AgentDetailsProps } from './AgentDetails';
 import { SubagentList, subagentSummary } from '../chat/AgentMapPanel';
 import { buildAgentMap, formatCost, formatDuration, formatTokens } from '../chat/view-model';
-import { DRIVER_LABELS, limitLabel, limitName } from '../chat/ChatHeader';
+import { contextAndLimits, DRIVER_LABELS, limitLabel, limitName } from '../chat/ChatHeader';
 import { describeSleep, formatAgo } from '../states/format';
 import { OtherMachinesList, otherMachinesSummary } from '../../dispatcher/OtherMachinesList';
 import { reportedSkillsFor } from './reported-skills';
@@ -189,12 +188,7 @@ export function RemoteAgentDetailsView({ agent, chat, onShowInStream, missedSuba
   const now = useNow(clockActive);
   const runningFor = clockActive && spawnedAt != null ? formatDuration(now - spawnedAt) : null;
   const sessionSummary = [runningFor, cost].filter(Boolean).join(' · ');
-  const ctx = session?.capabilities && session.capabilities.usage !== 'none' ? session.usage.context : null;
-  const ctxPct = ctx && ctx.size > 0 ? Math.min(100, Math.round(ctx.used / ctx.size * 100)) : null;
-  const activeModel = resolveActiveChatModel(session?.model, agent.model);
-  const limits = session?.capabilities?.limits
-    ? relevantUsageLimits(session.usage.limits, { model: activeModel, provider: session.provider ?? details?.providerId ?? agent.orchestrator })
-    : [];
+  const { ctx, ctxPct, limits } = contextAndLimits(session, agent.model, details?.providerId ?? agent.orchestrator);
   const skillReport = reportedSkillsFor(agent, session, details ? { orchestrator: details.providerId } : undefined);
   // An older host without the Details read (404/405, unavailable) still shares its snapshot under the same receipt; denials stay withheld.
   const otherMachines = dispatcher && (result.status === 'ok' || result.status === 'unavailable') && connected && !satellite?.needsPairing && !snapshotUnavailable
