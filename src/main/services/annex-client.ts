@@ -110,6 +110,7 @@ import * as headlessTerminal from './pty-headless-terminal';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
 import { backoff, pendingCall, socketLiveness } from './timing';
+import { listenerSet } from '../util/listener-set';
 
 import { parseRemoteAgentState, REMOTE_AGENT_OBSERVATION_VERSION, publishRemoteAgentEvent } from './remote-agent-event-feed';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
@@ -503,7 +504,7 @@ function reconcileSatelliteStreams(): void {
   noteReachability();
 }
 
-const reachableListeners = new Set<(machine: string) => void>();
+const reachableListeners = listenerSet<[machine: string]>();
 interface ReachablePeriod {
   /** Routes up now. */
   direct: boolean;
@@ -541,15 +542,7 @@ function noteReachability(): void {
   }
   reachableMachines.clear();
   for (const [machine, period] of now) reachableMachines.set(machine, period);
-  for (const machine of changed) {
-    for (const listener of [...reachableListeners]) {
-      try {
-        listener(machine);
-      } catch {
-        // telemetry-exempt: one listener failing must not stop the others
-      }
-    }
-  }
+  for (const machine of changed) reachableListeners.emitToCurrent(machine);
 }
 
 /**
@@ -562,10 +555,7 @@ export function canReachMachine(machine: string): boolean {
 }
 
 /** Told each time requests to a machine become possible, or a route that dropped while it stayed reachable opens again, with its lowercased fingerprint (#3613). */
-export function onMachineReachable(listener: (machine: string) => void): () => void {
-  reachableListeners.add(listener);
-  return () => { reachableListeners.delete(listener); };
-}
+export const onMachineReachable = reachableListeners.on;
 
 /** Discovered but unpaired services visible on the LAN. */
 export interface DiscoveredService {
@@ -1140,44 +1130,27 @@ function setState(
   });
   publishRemoteAgentEvent(sat.fingerprint, 'connection');
   broadcastSatellitesChanged();
-  if (prev !== 'connected' && state === 'connected') {
-    for (const listener of [...connectedListeners]) {
-      try {
-        listener(sat.fingerprint.toLowerCase());
-      } catch {
-        // telemetry-exempt: one listener failing must not stop the others
-      }
-    }
-  }
+  if (prev !== 'connected' && state === 'connected') connectedListeners.emitToCurrent(sat.fingerprint.toLowerCase());
   noteReachability();
 }
 
-const connectedListeners = new Set<(machine: string) => void>();
+const connectedListeners = listenerSet<[machine: string]>();
 
 /** Told each time a connection to a machine opens, with its lowercased fingerprint (#3064). */
-export function onSatelliteConnected(listener: (machine: string) => void): () => void {
-  connectedListeners.add(listener);
-  return () => { connectedListeners.delete(listener); };
-}
+export const onSatelliteConnected = connectedListeners.on;
 
-const snapshotListeners = new Set<(machine: string) => void>();
+const snapshotListeners = listenerSet<[machine: string]>();
 
 /** Told each time a machine's snapshot arrives (each connect, and after changes), with its lowercased fingerprint. */
-export function onSatelliteSnapshot(listener: (machine: string) => void): () => void {
-  snapshotListeners.add(listener);
-  return () => { snapshotListeners.delete(listener); };
-}
+export const onSatelliteSnapshot = snapshotListeners.on;
 
-const remoteHelperRoutingListeners = new Set<(machine: string, providers: Record<string, unknown>) => void>();
+const remoteHelperRoutingListeners = listenerSet<[machine: string, providers: Record<string, unknown>]>();
 
 /**
  * Told opportunistically when an existing remote helper-routing read returns
  * provider quota views (#4764). Never starts a probe or extra network call.
  */
-export function onRemoteHelperRoutingRead(listener: (machine: string, providers: Record<string, unknown>) => void): () => void {
-  remoteHelperRoutingListeners.add(listener);
-  return () => { remoteHelperRoutingListeners.delete(listener); };
-}
+export const onRemoteHelperRoutingRead = remoteHelperRoutingListeners.on;
 
 function satelliteFor(machine: string): SatelliteConnectionInternal | undefined {
   const fp = machine.toLowerCase();
@@ -1651,9 +1624,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
         broadcastSatellitesChanged();
         broadcastSatelliteEvent(sat.id, 'snapshot', incoming);
         publishRemoteAgentEvent(sat.fingerprint, 'snapshot');
-        for (const listener of [...snapshotListeners]) {
-          try { listener(sat.fingerprint.toLowerCase()); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-        }
+        snapshotListeners.emitToCurrent(sat.fingerprint.toLowerCase());
         if (omitted) void fetchOmittedCanvases(sat);
         fetchSatelliteLeftOutIcons(sat);
       }
@@ -3645,14 +3616,8 @@ export async function requestMobileRead(fingerprint: string, resource: string, i
   if (resource === 'helper-routing' && response.body && typeof response.body === 'object' && !Array.isArray(response.body)) {
     const providers = (response.body as { providers?: unknown }).providers;
     if (providers && typeof providers === 'object' && !Array.isArray(providers)) {
-      const fp = (satelliteFor(fingerprint)?.fingerprint ?? fingerprint).toLowerCase();
-      for (const listener of [...remoteHelperRoutingListeners]) {
-        try {
-          listener(fp, providers as Record<string, unknown>);
-        } catch {
-          // telemetry-exempt: an observer failure must never break the helper-routing read
-        }
-      }
+      // An observer that fails never breaks the read.
+      remoteHelperRoutingListeners.emitToCurrent((satelliteFor(fingerprint)?.fingerprint ?? fingerprint).toLowerCase(), providers as Record<string, unknown>);
     }
   }
   return response.body;
