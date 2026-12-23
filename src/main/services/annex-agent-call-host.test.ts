@@ -210,6 +210,13 @@ describe('durable Annex host integration', () => {
     expect(record).not.toContain('SECRET_PAYLOAD');
   });
 
+  it('records why a recipient that waits for an answer took nothing', async () => {
+    await reportAnnexDeliveryFailure({ ...notice, state: 'refused', reason: 'target_waiting_for_answer' });
+    const record = JSON.stringify(mocks.records.get('annex-delivery:call'));
+    expect(record).toContain('waiting for an answer in its terminal. Send new work once someone has answered it there');
+    expect(record).toContain('This delivery will not retry');
+  });
+
   it.each(['stopping', 'ordinary'] as const)('propagates notice send errors: %s', async mode => {
     const error = mode === 'stopping' ? Object.assign(new Error('stopping'), { code: 'agent_stopping' }) : new Error('ordinary');
     mocks.runtime = { kind: 'chat', isRunning: () => true, getState: () => 'idle',

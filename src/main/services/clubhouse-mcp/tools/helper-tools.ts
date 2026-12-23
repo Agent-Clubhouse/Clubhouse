@@ -57,6 +57,7 @@ import { agentRegistry, type LaunchAccess } from '../../agent-registry';
 import { startDurableCreation } from '../../agent-creation';
 import * as agentSystem from '../../agent-system';
 import { getAgentRuntime } from '../../agent-runtime';
+import { isAgentWaitingError, waitsForAnswer } from '../../agent-runtime/terminal-input-guard';
 import { findGitCommonDir, getDefaultBranch, getGitInfo } from '../../git-service';
 import { withoutClubhouseOwnedChanges } from '../../clubhouse-owned-files';
 import { listAllHelpers, listHelpersEverywhere, type HelperEntry } from '../../helper-index';
@@ -285,14 +286,16 @@ async function resolveTargetProject(homePath: string, orchestratorId: string, re
  */
 function notifyOrchestrator(orchestratorId: string, text: string): void {
   const deliver = () => deliverHelperUpdate(orchestratorId, `[Clubhouse] ${text}`, { fromClubhouse: true, text });
+  const keep = () => keepForOwner(orchestratorId, { kind: 'message', text: `[Clubhouse] ${text}`, routed: [{ fromClubhouse: true, text }] });
   const delivery = hasFederationInputScope()
     ? withFederationInputs(captureFederationInputs().map((r) => ({ ...r, targetId: orchestratorId })), deliver)
     : deliver();
   delivery.then((delivery) => {
-    if (delivery === 'delivered') return;
     // Asleep or stopping: the notice waits for its next wake rather than being lost.
-    keepForOwner(orchestratorId, { kind: 'message', text: `[Clubhouse] ${text}`, routed: [{ fromClubhouse: true, text }] });
+    if (delivery !== 'delivered') keep();
   }).catch((err: unknown) => {
+    // Waiting for an answer in its terminal, so nothing was typed: the notice goes with its next turn.
+    if (isAgentWaitingError(err)) return keep();
     // telemetry-exempt: logged; an undelivered update must not fail the start
     appLog('core:mcp', 'warn', 'Helper update not delivered', {
       meta: { orchestratorId, error: errorText(err) },
@@ -1752,7 +1755,9 @@ async function messageParent(agentId: string, args: Record<string, unknown>): Pr
     routed: [{ sender: { agentId: self.id, name: self.name }, text }], helperId: self.id, helperName: self.name,
   });
   if (delivery === 'queued') {
-    appLog('core:mcp', 'info', 'message_parent: kept for a sleeping owner', { meta: { agentId, ownerId: owner.ownerId, length: text.length } });
+    const waiting = waitsForAnswer(owner.ownerId);
+    appLog('core:mcp', 'info', 'message_parent: kept for the owner', { meta: { agentId, ownerId: owner.ownerId, waiting, length: text.length } });
+    if (waiting) return textResult(`${owner.ownerName} is waiting for an answer in its terminal. Your message is kept and reaches it when its current turn ends or its next one starts. Don't send it again.`);
     return textResult(`${owner.ownerName} is asleep. Your message waits and reaches it when it wakes.`);
   }
   appLog('core:mcp', 'info', 'message_parent: delivered', { meta: { agentId, parentId: owner.ownerId, length: text.length } });

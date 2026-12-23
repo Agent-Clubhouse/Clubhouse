@@ -13,7 +13,10 @@ const evalStore = {
   handoff: vi.fn(async (..._args: unknown[]) => {}),
   dispose: vi.fn(async (..._args: unknown[]) => {}),
 };
-import { flushOwnerInbox, listPending, _setOwnerInboxDepsForTesting } from '../../helper-ownership/owner-inbox';
+import { flushOwnerInbox, listPending, _reloadOwnerInboxForTesting, _setOwnerInboxDepsForTesting } from '../../helper-ownership/owner-inbox';
+import { startOwnerDelivery, stopOwnerDelivery } from '../../helper-ownership/owner-delivery';
+import { guardTerminalInput } from '../../agent-runtime/terminal-input-guard';
+import { terminalPromptState } from '../../terminal-prompt-state';
 import { rerouteOnWake } from '../../helper-ownership/reroute-wake-notes';
 
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
@@ -242,6 +245,7 @@ vi.mock('../../agent-runtime', () => ({
       getState: () => 'idle',
       sendMessage: async (text: string) => {
         if (refusing.has(id)) throw new AgentStoppingError(id);
+        guardTerminalInput(id)();
         sent.set(id, [...(sent.get(id) ?? []), text]);
         return { delivered: true };
       },
@@ -2972,6 +2976,41 @@ describe('start approvals', () => {
     expect(mockStartDurableCreation).not.toHaveBeenCalled();
   });
 
+  it('a notice for an orchestrator that waits for an answer is kept through a restart, then given once', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-inbox-'));
+    _setOwnerInboxDepsForTesting({ file: () => path.join(dir, 'inbox.json'), now: () => Date.now() });
+    const turnEnds = () => {
+      publishFromHookEvent('orch', { kind: 'notification', rawName: 'UserPromptSubmit' });
+      publishFromHookEvent('orch', { kind: 'stop', rawName: 'Stop' });
+    };
+    try {
+      startOwnerDelivery();
+      const id = await ask();
+      terminalPromptState.hookTimedOut('orch');
+      expect(await declineHelperStart(PROJECT, id)).toEqual({ ok: true, message: 'Declined' });
+      await vi.waitFor(() => expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', text: expect.stringContaining('The user declined your request') })]));
+      expect(sent.get('orch')).toBeUndefined();
+
+      await flushOwnerInbox();
+      _reloadOwnerInboxForTesting();
+      expect(listPending()).toHaveLength(1);
+
+      terminalPromptState.clear('orch');
+      turnEnds();
+      await vi.waitFor(() => expect(listPending()).toEqual([]));
+      turnEnds();
+      await flushOwnerInbox();
+      expect(sent.get('orch')).toEqual([expect.stringContaining('The user declined your request')]);
+    } finally {
+      terminalPromptState.clear('orch');
+      stopOwnerDelivery();
+      forgetHookTurn('orch');
+      await flushOwnerInbox();
+      _setOwnerInboxDepsForTesting(null);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('refuses an unknown request and one from another project', async () => {
     expect((await approveHelperStart(PROJECT, 'hstart_nope')).ok).toBe(false);
     expect((await declineHelperStart(PROJECT, 'hstart_nope')).ok).toBe(false);
@@ -3365,6 +3404,20 @@ describe('message_parent', () => {
       expect(result.isError).toBeFalsy();
       expect(result.content[0].text).toBe('Orch is asleep. Your message waits and reaches it when it wakes.');
       expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', kind: 'message', helperId: 'mine' })]);
+    });
+
+    it('keeps the message for a parent that waits for an answer, and says so', async () => {
+      addAgent({ id: 'mine', name: 'Mine', parentAgentId: 'orch' });
+      runAgent('mine', false);
+      terminalPromptState.hookTimedOut('orch');
+      try {
+        const result = await callTool('mine', 'message_parent', { text: 'hi' });
+        expect(result.isError).toBeFalsy();
+        expect(result.content[0].text).toContain('Orch is waiting for an answer in its terminal. Your message is kept');
+        expect(result.content[0].text).not.toContain('asleep');
+        expect(sent.get('orch')).toBeUndefined();
+        expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', text: '[FROM HELPER:Mine (mine)] hi' })]);
+      } finally { terminalPromptState.clear('orch'); }
     });
 
     it('keeps the message for a sleeping parent instead of dropping it', async () => {
