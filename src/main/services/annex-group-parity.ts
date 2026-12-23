@@ -72,40 +72,22 @@ function getDefaultDeps() {
     operations: async (id: string) => (await import('./group-project-host')).groupProjectHost.operations(id),
     estimateTrim: async (id: string, maxPerTopic: number, maxTotal: number) => (await import('./group-project-host')).groupProjectHost.estimateTrim(id, maxPerTopic, maxTotal),
     describeMembership: async (id: string) => (await import('./group-project-membership')).describeMembership(id),
-    previewAutoJoin: async (scope: GroupProjectScope, options?: GroupProjectMembershipOptions) => {
-      const mod = await import('./group-project-membership');
-      return options !== undefined ? mod.previewAutoJoin(scope, options) : mod.previewAutoJoin(scope);
-    },
-    listCoverage: async (groupProjectId?: string) => {
-      const mod = await import('./group-project-coverage');
-      return groupProjectId !== undefined ? mod.listCoverage(groupProjectId) : mod.listCoverage();
-    },
+    previewAutoJoin: async (scope: GroupProjectScope, options?: GroupProjectMembershipOptions) => (await import('./group-project-membership')).previewAutoJoin(scope, options),
+    listCoverage: async (groupProjectId?: string) => (await import('./group-project-coverage')).listCoverage(groupProjectId),
     describeRoster: async (id: string) => (await import('./group-project-roster')).groupProjectRoster.describe(id),
     dismissRefusals: async (id: string) => (await import('./group-project-host')).groupProjectHost.dismissRefusals(id),
-    setRetention: async (id: string, maxPerTopic: number, maxTotal: number, options?: { withinExclusive?: boolean }) => {
-      const host = (await import('./group-project-host')).groupProjectHost;
-      return options !== undefined ? host.setRetention(id, maxPerTopic, maxTotal, options) : host.setRetention(id, maxPerTopic, maxTotal);
-    },
-    answerAutoJoinOffer: async (id: string, accept: boolean, options?: RunOptions) => {
-      const mod = await import('./group-project-membership');
-      return options !== undefined ? mod.answerAutoJoinOffer(id, accept, options) : mod.answerAutoJoinOffer(id, accept);
-    },
-    addMember: async (id: string, agentId: string, options?: RunOptions) => {
-      const mod = await import('./group-project-membership');
-      return options !== undefined ? mod.addMember(id, agentId, options) : mod.addMember(id, agentId);
-    },
-    excludeMember: async (id: string, agentId: string, options?: RunOptions) => {
-      const mod = await import('./group-project-membership');
-      return options !== undefined ? mod.excludeMember(id, agentId, options) : mod.excludeMember(id, agentId);
-    },
-    confirmUnlinkedMembers: async (id: string, confirmLeaving: string[], options?: RunOptions) => {
-      const mod = await import('./group-project-membership');
-      return options !== undefined ? mod.confirmUnlinkedMembers(id, confirmLeaving, options) : mod.confirmUnlinkedMembers(id, confirmLeaving);
-    },
-    setAutomaticMembership: async (id: string, options: GroupProjectMembershipOptions, runOptions?: RunOptions) => {
-      const mod = await import('./group-project-membership');
-      return runOptions !== undefined ? mod.setAutomaticMembership(id, options, runOptions) : mod.setAutomaticMembership(id, options);
-    },
+    setRetention: async (id: string, maxPerTopic: number, maxTotal: number, options?: { withinExclusive?: boolean }) => (
+      (await import('./group-project-host')).groupProjectHost.setRetention(id, maxPerTopic, maxTotal, options)
+    ),
+    answerAutoJoinOffer: async (id: string, accept: boolean, options?: RunOptions) => (await import('./group-project-membership')).answerAutoJoinOffer(id, accept, options),
+    addMember: async (id: string, agentId: string, options?: RunOptions) => (await import('./group-project-membership')).addMember(id, agentId, options),
+    excludeMember: async (id: string, agentId: string, options?: RunOptions) => (await import('./group-project-membership')).excludeMember(id, agentId, options),
+    confirmUnlinkedMembers: async (id: string, confirmLeaving: string[], options?: RunOptions) => (
+      (await import('./group-project-membership')).confirmUnlinkedMembers(id, confirmLeaving, options)
+    ),
+    setAutomaticMembership: async (id: string, options: GroupProjectMembershipOptions, runOptions?: RunOptions) => (
+      (await import('./group-project-membership')).setAutomaticMembership(id, options, runOptions)
+    ),
     listCreateHosts: async () => (await import('./group-project-remote-create')).groupProjectRemoteCreate.listHosts(),
     createOnHost: async (
       host: string, name: string, options: GroupProjectCreateOptions | undefined, retryOf: string | undefined, commitGuard: RemoteCreateCommitGuard,
@@ -123,10 +105,9 @@ function getDefaultDeps() {
     },
     getAgentRuntime: async (agentId: string): Promise<GroupParityRuntimeHandle | null> => (await import('./agent-runtime')).getAgentRuntime(agentId) ?? null,
     getPasteSubmitTiming: async (orchestrator: string) => (await import('../orchestrators')).getProvider(orchestrator)?.getPasteSubmitTiming(),
-    injectPtyText: async (agentId: string, message: string, timing: PasteSubmitTiming, beforeInput?: () => void) => {
-      const mod = await import('./agent-runtime/pty-input');
-      return beforeInput ? mod.injectPtyText(agentId, message, timing, beforeInput) : mod.injectPtyText(agentId, message, timing);
-    },
+    injectPtyText: async (agentId: string, message: string, timing: PasteSubmitTiming, beforeInput?: () => void) => (
+      (await import('./agent-runtime/pty-input')).injectPtyText(agentId, message, timing, beforeInput)
+    ),
     exclusive: async <T>(id: string, fn: () => Promise<T>): Promise<T> => (await import('./group-project-host')).groupProjectHost.exclusive(id, () => fn()),
     withGroupWriteScope: async <T>(scope: GroupWriteScope, run: () => Promise<T>): Promise<T> => (await import('./group-project-write-authority')).withGroupWriteScope(scope, run),
   };

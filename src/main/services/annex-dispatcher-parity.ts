@@ -70,11 +70,7 @@ function getDefaultDeps(): AnnexDispatcherParityHostDeps {
     readDispatcherTeaching: async () => (await import('./dispatcher/dispatcher-teaching')).readDispatcherTeaching(),
     checkDispatcherBehavior: async (provider, level) => (await import('./dispatcher/dispatcher-setup')).checkDispatcherBehavior(provider, level),
     setDispatcherSetupStatus: async (status) => (await import('./dispatcher/dispatcher-service')).setDispatcherSetupStatus(status),
-    completeDispatcherSetup: async (input, options) => (
-      options === undefined
-        ? (await import('./dispatcher/dispatcher-service')).completeDispatcherSetup(input)
-        : (await import('./dispatcher/dispatcher-service')).completeDispatcherSetup(input, options)
-    ),
+    completeDispatcherSetup: async (input, options) => (await import('./dispatcher/dispatcher-service')).completeDispatcherSetup(input, options),
     tryDispatcherPersonality: async (req) => (await import('./dispatcher/dispatcher-setup')).tryDispatcherPersonality(req),
   };
 }

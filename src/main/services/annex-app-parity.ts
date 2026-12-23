@@ -135,24 +135,14 @@ function getDefaultDeps() {
     isFeedbackEnabled: () => framebriar.isFeedbackEnabled(),
     getStoppedFeedbackStatus: () => stoppedFeedbackStatus(),
     getFeedbackStatus: () => framebriar.getFeedbackService().currentStatus(),
-    connectFeedback: async (invitation: string, assertAuthorized?: () => void) => {
-      const fb = await import('./framebriar');
-      const svc = fb.getFeedbackService();
-      return assertAuthorized ? svc.connect(invitation, assertAuthorized) : svc.connect(invitation);
-    },
-    disconnectFeedback: async (assertAuthorized?: () => void) => {
-      const fb = await import('./framebriar');
-      const svc = fb.getFeedbackService();
-      return assertAuthorized ? svc.disconnect(assertAuthorized) : svc.disconnect();
-    },
+    connectFeedback: async (invitation: string, assertAuthorized?: () => void) =>
+      framebriar.getFeedbackService().connect(invitation, assertAuthorized),
+    disconnectFeedback: async (assertAuthorized?: () => void) =>
+      framebriar.getFeedbackService().disconnect(assertAuthorized),
     releaseHeldFeedback: (releaseToken: string, assertAuthorized?: () => void) =>
-      assertAuthorized
-        ? framebriar.getFeedbackService().releaseHeldReports(releaseToken, assertAuthorized)
-        : framebriar.getFeedbackService().releaseHeldReports(releaseToken),
+      framebriar.getFeedbackService().releaseHeldReports(releaseToken, assertAuthorized),
     clearHeldFeedback: (clearToken: string, assertAuthorized?: () => void) =>
-      assertAuthorized
-        ? framebriar.getFeedbackService().clearHeldReports(clearToken, assertAuthorized)
-        : framebriar.getFeedbackService().clearHeldReports(clearToken),
+      framebriar.getFeedbackService().clearHeldReports(clearToken, assertAuthorized),
     recordSettingsChanged: (section: Parameters<typeof settingsChanged>[0]) => settingsChanged(section),
     broadcastSnapshotRefresh: () => {},
   };
