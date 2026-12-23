@@ -265,7 +265,7 @@ describe('one-shot controller helpers through all three production adapters', ()
     expect(checkControllerHelperLimitFor).toHaveBeenCalledWith('controller', '/dispatcher');
     expect(withStartLock).toHaveBeenCalledTimes(1);
     if (feature === 'summary') {
-      expect(planControllerHelperStart).toHaveBeenCalledWith({ cli: 'auto', autoLevel: 'minimum', orchestratorId: 'controller' });
+      expect(planControllerHelperStart).toHaveBeenCalledWith({ cli: 'auto', autoLevel: 'minimum' });
       expect(commitAutoDecision).toHaveBeenCalledWith('summary-decision', 'helper-1');
       expect(settleAutoDecision).toHaveBeenCalledWith('summary-decision', 'started');
       expect(agentConfig.disposeHelper).toHaveBeenCalledWith('/dispatcher-helpers', 'helper-1', { force: true });
