@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, useCallback, useMemo, type ReactNode } from 'react';
+import { useBusy } from '../../hooks/useSaving';
 
 import type { SourceControlProvider, ProjectAgentDefaults, ProjectAgentDefaultsPatch, ProjectConfigBreakdown } from '../../../shared/types';
 import { ipcErrorMessage } from '../../utils/ipc-error';
@@ -126,8 +127,7 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
   const [values, setValues] = useState<EditorValues>(EMPTY_VALUES);
   const [baseline, setBaseline] = useState<EditorValues>(EMPTY_VALUES);
   const [hadFreeAgentMode, setHadFreeAgentMode] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const { busy: saving, error: saveError, run } = useBusy();
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const loadSeq = useRef(0);
@@ -194,19 +194,12 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
 
   const handleSave = async () => {
     const saved = values;
-    setSaving(true);
-    setSaveError(null);
-    try {
+    const written = await run(async () => {
       await window.clubhouse.agentSettings.saveProjectUserDefaults(projectPath, patchFrom(saved, baseline, hadFreeAgentMode));
-    } catch (err) {
-      setSaveError(ipcErrorMessage(err));
-      setSaving(false);
-      return;
-    }
-    setBaseline(saved);
-    setHadFreeAgentMode(false);
-    setSaving(false);
-    await load();
+      setBaseline(saved);
+      setHadFreeAgentMode(false);
+    }, ipcErrorMessage);
+    if (written) await load();
   };
 
   if (loadError && !loaded) {

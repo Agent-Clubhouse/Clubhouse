@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { readThen } from '../../hooks/useRead';
+import { useBusy } from '../../hooks/useSaving';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { useAgentStore } from '../../stores/agentStore';
 import { isRemoteProjectId, parseNamespacedId } from '../../stores/remoteProjectStore';
@@ -8,13 +9,12 @@ import { isRemoteProjectId, parseNamespacedId } from '../../stores/remoteProject
 export function AgentConfigRecoveryNotice({ projectId, projectPath }: { projectId: string; projectPath: string }) {
   const [info, setInfo] = useState<{ backupAgents: unknown[]; recoveryRequired?: boolean } | null>(null);
   const [confirm, setConfirm] = useState(false);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { busy, error, setError, run } = useBusy();
   const remote = isRemoteProjectId(projectId);
   const remoteParts = remote ? parseNamespacedId(projectId) : null;
   const remoteValid = !!(remoteParts?.satelliteId && remoteParts.agentId);
   useEffect(() => {
-    setInfo(null); setError('');
+    setInfo(null); setError(null);
     if (remote) {
       if (!remoteValid || !remoteParts || typeof window.clubhouse.annexClient?.agentBackupInfo !== 'function') return;
       // Passive remote check: the host may be offline or older without this route.
@@ -25,8 +25,8 @@ export function AgentConfigRecoveryNotice({ projectId, projectPath }: { projectI
   }, [projectId, projectPath, remote, remoteValid, remoteParts?.satelliteId, remoteParts?.agentId]);
   if ((remote && !remoteValid) || (!info?.recoveryRequired && !error)) return null;
   const restore = async () => {
-    setConfirm(false); setBusy(true); setError('');
-    try {
+    setConfirm(false);
+    await run(async () => {
       if (remote) {
         if (!remoteParts?.satelliteId || !remoteParts.agentId) return;
         await window.clubhouse.annexClient.agentRestoreFromBackup(remoteParts.satelliteId, remoteParts.agentId);
@@ -36,8 +36,7 @@ export function AgentConfigRecoveryNotice({ projectId, projectPath }: { projectI
         setInfo(null);
         await useAgentStore.getState().loadDurableAgents(projectId, projectPath);
       }
-    } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
-    finally { setBusy(false); }
+    });
   };
   return <div role="alert" className="m-3 p-3 rounded border border-ctp-yellow/40 text-xs text-ctp-yellow" data-testid="agent-config-recovery">
     <p>Can’t verify saved agent settings. The available records are shown without changing the saved file. Restore the saved backup before starting an agent, or repair .clubhouse/agents.json.</p>

@@ -8,6 +8,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { readThen } from '../../hooks/useRead';
+import { useBusy } from '../../hooks/useSaving';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { MAX_HELPER_LIMIT } from '../../../shared/orchestration-policy';
 import { isListed, type ManagedResult } from '../../../shared/managed-agents-types';
@@ -40,25 +41,18 @@ function formatWhen(iso: string | undefined): string {
 /** One saved choice: read once, shown as soon as it is picked, and put back when the save fails. */
 function useManagedChoice<T>(read: () => Promise<ManagedResult<T>>, write: (value: T) => Promise<ManagedResult<unknown>>, action: ChromeAction) {
   const [value, setValue] = useState<T | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, error, setError, run } = useBusy();
   // A failure is shown under the field.
   useEffect(() => readThen(() => unwrap(read()), setValue, (err) => setError(errorText(err))), []);
 
   const choose = async (next: T) => {
     const previous = value;
     setValue(next);
-    setError(null);
-    setSaving(true);
-    try {
-      await unwrap(write(next));
-    } catch (err) {
+    await run(() => unwrap(write(next)), (err) => {
       reportChromeActionFailed(action, err);
-      setError(errorText(err));
       setValue(previous);
-    } finally {
-      setSaving(false);
-    }
+      return errorText(err);
+    });
   };
   return { value, error, saving, choose };
 }
@@ -125,8 +119,7 @@ export function HelpersSettingsView({ hideComputerSelect = false }: { hideComput
 function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }) {
   const { cap, loaded } = useGlobalHelperCap();
   const [draft, setDraft] = useState('');
-  const [capError, setCapError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, error: capError, setError: setCapError, run } = useBusy();
   useEffect(() => { if (loaded) setDraft(String(cap)); }, [cap, loaded]);
   useEffect(() => { onDirty(loaded && draft !== String(cap)); return () => onDirty(false); }, [draft, cap, loaded, onDirty]);
 
@@ -135,16 +128,11 @@ function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }
     if ('error' in parsed) { setCapError(parsed.error); return; }
     setCapError(null);
     if (parsed.value === cap) return;
-    setSaving(true);
-    try {
-      await window.clubhouse.app.saveOrchestrationSettings({ globalHelperCap: parsed.value });
-    } catch (err) {
+    await run(() => window.clubhouse.app.saveOrchestrationSettings({ globalHelperCap: parsed.value }), (err) => {
       reportChromeActionFailed('helpers_global_cap_save', err);
-      setCapError(`Couldn’t save. ${err instanceof Error ? err.message : String(err)}`);
       setDraft(String(cap));
-    } finally {
-      setSaving(false);
-    }
+      return `Couldn’t save. ${errorText(err)}`;
+    });
   };
 
   const projects = useProjectStore((s) => s.projects);
@@ -190,7 +178,7 @@ function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }
       if (!result.ok) setRemoveError(result.message);
     } catch (err) {
       reportChromeActionFailed('helpers_orphan_remove', err);
-      setRemoveError(err instanceof Error ? err.message : String(err));
+      setRemoveError(errorText(err));
     }
     setNonce((n) => n + 1);
   }, []);
@@ -205,7 +193,7 @@ function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }
       }
     } catch (err) {
       reportChromeActionFailed('helpers_orphans_clear_all', err);
-      setRemoveError(err instanceof Error ? err.message : String(err));
+      setRemoveError(errorText(err));
     }
     setClearing(null);
     setNonce((n) => n + 1);

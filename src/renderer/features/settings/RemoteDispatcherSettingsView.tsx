@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useBusy } from '../../hooks/useSaving';
 import type { MobileDispatcherSettings } from '../../../main/services/mobile-dispatcher-settings';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
@@ -70,8 +71,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
   const [role, setRole] = useState('chat');
   const [roleDraft, setRoleDraft] = useState({ provider: '', model: 'default', effort: '', contextWindow: '' });
   const [modelDirty, setModelDirty] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useBusy();
   const [notice, setNotice] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<'clearChat' | 'forgetEverything' | null>(null);
@@ -130,19 +130,11 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
     if (connected) void load();
   }, [satelliteId, connected]);
 
-  const act = async (label: string, action: () => Promise<void>) => {
-    setBusy(true);
-    setError(null);
+  const act = (label: string, action: () => Promise<void>) => run(async () => {
     setNotice(null);
-    try {
-      await action();
-      setNotice(label);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    await action();
+    setNotice(label);
+  });
 
   const switchEnabled = (next: boolean): void => void act('Host confirmed the Dispatcher setting.', async () => {
     const result = await remoteCommand<{ enabled?: boolean }>(satelliteId, { type: 'dispatcher.setEnabled', enabled: next });

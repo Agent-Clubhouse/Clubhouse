@@ -13,6 +13,7 @@ import { CompactControlTrigger, ControlPopover, ControlDetails, ControlSelection
  */
 
 import { useRef, useState } from 'react';
+import { useBusy } from '../../hooks/useSaving';
 import {
   DISPATCHER_BEHAVIORS,
   DISPATCHER_BEHAVIOR_LABELS,
@@ -45,8 +46,7 @@ export interface BehaviorChipProps {
 export function BehaviorChip({ behavior, providerName, onChange, onSetUpAuto, compact, modelsByHand = false }: BehaviorChipProps) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, run } = useBusy();
   const current = behavior.level;
   const label = DISPATCHER_BEHAVIOR_LABELS[current].label;
   const note = modelsByHand ? MODELS_BY_HAND_NOTE : behaviorAutoNote(behavior.auto, providerName);
@@ -58,17 +58,10 @@ export function BehaviorChip({ behavior, providerName, onChange, onSetUpAuto, co
       setOpen(false);
       return;
     }
-    setSaving(true);
-    setError(null);
-    try {
+    await run(async () => {
       await onChange(level);
       setOpen(false);
-    } catch (err) {
-      // telemetry-exempt: shown in the menu, which keeps the saved level.
-      setError(`Couldn’t change it. ${ipcErrorMessage(err)}`);
-    } finally {
-      setSaving(false);
-    }
+    }, (err) => `Couldn’t change it. ${ipcErrorMessage(err)}`);
   };
 
   return (

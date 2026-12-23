@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { readThen } from '../../hooks/useRead';
+import { useBusy } from '../../hooks/useSaving';
 import type { HandoffTransferBounds } from '../../../shared/handoff-manifest';
 import { Button } from '../../components/Button';
 import { SettingsSection, settingsInput } from './SettingsLayout';
@@ -9,19 +10,18 @@ export function HandoffTransferSettingsSection({ projectId }: { projectId: strin
   const [saved, setSaved] = useState<HandoffTransferBounds>();
   const [total, setTotal] = useState('');
   const [perFile, setPerFile] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const { busy, error, setError, run } = useBusy();
   function loaded(value: HandoffTransferBounds) { setSaved(value); setTotal(String(value.totalBytes / MiB)); setPerFile(String(value.perFileBytes / MiB)); }
   useEffect(() => {
-    setSaved(undefined); setError('');
+    setSaved(undefined); setError(null);
     return readThen(() => window.clubhouse.project.getHandoffTransferBounds(projectId), loaded, () => setError('Handoff transfer limits could not be loaded.'));
   }, [projectId]);
   async function save() {
     if (!saved) return;
-    setBusy(true); setError('');
-    try { loaded(await window.clubhouse.project.setHandoffTransferBounds(projectId, { totalBytes: Number(total) * MiB, perFileBytes: Number(perFile) * MiB, maxFiles: saved.maxFiles })); }
-    catch { setError('Limits were not saved. Choose positive values up to 16,384 MiB, with the per-file limit no greater than the total.'); /* telemetry-exempt: one catch covers validation, host refusal, a failed write and the read after commit, so it can't tell a rejected save from an applied one; failed writes are counted in main */ }
-    finally { setBusy(false); }
+    // Not reported here: this covers validation, host refusal, a failed write and the read after commit, so it
+    // can't tell a rejected save from an applied one. Failed writes are counted in main.
+    await run(async () => loaded(await window.clubhouse.project.setHandoffTransferBounds(projectId, { totalBytes: Number(total) * MiB, perFileBytes: Number(perFile) * MiB, maxFiles: saved.maxFiles })),
+      () => 'Limits were not saved. Choose positive values up to 16,384 MiB, with the per-file limit no greater than the total.');
   }
   const changed = saved && (Number(total) * MiB !== saved.totalBytes || Number(perFile) * MiB !== saved.perFileBytes);
   return <SettingsSection title="Handoff transfer limits">

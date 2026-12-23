@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { readThen } from '../../hooks/useRead';
+import { useBusy } from '../../hooks/useSaving';
 import type { HandoffSecretSettings } from '../../../shared/handoff-secret-settings';
 import type { ActionRun } from '../../../shared/actions';
 import { Button } from '../../components/Button';
@@ -8,25 +9,18 @@ import { SettingsSection, settingsInput } from './SettingsLayout';
 export function HandoffSecretSettingsSection({ projectId }: { projectId: string }) {
   const [saved, setSaved] = useState<HandoffSecretSettings>();
   const [text, setText] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { busy, error, setError, run } = useBusy();
   const [history, setHistory] = useState<ActionRun[]>();
   useEffect(() => {
-    setSaved(undefined); setText(''); setError(''); setHistory(undefined);
+    setSaved(undefined); setText(''); setError(null); setHistory(undefined);
     return readThen(() => window.clubhouse.project.getHandoffSecretSettings(projectId), (value) => { setSaved(value); setText(value.notSecretPaths.join('\n')); },
       () => setError('Handoff secret settings could not be loaded.'));
   }, [projectId]);
-  async function save() {
-    setBusy(true); setError('');
-    try {
-      const next = await window.clubhouse.project.setHandoffSecretSettings(projectId, text.split('\n').map((line) => line.trim()).filter(Boolean));
-      setSaved(next); setText(next.notSecretPaths.join('\n')); setHistory(undefined);
-    } catch {
-      // telemetry-exempt: generic error is shown; raw diagnostics may contain secret file names.
-      setError('Exceptions were not saved. Use at most 100 unique, exact relative file paths. Action history must be available.');
-    }
-    finally { setBusy(false); }
-  }
+  const save = () => run(async () => {
+    const next = await window.clubhouse.project.setHandoffSecretSettings(projectId, text.split('\n').map((line) => line.trim()).filter(Boolean));
+    setSaved(next); setText(next.notSecretPaths.join('\n')); setHistory(undefined);
+    // Always this one text: raw diagnostics may contain secret file names.
+  }, () => 'Exceptions were not saved. Use at most 100 unique, exact relative file paths. Action history must be available.');
   async function showHistory() {
     try { setHistory((await Promise.all((saved?.historyActionIds ?? []).map((id) => window.clubhouse.actions.history(id)))).flat()); }
     catch {

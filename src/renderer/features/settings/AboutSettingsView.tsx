@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { SUPPORTED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
 import type { CliInstallStatus } from '../../../shared/types';
 import { Button } from '../../components/Button';
+import { useBusy } from '../../hooks/useSaving';
 import { SettingsPage, SettingsField, SettingsSection, SettingsBlock } from './SettingsLayout';
 
 const LOCAL_HOST = { kind: 'local' } as const;
@@ -23,8 +24,7 @@ const valueClass = 'text-xs text-ctp-subtext1 font-mono';
 
 function CliInstallField() {
   const [status, setStatus] = useState<CliInstallStatus | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useBusy();
 
   useEffect(() => {
     window.clubhouse.app.getCliInstallStatus().then(setStatus).catch(() => setStatus(null));
@@ -32,17 +32,7 @@ function CliInstallField() {
 
   if (!status?.supported) return null;
 
-  const change = async (action: () => Promise<CliInstallStatus>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      setStatus(await action());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const change = (action: () => Promise<CliInstallStatus>) => run(async () => setStatus(await action()));
 
   const help = error
     ? <span className="text-ctp-error">{error}</span>

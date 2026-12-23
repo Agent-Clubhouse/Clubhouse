@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { readThen } from '../../../hooks/useRead';
+import { useBusy } from '../../../hooks/useSaving';
 import type { ChangedFile, ChangesResult, CheckpointTurn, RevertResult } from '../../../../shared/chat-checkpoints';
 import type { BranchChanges } from '../../../../shared/git-branch';
 import type { RemoteChangedFile } from '../../../../shared/remote-agent-changes';
@@ -152,8 +153,7 @@ export function CheckpointChanges({ agentId, sessionId, refreshKey, scope }: {
   const [changes, setChanges] = useState<ChangesResult | null>(null);
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, error, setError, run: attempt } = useBusy();
 
   const lastTurn = turns.length ? turns[turns.length - 1] : undefined;
   const target = useMemo(() => {
@@ -191,9 +191,7 @@ export function CheckpointChanges({ agentId, sessionId, refreshKey, scope }: {
 
   const run = async (kind: Outcome['kind'], force = false) => {
     if (!lastTurn) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await attempt(async () => {
       const result = kind === 'undo'
         ? await window.clubhouse.chat.undoRevert(agentId, lastTurn.turnId)
         : await window.clubhouse.chat.revertTurn(agentId, lastTurn.turnId, force);
@@ -201,12 +199,7 @@ export function CheckpointChanges({ agentId, sessionId, refreshKey, scope }: {
       setConfirm(null);
       await load();
       setChanges(await window.clubhouse.chat.getChanges(agentId, { turnId: lastTurn.turnId }));
-    } catch (err) {
-      // telemetry-exempt: shown in the card; chat stays independent of telemetry (research §7.3).
-      setError(errorText(err));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const files = changes?.files ?? [];
