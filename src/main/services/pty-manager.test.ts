@@ -946,7 +946,7 @@ describe('pty-manager', () => {
       vi.useRealTimers();
     });
 
-    it('types no exit command into a prompt, and stops the agent sooner', async () => {
+    it('types nothing into a prompt, and stops the agent sooner', async () => {
       vi.useFakeTimers();
       await spawn('agent_gk_prompt', '/test', '/usr/local/bin/claude', []);
       mockProcess.write.mockClear();
@@ -954,12 +954,28 @@ describe('pty-manager', () => {
       terminalPromptState.hookTimedOut('agent_gk_prompt');
 
       gracefulKill('agent_gk_prompt');
-      expect(mockProcess.write.mock.calls).toEqual([['\x04']]);
+      expect(mockProcess.kill.mock.calls).toEqual([['SIGTERM']]);
+      vi.advanceTimersByTime(3000);
+      expect(mockProcess.kill.mock.calls).toEqual([['SIGTERM'], []]);
+      expect(mockProcess.write).not.toHaveBeenCalled();
+
+      vi.useRealTimers();
+    });
+
+    it('sends no EOF into a prompt that the exit command brought up', async () => {
+      vi.useFakeTimers();
+      await spawn('agent_gk_asks', '/test', '/usr/local/bin/claude', []);
+      mockProcess.write.mockClear();
+      mockProcess.kill.mockClear();
+
+      gracefulKill('agent_gk_asks');
+      terminalPromptState.hookTimedOut('agent_gk_asks');
+      vi.advanceTimersByTime(3000);
+      expect(mockProcess.write.mock.calls).toEqual([['/exit\r']]);
       vi.advanceTimersByTime(3000);
       expect(mockProcess.kill).toHaveBeenCalledWith('SIGTERM');
-      vi.advanceTimersByTime(3000);
-      expect(mockProcess.kill).toHaveBeenCalledWith();
-      expect(mockProcess.write).toHaveBeenCalledTimes(1);
+      terminalPromptState.clear('agent_gk_asks');
+      kill('agent_gk_asks');
 
       vi.useRealTimers();
     });
@@ -1186,7 +1202,7 @@ describe('pty-manager', () => {
       expect(mockProcess.write).toHaveBeenCalledWith('/exit\r');
     });
 
-    it('types no exit command into a prompt, sends SIGTERM first, and takes no longer', async () => {
+    it('types nothing into a prompt, sends SIGTERM at once, and takes no longer', async () => {
       vi.useFakeTimers();
       await spawnAndActivate('agent_ka_prompt');
       mockProcess.write.mockClear();
@@ -1194,10 +1210,9 @@ describe('pty-manager', () => {
       terminalPromptState.hookTimedOut('agent_ka_prompt');
 
       const done = killAll('/exit\r');
-      expect(mockProcess.write.mock.calls).toEqual([['\x04']]);
-      vi.advanceTimersByTime(1000);
-      expect(mockProcess.kill.mock.calls).toEqual([['SIGTERM']]);
-      vi.advanceTimersByTime(1000);
+      expect(mockProcess.write).not.toHaveBeenCalledWith('\x04');
+      expect(mockProcess.kill).toHaveBeenCalledWith('SIGTERM');
+      vi.advanceTimersByTime(2000);
       await done;
       vi.useRealTimers();
     });
