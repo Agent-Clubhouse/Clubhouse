@@ -507,20 +507,18 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
     zoneWiresOrigin: typeof _zoneWiresOrigin;
   } | undefined;
 
+  /** Change the active canvas and what the store shows of it. */
+  const patchActive = (update: (canvas: CanvasInstance) => Partial<CanvasInstance>): void => {
+    store.setState(updateActiveCanvas(store.getState(), update));
+  };
+
   const store = create<CanvasState>((set, get) => ({
     canvases: [initialCanvas],
     activeCanvasId: initialCanvas.id,
-    views: initialCanvas.views,
-    viewport: initialCanvas.viewport,
-    zoomedViewId: null,
-    selectedViewId: null,
+    ...syncDerivedState([initialCanvas], initialCanvas.id),
     selectedViewIds: [],
     wireDefinitions: [],
     zoneWireDefinitions: [],
-    minimapAutoHide: true,
-    elkAlgorithm: 'layered',
-    elkDirection: 'RIGHT',
-    layoutCenterId: null,
     loaded: false,
     dataOrigin: null,
     remoteSource: null,
@@ -1166,7 +1164,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
 
     addView: (type, position) => {
       let newViewId = '';
-      set(updateActiveCanvas(get(), (canvas) => {
+      patchActive((canvas) => {
         const existingNames = canvas.views.map((v) => v.displayName);
         const view = createViewOp(type, position, canvas.nextZIndex, existingNames);
         newViewId = view.id;
@@ -1177,13 +1175,13 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           views: type === 'zone' ? newViews : recomputeZones(newViews),
           nextZIndex: canvas.nextZIndex + 1,
         };
-      }));
+      });
       return newViewId;
     },
 
     addPluginView: (pluginId, pluginWidgetType, label, position, metadata, defaultSize) => {
       let newViewId = '';
-      set(updateActiveCanvas(get(), (canvas) => {
+      patchActive((canvas) => {
         const existingNames = canvas.views.map((v) => v.displayName);
         const view = createPluginViewOp(
           pluginId, pluginWidgetType, label, position,
@@ -1194,7 +1192,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           views: recomputeZones([...canvas.views, view]),
           nextZIndex: canvas.nextZIndex + 1,
         };
-      }));
+      });
       return newViewId;
     },
 
@@ -1265,27 +1263,21 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
     },
 
     resizeView: (viewId, size) => {
-      set(updateActiveCanvas(get(), (canvas) => ({
+      patchActive((canvas) => ({
         views: recomputeZones(updateViewSizeOp(canvas.views, viewId, size)),
-      })));
-    },
-
-    focusView: (viewId) => {
-      set(updateActiveCanvas(get(), (canvas) => {
-        const result = bringToFrontOp(canvas.views, viewId, canvas.nextZIndex);
-        return {
-          views: result.views,
-          nextZIndex: result.nextZIndex,
-        };
       }));
     },
 
+    focusView: (viewId) => {
+      patchActive((canvas) => bringToFrontOp(canvas.views, viewId, canvas.nextZIndex));
+    },
+
     updateView: (viewId, updates) => {
-      set(updateActiveCanvas(get(), (canvas) => ({
+      patchActive((canvas) => ({
         views: canvas.views.map((v) =>
           v.id === viewId ? { ...v, ...updates } as CanvasView : v
         ),
-      })));
+      }));
     },
 
     queryViews: (filter?) => {
@@ -1335,74 +1327,43 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
     },
 
     updateZoneTheme: (zoneId, themeId) => {
-      set(updateActiveCanvas(get(), (canvas) => ({
+      patchActive((canvas) => ({
         views: canvas.views.map((v) =>
           v.id === zoneId && v.type === 'zone'
             ? { ...v, themeId } as ZoneCanvasView
             : v,
         ),
-      })));
+      }));
     },
 
     // ── Viewport ─────────────────────────────────────────────────
 
-    setViewport: (viewport) => {
-      set(updateActiveCanvas(get(), () => ({
-        viewport: clampViewport(viewport),
-      })));
-    },
+    setViewport: (viewport) => patchActive(() => ({ viewport: clampViewport(viewport) })),
 
     // ── Minimap auto-hide ─────────────────────────────────────────
 
-    setMinimapAutoHide: (value) => {
-      set(updateActiveCanvas(get(), () => ({
-        minimapAutoHide: value,
-      })));
-    },
+    setMinimapAutoHide: (minimapAutoHide) => patchActive(() => ({ minimapAutoHide })),
 
     // ── ELK layout preferences ──────────────────────────────────
 
-    setElkAlgorithm: (value) => {
-      set(updateActiveCanvas(get(), () => ({
-        elkAlgorithm: value,
-      })));
-    },
-
-    setElkDirection: (value) => {
-      set(updateActiveCanvas(get(), () => ({
-        elkDirection: value,
-      })));
-    },
-
-    setLayoutCenterId: (value) => {
-      set(updateActiveCanvas(get(), () => ({
-        layoutCenterId: value,
-      })));
-    },
+    setElkAlgorithm: (elkAlgorithm) => patchActive(() => ({ elkAlgorithm })),
+    setElkDirection: (elkDirection) => patchActive(() => ({ elkDirection })),
+    setLayoutCenterId: (layoutCenterId) => patchActive(() => ({ layoutCenterId })),
 
     // ── Zoom ──────────────────────────────────────────────────────
 
-    zoomView: (viewId) => {
-      set(updateActiveCanvas(get(), () => ({
-        zoomedViewId: viewId,
-      })));
-    },
+    zoomView: (zoomedViewId) => patchActive(() => ({ zoomedViewId })),
 
     // ── Selection ────────────────────────────────────────────────
 
     selectView: (viewId) => {
-      set(updateActiveCanvas(get(), (canvas) => {
+      patchActive((canvas) => {
         if (viewId === null) {
           return { selectedViewId: null };
         }
         // Also bring selected view to front
-        const result = bringToFrontOp(canvas.views, viewId, canvas.nextZIndex);
-        return {
-          selectedViewId: viewId,
-          views: result.views,
-          nextZIndex: result.nextZIndex,
-        };
-      }));
+        return { selectedViewId: viewId, ...bringToFrontOp(canvas.views, viewId, canvas.nextZIndex) };
+      });
     },
 
     // ── Multi-selection ──────────────────────────────────────────
@@ -1425,12 +1386,12 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
     },
 
     moveViews: (positions) => {
-      set(updateActiveCanvas(get(), (canvas) => ({
+      patchActive((canvas) => ({
         views: recomputeZones(canvas.views.map((v) => {
           const newPos = positions.get(v.id);
           return newPos ? { ...v, position: clampPosition(newPos) } : v;
         })),
-      })));
+      }));
     },
   }));
   // Wire definitions can also change while removing views, or applying navigation. Track every local mutation centrally.
