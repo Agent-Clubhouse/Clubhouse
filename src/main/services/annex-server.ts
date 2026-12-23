@@ -12047,26 +12047,19 @@ interface CanvasInstanceJSON {
  * satellite must store originals so its renderer can resolve agents locally.
  */
 function stripNamespacedIds(updates: Record<string, unknown>): Record<string, unknown> {
-  const cleaned = { ...updates };
-  for (const key of ['agentId', 'projectId'] as const) {
-    if (typeof cleaned[key] === 'string') {
-      const parts = (cleaned[key] as string).split('||');
-      if (parts.length === 3 && parts[0] === 'remote') {
-        cleaned[key] = parts[2];
-      }
+  const withOwnIds = (fields: Record<string, unknown>): Record<string, unknown> => {
+    const cleaned = { ...fields };
+    for (const key of ['agentId', 'projectId']) {
+      const id = cleaned[key];
+      if (typeof id !== 'string') continue;
+      const parts = id.split('||');
+      if (parts.length === 3 && parts[0] === 'remote') cleaned[key] = parts[2];
     }
-  }
+    return cleaned;
+  };
+  const cleaned = withOwnIds(updates);
   if (cleaned.metadata && typeof cleaned.metadata === 'object') {
-    const meta = { ...(cleaned.metadata as Record<string, unknown>) };
-    for (const key of ['agentId', 'projectId'] as const) {
-      if (typeof meta[key] === 'string') {
-        const parts = (meta[key] as string).split('||');
-        if (parts.length === 3 && parts[0] === 'remote') {
-          meta[key] = parts[2];
-        }
-      }
-    }
-    cleaned.metadata = meta;
+    cleaned.metadata = withOwnIds(cleaned.metadata as Record<string, unknown>);
   }
   return cleaned;
 }
