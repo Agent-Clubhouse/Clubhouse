@@ -15,6 +15,7 @@ import type {
 import { pluginEventBus } from './plugin-events';
 import { pluginCommandRegistry } from './plugin-commands';
 import { pluginHotkeyRegistry } from './plugin-hotkeys';
+import { hasContextEnded, NOTHING_TO_DISPOSE } from './plugin-api-shared';
 import { useAgentStore } from '../stores/agentStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
@@ -71,6 +72,7 @@ export function createUIAPI(ctx: PluginContext): UIAPI {
 export function createCommandsAPI(ctx: PluginContext): CommandsAPI {
   return {
     register(commandId: string, handler: (...args: unknown[]) => void | Promise<void>): Disposable {
+      if (hasContextEnded(ctx)) return NOTHING_TO_DISPOSE;
       const fullId = `${ctx.pluginId}:${commandId}`;
       const disposable = pluginCommandRegistry.register(fullId, handler);
       ctx.subscriptions.push(disposable);
@@ -92,6 +94,7 @@ export function createCommandsAPI(ctx: PluginContext): CommandsAPI {
       defaultBinding: string,
       options?: { global?: boolean },
     ): Disposable {
+      if (hasContextEnded(ctx)) return NOTHING_TO_DISPOSE;
       const fullId = `${ctx.pluginId}:${commandId}`;
       const cmdDisposable = pluginCommandRegistry.register(fullId, handler);
       const hotkeyDisposable = pluginHotkeyRegistry.register(

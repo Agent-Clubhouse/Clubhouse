@@ -15,6 +15,7 @@ import type {
 import {
   registerCanvasWidgetType,
 } from './canvas-widget-registry';
+import { hasContextEnded, NOTHING_TO_DISPOSE } from './plugin-api-shared';
 
 export function createCanvasAPI(ctx: PluginContext, manifest?: PluginManifest, getPluginApi?: () => PluginAPI): CanvasAPI {
   const declaredWidgets = manifest?.contributes?.canvasWidgets ?? [];
@@ -30,6 +31,7 @@ export function createCanvasAPI(ctx: PluginContext, manifest?: PluginManifest, g
         );
       }
 
+      if (hasContextEnded(ctx)) return NOTHING_TO_DISPOSE;
       const disposable = registerCanvasWidgetType(ctx.pluginId, declaration, descriptor, getPluginApi?.());
       ctx.subscriptions.push(disposable);
       return disposable;
@@ -53,15 +55,15 @@ export function createCanvasAPI(ctx: PluginContext, manifest?: PluginManifest, g
 
 type WidgetQueryProvider = (filter?: CanvasWidgetFilter) => CanvasWidgetHandle[];
 
-let queryProvider: WidgetQueryProvider | null = null;
+/** The newest first, which is the one that counts. */
+let queryProviders: Array<WidgetQueryProvider | null> = [];
 
-/** Called by the canvas plugin to set the active query provider. Disposing clears it, unless another one was set since. */
+/** Called by the canvas plugin to set the active query provider. Disposing removes it, which brings back the one before. */
 export function setCanvasQueryProvider(provider: WidgetQueryProvider | null): Disposable {
-  queryProvider = provider;
-  return { dispose: () => { if (queryProvider === provider) queryProvider = null; } };
+  queryProviders = [provider, ...queryProviders];
+  return { dispose: () => { queryProviders = queryProviders.filter((each) => each !== provider); } };
 }
 
 function queryCanvasWidgets(filter?: CanvasWidgetFilter): CanvasWidgetHandle[] {
-  if (!queryProvider) return [];
-  return queryProvider(filter);
+  return queryProviders[0]?.(filter) ?? [];
 }

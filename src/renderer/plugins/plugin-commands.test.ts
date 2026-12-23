@@ -61,6 +61,23 @@ describe('PluginCommandRegistry', () => {
     expect(pluginCommandRegistry.has('test.same')).toBe(false);
   });
 
+  it('goes back to an earlier registration when a later one is disposed', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const [first, second, third] = [vi.fn(), vi.fn(), vi.fn()];
+    pluginCommandRegistry.register('test.layers', first);
+    const middle = pluginCommandRegistry.register('test.layers', second);
+    const last = pluginCommandRegistry.register('test.layers', third);
+
+    middle.dispose();
+    last.dispose();
+    last.dispose();
+    await pluginCommandRegistry.execute('test.layers');
+
+    expect(first).toHaveBeenCalledOnce();
+    expect(second).not.toHaveBeenCalled();
+    expect(third).not.toHaveBeenCalled();
+  });
+
   it('has() returns true for registered commands', () => {
     pluginCommandRegistry.register('test.exists', vi.fn());
     expect(pluginCommandRegistry.has('test.exists')).toBe(true);

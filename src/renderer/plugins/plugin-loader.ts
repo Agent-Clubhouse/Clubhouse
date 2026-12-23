@@ -13,10 +13,11 @@ import { useProjectStore } from '../stores/projectStore';
 import { validateManifest } from './manifest-validator';
 import { isSameManifest } from '../../shared/manifest-validator';
 import { createPluginAPI, computeWorkspaceRoot } from './plugin-api-factory';
-import { forgetPermissionViolations, handlePermissionViolation } from './plugin-api-shared';
+import { endContext, forgetPermissionViolations, handlePermissionViolation } from './plugin-api-shared';
 import { isPluginIsolationEnabled } from './isolation/gate';
 import { IsolatedPluginModuleError, pluginFrameHost } from './isolation/frame-host';
 import { installIsolatedHostBridge } from './isolation/host-forwarder';
+import { pluginCommandRegistry } from './plugin-commands';
 import { pluginHotkeyRegistry } from './plugin-hotkeys';
 import { getBuiltinPlugins, getDefaultEnabledIds } from './builtin';
 import { preRegisterFromManifest } from './canvas-widget-registry';
@@ -84,19 +85,28 @@ async function setHeldInMain(pluginId: string, held: boolean): Promise<void> {
 /**
  * Keeps an external plugin from starting while it asks for permissions the
  * person hasn't accepted: it waits for approval, or stays off when they already
- * said no to the same ones. Returns whether it was kept from starting.
+ * said no to the same ones. Returns whether it was kept from starting. If not,
+ * `start.stopped` gets what this stopped before the permissions were accepted.
  */
-async function holdForApproval(pluginId: string, fence?: PluginEffectFence): Promise<boolean> {
-  const entry = usePluginStore.getState().plugins[pluginId];
+async function holdForApproval(pluginId: string, fence?: PluginEffectFence, start?: PluginStart): Promise<boolean> {
+  let entry: PluginRegistryEntry | undefined = usePluginStore.getState().plugins[pluginId];
   if (!entry || entry.source === 'builtin') return false;
-  const missing = await permissionsToApprove(entry.manifest);
+  let missing = await permissionsToApprove(entry.manifest);
   await checkPluginEffect(fence);
+  if (missing.length > 0) {
+    const stopped = [...(start && !start.cancelled ? [start] : []), ...liveStarts(pluginId)];
+    // Nothing of it keeps running meanwhile.
+    await stopPlugin(pluginId, fence);
+    // It may have been approved, replaced or removed while it stopped.
+    entry = usePluginStore.getState().plugins[pluginId];
+    if (!entry || entry.status === 'incompatible') return true;
+    missing = await permissionsToApprove(entry.manifest);
+    if (start && missing.length === 0) start.stopped = stopped;
+  }
   if (missing.length === 0) {
     await setHeldInMain(pluginId, false);
     return false;
   }
-  // Nothing of it keeps running meanwhile.
-  await stopPlugin(pluginId, fence);
   const store = usePluginStore.getState();
   if (wereDeclined(pluginId, missing)) {
     store.setPendingPermissions(pluginId, undefined);
@@ -139,7 +149,7 @@ async function confirmManifestInMain(start: PluginStart, projectPath?: string): 
     return false;
   }
   store.registerPlugin(manifest, entry.source, entry.pluginPath, 'registered');
-  return !await holdForApproval(id);
+  return !await holdForApproval(id, undefined, start);
 }
 
 /**
@@ -196,8 +206,10 @@ function cleanupRetiredIsolatedSubscriptions(contextKey: string, pluginId: strin
   usePluginStore.getState().bumpContextRevision();
 }
 
+/** Removes what a context that ends for good subscribed to and registered. */
 function disposeSubscriptions(ctx: PluginContext): void {
   const { pluginId } = ctx;
+  endContext(ctx);
   // Emptied in place: the plugin's API adds to this same array.
   for (const sub of ctx.subscriptions.splice(0).reverse()) {
     try {
@@ -214,6 +226,7 @@ function disposeSubscriptions(ctx: PluginContext): void {
 interface PluginStart {
   entry: PluginRegistryEntry;
   projectId?: string;
+  projectPath?: string;
   ctx?: PluginContext;
   /** Its context was stopped, or a newer start of the same context began. */
   cancelled?: boolean;
@@ -225,6 +238,8 @@ interface PluginStart {
   mod?: PluginModule;
   /** Hotkeys registered for it from the manifest. */
   hotkeys: Disposable[];
+  /** The starts its approval check stopped, itself included, when nothing was left to approve in the end. */
+  stopped?: PluginStart[];
 }
 
 /** The starts that haven't ended yet. */
@@ -882,7 +897,7 @@ async function activatePluginNow(
   // The newest start of a context wins; an older one that is still under way undoes itself.
   // It counts from here, before anything is awaited, so stopping the plugin finds it.
   cancelStarts(pluginId, projectId);
-  const start: PluginStart = { entry, projectId, hotkeys: [] };
+  const start: PluginStart = { entry, projectId, projectPath, hotkeys: [] };
   startsUnderWay.add(start);
   let result: StartResult;
   try {
@@ -898,6 +913,22 @@ async function activatePluginNow(
       if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
     }
   }
+  for (const stopped of start.stopped ?? []) {
+    if (liveStarts(pluginId).some((other) => other.projectId === stopped.projectId)) continue;
+    if (stopped.projectId && !isStillOpen(stopped.projectId)) continue;
+    await activatePluginNow(pluginId, stopped.projectId, stopped.projectPath, fence);
+  }
+}
+
+/** Adds the default hotkeys of the manifest's commands, for those the plugin registered without registerWithHotkey(). */
+function registerManifestHotkeys({ entry: { manifest }, hotkeys }: PluginStart): void {
+  for (const { id, title, defaultBinding, global } of manifest.contributes?.commands ?? []) {
+    const fullId = `${manifest.id}:${id}`;
+    if (!defaultBinding || pluginHotkeyRegistry.getBinding(manifest.id, id) || !pluginCommandRegistry.has(fullId)) continue;
+    hotkeys.push(pluginHotkeyRegistry.register(
+      manifest.id, id, title, (...args: unknown[]) => pluginCommandRegistry.execute(fullId, ...args), defaultBinding, { global },
+    ));
+  }
 }
 
 /** How a start ended: with a running context, with an error to show, or neither. */
@@ -910,7 +941,7 @@ async function runStart(start: PluginStart, projectPath?: string, fence?: Plugin
   const pluginId = entry.manifest.id;
   const contextKey = activationContextKey(pluginId, projectId);
 
-  if (entry.source !== 'builtin' && await holdForApproval(pluginId, fence)) return;
+  if (entry.source !== 'builtin' && await holdForApproval(pluginId, fence, start)) return;
   if (activeContexts.has(contextKey) || wasOvertaken(start)) return;
   const store = usePluginStore.getState();
 
@@ -1015,27 +1046,10 @@ async function runStart(start: PluginStart, projectPath?: string, fence?: Plugin
         throw err;
       }
 
+      await checkPluginEffect(fence);
       if (wasOvertaken(start)) return;
-
-      // Manifest-declared command hotkeys, as in-process: only for commands the
-      // plugin registered (in its frame) without registerWithHotkey().
-      const isolatedCommands = entry.manifest.contributes?.commands;
-      if (isolatedCommands?.some((cmd) => cmd.defaultBinding)) {
-        const commandRegistry = (await import('./plugin-commands')).pluginCommandRegistry;
-        for (const cmd of isolatedCommands) {
-          if (!cmd.defaultBinding) continue;
-          const fullCmdId = `${pluginId}:${cmd.id}`;
-          if (pluginHotkeyRegistry.getBinding(pluginId, cmd.id)) continue;
-          if (!commandRegistry.has(fullCmdId)) continue;
-          await checkPluginEffect(fence);
-          start.hotkeys.push(pluginHotkeyRegistry.register(
-            pluginId, cmd.id, cmd.title,
-            (...args: unknown[]) => commandRegistry.execute(fullCmdId, ...args),
-            cmd.defaultBinding,
-            { global: cmd.global },
-          ));
-        }
-      }
+      // Commands were registered in its frame.
+      registerManifestHotkeys(start);
 
       await checkPluginEffect(fence);
       if (wasOvertaken(start)) return;
@@ -1165,31 +1179,9 @@ async function runStart(start: PluginStart, projectPath?: string, fence?: Plugin
       }
 
       // Before its hotkeys, which a newer start would otherwise take for its own
+      await checkPluginEffect(fence);
       if (wasOvertaken(start)) return;
-
-      // Auto-register manifest-declared command hotkeys
-      const commands = entry.manifest.contributes?.commands;
-      if (commands) {
-        for (const cmd of commands) {
-          if (cmd.defaultBinding) {
-            const fullCmdId = `${pluginId}:${cmd.id}`;
-            // Only register if the plugin didn't already register via registerWithHotkey()
-            if (!pluginHotkeyRegistry.getBinding(pluginId, cmd.id)) {
-              const existing = (await import('./plugin-commands')).pluginCommandRegistry;
-              await checkPluginEffect(fence);
-              if (existing.has(fullCmdId)) {
-                // Command handler was registered but no hotkey yet — add the hotkey
-                start.hotkeys.push(pluginHotkeyRegistry.register(
-                  pluginId, cmd.id, cmd.title,
-                  (...args: unknown[]) => existing.execute(fullCmdId, ...args),
-                  cmd.defaultBinding,
-                  { global: cmd.global },
-                ));
-              }
-            }
-          }
-        }
-      }
+      registerManifestHotkeys(start);
     }
 
     // Update status
@@ -1429,7 +1421,10 @@ export async function hotReloadPlugin(
   // 4. Re-register with updated manifest. A marketplace update can replace a
   //    local plugin, so where it came from is read again too.
   await checkPluginEffect(fence);
+  // A start that came while the folder was read runs the old version: it stops, and starts again below.
+  for (const { projectId, projectPath } of liveStarts(pluginId)) wasActive.push({ projectId, projectPath });
   store.registerPlugin(validation.manifest, discovered.fromMarketplace ? 'marketplace' : 'community', entry.pluginPath, 'registered');
+  await stopPlugin(pluginId, fence);
 
   // 5. Elevated/dangerous permissions (including 'storage', #4939 / #1682) that
   //    aren't accepted yet require user approval before re-activation.
@@ -1660,10 +1655,7 @@ export async function refreshCommunityPlugins(opts?: {
         });
       }
 
-      if (asksForMore && usePluginStore.getState().appEnabled.includes(id)) {
-        await holdForApproval(id);
-        continue;
-      }
+      if (asksForMore && usePluginStore.getState().appEnabled.includes(id) && await holdForApproval(id)) continue;
 
       // For already-active pack plugins, re-register themes so the
       // theme registry reflects any manifest changes (new colors, added/

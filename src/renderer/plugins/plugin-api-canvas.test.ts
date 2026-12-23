@@ -78,4 +78,14 @@ describe('createCanvasAPI', () => {
     second.dispose();
     expect(api.queryWidgets()).toEqual([]);
   });
+
+  it('goes back to an earlier provider when a later one is disposed', () => {
+    const first = setCanvasQueryProvider(() => [{ id: 'earlier' }] as never);
+    const second = setCanvasQueryProvider(() => [{ id: 'later' }] as never);
+
+    second.dispose();
+
+    expect(createCanvasAPI(ctx, manifest).queryWidgets()).toEqual([{ id: 'earlier' }]);
+    first.dispose();
+  });
 });

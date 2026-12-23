@@ -59,6 +59,34 @@ describe('pluginHotkeyRegistry', () => {
       expect(pluginHotkeyRegistry.getAll()).toHaveLength(0);
     });
 
+    it('goes back to an earlier registration, with the binding the person chose since', () => {
+      const handler = vi.fn();
+      pluginHotkeyRegistry.register('my-plugin', 'run-test', 'Earlier', handler, 'Meta+Shift+T');
+      const later = pluginHotkeyRegistry.register('my-plugin', 'run-test', 'Later', vi.fn(), 'Meta+Shift+T');
+      pluginHotkeyRegistry.setBinding('my-plugin:run-test', 'Meta+Shift+Y');
+      const listener = vi.fn();
+      const listening = pluginHotkeyRegistry.onChange(listener);
+
+      later.dispose();
+
+      expect(listener).toHaveBeenCalledOnce();
+      expect(pluginHotkeyRegistry.getAll()).toEqual([expect.objectContaining({ title: 'Earlier', handler, currentBinding: 'Meta+Shift+Y' })]);
+      listening.dispose();
+      pluginHotkeyRegistry.resetBinding('my-plugin:run-test');
+    });
+
+    it('goes back to an earlier registration without its binding when something else has it by now', () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      pluginHotkeyRegistry.register('my-plugin', 'run-test', 'Earlier', vi.fn(), 'Meta+Shift+T');
+      const later = pluginHotkeyRegistry.register('my-plugin', 'run-test', 'Later', vi.fn(), 'Meta+Shift+U');
+      pluginHotkeyRegistry.register('other', 'go', 'Go', vi.fn(), 'Meta+Shift+T');
+
+      later.dispose();
+
+      expect(pluginHotkeyRegistry.getBinding('my-plugin', 'run-test')).toBeNull();
+      expect(pluginHotkeyRegistry.findByBinding('Meta+Shift+T')?.pluginId).toBe('other');
+    });
+
     it('supports global option', () => {
       pluginHotkeyRegistry.register(
         'my-plugin', 'global-cmd', 'Global Command', vi.fn(), 'Meta+G',
@@ -183,6 +211,16 @@ describe('pluginHotkeyRegistry', () => {
       expect(pluginHotkeyRegistry.getAll()).toHaveLength(1);
       expect(pluginHotkeyRegistry.getAll()[0].pluginId).toBe('plugin-b');
     });
+  });
+
+  it('clearPlugin drops the earlier registrations of a command too', () => {
+    pluginHotkeyRegistry.register('p1', 'cmd', 'Earlier', vi.fn(), 'Meta+1');
+    const later = pluginHotkeyRegistry.register('p1', 'cmd', 'Later', vi.fn(), 'Meta+1');
+
+    pluginHotkeyRegistry.clearPlugin('p1');
+    later.dispose();
+
+    expect(pluginHotkeyRegistry.getAll()).toEqual([]);
   });
 
   describe('snapshot stability (useSyncExternalStore)', () => {

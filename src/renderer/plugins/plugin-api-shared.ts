@@ -1,4 +1,4 @@
-import type { PluginContext, PluginManifest, PluginPermission } from '../../shared/plugin-types';
+import type { Disposable, PluginContext, PluginManifest, PluginPermission } from '../../shared/plugin-types';
 import { rendererLog } from './renderer-logger';
 import { usePluginStore } from './plugin-store';
 import { saveAppEnabled } from './system-storage';
@@ -15,6 +15,19 @@ export function bindPluginContext(ctx: PluginContext): PluginContext {
   }
   return bound;
 }
+
+/** The subscriptions of contexts that were stopped. A context and its bound copy share them. */
+const endedSubscriptions = new WeakSet<Disposable[]>();
+
+/** Marks a context as stopped for good, so a call that comes late registers nothing over a newer start. */
+export function endContext(ctx: PluginContext): void {
+  endedSubscriptions.add(ctx.subscriptions);
+}
+
+export const hasContextEnded = (ctx: PluginContext): boolean => endedSubscriptions.has(ctx.subscriptions);
+
+/** What registering returns once the context has ended. */
+export const NOTHING_TO_DISPOSE: Disposable = { dispose: () => {} };
 
 /**
  * Creates a Proxy that defers scope-violation errors to invocation time.

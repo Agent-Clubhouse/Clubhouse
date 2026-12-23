@@ -2374,6 +2374,29 @@ describe('plugin-loader', () => {
       expect(getActiveContext('projects', 'loaded')?.projectPath).toBe('/loaded');
     });
 
+    it.each([false, true])('starts the new version where a start came while the folder was read (only what was running: %s)', async (restoreActiveOnly) => {
+      const [old, updated] = [{ activate: vi.fn(), deactivate: vi.fn() }, { activate: vi.fn(), deactivate: vi.fn() }];
+      const manifest = makeManifest({ id: 'slipped', scope: 'dual' });
+      usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/slipped', 'registered');
+      switchOn('slipped', 'opened');
+      mockDynamicImport.mockResolvedValue(old);
+      mockPlugin.discoverCommunity.mockImplementation(async () => {
+        await activatePlugin('slipped', 'opened', '/opened');
+        mockDynamicImport.mockResolvedValue(updated);
+        return [{ manifest: { ...manifest, version: '2.0.0' }, pluginPath: '/plugins/slipped', fromMarketplace: false }];
+      });
+
+      await hotReloadPlugin('slipped', undefined, { restoreActiveOnly });
+
+      expect(old.activate).toHaveBeenCalledOnce();
+      expect(old.deactivate).toHaveBeenCalledOnce();
+      expect(updated.deactivate).not.toHaveBeenCalled();
+      const ctx = getActiveContext('slipped', 'opened')!;
+      expect(ctx.projectPath).toBe('/opened');
+      expect(getContextManifest(ctx)?.version).toBe('2.0.0');
+      expect(usePluginStore.getState().modules.slipped).toBe(updated);
+    });
+
     it('does not start in the open project when the plugin is off there', async () => {
       mockDynamicImport.mockResolvedValue({ activate: vi.fn() });
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'projects', scope: 'project' }), 'community', '/plugins/projects', 'registered');
@@ -3807,6 +3830,67 @@ describe('plugin-loader', () => {
           expect(usePluginStore.getState().modules.ext).toBeUndefined();
         });
 
+        it('keeps running when it is approved while an older check still stops it', async () => {
+          // App-wide it takes long to stop; in the project it starts meanwhile.
+          onDisk(['storage'], { scope: 'dual' });
+          fakeStorage.set('app-enabled', []);
+          await restart();
+          await acceptPermissions('ext', ['storage']);
+          switchOn('ext', 'proj-1');
+          let release!: () => void;
+          mockDynamicImport.mockResolvedValueOnce({
+            activate: vi.fn(), deactivate: vi.fn(() => new Promise<void>((resolve) => { release = resolve; })),
+          });
+          await activatePlugin('ext');
+          const store = usePluginStore.getState();
+          store.registerPlugin(
+            { ...store.plugins.ext.manifest, version: '2.0.0', permissions: ['storage', 'process'], allowedCommands: ['node'] },
+            'community', '/plugins/ext', 'registered',
+          );
+          const slow = activatePlugin('ext', 'proj-1', '/proj-1');
+          await vi.waitFor(() => expect(release).toBeDefined());
+          await activatePlugin('ext', 'proj-1', '/proj-1');
+          expect(status()).toBe('pending-approval');
+          await approvePluginPermissions('ext', { activeProjectId: 'proj-1', activeProjectPath: '/proj-1' });
+          expect(status()).toBe('activated');
+
+          release();
+          await slow;
+
+          expect(status()).toBe('activated');
+          expect(pending()).toBeUndefined();
+          expect(getActiveContext('ext')).toBeDefined();
+          expect(getActiveContext('ext', 'proj-1')).toBeDefined();
+        });
+
+        it('starts again what its own check stopped when the permissions are accepted meanwhile', async () => {
+          onDisk(['storage'], { scope: 'dual' });
+          fakeStorage.set('app-enabled', []);
+          await restart();
+          await acceptPermissions('ext', ['storage']);
+          switchOn('ext', 'proj-1');
+          let release!: () => void;
+          mockDynamicImport.mockResolvedValueOnce({
+            activate: vi.fn(), deactivate: vi.fn(() => new Promise<void>((resolve) => { release = resolve; })),
+          });
+          await activatePlugin('ext');
+          const store = usePluginStore.getState();
+          store.registerPlugin(
+            { ...store.plugins.ext.manifest, version: '2.0.0', permissions: ['storage', 'process'], allowedCommands: ['node'] },
+            'community', '/plugins/ext', 'registered',
+          );
+          const starting = activatePlugin('ext', 'proj-1', '/proj-1');
+          await vi.waitFor(() => expect(release).toBeDefined());
+          await acceptPermissions('ext', ['storage', 'process']);
+
+          release();
+          await starting;
+
+          expect(status()).toBe('activated');
+          expect(getActiveContext('ext')).toBeDefined();
+          expect(getActiveContext('ext', 'proj-1')?.projectPath).toBe('/proj-1');
+        });
+
         it('stops only the old version when a hot reload already started the new one', async () => {
           const start = await startSlowly();
           const updated = { activate: vi.fn(), deactivate: vi.fn() };
@@ -4483,9 +4567,7 @@ describe('plugin-loader', () => {
         makeManifest({ id: 'proj-plugin', scope: 'project' }), 'builtin', '', 'registered'
       );
       usePluginStore.getState().setPluginModule('proj-plugin', { activate });
-      usePluginStore.getState().enableForProject('proj-1', 'proj-plugin');
-
-      switchOn('proj-plugin');
+      switchOn('proj-plugin', 'proj-1');
       await activatePlugin('proj-plugin', 'proj-1', '/p1');
       expect(usePluginStore.getState().plugins['proj-plugin'].status).toBe('errored');
 
