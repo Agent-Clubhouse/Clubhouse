@@ -80,6 +80,7 @@ export interface CodexAppServerClientOpts {
    * handler, the client answers with an error, and a handler that throws
    * while the request is still open gets an internal-error reply, so a broken
    * handler can't hang the turn.
+   * The handler must be synchronous: a rejected promise would go unanswered.
    */
   onCodexServerRequest?: (request: ServerRequest) => void;
   /**
