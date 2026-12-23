@@ -490,17 +490,13 @@ class AcpDriverSession implements ChatDriverSession {
       this.updateFacts({ modes: { ...this.facts.modes!, currentModeId: mode } });
       return;
     }
-    const response = await this.conn.request<{ configOptions?: SessionConfigOption[] }>(
-      ACP_AGENT_METHODS.sessionSetConfigOption,
-      { sessionId: this.sessionId, configId: choice.via.configId, value: mode },
-      { timeoutMs: this.timeouts.requestMs },
-    );
+    const options = await this.sendConfigOption(choice.via.configId, mode);
     if (requireAcknowledgment) {
-      const reported = modeChoice(Array.isArray(response?.configOptions) ? response.configOptions : [], undefined);
+      const reported = modeChoice(options ?? [], undefined);
       if (reported && reported.current !== mode) throw new Error(`This agent did not acknowledge requested mode "${mode}"`);
       if (!reported) await this.awaitModeAcknowledgment(mode, before);
     }
-    if (Array.isArray(response?.configOptions)) this.applyConfig(response.configOptions);
+    if (options) this.applyConfig(options);
   }
 
   /** A successful empty RPC response alone does not establish the effective mode. */
@@ -739,24 +735,20 @@ class AcpDriverSession implements ChatDriverSession {
   }
 
   async setModel(modelId: string, effort?: string | null): Promise<void> {
-    if (this.facts.legacyModels) {
-      this.assertModelReady();
-      if (effort === null) throw new Error("This agent can't return effort to its default");
-      if (!this.facts.legacyModels.availableModels.some((model) => model.modelId === modelId)) throw new AcpModelUnavailableError(modelId);
-      if (this.facts.legacyModels.currentModelId !== modelId || this.legacyModelUnconfirmed) {
-        await this.setLegacyModel(modelId);
-      }
-      // A same-model effort change keeps the existing config path, including during a turn.
-      if (effort) await this.setConfig('thought_level', effort);
-      return;
-    }
+    this.assertModelReady();
     // ACP config options have no "unset", so there is no provider default to return to.
     if (effort === null) throw new Error("This agent can't return effort to its default");
     // Callers pass the current model with an effort-only change (the UI and Annex do).
-    const model = selectOption(this.facts.configOptions, 'model');
-    if (!model) throw new Error('This agent offers no model choice');
-    if (!flatOptions(model).some((o) => o.value === modelId)) throw new Error(`This agent doesn't offer model "${modelId}"`);
-    if (model.currentValue !== modelId) await this.setConfig('model', modelId);
+    const legacy = this.facts.legacyModels;
+    if (legacy) {
+      if (!legacy.availableModels.some((model) => model.modelId === modelId)) throw new AcpModelUnavailableError(modelId);
+      if (legacy.currentModelId !== modelId || this.legacyModelUnconfirmed) await this.setLegacyModel(modelId);
+    } else {
+      const model = selectOption(this.facts.configOptions, 'model');
+      if (!model) throw new Error('This agent offers no model choice');
+      if (!flatOptions(model).some((o) => o.value === modelId)) throw new Error(`This agent doesn't offer model "${modelId}"`);
+      if (model.currentValue !== modelId) await this.setConfig('model', modelId);
+    }
     if (effort) await this.setConfig('thought_level', effort);
   }
 
@@ -890,12 +882,18 @@ class AcpDriverSession implements ChatDriverSession {
     if (!this.sessionId) throw new Error('The ACP session is not open');
     const option = selectOption(this.facts.configOptions, category);
     if (!option) throw new Error(category === 'model' ? 'This agent offers no model choice' : 'This agent offers no effort choice');
+    const options = await this.sendConfigOption(option.id, value);
+    if (options) this.applyConfig(options);
+  }
+
+  /** The session's options as the agent reports them after the change, if it does. */
+  private async sendConfigOption(configId: string, value: string): Promise<SessionConfigOption[] | undefined> {
     const response = await this.conn.request<{ configOptions?: SessionConfigOption[] }>(
       ACP_AGENT_METHODS.sessionSetConfigOption,
-      { sessionId: this.sessionId, configId: option.id, value },
+      { sessionId: this.sessionId, configId, value },
       { timeoutMs: this.timeouts.requestMs },
     );
-    if (Array.isArray(response?.configOptions)) this.applyConfig(response.configOptions);
+    return Array.isArray(response?.configOptions) ? response.configOptions : undefined;
   }
 
   // ── Agent → client ───────────────────────────────────────────────────────
