@@ -4449,41 +4449,31 @@ export const submitHandoffPolicy = (host: string, intent: HandoffPolicyIntent, c
 export const requestHandoffPolicyOutcome = (host: string, intent: HandoffPolicyIntent, current: () => void) => handoffPolicyClientFor(host, current).status(intent);
 
 /** Read-only, original window/pair/transport-bound; never grants review or submit authority. */
-export async function requestNotificationSettings(host: string, document: InstructionDocumentScope): Promise<RemoteNotificationSnapshot> {
+async function readForDocument<View>(host: string, document: InstructionDocumentScope, prefix: string, route: string, maxResponseBytes: number,
+  isView: (result: unknown) => result is View): Promise<View> {
   const lease = instructionTransport(host); document.current();
-  const result = await hostOperationRequest(host, 'notification_settings', 'app/notification-settings', 8192, undefined, document);
+  const result: unknown = await hostOperationRequest(host, prefix, route, maxResponseBytes, undefined, document);
   document.current();
-  if (!satelliteRequestCurrent(lease)) throw new Error('notification_settings_transport_retired');
-  if (!isRemoteNotificationSnapshot(result)) throw new Error('notification_settings_invalid_response');
+  if (!satelliteRequestCurrent(lease)) throw new Error(`${prefix}_transport_retired`);
+  if (!isView(result)) throw new Error(`${prefix}_invalid_response`);
   return result;
+}
+export async function requestNotificationSettings(host: string, document: InstructionDocumentScope): Promise<RemoteNotificationSnapshot> {
+  return readForDocument(host, document, 'notification_settings', 'app/notification-settings', 8192, isRemoteNotificationSnapshot);
 }
 export async function requestManagedLibrary(host: string, query: ManagedLibraryQuery, document: InstructionDocumentScope): Promise<ManagedLibraryPage> {
   if (!isManagedLibraryQuery(query)) throw new Error('managed_library_invalid');
-  const lease = instructionTransport(host); document.current();
   const params = new URLSearchParams({ kind: query.kind });
   if (query.offset !== undefined) params.set('offset', String(query.offset));
   if (query.selection !== undefined) params.set('selection', query.selection);
-  const result = await hostOperationRequest(host, 'managed_library', `app/managed-library?${params}`, MANAGED_LIBRARY_LIMITS.responseBytes, undefined, document);
-  document.current();
-  if (!satelliteRequestCurrent(lease)) throw new Error('managed_library_transport_retired');
-  if (!isManagedLibraryPage(result) || result.state === 'recorded' && (result.kind !== query.kind || result.offset !== (query.offset ?? 0) || query.selection !== undefined && result.selection !== query.selection)) throw new Error('managed_library_invalid_response');
-  return result;
+  return readForDocument(host, document, 'managed_library', `app/managed-library?${params}`, MANAGED_LIBRARY_LIMITS.responseBytes,
+    (result): result is ManagedLibraryPage => isManagedLibraryPage(result) && !(result.state === 'recorded' && (result.kind !== query.kind || result.offset !== (query.offset ?? 0) || query.selection !== undefined && result.selection !== query.selection)));
 }
 export async function requestAgentAppDefaults(host: string, document: InstructionDocumentScope): Promise<AgentAppDefaultsSnapshot> {
-  const lease = instructionTransport(host); document.current();
-  const result = await hostOperationRequest(host, 'agent_app_defaults', 'app/agent-defaults', AGENT_APP_DEFAULTS_LIMITS.responseBytes, undefined, document);
-  document.current();
-  if (!satelliteRequestCurrent(lease)) throw new Error('agent_app_defaults_transport_retired');
-  if (!isAgentAppDefaultsSnapshot(result)) throw new Error('agent_app_defaults_invalid_response');
-  return result;
+  return readForDocument(host, document, 'agent_app_defaults', 'app/agent-defaults', AGENT_APP_DEFAULTS_LIMITS.responseBytes, isAgentAppDefaultsSnapshot);
 }
 export async function requestOtherAppPreferences(host: string, document: InstructionDocumentScope): Promise<OtherAppPreferences> {
-  const lease = instructionTransport(host); document.current();
-  const result = await hostOperationRequest(host, 'other_app_preferences', 'app/other-preferences', OTHER_APP_PREFERENCES_LIMITS.responseBytes, undefined, document);
-  document.current();
-  if (!satelliteRequestCurrent(lease)) throw new Error('other_app_preferences_transport_retired');
-  if (!isOtherAppPreferences(result)) throw new Error('other_app_preferences_invalid_response');
-  return result;
+  return readForDocument(host, document, 'other_app_preferences', 'app/other-preferences', OTHER_APP_PREFERENCES_LIMITS.responseBytes, isOtherAppPreferences);
 }
 export const { read: requestAgentInstructions, review: reviewAgentInstructions, submit: submitAgentInstructions, outcome: requestAgentInstructionsOutcome } = reviewedOperations.forDocument({
   ...AGENT_INSTRUCTIONS, route: (target: AgentInstructionsTarget) => `${agentRoute(target)}/instructions`, operations: 'agent-instructions/operations', proofSubject: target => agentSubject(target),
