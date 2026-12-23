@@ -1,5 +1,5 @@
 import { addressFromNamespacedId } from '../../shared/agent-address';
-import { isProviderSkillName, isSafeRemoteConfigId, isValidRemoteRemovalExpectedValue, isValidRemoteRemovalItemId } from '../../shared/remote-agent-config-parity';
+import { isProviderSkillName, isSafeRemoteConfigId } from '../../shared/remote-agent-config-parity';
 import { IPC } from '../../shared/ipc-channels';
 import type { ProjectAgentDefaultsPatch } from '../../shared/types';
 import { assertPluginAgentDefaultsParts, withPluginParts, type PluginAgentDefaultsParts } from '../../shared/plugin-agent-defaults';
@@ -10,7 +10,7 @@ import { resolveOrchestrator } from '../services/agent-system';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { peekDurableConfigs } from '../services/agent-config';
-import { getProjectConfigBreakdown, removePluginInjectionItem, saveProjectUserDefaults } from '../services/config-provenance-service';
+import { getProjectConfigBreakdown, saveProjectUserDefaults } from '../services/config-provenance-service';
 import { stringArg, objectArg, arrayArg } from './validation';
 import { handle } from './handle';
 
@@ -190,20 +190,5 @@ export function registerAgentSettingsHandlers(): void {
       return (await import('../services/annex-client')).remoteAgentSettings.getProjectConfigBreakdown(remote.machine, remote.projectId, knownPluginIds);
     }
     return getProjectConfigBreakdown(projectPath, knownPluginIds);
-  });
-
-  handle(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM, [stringArg(), stringArg(), stringArg({ optional: true })], async (projectPath, itemId, expectedValue) => {
-    const remote = remoteProjectRef(projectPath);
-    if (remote) {
-      if (!isValidRemoteRemovalItemId(itemId)) throw new Error('Invalid item id');
-      if (!isValidRemoteRemovalExpectedValue(expectedValue)) throw new Error('Invalid expected item value');
-      return (await import('../services/annex-client')).remoteAgentSettings.removePluginInjectionItem(
-        remote.machine,
-        remote.projectId,
-        itemId,
-        expectedValue,
-      );
-    }
-    return removePluginInjectionItem(projectPath, itemId, expectedValue !== undefined ? { expectedValue } : undefined);
   });
 }

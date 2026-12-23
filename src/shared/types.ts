@@ -274,10 +274,12 @@ export interface ProjectAgentDefaults {
 }
 
 /**
- * Changed fields of a project's defaults. A key that's missing stays as it is;
- * `null` removes it (#3244).
+ * Changed fields of a project's agent environment. A key that's missing stays as
+ * it is; `null` removes it (#3244).
  */
-export type ProjectAgentDefaultsPatch = { [K in keyof ProjectAgentDefaults]?: ProjectAgentDefaults[K] | null };
+export type ProjectAgentDefaultsPatch = {
+  [K in 'commandPrefix' | 'helperAuto' | 'sourceControlProvider' | 'freeAgentMode']?: ProjectAgentDefaults[K] | null
+};
 
 /** A recorded CLI session for a durable agent */
 export interface SessionInfo {

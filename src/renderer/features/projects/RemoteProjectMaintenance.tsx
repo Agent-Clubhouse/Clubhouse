@@ -51,7 +51,6 @@ function MaintenanceDialog({ machine, projectId, computer, mode, onDismiss }: {
   }, [machine, projectId, mode, computer, refresh]);
   const pending = result?.status === 'needs_approval' || result?.status === 'queued';
   const done = result?.status === 'completed' && submitted !== null;
-  const legacy = defaults ? Object.fromEntries(Object.entries(defaults.agentDefaults).filter(([key]) => !['helperAuto', 'sourceControlProvider', 'commandPrefix'].includes(key))) : {};
   const patch: Record<string, unknown> = {};
   if (defaults) {
     const agentDefaults: Record<string, unknown> = {};
@@ -91,12 +90,11 @@ function MaintenanceDialog({ machine, projectId, computer, mode, onDismiss }: {
       {busy && <p role="status">Waiting for {computer}…</p>}
       {mode === 'reset' && reset && <><p>{reset.effects}</p><p>Project: {reset.projectName} on {computer}</p><ul className="max-h-48 overflow-auto font-mono text-xs">{reset.files.map(file => <li key={file}>{file}</li>)}</ul>{reset.truncated && <p>Showing {reset.files.length} of {reset.totalFiles} files. The review covers the full directory.</p>}<label className="block">Type {reset.projectName} to confirm<input aria-label="Project name confirmation" className={inputClass} value={confirmation} disabled={locked} onChange={event => setConfirmation(event.target.value)} /></label></>}
       {mode === 'defaults' && defaults && <>
-        <p>Environment defaults apply to this project on {computer}. Agent templates and legacy defaults are preserved.</p>
+        <p>Environment defaults apply to this project on {computer}. Agent templates are preserved.</p>
         <label className="block">Source control provider<select aria-label="Source control provider" className={inputClass} value={provider} onChange={event => setProvider(event.target.value)} disabled={locked}><option value="">Default</option><option value="github">GitHub</option><option value="azure-devops">Azure DevOps</option></select></label>
         <label className="block">Command prefix<input aria-label="Command prefix" className={inputClass} value={prefix} onChange={event => setPrefix(event.target.value)} disabled={locked} /></label>
         <label className="flex items-center gap-2"><Toggle checked={autoOff} disabled={locked} onChange={setAutoOff} aria-label="Stop automatic helper selection in this project" /><span>Stop automatic helper selection in this project</span></label>
         {defaults.wrapper ? <><p>Launch wrapper: {defaults.wrapper.binary}</p>{defaults.wrapper.refreshCommandId && <p>Refresh the plugin catalog from project settings on {computer}.</p>}<fieldset disabled={locked || removeWrapper}><legend>Default MCP servers</legend>{[...new Set([...defaults.catalog.map(item => item.id), ...defaults.defaultMcps])].map(id => <label key={id} className="flex gap-2"><input type="checkbox" checked={mcps.includes(id)} onChange={event => setMcps(current => event.target.checked ? [...current, id] : current.filter(value => value !== id))} />{defaults.catalog.find(item => item.id === id)?.name ?? `${id} (not in current catalog)`}</label>)}</fieldset><label className="flex gap-2"><input type="checkbox" checked={acknowledge} disabled={locked || removeWrapper} onChange={event => setAcknowledge(event.target.checked)} />Acknowledge the current MCP catalog</label><label className="flex gap-2"><input type="checkbox" checked={removeWrapper} disabled={locked} onChange={event => setRemoveWrapper(event.target.checked)} />Remove launch wrapper, catalog and default MCP selections</label></> : <p>No launch wrapper configured.</p>}
-        {Object.keys(legacy).length > 0 && <details><summary>Legacy defaults (read-only)</summary><pre className="whitespace-pre-wrap text-xs">{JSON.stringify(legacy, null, 2)}</pre></details>}
       </>}
       {result?.message && <p role="status">{result.message}</p>}
       {pending && <p>Waiting for the host's human review. Retry this same request only after approval.</p>}

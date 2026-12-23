@@ -261,7 +261,6 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/HelpersSettingsView.tsx"},
     {"file":"src/renderer/features/settings/HtmlPreviewPermissions.tsx"},
     {"file":"src/renderer/features/settings/KeyboardShortcutsSettingsView.tsx"},
-    {"file":"src/renderer/features/settings/LegacyDefaultsSection.tsx"},
     {"file":"src/renderer/features/settings/LinkedProjectsSection.tsx"},
     {"file":"src/renderer/features/settings/LoggingSettingsView.tsx"},
     {"file":"src/renderer/features/settings/NotificationSettingsView.tsx"},

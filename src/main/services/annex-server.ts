@@ -25,13 +25,10 @@ import {
   type TelemetryParityReply,
 } from './annex-telemetry-parity';
 import { createDefaultAnnexDispatcherParityHost, type DispatcherParityReply } from './annex-dispatcher-parity';
-import { createDefaultAnnexLegacyDefaultsHost, type LegacyDefaultsReply } from './annex-legacy-defaults';
 import { createDefaultAnnexConnectionsParityHost, type ConnectionsParityReply } from './annex-connections-parity';
 import { isRunTranscriptAgentId } from '../../shared/remote-run-transcript';
-import { LEGACY_DEFAULTS_PARITY_LIMITS } from '../../shared/remote-legacy-defaults';
 import { CONNECTIONS_PARITY_LIMITS } from '../../shared/remote-connections-parity';
 import { DISPATCHER_PARITY_LIMITS, isSafeRemoteDispatcherId } from '../../shared/remote-dispatcher-parity';
-import { isSafeRemoteConfigId } from '../../shared/remote-durable-config';
 import { MANAGED_MCPS_PREFIX, MANAGED_MCP_CONTROL_BYTES } from '../../shared/remote-managed-mcps';
 import { createAnnexManagedTemplates } from './annex-managed-templates-host';
 import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES } from '../../shared/remote-managed-templates';
@@ -101,7 +98,6 @@ import { CONNECTION_DIRECTIONS_PAUSED, connectionDirectionsCapabilities, validat
 import { isLinkedProject } from './linked-project-state-service';
 import { HandoffTransferBusy } from '../../shared/handoff-transfer';
 import { hasSessionCaptureFailure } from './session-capture-barrier';
-import { legacyDefaultsNotCopied } from './legacy-defaults';
 import { accessLevelsFor, isAccessLevel, legacyFreeAgentMode } from '../../shared/agent-access';
 import { agentAccess, getDefaultAccess, quickAgentAccess } from './free-agent-settings';
 import { waitForAgentStopped } from './agent-system';
@@ -6230,9 +6226,7 @@ async function handleDurableCreationRoute(ctx: AnnexRouteContext, match: RegExpM
         body.mcpIds as string[] | undefined,
       );
       broadcastAgentChange(project.id, config.id);
-      // Another computer's create never copies this project's legacy agent defaults (#3245); say when it has some.
-      const legacy = await legacyDefaultsNotCopied(project.path);
-      sendJson(ctx.res, 201, legacy ? { ...config, legacyDefaults: legacy } : config);
+      sendJson(ctx.res, 201, config);
     });
   });
 }
@@ -6469,64 +6463,6 @@ const APP_PARITY_WRITE_MAX_BYTES = 128 * 1024;
 const appParityReadRoute = parityRoutes.reads<AppParityReply>({ name: 'app parity read' });
 
 const appParityWriteRoute = parityRoutes.writes<AppParityReply>({ name: 'app parity write', maxBytes: APP_PARITY_WRITE_MAX_BYTES, afterCommit: 'authorization_revoked_after_commit' });
-
-let annexLegacyDefaultsHost: ReturnType<typeof createDefaultAnnexLegacyDefaultsHost> | null = null;
-function getAnnexLegacyDefaults() {
-  return (annexLegacyDefaultsHost ??= createDefaultAnnexLegacyDefaultsHost());
-}
-
-const legacyDefaultsReadRoute = parityRoutes.reads<LegacyDefaultsReply>({ name: 'legacy defaults read', noQuery: true });
-
-/** These take no arguments: the body is empty or `{}`. */
-const legacyDefaultsWriteRoute = (run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<LegacyDefaultsReply>, errorCode: string) =>
-  parityRoutes.writes<LegacyDefaultsReply>({ name: 'legacy defaults write', asCaller: false, maxBytes: LEGACY_DEFAULTS_PARITY_LIMITS.maxBodyBytes, tooLarge: 'body_too_large' })(
-    async (ctx, match, body, authorized) => !body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length > 0
-      ? { status: 400, body: { error: 'invalid_body' } } : run(ctx, match, authorized), errorCode);
-
-function decodeSafeId(raw: string): string | null {
-  try {
-    const decoded = decodeURIComponent(raw);
-    return isSafeRemoteConfigId(decoded) ? decoded : null;
-  } catch {
-    return null;
-  }
-}
-
-async function forLegacyProject(match: RegExpMatchArray, authorized: () => boolean,
-  run: (host: ReturnType<typeof getAnnexLegacyDefaults>, project: { id: string; path: string }, agentId: string) => Promise<LegacyDefaultsReply>): Promise<LegacyDefaultsReply> {
-  const projectId = decodeSafeId(match[1]), agentId = match[2] === undefined ? '' : decodeSafeId(match[2]);
-  if (!projectId || agentId === null) return { status: 400, body: { error: 'invalid_id' } };
-  const project = await findProjectById(projectId);
-  if (!authorized()) return { status: 403, body: { error: 'authorization_revoked' } };
-  if (!project) return { status: 404, body: { error: 'project_not_found' } };
-  return run(getAnnexLegacyDefaults(), { id: project.id, path: project.path }, agentId);
-}
-
-const handleLegacyDefaultsDescribeRoute = legacyDefaultsReadRoute(
-  (_ctx, match, authorized) => forLegacyProject(match, authorized, (host, project) => host.describeForRemote(project, authorized)),
-  'legacy_defaults_describe_failed',
-);
-const handleLegacyDefaultsPreviewImportRoute = legacyDefaultsReadRoute(
-  (_ctx, match, authorized) => forLegacyProject(match, authorized, (host, project) => host.previewImportForRemote(project, authorized)),
-  'legacy_defaults_preview_import_failed',
-);
-const handleLegacyDefaultsImportRoute = legacyDefaultsWriteRoute(
-  (_ctx, match, authorized) => forLegacyProject(match, authorized, (host, project) => host.importForRemote(project, authorized)),
-  'legacy_defaults_import_failed',
-);
-const handleLegacyDefaultsPreviewCopyRoute = legacyDefaultsReadRoute(
-  (_ctx, match, authorized) => forLegacyProject(match, authorized, (host, project, agentId) => host.previewCopyForRemote(project, agentId, authorized)),
-  'legacy_defaults_preview_copy_failed',
-);
-const handleLegacyDefaultsCopyRoute = legacyDefaultsWriteRoute(
-  (_ctx, match, authorized) => forLegacyProject(match, authorized, (host, project, agentId) => host.copyForRemote(project, agentId, authorized)),
-  'legacy_defaults_copy_failed',
-);
-const handleLegacyDefaultsPreviewCopyNewRoute = parityRoutes.reads<LegacyDefaultsReply>({ name: 'legacy defaults read' })(async (ctx, match, authorized) => {
-  const q = parseStrictQuery(ctx.url, ['name'], ['orchestrator']);
-  if (!q) return { status: 400, body: { error: 'invalid_query' } };
-  return forLegacyProject(match, authorized, (host, project) => host.previewCopyNewForRemote(project, q.name, q.orchestrator, authorized));
-}, 'legacy_defaults_preview_copy_new_failed');
 
 let annexConnectionsParityHost: ReturnType<typeof createDefaultAnnexConnectionsParityHost> | null = null;
 function getAnnexConnectionsParity() {
@@ -10185,7 +10121,6 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/mcp-servers$/, handler: agentConfigRoutes.readMcpServers },
   { method: 'DELETE', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/skills\/([^/?]+)$/, handler: agentConfigRoutes.deleteSkill },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/config-breakdown(?:\?.*)?$/, handler: agentConfigRoutes.readBreakdown },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/config-breakdown\/remove$/, handler: agentConfigRoutes.removeInjectedItem },
   { method: 'PATCH', pattern: /^\/api\/v1\/projects\/([^/?]+)\/plugins\/([^/?]+)\/agent-defaults$/, handler: agentConfigRoutes.updatePluginDefaults },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/plugins\/([^/?]+)\/managed-parts$/, handler: agentConfigRoutes.setPluginParts },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/plugins\/([^/?]+)\/managed-parts$/, handler: agentConfigRoutes.readPluginParts },
@@ -10193,12 +10128,6 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'DELETE', pattern: /^\/api\/v1\/projects\/([^/?]+)\/source-skills\/([^/?]+)$/, handler: agentConfigRoutes.deleteSourceSkill },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/source-agent-templates\/([^/?]+)$/, handler: agentConfigRoutes.writeSourceTemplate },
   { method: 'DELETE', pattern: /^\/api\/v1\/projects\/([^/?]+)\/source-agent-templates\/([^/?]+)$/, handler: agentConfigRoutes.deleteSourceTemplate },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/legacy-defaults(?:\?.*)?$/, handler: handleLegacyDefaultsDescribeRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/legacy-defaults\/import-preview(?:\?.*)?$/, handler: handleLegacyDefaultsPreviewImportRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/legacy-defaults\/import$/, handler: handleLegacyDefaultsImportRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/legacy-defaults\/copy-preview(?:\?.*)?$/, handler: handleLegacyDefaultsPreviewCopyRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/legacy-defaults\/copy$/, handler: handleLegacyDefaultsCopyRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/legacy-defaults\/new-agent-copy-preview(?:\?.*)?$/, handler: handleLegacyDefaultsPreviewCopyNewRoute },
   { method: 'GET', pattern: /^\/api\/v1\/connections\/bindings(?:\?.*)?$/, handler: handleConnectionsBindingsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/connections\/tool-connections(?:\?.*)?$/, handler: handleConnectionsToolConnectionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/connections\/dispatcher-links(?:\?.*)?$/, handler: handleConnectionsDispatcherLinksRoute },

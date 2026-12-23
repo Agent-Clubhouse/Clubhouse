@@ -61,8 +61,7 @@ import { readRemoteCliConfigScopes } from './annex-agent-reads-client';
 import {
   readRemoteMcpServers,
   readRemoteProjectConfigBreakdown,
-  removeRemotePluginInjectionItem,
-} from './annex-agent-config-parity-client';
+  } from './annex-agent-config-parity-client';
 import {
   deleteRemoteSourceAgentTemplate,
   deleteRemoteSourceSkill,
@@ -82,14 +81,6 @@ import {
   setRemoteDispatcherSetupStatus,
   tryRemoteDispatcherPersonality,
 } from './annex-dispatcher-parity-client';
-import {
-  copyRemoteLegacyDefaultsIntoAgent,
-  describeRemoteLegacyDefaults,
-  importRemoteLegacyDefaults,
-  previewRemoteLegacyDefaultsCopy,
-  previewRemoteLegacyDefaultsCopyNew,
-  previewRemoteLegacyDefaultsImport,
-} from './annex-legacy-defaults-client';
 import { isSelectedDispatcherDetails, isSelectedDispatcherPage, isSelectedDispatcherPageQuery, type SelectedDispatcherDetails, type SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteDetailsQuery, type RemoteDetailsQuery } from '../../shared/remote-details-query';
 import { isRemoteAgentSettings, REMOTE_SETTINGS_MAX_BYTES, type RemoteAgentSettings } from '../../shared/remote-agent-settings';
@@ -3484,7 +3475,6 @@ export const remoteAgentSettings = {
   readMcpConfig: overAnnex(readRemoteMcpServers),
   readCliConfigScopes: overAnnex(readRemoteCliConfigScopes),
   getProjectConfigBreakdown: overAnnex(readRemoteProjectConfigBreakdown),
-  removePluginInjectionItem: overAnnex(removeRemotePluginInjectionItem),
 };
 
 /** Plugin agentConfig API remote operations over Annex (#4667 PR 3). */
@@ -3496,16 +3486,6 @@ export const remotePluginAgentConfig = {
   deleteSourceSkill: overAnnex(deleteRemoteSourceSkill),
   writeSourceAgentTemplateContent: overAnnex(writeRemoteSourceAgentTemplate),
   deleteSourceAgentTemplate: overAnnex(deleteRemoteSourceAgentTemplate),
-};
-
-/** Legacy defaults remote operations over Annex (#4667). */
-export const remoteLegacyDefaults = {
-  describe: overAnnex(describeRemoteLegacyDefaults),
-  previewImport: overAnnex(previewRemoteLegacyDefaultsImport),
-  importAsParts: overAnnex(importRemoteLegacyDefaults),
-  previewCopy: overAnnex(previewRemoteLegacyDefaultsCopy),
-  copyIntoAgent: overAnnex(copyRemoteLegacyDefaultsIntoAgent),
-  previewCopyNew: overAnnex(previewRemoteLegacyDefaultsCopyNew),
 };
 
 /** Connection inventory and canvas navigation remote operations over Annex (#4664). */

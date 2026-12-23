@@ -47,7 +47,6 @@ import { marketplace } from './marketplace';
 import { file } from './file';
 import { agentSettings } from './agentSettings';
 import { managedAgents } from './managedAgents';
-import { legacyDefaults } from './legacyDefaults';
 import { pty } from './pty';
 import { agent } from './agent';
 import { canvas } from './canvas';
@@ -147,7 +146,6 @@ describe('preload IPC bridge', () => {
       git,
       agentSettings,
       managedAgents,
-      legacyDefaults,
       file,
       plugin,
       marketplace,
@@ -382,7 +380,7 @@ describe('preload IPC bridge', () => {
         ['mcp-1'],
         { 'mcp-1': { mode: 'safe' } },
         { folderName: 'builder', branchName: 'builder/work', branchFrom: 'main' },
-        { copyLegacyDefaults: true },
+        { creationRequestId: 'request-1' },
       )).resolves.toBe('bridge-result');
 
       expect(invoke).toHaveBeenCalledWith(
@@ -397,7 +395,7 @@ describe('preload IPC bridge', () => {
         ['mcp-1'],
         { 'mcp-1': { mode: 'safe' } },
         { folderName: 'builder', branchName: 'builder/work', branchFrom: 'main' },
-        { copyLegacyDefaults: true },
+        { creationRequestId: 'request-1' },
       );
     });
 

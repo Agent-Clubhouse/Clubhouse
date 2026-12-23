@@ -33,7 +33,7 @@ export function validateRemoteDefaultsPatch(input: unknown, baseline: RemoteProj
       if (key === 'helperAuto' && (value === null || value === 'off')) continue;
       if (key === 'commandPrefix' && (value === null || typeof value === 'string')) { if (value) validateCommandPrefix(value); continue; }
       if (key === 'freeAgentMode' && value === null) continue; // The local page can clear this retired default.
-      throw new Error(`The project settings page cannot edit ${key}. Legacy defaults stay read-only.`);
+      throw new Error(`The project settings page cannot edit ${key}.`);
     }
   }
   if (patch.defaultMcps !== undefined) {

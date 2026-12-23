@@ -31,11 +31,6 @@ export interface DurableAgentInput {
    * MCP always runs (D69).
    */
   clubhouseFeatures?: false;
-  /**
-   * Copy the project's legacy agent defaults into its new worktree (#3245).
-   * Only when the person left "Copy this project's legacy defaults" on.
-   */
-  copyLegacyDefaults?: boolean;
 }
 
 /** Delete an agent that was created but never started. A failure is logged; the caller reports its own error. */
@@ -70,7 +65,7 @@ export async function createDurableAgent(
     } else if (createdAgentId) useToastStore.getState().addToast(`Created the agent, but couldn't start it: ${message}`, 'error');
     else toastFailure(err);
   };
-  const { name, color, model, useWorktree, orchestrator, access, mcpIds, clubhouseFeatures, copyLegacyDefaults } = input;
+  const { name, color, model, useWorktree, orchestrator, access, mcpIds, clubhouseFeatures } = input;
 
   if (isRemoteProjectId(project.id)) {
     // Remote project — proxy create to satellite via REST
@@ -108,7 +103,6 @@ export async function createDurableAgent(
     const args = [project.path, name, color, model !== 'default' ? model : undefined, useWorktree, orchestrator, access, mcpIds] as const;
     // Keep correlation local; remote creates above never send a window's temporary id.
     const options = {
-      ...(copyLegacyDefaults && useWorktree && { copyLegacyDefaults: true }),
       ...(tempId && { creationRequestId: tempId }),
     };
     const config = Object.keys(options).length > 0

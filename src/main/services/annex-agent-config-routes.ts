@@ -3,7 +3,6 @@
  * MCP servers and skills, where project settings come from, and what plugins add to a project.
  * Secrets are redacted by the modules these routes call.
  */
-import { AGENT_CONFIG_PARITY_LIMITS } from '../../shared/remote-agent-config-parity';
 import { DURABLE_CONFIG_LIMITS, isSafeRemoteConfigId } from '../../shared/remote-durable-config';
 import { PLUGIN_AGENT_CONFIG_LIMITS } from '../../shared/remote-plugin-agent-config';
 import * as agentConfig from './agent-config';
@@ -11,7 +10,7 @@ import * as agentSettingsService from './agent-settings-service';
 import { resolveOrchestrator } from './agent-system';
 import { withAgentTransition } from './agent-transition';
 import {
-  AgentConfigParityError, deleteSkillForRemote, readMcpServersForRemote, readProjectConfigBreakdownForRemote, removePluginInjectionItemForRemote,
+  AgentConfigParityError, deleteSkillForRemote, readMcpServersForRemote, readProjectConfigBreakdownForRemote,
 } from './annex-agent-config-parity';
 import { DurableConfigRouteError, readDurableConfigForRemote, updateDurableConfigForRemote } from './annex-durable-config';
 import type { createParityRoutes, ParityContext, ParityReply } from './annex-parity-routes';
@@ -19,7 +18,7 @@ import {
   PluginAgentConfigError, deleteSourceAgentTemplateForRemote, deleteSourceSkillForRemote, readPluginManagedPartsForRemote, setPluginManagedPartsForRemote,
   updatePluginAgentDefaultsForRemote, writeSourceAgentTemplateForRemote, writeSourceSkillForRemote,
 } from './annex-plugin-agent-config';
-import { getProjectConfigBreakdown, removePluginInjectionItem } from './config-provenance-service';
+import { getProjectConfigBreakdown } from './config-provenance-service';
 import { withSavedAccess } from './free-agent-settings';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 
@@ -45,8 +44,6 @@ const agentConfigParityHostDeps = {
     agentSettingsService.deleteSkill(worktreePath, skillName, conv),
   getProjectConfigBreakdown: (...args: Parameters<typeof getProjectConfigBreakdown>) =>
     getProjectConfigBreakdown(...args),
-  removePluginInjectionItem: (...args: Parameters<typeof removePluginInjectionItem>) =>
-    removePluginInjectionItem(...args),
 };
 
 const pluginAgentConfigHostDeps = {
@@ -110,7 +107,6 @@ export function createAgentConfigRoutes<Ctx extends ParityContext>(routes: Retur
   const family = { asCaller: false, refusal }, body = { ...family, guarded: false, body: 'required' } as const;
   const reads = routes.reads({ ...family, name: 'agent config read' }), removals = routes.reads({ ...family, name: 'agent config removal', guarded: false });
   const durableWrites = routes.writes({ ...body, name: 'agent config write', maxBytes: DURABLE_CONFIG_LIMITS.maxBodyBytes, tooLarge: 'durable_config_too_large', malformed: 'invalid_update' });
-  const projectWrites = routes.writes({ ...body, name: 'project config write', maxBytes: AGENT_CONFIG_PARITY_LIMITS.maxBodyBytes, tooLarge: 'invalid_body' });
   const pluginWrites = routes.writes({ ...body, name: 'plugin agent config write', maxBytes: PLUGIN_AGENT_CONFIG_LIMITS.maxBodyBytes, tooLarge: 'plugin_agent_config_too_large', malformed: 'invalid_plugin_agent_config' });
 
   async function within(found: Promise<ProjectRef | undefined>, authorized: () => boolean, run: (project: ProjectRef) => Promise<unknown>): Promise<ParityReply> {
@@ -153,10 +149,6 @@ export function createAgentConfigRoutes<Ctx extends ParityContext>(routes: Retur
       if ([...query.keys()].some(key => key !== 'knownPluginId')) throw invalid('invalid_query');
       return within(deps.findProject(projectId), authorized, project => readProjectConfigBreakdownForRemote(agentConfigParityHostDeps, project, query.getAll('knownPluginId')));
     }, 'config_breakdown_read_failed'),
-    removeInjectedItem: projectWrites(async (_ctx, match, sent, authorized) => {
-      const projectId = safeId(match[1]), { itemId, expectedValue } = only(sent, ['itemId', 'expectedValue'], invalid('invalid_body'));
-      return within(deps.findProject(projectId), authorized, project => removePluginInjectionItemForRemote(agentConfigParityHostDeps, project, itemId, expectedValue));
-    }, 'remove_plugin_injection_failed'),
     readPluginParts: reads(async (ctx, match, authorized) => named('invalid_plugin_id', (project, pluginId) => readPluginManagedPartsForRemote(pluginAgentConfigHostDeps, project, pluginId))(ctx, match, undefined, authorized), 'plugin_managed_parts_read_failed'),
     setPluginParts: pluginWrites(named('invalid_plugin_id', (project, pluginId, sent) => setPluginManagedPartsForRemote(pluginAgentConfigHostDeps, project, pluginId, sent)), 'plugin_agent_config_failed'),
     updatePluginDefaults: pluginWrites(named('invalid_plugin_id', (project, pluginId, sent) => updatePluginAgentDefaultsForRemote(pluginAgentConfigHostDeps, project, pluginId, sent)), 'plugin_agent_config_failed'),

@@ -92,8 +92,6 @@ vi.mock('../../agent-config', () => ({
     current.orchestration = policy;
   },
 }));
-const legacy = vi.hoisted(() => ({ notice: undefined as 'not_copied' | undefined }));
-vi.mock('../../legacy-defaults', () => ({ legacyDefaultsNotCopied: async () => legacy.notice }));
 vi.mock('../../agent-delete', async (original) => ({ ...await original<typeof import('../../agent-delete')>(), deleteAgent: vi.fn(async () => ({ ok: true, message: 'Deleted the agent and its worktree', deleted: true })) }));
 vi.mock('../../helper-index', () => ({ listHelpersEverywhere: async () => state.helpers }));
 vi.mock('../../delete-review-state', () => ({ deleteReviewFingerprint: async (config: DurableAgentConfig, work: WorktreeStatus) => JSON.stringify({ config, work, edits: state.edits.get(config.id) }) }));
@@ -1326,14 +1324,6 @@ describe('builder tools: filters, template delete, plain agents, stale edits (#2
     expect(plain.json).toMatchObject({ name: 'plain-one', managed: false, status: 'sleeping' });
     expect(state.agents.get(plain.json.id)!.managed).toBeUndefined();
     expect(state.agents.get(plain.json.id)!.model).toBe('opus');
-    expect(plain.json).not.toHaveProperty('legacyDefaults');
-    // A plain agent made here never gets the project's legacy defaults (#3245): the result says so when there are some.
-    legacy.notice = 'not_copied';
-    const told = await call('create_managed_agent', { project: 'Clubhouse', name: 'plain-two', managed: false });
-    expect(told.json).toMatchObject({ legacyDefaults: 'not_copied', note: expect.stringContaining('weren\'t copied') });
-    const managedTold = await call('create_managed_agent', { project: 'Clubhouse', name: 'builder-two' });
-    expect(managedTold.json).not.toHaveProperty('legacyDefaults');
-    legacy.notice = undefined;
     const mixed = await call('create_managed_agent', { project: 'Clubhouse', name: 'mixed', managed: false, templateId: 'builtin-template-helper' });
     expect(mixed.isError).toBe(true);
     expect(state.agents.has('new-mixed')).toBe(false);

@@ -10,7 +10,6 @@ import { registerGitHandlers } from './git-handlers';
 import { registerAgentHandlers } from './agent-handlers';
 import { registerChatHandlers } from './chat-handlers';
 import { registerAgentSettingsHandlers } from './agent-settings-handlers';
-import { registerLegacyDefaultsHandlers } from './legacy-defaults-handlers';
 import { registerManagedAgentsHandlers } from './managed-agents-handlers';
 import { registerMcpInstallEntryHandlers } from './mcp-install-entry-handlers';
 import { registerAppHandlers } from './app-handlers';
@@ -99,7 +98,6 @@ export function registerAllHandlers(): void {
   registerChatHandlers();
   registerAgentSettingsHandlers();
   registerCliConfigScopesHandlers();
-  registerLegacyDefaultsHandlers();
   registerManagedAgentsHandlers();
   registerMcpInstallEntryHandlers();
   registerAppHandlers();

@@ -27,7 +27,7 @@ import { createManagedStateStore } from './managed-agents/state-store';
 import { createManagedAgentsService, type ManagedAgentsService } from './managed-agents/service';
 import { withSettingsSurface, _resetSettingsAuditForTesting } from './settings-audit';
 import { readProjectAgentDefaults } from './agent-settings-service';
-import { importPluginLegacyParts, pluginsWithParts, readPluginManagedParts, removeAllPluginManagedParts, setPluginManagedParts, withoutLegacyServers } from './plugin-parts';
+import { readPluginManagedParts, removeAllPluginManagedParts, setPluginManagedParts, withoutLegacyServers } from './plugin-parts';
 
 const user = <T>(fn: () => T) => withSettingsSurface('ui', undefined, fn);
 
@@ -76,7 +76,6 @@ describe('a plugin\'s instructions', () => {
     const [summary] = await service.listParts('block');
     expect(summary).toMatchObject({ updatedBy: 'the buddy plugin', description: expect.stringContaining('buddy now adds its instructions and servers as parts. Add this to an agent or template to use it.') });
     expect(summary.description).toContain('Contributed for app');
-    expect(await pluginsWithParts(h.projectPath)).toEqual(['buddy']);
     expect((await readProjectAgentDefaults(h.projectPath)).instructions).toBe('Mine.');
 
     // The same text again changes nothing; new text is a new revision of the same part.
@@ -131,22 +130,6 @@ describe('a plugin\'s MCP servers', () => {
 
     await removeAllPluginManagedParts(h.projectPath, 'buddy');
     expect(await pluginEntries()).toEqual([]);
-  });
-});
-
-describe('import of what a plugin saved before', () => {
-  it('makes the missing parts, leaves the saved values and the plugin\'s own parts alone', async () => {
-    const saved = { instructions: 'Mine.\n\n<!-- plugin:buddy:start -->\nSaved.\n<!-- plugin:buddy:end -->' };
-    writeDefaults(saved);
-    await user(() => importPluginLegacyParts(h.projectPath, 'buddy', { instructions: 'Saved.', mcpServers: { chat: { command: 'chat-mcp' } } }));
-    expect((await pluginEntries()).map((e) => e.name)).toEqual(['app: buddy chat', 'app: buddy instructions']);
-    expect((await readProjectAgentDefaults(h.projectPath)).instructions).toBe(saved.instructions);
-
-    // The plugin wrote newer instructions since: an import doesn't overwrite them.
-    await user(() => setPluginManagedParts(h.projectPath, 'buddy', { instructions: 'Newer.' }));
-    await user(() => importPluginLegacyParts(h.projectPath, 'buddy', { instructions: 'Saved.' }));
-    expect((await readPluginManagedParts(h.projectPath, 'buddy')).instructions).toBe('Newer.');
-    expect(await pluginEntries()).toHaveLength(2);
   });
 });
 

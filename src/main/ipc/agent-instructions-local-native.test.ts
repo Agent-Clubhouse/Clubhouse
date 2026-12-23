@@ -22,7 +22,7 @@ vi.mock('../services/managed-agents', () => ({ managedAgents: fixture.deny }));
 vi.mock('../services/agent-grants-service', () => ({ applyTemplateGrants: fixture.deny }));
 
 vi.mock('../services/agent-settings-service', () => ({ readProjectAgentDefaults: vi.fn() }));
-vi.mock('../services/config-provenance-service', () => ({ getProjectConfigBreakdown: fixture.deny, removePluginInjectionItem: fixture.deny, saveProjectUserDefaults: fixture.deny }));
+vi.mock('../services/config-provenance-service', () => ({ getProjectConfigBreakdown: fixture.deny, saveProjectUserDefaults: fixture.deny }));
 vi.mock('../services/plugin-parts', () => ({ setPluginManagedParts: fixture.deny, readPluginManagedParts: fixture.deny }));
 import { registerBuiltinProviders } from '../orchestrators';
 import { clearAgentConfigCache } from '../services/agent-config';

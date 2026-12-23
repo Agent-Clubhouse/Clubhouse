@@ -2,7 +2,6 @@
  * Controller side of PR 2 remote parity routes (#4667):
  * - readRemoteMcpServers
  * - readRemoteProjectConfigBreakdown
- * - removeRemotePluginInjectionItem
  *
  * Validates all IDs and skill/template names before calling transport and
  * never echoes raw host refusal bodies.
@@ -12,13 +11,9 @@ import {
   AGENT_CONFIG_PARITY_LIMITS,
   isRemoteMcpServersResponse,
   isRemoteProjectConfigBreakdownResponse,
-  isRemoteRemovePluginInjectionResponse,
   isSafeRemoteConfigId,
-  isValidRemoteRemovalExpectedValue,
-  isValidRemoteRemovalItemId,
   remoteMcpServersPath,
   remoteProjectConfigBreakdownPath,
-  remoteRemovePluginInjectionPath,
 } from '../../shared/remote-agent-config-parity';
 import type { McpServerEntry, ProjectConfigBreakdown } from '../../shared/types';
 import { parityCall, type ParityTransport } from './annex-parity-call';
@@ -42,7 +37,6 @@ export async function readRemoteMcpServers(
   })).servers;
 }
 
-
 export async function readRemoteProjectConfigBreakdown(
   request: AgentConfigParityTransport,
   machine: string,
@@ -62,26 +56,4 @@ export async function readRemoteProjectConfigBreakdown(
     method: 'GET', path: remoteProjectConfigBreakdownPath(projectId, knownPluginIds), maxResponseBytes: MAX_RESPONSE,
     refused: 'the project config breakdown read', result: 'project config breakdown', accepts: (value) => isRemoteProjectConfigBreakdownResponse(value, projectId),
   })).breakdown;
-}
-
-export async function removeRemotePluginInjectionItem(
-  request: AgentConfigParityTransport,
-  machine: string,
-  projectId: string,
-  itemId: string,
-  expectedValue: string,
-): Promise<boolean> {
-  if (!isSafeRemoteConfigId(projectId)) {
-    throw new Error('Invalid remote project');
-  }
-  if (!isValidRemoteRemovalItemId(itemId)) {
-    throw new Error('Invalid item id');
-  }
-  if (!isValidRemoteRemovalExpectedValue(expectedValue)) {
-    throw new Error('Invalid expected item value');
-  }
-  return (await parityCall(request, machine, {
-    method: 'POST', path: remoteRemovePluginInjectionPath(projectId), body: JSON.stringify({ itemId, expectedValue }), maxResponseBytes: 16 * 1024,
-    refused: 'removing the project config item', result: 'item removal result', accepts: (value) => isRemoteRemovePluginInjectionResponse(value, projectId, itemId),
-  })).removed;
 }
