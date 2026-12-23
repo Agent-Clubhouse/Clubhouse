@@ -5098,9 +5098,9 @@ const templateTarget = (match: RegExpMatchArray) => match[1] ? { templateId: dec
 const groupTarget = (match: RegExpMatchArray) => ({ groupProjectId: decodeURIComponent(match[1]) });
 /** A feature whose URL names what it is about, and whose view is its owner's. */
 const ownedFeature = <Target>(limits: { prefix: string; bytes: number; responseBytes?: number }, target: (match: RegExpMatchArray) => Target, reviewKeys: string[],
-  host: { operations: HostOperationFeature['operations']; read(target: Target, owner: string, current: () => void, asker: string): Promise<unknown> }): HostOperationFeature => ({
+  host: { operations: HostOperationFeature['operations']; read(target: Target, owner: string, current: () => void): Promise<unknown> }): HostOperationFeature => ({
   prefix: limits.prefix, reviewBytes: limits.bytes, responseBytes: limits.responseBytes ?? limits.bytes, operations: host.operations,
-  read: (match, current, owner, asker) => host.read(target(match), owner ?? '', current, asker ?? ''),
+  read: (match, current, owner) => host.read(target(match), owner ?? '', current),
   review: (match, raw) => ({ ...bodyRecord(raw, reviewKeys), target: target(match) }),
 });
 /** A feature about one agent, whose view is the same for everyone who may ask. */
@@ -5149,8 +5149,12 @@ const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent
   'agent-provider-mcp': ownedFeature(AGENT_PROVIDER_MCP, agentTarget, ['revision', 'content'], agentProviderMcp),
   'agent-permissions': ownedFeature(AGENT_PERMISSIONS, agentTarget, ['revision', 'content'], agentPermissions),
   'group-board': ownedFeature({ prefix: GROUP_BOARD_ERROR_PREFIX, bytes: GROUP_BOARD_LIMITS.bodyBytes, responseBytes: GROUP_BOARD_LIMITS.responseBytes }, groupTarget, ['revision', 'action', 'maxPerTopic', 'maxTotal'], groupBoard),
-  'group-delete': ownedFeature({ prefix: GROUP_DELETE_PREFIX, bytes: GROUP_DELETE_LIMITS.bodyBytes, responseBytes: GROUP_DELETE_LIMITS.responseBytes }, groupTarget, ['revision'],
-    { operations: groupDelete.operations, read: (target, owner, current, asker) => groupDelete.read(target, owner, asker, current) }),
+  'group-delete': {
+    prefix: GROUP_DELETE_PREFIX, reviewBytes: GROUP_DELETE_LIMITS.bodyBytes, responseBytes: GROUP_DELETE_LIMITS.responseBytes,
+    operations: groupDelete.operations,
+    read: (match, current, owner, asker) => groupDelete.read(groupTarget(match), owner ?? '', asker ?? '', current),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision']), target: groupTarget(match) }),
+  },
   'group-scope-apply': {
     prefix: GROUP_SCOPE_APPLY_PREFIX, reviewBytes: GROUP_SCOPE_APPLY_LIMITS.bodyBytes, responseBytes: GROUP_SCOPE_APPLY_LIMITS.responseBytes,
     operations: groupScopeApply.operations,
