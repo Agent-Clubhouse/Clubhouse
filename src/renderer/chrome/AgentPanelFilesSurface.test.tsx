@@ -189,6 +189,25 @@ describe('agent panel Files host', () => {
     await waitFor(() => expect(write).toHaveBeenCalledWith('/work/agent/src/first.ts', 'one\ntwo', { withinRoot: '/work/agent' }));
   });
 
+  it.each([['is written', false], ['fails', true]])('keeps showing a file opened during the line endings question when the save %s', async (_name, fails) => {
+    vi.spyOn(tel, 'exception').mockImplementation(() => {});
+    const write = vi.spyOn(window.clubhouse.file, 'write');
+    if (fails) write.mockRejectedValue(new Error('write denied'));
+    else write.mockResolvedValue(undefined as never);
+    useAgentPanelStore.getState().toggle(scope, 'files');
+    render(<AgentPanelShell scope={scope}><div>Chat</div></AgentPanelShell>);
+    edited('/work/agent/first.ts');
+    await screen.findByTestId('shared-editor');
+    fireEvent.click(screen.getByRole('button', { name: /^Save mixed file$/ }));
+    await screen.findByTestId('plugin-dialog-message');
+    act(() => useAgentPanelStore.getState().openFile(scope, 'second.ts'));
+    await waitFor(() => expect(screen.getByTestId('shared-editor').dataset.file).toMatch(/second\.ts$/));
+    await act(async () => { fireEvent.click(screen.getByTestId('plugin-dialog-confirm')); });
+    expect(write).toHaveBeenCalledWith('/work/agent/first.ts', 'one\ntwo', { withinRoot: '/work/agent' });
+    expect(screen.getByTestId('shared-editor').dataset.file).toMatch(/second\.ts$/);
+    expect(screen.queryByText(/Could not save this file/)).toBeNull();
+  });
+
   it.each(['Type in file', 'Select lines'])('%s disables Follow for this file; the header switch enables it again', async action => {
     useAgentPanelStore.getState().toggle(scope, 'files');
     render(<AgentPanelShell scope={scope}><div>Chat</div></AgentPanelShell>);
