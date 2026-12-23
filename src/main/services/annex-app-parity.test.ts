@@ -12,15 +12,13 @@ import {
   MAX_LOG_NAMESPACES_RESPONSE_BYTES,
   MAX_ORCHESTRATOR_ENTRIES,
   MAX_PROJECT_OVERRIDES_PATCH,
-  MAX_SOUND_PACKS_RESPONSE_BYTES,
 } from '../../shared/remote-app-parity';
-import type { LoggingSettings, Project, SoundPackInfo, UpdateSettings, UpdateStatus } from '../../shared/types';
+import type { LoggingSettings, Project, UpdateSettings, UpdateStatus } from '../../shared/types';
 import type { UsageSummary } from '../../shared/usage-summary';
 import { createAnnexAppParityHost, type AnnexAppParityDeps } from './annex-app-parity';
 import type { ParityReply } from './annex-parity-routes';
 import { LastAvailableCliError } from './orchestrator-settings';
 import type { PeekedSettings, SettingsCommitPrecondition } from './settings-store';
-import { SoundPackNotPublishedError } from './sound-pack-import-model';
 
 const rev = (raw: unknown) => createHash('sha256').update(canonical(raw)).digest('hex');
 
@@ -188,11 +186,6 @@ function makeDeps(overrides: Partial<AnnexAppParityDeps> = {}): AnnexAppParityDe
     } as unknown as UsageSummary)),
     maskSyntheticQuotaView: vi.fn((_id, quota) => quota),
     providerQuotaProjections: vi.fn(() => ({})),
-    getAllSoundPacks: vi.fn(async (): Promise<SoundPackInfo[]> => [
-      { id: 'retro', name: 'Retro', description: 'Auth Bearer sk-1234567890abcdef123456', sounds: { 'agent-done': 'agent-done.mp3' }, source: 'user' },
-      { id: 'plugin:chime', name: 'Chime', sounds: { error: 'error.wav' }, source: 'plugin', pluginId: 'chime' },
-    ]),
-    deleteSoundPack: vi.fn(async (packId: string) => packId === 'retro'),
     getUpdateStatus: vi.fn((): UpdateStatus => ({
       state: 'error',
       availableVersion: '1.2.3',
@@ -626,16 +619,6 @@ describe('annex-app-parity host handlers', () => {
     expect(await read()).not.toHaveProperty('projections');
   });
 
-  it('reads sound packs without local paths and redacts secret-like text', async () => {
-    const host = createAnnexAppParityHost(makeDeps());
-    const reply = await host.readSoundPacks(() => true);
-    expect(reply.status).toBe(200);
-    const json = JSON.stringify(reply.body);
-    expect(json).toContain('retro');
-    expect(json).toContain('plugin:chime');
-    expect(json).not.toContain('sk-1234567890abcdef123456');
-  });
-
   it('reads sanitized update status without downloadPath or raw host error strings', async () => {
     const host = createAnnexAppParityHost(makeDeps());
     const reply = await host.readUpdateStatus(() => true);
@@ -830,29 +813,6 @@ describe('annex-app-parity host handlers', () => {
     expect(deps.broadcastOrchestrationSettingsChanged).toHaveBeenCalledOnce();
   });
 
-  it('deletes user sound packs safely while refusing traversal, plugin packs, missing packs and busy imports', async () => {
-    const deps = makeDeps();
-    const host = createAnnexAppParityHost(deps);
-
-    expect(await host.deleteSoundPack('..%2Fetc', undefined, () => true)).toEqual({ status: 400, body: { error: 'invalid_id' } });
-    expect(await host.deleteSoundPack('plugin%3Achime', undefined, () => true)).toEqual({
-      status: 400,
-      body: { error: 'plugin_pack_not_deletable', message: 'Plugin sound packs cannot be deleted here.' },
-    });
-    expect(await host.deleteSoundPack('missing', undefined, () => true)).toEqual({ status: 404, body: { error: 'sound_pack_not_found' } });
-
-    const deleted = await host.deleteSoundPack('retro', undefined, () => true);
-    expect(deleted).toEqual({ status: 200, body: { deleted: true, packId: 'retro' }, committed: true });
-
-    const busyHost = createAnnexAppParityHost(makeDeps({
-      deleteSoundPack: vi.fn(async () => { throw new SoundPackNotPublishedError('sound_pack_import_busy'); }),
-    }));
-    expect(await busyHost.deleteSoundPack('retro', undefined, () => true)).toEqual({
-      status: 409,
-      body: { error: 'sound_pack_busy', message: 'Wait for the active sound pack import to finish before deleting.' },
-    });
-  });
-
   it('refuses hookServerEnabled in PATCH /app/orchestrators and preserves saved hookServerEnabled keys (#4879 fix 1)', async () => {
     const deps = makeDeps();
     const host = createAnnexAppParityHost(deps);
@@ -901,23 +861,6 @@ describe('annex-app-parity host handlers', () => {
     );
     expect(hookUnregistered).toEqual({ status: 400, body: { error: 'unknown_orchestrator' } });
     expect(deps.setOrchestratorHookServerEnabled).not.toHaveBeenCalled();
-  });
-
-  it('re-checks authorization inside the sound pack delete critical section before deleting (#4879 fix 3)', async () => {
-    let authed = true;
-    let deletedOnDisk = false;
-    const deps = makeDeps({
-      deleteSoundPack: vi.fn(async (_packId: string, assertAuthorized?: () => void) => {
-        authed = false;
-        assertAuthorized?.();
-        deletedOnDisk = true;
-        return true;
-      }) as AnnexAppParityDeps['deleteSoundPack'],
-    });
-    const host = createAnnexAppParityHost(deps);
-    const reply = await host.deleteSoundPack('retro', undefined, () => authed);
-    expect(reply).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
-    expect(deletedOnDisk).toBe(false);
   });
 
   it('returns committed shape when post-commit theme broadcast throws (#4879 fix 5)', async () => {
@@ -1030,14 +973,8 @@ describe('annex-app-parity host handlers', () => {
     expect(sessionDeps.recordSettingsChanged).toHaveBeenCalledWith('session');
   });
 
-  it('caps large logging namespaces, sound packs, and themes responses with truncated: true', async () => {
+  it('caps large logging namespaces and themes responses with truncated: true', async () => {
     const manyNamespaces = Array.from({ length: 600 }, (_, i) => `ns:${i}`);
-    const manyPacks: SoundPackInfo[] = Array.from({ length: 140 }, (_, i) => ({
-      id: `pack-${i}`,
-      name: `Pack ${i}`,
-      sounds: {},
-      source: 'user' as const,
-    }));
     const manyPluginThemes = Array.from({ length: 260 }, (_, i) => ({
       id: `plugin:theme-${i}`,
       name: `Theme ${i}`,
@@ -1045,7 +982,6 @@ describe('annex-app-parity host handlers', () => {
     }));
     const deps = makeDeps({
       getLogNamespaces: () => manyNamespaces,
-      getAllSoundPacks: async () => manyPacks,
       getPluginThemes: () => manyPluginThemes,
     });
     const host = createAnnexAppParityHost(deps);
@@ -1054,11 +990,6 @@ describe('annex-app-parity host handlers', () => {
     expect(nsRes.status).toBe(200);
     expect((nsRes.body as { namespaces: string[]; truncated?: boolean }).truncated).toBe(true);
     expect((nsRes.body as { namespaces: string[] }).namespaces.length).toBeLessThanOrEqual(512);
-
-    const spRes = await host.readSoundPacks(() => true);
-    expect(spRes.status).toBe(200);
-    expect((spRes.body as { packs: SoundPackInfo[]; truncated?: boolean }).truncated).toBe(true);
-    expect((spRes.body as { packs: SoundPackInfo[] }).packs.length).toBeLessThanOrEqual(128);
 
     const thRes = await host.readTheme(() => true);
     expect(thRes.status).toBe(200);
@@ -1428,7 +1359,6 @@ describe('annex-app-parity access, saves and changes', () => {
     ['readSessionSettings', 'listProjects', (h, a) => h.readSessionSettings(a)],
     ['readExperimentalSettings', 'getExperimentalSettingsForRenderer', (h, a) => h.readExperimentalSettings(a)],
     ['readUsageSummary', 'readUsageSummary', (h, a) => h.readUsageSummary(new URLSearchParams('days=7'), a)],
-    ['readSoundPacks', 'getAllSoundPacks', (h, a) => h.readSoundPacks(a)],
     ['readUpdateStatus', 'getUpdateStatus', (h, a) => h.readUpdateStatus(a)],
     ['readFeedbackStatus', 'getFeedbackStatus', (h, a) => h.readFeedbackStatus(a)],
   ];
@@ -1644,14 +1574,6 @@ describe('annex-app-parity access, saves and changes', () => {
     expect(body).not.toHaveProperty('truncated');
   });
 
-  it('hides secrets in a sound pack, and leaves out where it is', async () => {
-    const secret = 'token=sk-secret1234567890123456';
-    const pack = { id: 'retro', name: `n ${secret}`, description: `d ${secret}`, author: `a ${secret}`, sounds: {}, source: 'user' as const, path: '/private/path' };
-    const { body } = await createAnnexAppParityHost(makeDeps({ getAllSoundPacks: async () => [pack] })).readSoundPacks(yes);
-    expect(body).toEqual({ packs: [{ id: 'retro', name: expect.stringMatching(/^n /), description: expect.stringMatching(/^d /), author: expect.stringMatching(/^a /), sounds: {}, source: 'user' }] });
-    expect(JSON.stringify(body)).not.toContain('sk-secret');
-  });
-
   it('shows only the helper settings it knows, and tells everyone about new caps', async () => {
     const deps = makeDeps();
     const all = { globalHelperCap: 3, controllerHelperCap: 2, helperPresets: [], helperPresetsRevision: 4, autoHelpers: false, copilotAuto: true, helperAutoBudget: 1, helperAutoRules: [] };
@@ -1681,30 +1603,14 @@ describe('annex-app-parity access, saves and changes', () => {
     const host = createAnnexAppParityHost(makeDeps({
       getLogNamespaces: () => Array.from({ length: 200 }, (_, i) => `${long}${i}`),
       getPluginThemes: () => Array.from({ length: 200 }, (_, i) => ({ id: `plugin:${i}`, name: long, type: 'dark' as const })),
-      getAllSoundPacks: async () => Array.from({ length: 120 }, (_, i): SoundPackInfo => ({ id: `p${i}`, name: long, sounds: {}, source: 'user' })),
     }));
-    for (const [reply, list, max] of [[await host.readLoggingNamespaces(yes), 'namespaces', MAX_LOG_NAMESPACES_RESPONSE_BYTES], [await host.readTheme(yes), 'availableThemes', MAX_AVAILABLE_THEMES_RESPONSE_BYTES], [await host.readSoundPacks(yes), 'packs', MAX_SOUND_PACKS_RESPONSE_BYTES]] as const) {
+    for (const [reply, list, max] of [[await host.readLoggingNamespaces(yes), 'namespaces', MAX_LOG_NAMESPACES_RESPONSE_BYTES], [await host.readTheme(yes), 'availableThemes', MAX_AVAILABLE_THEMES_RESPONSE_BYTES]] as const) {
       const body = reply.body as Record<string, unknown>;
       const bytes = Buffer.byteLength(JSON.stringify(body[list]));
       expect(body.truncated).toBe(true);
       expect(bytes).toBeLessThanOrEqual(max);
       expect(bytes).toBeGreaterThan(max - 4200);
     }
-  });
-
-  it('deletes a sound pack for a caller who may, and says when it is gone but access ended', async () => {
-    for (const [deleted, reply] of [[true, made('settings_committed_connection_changed')], [false, REVOKED]] as const) {
-      let still = true;
-      const host = createAnnexAppParityHost(makeDeps({ deleteSoundPack: vi.fn(async (_id, check) => { check?.(); still = false; return deleted; }) }));
-      expect(await host.deleteSoundPack('retro', {}, () => still)).toEqual(reply);
-    }
-    const failing = createAnnexAppParityHost(makeDeps({ deleteSoundPack: vi.fn(async () => { throw new Error('EIO'); }) }));
-    await expect(failing.deleteSoundPack('retro', {}, yes)).rejects.toThrow('EIO');
-    const deps = makeDeps();
-    const bodies: unknown[] = [{ x: 1 }, 'x', []];
-    for (const body of bodies) expect(await createAnnexAppParityHost(deps).deleteSoundPack('retro', body, yes)).toEqual(refused('invalid_body'));
-    expect(await createAnnexAppParityHost(deps).deleteSoundPack('retro', {}, () => false)).toEqual(REVOKED);
-    expect(deps.deleteSoundPack).not.toHaveBeenCalled();
   });
 
   const FEEDBACK: Array<[string, keyof AnnexAppParityDeps, string, Ask]> = [

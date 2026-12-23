@@ -6,7 +6,6 @@ import type {
   LogLevel,
   LogRetention,
   LoggingSettings,
-  SoundPackInfo,
   SpawnMode,
   ThemeId,
   UpdateState,
@@ -55,8 +54,6 @@ export const MAX_LOG_NAMESPACES_RESPONSE = 512;
 export const MAX_LOG_NAMESPACES_RESPONSE_BYTES = 64 * 1024;
 export const MAX_ORCHESTRATOR_ENTRIES = 32;
 export const MAX_PROJECT_OVERRIDES_PATCH = 200;
-export const MAX_SOUND_PACKS_RESPONSE = 128;
-export const MAX_SOUND_PACKS_RESPONSE_BYTES = 128 * 1024;
 export const MAX_AVAILABLE_THEMES_RESPONSE = 256;
 export const MAX_AVAILABLE_THEMES_RESPONSE_BYTES = 64 * 1024;
 export const MAX_FEEDBACK_HELD_TOKEN_LENGTH = 128;
@@ -88,17 +85,6 @@ export function isValidOrchestratorId(value: unknown): value is string {
 
 export function isValidThemeIdInput(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 128 && !hasControlChar(value);
-}
-
-export function isValidSoundPackId(value: unknown): value is string {
-  return typeof value === 'string'
-    && value.length > 0
-    && value.length <= 100
-    && value !== '.'
-    && value !== '..'
-    && !/[\\/]/.test(value)
-    && !value.includes('..')
-    && !hasControlChar(value);
 }
 
 export function isValidLogRetention(value: unknown): value is LogRetention {
@@ -210,11 +196,6 @@ export interface RemoteExperimentalSettingsResponse {
   revision: string;
 }
 
-export interface RemoteSoundPacksResponse {
-  packs: SoundPackInfo[];
-  truncated?: true;
-}
-
 export interface RemoteUpdateStatusResponse {
   state: UpdateState;
   currentVersion: string;
@@ -273,11 +254,6 @@ export interface RemoteSessionSettingsPatch {
   expectedRevision: string;
   promptForName?: boolean;
   projectOverridesById?: Record<string, boolean | null>;
-}
-
-export interface RemoteDeleteSoundPackResponse {
-  deleted: true;
-  packId: string;
 }
 
 export interface RemoteFeedbackConnectRequest {

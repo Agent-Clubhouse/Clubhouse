@@ -14,11 +14,9 @@ describe('paired-computer operation catalog (#5475)', () => {
     expect(new Set(ANNEX_OPERATION_DEFINITIONS.map(def => def.id)).size).toBe(ANNEX_OPERATION_DEFINITIONS.length);
     expect(new Set(ANNEX_OPERATION_DEFINITIONS.map(def => `${def.method} ${def.path}`)).size).toBe(ANNEX_OPERATION_DEFINITIONS.length);
     expect(ANNEX_OPERATION_DEFINITIONS.some(def => def.phoneUses)).toBe(true);
-    for (const family of ['sound-pack-imports', 'host-availability']) {
-      const members = ANNEX_OPERATION_DEFINITIONS.filter(def => def.family === family);
-      expect(members.length).toBeGreaterThan(0);
-      expect(members.every(def => !def.phoneUses)).toBe(true);
-    }
+    const members = ANNEX_OPERATION_DEFINITIONS.filter(def => def.family === 'host-availability');
+    expect(members.length).toBeGreaterThan(0);
+    expect(members.every(def => !def.phoneUses)).toBe(true);
     for (const def of ANNEX_OPERATION_DEFINITIONS) {
       expect(['GET', 'POST', 'PATCH', 'DELETE']).toContain(def.method);
       expect(annexOperationPathPattern(def.path).test(def.path.replace(/\{[^}]+\}/g, 'operation-id'))).toBe(true);

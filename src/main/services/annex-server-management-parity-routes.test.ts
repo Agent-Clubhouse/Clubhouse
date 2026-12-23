@@ -1727,7 +1727,6 @@ describe('annex-server', () => {
         '/api/v1/app/session-settings',
         '/api/v1/app/experimental-settings',
         '/api/v1/app/usage-summary?days=1',
-        '/api/v1/app/sound-packs',
         '/api/v1/app/update-status',
       ];
       for (const route of getRoutes) {
@@ -1778,8 +1777,6 @@ describe('annex-server', () => {
       expect((await request(port, 'POST', '/api/v1/app/default-access', { expectedRevision: 'a'.repeat(64), level: 'nope' })).status).toBe(400);
       expect((await request(port, 'PATCH', '/api/v1/app/orchestration-settings', { expectedRevision: 'a'.repeat(64), globalHelperCap: 0 })).status).toBe(400);
       expect((await request(port, 'PATCH', '/api/v1/app/session-settings', { expectedRevision: 'a'.repeat(64), promptForName: 'yes' })).status).toBe(400);
-      expect((await request(port, 'DELETE', '/api/v1/app/sound-packs/..%2Fevil')).status).toBe(400);
-      expect((await request(port, 'DELETE', '/api/v1/app/sound-packs/plugin%3Afoo')).status).toBe(400);
 
       const writeRoutes: Array<['POST' | 'PATCH' | 'DELETE', string, Record<string, unknown> | undefined]> = [
         ['POST', '/api/v1/app/theme', { expectedRevision: 'a'.repeat(64), themeId: 'dracula' }],
@@ -1789,7 +1786,6 @@ describe('annex-server', () => {
         ['POST', '/api/v1/app/default-access', { expectedRevision: 'a'.repeat(64), level: 'ask' }],
         ['PATCH', '/api/v1/app/orchestration-settings', { expectedRevision: 'a'.repeat(64), globalHelperCap: 4 }],
         ['PATCH', '/api/v1/app/session-settings', { expectedRevision: 'a'.repeat(64), promptForName: false }],
-        ['DELETE', '/api/v1/app/sound-packs/retro', undefined],
       ];
 
       // Unpaired callers refused with 401

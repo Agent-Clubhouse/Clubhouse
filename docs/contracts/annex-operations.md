@@ -2,9 +2,8 @@
 
 [annex-operations.schema.json](annex-operations.schema.json) is the published
 Draft 2020-12 schema and operation catalog. Its source of truth is
-`src/shared/annex-operations-contract.ts`. The initial catalog describes nine
-existing routes: sound-pack imports, host availability, mobile capabilities,
-and status. `phoneUses` records current phone consumption; authorization is
+`src/shared/annex-operations-contract.ts`. The catalog describes four
+existing routes: host availability, mobile capabilities and status. `phoneUses` records current phone consumption; authorization is
 specified separately and remains enforced by the existing host handlers.
 
 Each operation has a stable ID, family, HTTP method and path template, introduction
@@ -13,8 +12,7 @@ refusal status/error codes, authorization requirements and route-specific byte
 limits. `$ref` points into the document's `$defs`. The mobile capabilities schema
 covers stable bootstrap fields and accepts the existing feature-specific objects
 as additive extensions. Host admission still checks constraints beyond JSON
-Schema, such as pairing lifetime, current revision, unique sound events and
-canonical decoded audio limits.
+Schema, such as pairing lifetime and current revision.
 
 Run `npm run schema:annex-operations` to regenerate or
 `node scripts/annex-operations-schema.mjs --check` to verify freshness. The
@@ -82,12 +80,12 @@ and their timing/bytes still pass through the existing body reader and response
 drain path. Both static route scanners resolve explicit derived family spreads.
 
 Remaining desktop-family migration order is one PR per family: (1)
-`sound-pack-imports`, (2) `relationships`, (3) `operations`, (4) `project-links`,
-(5) `linked-project-state`, (6) `marketplace`, (7) `actions`. Each PR must first
+`relationships`, (2) `operations`, (3) `project-links`,
+(4) `linked-project-state`, (5) `marketplace`, (6) `actions`. Each PR must first
 catalog the family's existing wire/auth/await boundaries, retain its independent
 old tests, derive only that family, adapt static guards, and update reviewed
 inventory pins/schema bytes. This is an ordered plan, subject to the family's
-current product scope (including sound-pack retirement); it authorizes no phone
+current product scope; it authorizes no phone
 migration or changes to the frozen phone fixtures. Execution, compiler, lint,
 CI, independent exact-head review and Windows/direct/reverse runtime acceptance
 remain separate gates; this pilot's restricted verification is git and Python.

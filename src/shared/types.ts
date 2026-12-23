@@ -1072,7 +1072,7 @@ export interface NotificationSettings {
   playSound: boolean;
 }
 
-// ── Sound pack types ──────────────────────────────────────────────────
+// ── Notification sounds ───────────────────────────────────────────────
 
 export type SoundEvent =
   | 'agent-done'
@@ -1108,18 +1108,6 @@ export const SOUND_EVENT_LABELS: Record<SoundEvent, string> = {
   'agent-focus': 'Agent Focus',
   'notification': 'General Notification',
 };
-
-export const SUPPORTED_SOUND_EXTENSIONS = ['.mp3', '.wav', '.ogg'] as const;
-
-export interface SoundPackInfo {
-  id: string;           // directory name
-  name: string;         // display name from manifest or directory name
-  description?: string;
-  author?: string;
-  sounds: Partial<Record<SoundEvent, string>>; // event → filename
-  source: 'user' | 'plugin';
-  pluginId?: string;    // set when source === 'plugin'
-}
 
 export interface SoundEventSettings {
   enabled: boolean;

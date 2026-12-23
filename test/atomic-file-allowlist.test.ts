@@ -47,7 +47,6 @@ const ALLOWLIST: Record<string, { calls: number; reason: string }> = {
   'src/main/services/plugin-broker-data.ts': { calls: 1, reason: 'Plugin file-explorer move delegates to file-service.' },
   'src/main/services/project-import/store.ts': { calls: 1, reason: 'Witnessed import journal transaction preserves exclusive locking and publication disposition.' },
   'src/main/services/retired-dispatcher-lead.ts': { calls: 1, reason: 'Moves retired dispatcher data into retained migration storage.' },
-  'src/main/services/sound-pack-import-storage.ts': { calls: 4, reason: 'Sound import journal plus retained-original publication and rollback transaction.' },
   'src/main/services/terminal-file-drop-store.ts': { calls: 2, reason: 'Drop transaction updates staged metadata and publishes the complete verified directory.' },
   'src/main/services/windows-staged-file-io.ts': { calls: 1, reason: 'Native handle-relative witnessed rename adapter, not an ordinary filesystem state write.' },
   'src/main/telemetry/secret-store.ts': { calls: 1, reason: 'Encrypted binary secret publication binds logical revision and authority to commit; text replacement is unsuitable.' },

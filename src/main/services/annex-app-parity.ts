@@ -23,7 +23,6 @@ import {
   isValidLogNamespace,
   isValidLogRetention,
   isValidOrchestratorId,
-  isValidSoundPackId,
   isValidThemeIdInput,
   MAX_AVAILABLE_THEMES_RESPONSE,
   MAX_AVAILABLE_THEMES_RESPONSE_BYTES,
@@ -34,10 +33,7 @@ import {
   MAX_LOG_NAMESPACES_RESPONSE_BYTES,
   MAX_ORCHESTRATOR_ENTRIES,
   MAX_PROJECT_OVERRIDES_PATCH,
-  MAX_SOUND_PACKS_RESPONSE,
-  MAX_SOUND_PACKS_RESPONSE_BYTES,
   type RemoteDefaultAccessResponse,
-  type RemoteDeleteSoundPackResponse,
   type RemoteExperimentalSettingsResponse,
   type RemoteHeadlessSettingsResponse,
   type RemoteLoggingNamespacesResponse,
@@ -45,7 +41,6 @@ import {
   type RemoteOrchestrationSettingsResponse,
   type RemoteOrchestratorSettingsResponse,
   type RemoteSessionSettingsResponse,
-  type RemoteSoundPacksResponse,
   type RemoteThemeResponse,
   type RemoteThemeSummary,
   type RemoteUpdateStatusResponse,
@@ -65,7 +60,6 @@ import {
   type ExperimentalSettings,
   type LoggingSettings,
   type Project,
-  type SoundPackInfo,
   type SpawnMode,
   type ThemeId,
   type UpdateSettings,
@@ -95,13 +89,11 @@ import { isPreviewEligible } from './preview-eligible';
 import { maskSyntheticQuotaView } from './provider-quota';
 import * as sessionSettings from './session-settings';
 import { peekStoredSettingsSync, type PeekedSettings, type SettingsCommitPrecondition } from './settings-store';
-import { SoundPackNotPublishedError } from './sound-pack-import-model';
-import * as soundService from './sound-service';
 import * as themeService from './theme-service';
 import { providerQuotaProjections, readUsageSummary } from './usage-summary';
 import { isPlainRecord } from '../../shared/records';
 import { answerWith, changing, refuse as refuseSaying, whileAuthorized, type ParityAccess } from './annex-parity-access';
-import { bodyFields, emptyBody, idFrom, invalidBody, invalidId, invalidQuery, isSafeName, okUnlessCut, queryValues, roomIn } from './annex-parity-input';
+import { bodyFields, invalidBody, invalidId, invalidQuery, isSafeName, okUnlessCut, queryValues, roomIn } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 
 export type AppParityReply = ParityReply;
@@ -164,8 +156,6 @@ export interface AnnexAppParityDeps {
   readUsageSummary: (days: UsageSummaryDays, options?: UsageSummaryOptions) => Promise<UsageSummary>;
   maskSyntheticQuotaView: typeof maskSyntheticQuotaView;
   providerQuotaProjections: typeof providerQuotaProjections;
-  getAllSoundPacks: () => Promise<SoundPackInfo[]>;
-  deleteSoundPack: (packId: string, assertAuthorized?: () => void) => Promise<boolean>;
   getUpdateStatus: () => UpdateStatus;
   getUpdateSettings: () => UpdateSettings;
   getAppVersion: () => string;
@@ -219,8 +209,6 @@ function getDefaultDeps(): AnnexAppParityDeps {
     readUsageSummary: (days, options) => readUsageSummary(days, options),
     maskSyntheticQuotaView: (...args) => maskSyntheticQuotaView(...args),
     providerQuotaProjections: (...args) => providerQuotaProjections(...args),
-    getAllSoundPacks: () => soundService.getAllSoundPacks(),
-    deleteSoundPack: (packId, assertAuthorized) => soundService.deleteSoundPack(packId, assertAuthorized),
     getUpdateStatus: () => autoUpdateService.getStatus(),
     getUpdateSettings: () => autoUpdateService.getSettings(),
     getAppVersion: () => app.getVersion(),
@@ -369,18 +357,6 @@ function withOverrides<Value>(saved: Record<string, Value> | undefined, changes:
 const safeHttpUrl = (url: string | null | undefined): string | null => (
   typeof url === 'string' && URL.canParse(url) && ['https:', 'http:'].includes(new URL(url).protocol) ? url : null
 );
-
-function sanitizeSoundPack(pack: SoundPackInfo): SoundPackInfo {
-  return {
-    id: pack.id,
-    name: redactSecretValues(pack.name),
-    ...(pack.description !== undefined && { description: redactSecretValues(pack.description) }),
-    ...(pack.author !== undefined && { author: redactSecretValues(pack.author) }),
-    sounds: { ...pack.sounds },
-    source: pack.source,
-    ...(pack.pluginId !== undefined && { pluginId: pack.pluginId }),
-  };
-}
 
 /** A settings file a paired computer can read. */
 interface SettingsFile { name: string; view: () => object | Promise<object> }
@@ -695,13 +671,6 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     return ok(body);
   })(authorized);
 
-  const readSoundPacks = read(async (step) => {
-    const all = await step(() => deps.getAllSoundPacks());
-    const { take, wasCut } = roomIn([], MAX_SOUND_PACKS_RESPONSE_BYTES);
-    const body: RemoteSoundPacksResponse = { packs: take(all.map(sanitizeSoundPack), MAX_SOUND_PACKS_RESPONSE) };
-    return okUnlessCut(body, wasCut());
-  });
-
   const readUpdateStatus = read((step) => step(() => {
     const status = deps.getUpdateStatus();
     const { lastCheck } = deps.getUpdateSettings();
@@ -806,23 +775,6 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     failed: 'feedback_clear_held_failed',
   });
 
-  const deleteSoundPack = (packIdRaw: string, body: unknown, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => {
-    const packId = idFrom(packIdRaw, isValidSoundPackId);
-    if (packId.startsWith('plugin:')) return refuse(400, 'plugin_pack_not_deletable', 'Plugin sound packs cannot be deleted here.');
-    emptyBody(body);
-    let deleted = false;
-    return changing(access, {
-      made: () => deleted,
-      ended: madeBut('settings_committed_connection_changed'),
-      refusal: (error) => (error instanceof SoundPackNotPublishedError
-        ? refuse(409, 'sound_pack_busy', 'Wait for the active sound pack import to finish before deleting.') : undefined),
-    }, async (check) => {
-      deleted = await deps.deleteSoundPack(packId, check);
-      const answer: RemoteDeleteSoundPackResponse = { deleted: true, packId };
-      return deleted ? ok(answer) : refuse(404, 'sound_pack_not_found');
-    });
-  });
-
   return {
     readLoggingSettings: readSettings(LOGGING),
     readLoggingNamespaces,
@@ -842,8 +794,6 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     saveSessionSettings,
     readExperimentalSettings,
     readUsageSummary: readUsageSummaryRoute,
-    readSoundPacks,
-    deleteSoundPack,
     readUpdateStatus,
     readFeedbackStatus,
     connectFeedback,
