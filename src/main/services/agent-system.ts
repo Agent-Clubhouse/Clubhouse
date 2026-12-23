@@ -23,6 +23,7 @@ import { waitReady as waitHookServerReady, portEnv as hookPortEnv } from './hook
 import * as ptyManager from './pty-manager';
 import { isManagedStartRefused } from './managed-agents/start-refused';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { recordBreadcrumb } from './breadcrumbs';
 import * as headlessManager from './headless-manager';
 import { recordTerminalRunUsage } from './terminal-usage';
@@ -365,9 +366,7 @@ async function capHelperLaunch(
     ceilingAccess = cap.access;
   } catch (err) {
     // telemetry-exempt: fails safe to standard and is logged; the spawn goes on.
-    appLog('core:orchestration', 'warn', 'Could not resolve a helper\'s ceiling; starting it at standard', {
-      meta: { agentId, orchestratorId: helper.parentAgentId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:orchestration', 'Could not resolve a helper\'s ceiling; starting it at standard', err, { agentId, orchestratorId: helper.parentAgentId });
     cap = { ...launchAccessFor('standard'), level: 'standard', access: 'ask' };
   }
   const askedLevel = providerAccessLevel(providerId, asked);
@@ -715,9 +714,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       params = withDispatcherStartModel(params, behaviorModel);
     } catch (err) {
       // telemetry-exempt: logged; it starts with the instructions file it already has
-      appLog('core:agent', 'warn', 'Could not refresh the Dispatcher\'s instructions before its start', {
-        meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:agent', 'Could not refresh the Dispatcher\'s instructions before its start', err, { agentId: params.agentId });
     }
   }
   // Opt-in durable-agent Auto routing (#4766): runs only on fresh durable wakes
@@ -815,9 +812,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       });
     } catch (err) {
       // telemetry-exempt: logged; settling a wake decision never replaces the spawn outcome.
-      appLog('core:agent', 'warn', 'Could not settle Auto helper wake decision', {
-        meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:agent', 'Could not settle Auto helper wake decision', err, { agentId: params.agentId });
     }
   };
   const isAutoHelperWake = params.kind === 'durable'
@@ -871,9 +866,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       }
     } catch (err) {
       // telemetry-exempt: logged; never fail a wake solely because re-routing failed.
-      appLog('core:agent', 'warn', 'Auto helper wake re-routing failed; falling back to saved choice', {
-        meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:agent', 'Auto helper wake re-routing failed; falling back to saved choice', err, { agentId: params.agentId });
     }
   }
   let provider: OrchestratorProvider;
@@ -950,9 +943,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
         const hooksPath = isHookCapable(provider) && provider.buildHookArgs ? configPipeline.getHooksConfigPath(provider, params.cwd) : null;
         if (hooksPath) await configPipeline.stripClubhouseHooksFromFile(hooksPath);
       } catch (err) {
-        appLog('core:agent', 'warn', 'TOML config cleanup failed, continuing spawn', {
-          meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:agent', 'TOML config cleanup failed, continuing spawn', err, { agentId: params.agentId });
       }
     }
 
@@ -1194,9 +1185,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
         await updateDurableConfig(params.projectPath, params.agentId, { lastSleep: null });
       } catch (err) {
         // telemetry-exempt: a stale reason on the card is cosmetic; the wake goes on.
-        appLog('core:agent', 'warn', 'Failed to clear the last sleep reason', {
-          meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:agent', 'Failed to clear the last sleep reason', err, { agentId: params.agentId });
       }
     }
     // Again here and before each runtime start below: a spawn can pass the
@@ -1363,9 +1352,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
           await tel.step('clubhouse.mcp.inject', () => injectClubhouseMcp(params.cwd, params.agentId, mcpPort, provider.conventions)).catch((err) => {
             // Antigravity refused its config (#3793): launching would run an unintended MCP setup.
             if (err instanceof AntigravityMcpConfigError) throw err;
-            appLog('core:mcp', 'warn', 'MCP bridge injection skipped', {
-              meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-            });
+            logFailure('core:mcp', 'MCP bridge injection skipped', err, { agentId: params.agentId });
           });
         }
         // A quick agent's template servers (D25) and the bridge, as the terminal path
@@ -1488,7 +1475,7 @@ async function noteTerminalMcpProblems(projectPath: string, agentId: string, con
     for (const problem of problems) broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, agentId, missingEnvNotice(problem));
   } catch (err) {
     // telemetry-exempt: a hint only; the CLI reports the server's own failure
-    appLog('core:agent', 'warn', 'Could not check managed MCP server variables', { meta: { agentId, error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:agent', 'Could not check managed MCP server variables', err, { agentId });
   }
 }
 
@@ -1652,9 +1639,7 @@ async function spawnPtyAgent(
       if (err instanceof AntigravityMcpConfigError) throw err;
       // A helper without the bridge couldn't report to its parent, so it doesn't start (#2610).
       if (durableConfig?.parentAgentId) throw helperMcpError(err);
-      appLog('core:mcp', 'warn', 'MCP bridge injection skipped', {
-        meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'MCP bridge injection skipped', err, { agentId: params.agentId });
     }),
     tel.step('clubhouse.provider.build_command', () => provider.buildSpawnCommand({
       cwd: params.cwd,
@@ -1956,17 +1941,13 @@ async function captureSession(
       noteSessionCaptureOutcome(agentId, capturedId);
       record('captured');
     }).catch((entryErr) => {
-      appLog('core:agent', 'warn', 'Failed to persist session entry', {
-        meta: { agentId, sessionId: capturedId, error: entryErr instanceof Error ? entryErr.message : String(entryErr) },
-      });
+      logFailure('core:agent', 'Failed to persist session entry', entryErr, { agentId, sessionId: capturedId });
       noteSessionCaptureFailure(agentId);
       record('persist_failed');
     });
   } catch (err) {
     // telemetry-exempt: best-effort bookkeeping on exit; logged and recorded as capture_failed.
-    appLog('core:agent', 'warn', 'Failed to capture session ID', {
-      meta: { agentId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:agent', 'Failed to capture session ID', err, { agentId });
     noteSessionCaptureFailure(agentId);
     record('capture_failed');
     return undefined;
@@ -2000,9 +1981,7 @@ async function clearResume(projectPath: string, orchestrator: string, agentId: s
     if (await clearStaleResume(projectPath, agentId, sessionId, userReason)) recordStaleSessionCleared(orchestrator, agentId, reason);
   } catch (err) {
     // telemetry-exempt: best-effort bookkeeping on exit; logged, and the next wake still works.
-    appLog('core:agent', 'warn', 'Failed to clear stale resume id', {
-      meta: { agentId, sessionId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:agent', 'Failed to clear stale resume id', err, { agentId, sessionId });
   }
 }
 
@@ -2101,9 +2080,7 @@ export async function killAgent(
       if (!didExit && opts.throwOnFailure) throw new Error('Timed out waiting for agent exit');
     }
   } catch (err) {
-    appLog('core:agent', 'warn', 'killAgent failed (process may already be dead)', {
-      meta: { agentId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:agent', 'killAgent failed (process may already be dead)', err, { agentId });
     if (opts.confirmRestartExit || opts.throwOnFailure || opts.beforeStop || err instanceof RemoteManagementAuthorityError) throw err;
   }
 }
@@ -2197,9 +2174,7 @@ export async function listSessions(
     try {
       providerSessions = await provider.listSessions(cwd);
     } catch (err) {
-      appLog('core:agent', 'warn', 'Failed to list provider sessions', {
-        meta: { agentId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:agent', 'Failed to list provider sessions', err, { agentId });
     }
   }
 

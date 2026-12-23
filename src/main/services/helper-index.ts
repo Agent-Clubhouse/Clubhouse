@@ -16,7 +16,7 @@ import { isDisposedAgent } from '../../shared/agent-helpers';
 import * as agentConfig from './agent-config';
 import * as projectStore from './project-store';
 import { pathExists } from './fs-utils';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { captureReadOnlyAgentInventoryWitness } from './read-only-agent-target-witness';
 import { getDispatcherHelpersPath, isDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 
@@ -73,9 +73,7 @@ async function projectPaths(homePath: string, readOnly = false): Promise<string[
     registered = (await projectStore.list()).map((p) => p.path);
   } catch (err) {
     // telemetry-exempt: logged; the home project is still read.
-    appLog('core:agent-config', 'warn', 'Helper index could not list projects', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:agent-config', 'Helper index could not list projects', err);
   }
   return [homePath, ...registered, controllerStore];
 }
@@ -116,9 +114,7 @@ async function buildIndex(projectPathsInOrder: string[], readOnly = false, recei
     } catch (err) {
       if (readOnly) throw err;
       // telemetry-exempt: logged; one unreadable project doesn't hide the others' helpers.
-      appLog('core:agent-config', 'warn', 'Helper index could not read a project', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:agent-config', 'Helper index could not read a project', err, { projectPath });
       continue;
     }
     for (const config of agents) {

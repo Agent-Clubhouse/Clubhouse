@@ -18,6 +18,7 @@ import type { DurableAgentCreation, DurableCreationEvent, DurableCreationStage, 
 import { DURABLE_CONFIG_LOCK_CODES, type DurableConfigFailureStage, type DurableConfigPersistence, type DurableConfigUpdateFailure, type DurableConfigUpdateResult } from '../../shared/durable-config-result';
 import { isDisposedAgent, isEffortValue, parentLinkError, parentLinkErrorIn } from '../../shared/agent-helpers';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { forgetAutoHelper } from './helper-auto-state';
 import { accessForNewAgent, agentAccess, getPermissionMode } from './free-agent-settings';
 import { accessForLegacyToggle, isAccessLevel, legacyFreeAgentMode, type AccessLevel } from '../../shared/agent-access';
@@ -1339,9 +1340,7 @@ function notifyAgentConfigChanged(projectPath: string, origin?: symbol): void {
       else listener(projectPath, origin);
     } catch (err) {
       // telemetry-exempt: logged; a listener's failure must not fail the config write
-      appLog('core:agent-config', 'warn', 'Agent config change listener failed', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:agent-config', 'Agent config change listener failed', err, { projectPath });
     }
   }
 }
@@ -1549,9 +1548,7 @@ export async function initializeDurableProjects(projects: readonly { path: strin
   let turn: Promise<void> | undefined;
   await Promise.all(projects.map((project) => {
     const done = initializeDurableProject(project.path, turn).catch((err: unknown) => {
-      appLog('core:agent-config', 'warn', 'Agent settings need verification before initialization; showing available records without recovery', {
-        meta: { projectPath: project.path, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:agent-config', 'Agent settings need verification before initialization; showing available records without recovery', err, { projectPath: project.path });
     });
     turn = (turn ?? Promise.resolve()).then(() => settledOrSlow(done, project.path));
     return done;
@@ -2873,9 +2870,7 @@ async function removeAgentRecord(projectPath: string, agentId: string): Promise<
     await releaseForeignHelpersOf(projectPath, agentId);
   } catch (err) {
     // telemetry-exempt: secondary best-effort cleanup during creation rollback; logged so the original failure and terminal event are preserved.
-    appLog('core:agent-config', 'warn', 'Failed to release cross-project helpers for removed agent', {
-      meta: { projectPath, agentId, error: errorText(err) },
-    });
+    logFailure('core:agent-config', 'Failed to release cross-project helpers for removed agent', err, { projectPath, agentId });
   }
   await afterDeletion(agentId);
 }
@@ -3385,9 +3380,7 @@ async function runDurableCreation(
               }
               await execGitFileAsync(['commit', '--allow-empty', '-m', 'Clubhouse - Initial Commit'], gitRoot);
             } catch (commitErr) {
-              appLog('core:agent-config', 'warn', 'Failed to create initial commit in empty repository', {
-                meta: { agentName: initial.name, projectPath: gitRoot, error: errorText(commitErr) },
-              });
+              logFailure('core:agent-config', 'Failed to create initial commit in empty repository', commitErr, { agentName: initial.name, projectPath: gitRoot });
             }
           }
           checkCancelled();
@@ -3862,12 +3855,7 @@ async function removeAgentWorktreeFiles(
     } catch (err) {
       // A stale prepared export cannot be converted into recursive fallback removal.
       if (legacy) { legacy.observe(); if (!legacy.attempts) throw err; if (!legacy.removalObserved) legacy.beforeFallback(); }
-      appLog('core:agent-config', 'warn', 'Git worktree removal failed, will clean up manually', {
-        meta: {
-          agentId, worktreePath,
-          error: err instanceof Error ? err.message : String(err),
-        },
-      });
+      logFailure('core:agent-config', 'Git worktree removal failed, will clean up manually', err, { agentId, worktreePath });
     }
     legacy?.observe();
   }
@@ -4420,9 +4408,7 @@ async function releaseForeignHelpersOf(projectPath: string, deletedId: string, p
     } catch (err) {
       if (progress) throw err;
       // telemetry-exempt: logged; the helper stays linked to a parent that is gone and can be released by hand.
-      appLog('core:agent-config', 'warn', 'Failed to release helpers in another project', {
-        meta: { deletedId, helperProject: helperPath, error: errorText(err) },
-      });
+      logFailure('core:agent-config', 'Failed to release helpers in another project', err, { deletedId, helperProject: helperPath });
     }
   }
 }
@@ -4828,7 +4814,7 @@ async function afterDeletion(agentId: string): Promise<void> {
     await deletionCleanup?.(agentId);
   } catch (err) {
     // telemetry-exempt: logged; the agent is gone either way, and disposed-helper-cleanup tries again for a helper after the next start.
-    appLog('core:agent-config', 'warn', 'Could not finish cleaning up after a deleted agent', { meta: { agentId, error: errorText(err) } });
+    logFailure('core:agent-config', 'Could not finish cleaning up after a deleted agent', err, { agentId });
   }
 }
 
