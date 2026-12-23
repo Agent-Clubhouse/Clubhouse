@@ -27,6 +27,10 @@ import type { RemoteAgentDetails } from '../shared/remote-agent-details';
 import type { RemoteAgentChanges, RemoteChangesQuery } from '../shared/remote-agent-changes';
 import { IPC } from '../shared/ipc-channels';
 import { subscription } from './subscription';
+import type { agentParityCalls } from '../main/services/annex-agent-parity-client';
+import type { appParityCalls } from '../main/services/annex-app-parity-client';
+import type { projectParityCalls } from '../main/services/annex-project-parity-client';
+import type { telemetryParityCalls } from '../main/services/annex-telemetry-parity-client';
 import type { ControllerChatQuery, ControllerChatPage, ControllerChatSessions, ControllerReadResult } from '../shared/controller-chat';
 import type { PermissionResolveOutcome } from '../shared/permission-types';
 import type { RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, RemoteActionHistory, RemoteActionAdmission } from '../shared/remote-actions';
@@ -40,32 +44,16 @@ import type { AgentIconTarget, AgentIconView, AgentIconChange, AgentIconAdmissio
 import type { FolderSettingTarget, FolderSettingsView, FolderSettingChange, FolderSettingAdmission, FolderSettingReceipt } from '../shared/remote-folder-setting';
 
 import type { LocalTerminalDropIntent, TerminalDropManifest, LocalTerminalDropOperation, TerminalDropReceipt } from '../shared/terminal-file-drop';
-import type { DurableAgentConfig, HelperCascadeResult, HelperDeleteChoice, HelperInProject } from '../shared/types';
-import type { OrchestrationOffChoice, TurnOffOrchestrationResult } from '../shared/orchestration-policy';
-import type { AgentGrantsView, GrantChange, GrantToolMap } from '../shared/agent-grant-changes';
-import type {
-  RemoteDefaultAccessRequest,
-  RemoteDefaultAccessResponse,
-  RemoteHeadlessSettingsPatch,
-  RemoteHeadlessSettingsResponse,
-  RemoteLoggingNamespacesResponse,
-  RemoteLoggingSettingsPatch,
-  RemoteLoggingSettingsResponse,
-  RemoteOrchestratorHookServerRequest,
-  RemoteOrchestratorSettingsPatch,
-  RemoteOrchestratorSettingsResponse,
-  RemoteThemeResponse,
-  RemoteThemeSaveRequest,
-} from '../shared/remote-app-parity';
-import type { FeedbackConnectResult, FeedbackDisconnectResult, FeedbackHeldClearResult, FeedbackHeldReleaseResult, FeedbackStatus } from '../shared/feedback-types';
-import type {
-  RemoteTelemetryActionResult,
-  RemoteTelemetryEnableResult,
-  RemoteTelemetryOtlpConfigInput,
-  RemoteTelemetrySaveAcknowledgements,
-  RemoteTelemetryStatus,
-} from '../shared/remote-telemetry-parity';
-import type { UsageSummary, UsageSummaryDays, UsageSummaryOptions } from '../shared/usage-summary';
+import type { HelperInProject } from '../shared/types';
+
+type Agents = ReturnType<typeof agentParityCalls>;
+type AppSettings = ReturnType<typeof appParityCalls>;
+type Projects = ReturnType<typeof projectParityCalls>;
+type Telemetry = ReturnType<typeof telemetryParityCalls>;
+
+/** A method that passes what it is given to the client function `Call`, in the main process. */
+const forward = <Call extends (...args: never[]) => Promise<unknown>>(channel: string) =>
+  ((...args: unknown[]) => ipcRenderer.invoke(channel, ...args)) as Call;
 
 export const annexClient = {
   annexClient: {
@@ -177,101 +165,47 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.SESSION_RESUME, satelliteId, agentId, sessionId, message),
   sessionList: (satelliteId: string, agentId: string, projectId: string, orchestrator?: string): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.SESSION_LIST, satelliteId, agentId, projectId, orchestrator),
-  sessionTranscript: (satelliteId: string, agentId: string, sessionId: string, projectId: string, offset: number, limit: number, orchestrator?: string): Promise<unknown> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.SESSION_TRANSCRIPT, satelliteId, agentId, sessionId, projectId, offset, limit, orchestrator),
-  sessionSummary: (satelliteId: string, agentId: string, sessionId: string, projectId: string, orchestrator?: string): Promise<unknown> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.SESSION_SUMMARY, satelliteId, agentId, sessionId, projectId, orchestrator),
-  agentCreateDurable: (satelliteId: string, projectId: string, params: {
-    name: string; color: string; model?: string; useWorktree?: boolean;
-    orchestrator?: string; freeAgentMode?: boolean; mcpIds?: string[];
-  }): Promise<unknown> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_CREATE_DURABLE, satelliteId, projectId, params),
+  sessionTranscript: forward<Agents['requestSessionTranscript']>(IPC.ANNEX_CLIENT.SESSION_TRANSCRIPT),
+  sessionSummary: forward<Agents['requestSessionSummary']>(IPC.ANNEX_CLIENT.SESSION_SUMMARY),
+  agentCreateDurable: forward<Agents['requestCreateDurable']>(IPC.ANNEX_CLIENT.AGENT_CREATE_DURABLE),
   agentDeleteDurable: (satelliteId: string, projectId: string, agentId: string, mode: string, helpers?: 'dispose' | 'keep'): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_DELETE_DURABLE, satelliteId, projectId, agentId, mode, helpers),
-  agentWorktreeStatus: (satelliteId: string, projectId: string, agentId: string): Promise<unknown> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_WORKTREE_STATUS, satelliteId, projectId, agentId),
+  agentWorktreeStatus: forward<Agents['requestWorktreeStatus']>(IPC.ANNEX_CLIENT.AGENT_WORKTREE_STATUS),
   agentListHelpers: (satelliteId: string, projectId: string, agentId: string, recursive?: boolean, includeDisposed?: boolean): Promise<HelperInProject[]> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_LIST_HELPERS, satelliteId, projectId, agentId, recursive, includeDisposed),
-  agentDeleteHelpersPreview: (satelliteId: string, projectId: string, agentId: string, choice: HelperDeleteChoice): Promise<HelperCascadeResult> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_DELETE_HELPERS_PREVIEW, satelliteId, projectId, agentId, choice),
-  agentGetGrants: (satelliteId: string, projectId: string, agentId: string): Promise<AgentGrantsView> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_GET_GRANTS, satelliteId, projectId, agentId),
-  agentGetGrantTools: (satelliteId: string): Promise<GrantToolMap> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_GET_GRANT_TOOLS, satelliteId),
-  agentBackupInfo: (satelliteId: string, projectId: string): Promise<{ backupAgents: DurableAgentConfig[]; currentCount: number; recoveryRequired?: boolean } | null> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_BACKUP_INFO, satelliteId, projectId),
-  agentTurnOffOrchestration: (satelliteId: string, projectId: string, agentId: string, choice: OrchestrationOffChoice, force?: boolean): Promise<TurnOffOrchestrationResult> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_TURN_OFF_ORCHESTRATION, satelliteId, projectId, agentId, choice, force),
-  agentUpdateSessionName: (satelliteId: string, projectId: string, agentId: string, sessionId: string, friendlyName: string | null): Promise<void> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_UPDATE_SESSION_NAME, satelliteId, projectId, agentId, sessionId, friendlyName),
-  agentSetGrant: (satelliteId: string, projectId: string, agentId: string, change: Omit<GrantChange, 'by' | 'at'>): Promise<AgentGrantsView> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_SET_GRANT, satelliteId, projectId, agentId, change),
-  agentResetGrants: (satelliteId: string, projectId: string, agentId: string): Promise<AgentGrantsView> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_RESET_GRANTS, satelliteId, projectId, agentId),
-  agentUndoGrantChange: (satelliteId: string, projectId: string, agentId: string, historyEntryId: string): Promise<AgentGrantsView> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_UNDO_GRANT_CHANGE, satelliteId, projectId, agentId, historyEntryId),
-  agentRestoreFromBackup: (satelliteId: string, projectId: string): Promise<{ restoredCount: number; agents: DurableAgentConfig[] }> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_RESTORE_FROM_BACKUP, satelliteId, projectId),
-  appGetLoggingSettings: (satelliteId: string): Promise<RemoteLoggingSettingsResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_LOGGING_SETTINGS, satelliteId),
-  appSaveLoggingSettings: (satelliteId: string, patch: RemoteLoggingSettingsPatch): Promise<RemoteLoggingSettingsResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_LOGGING_SETTINGS, satelliteId, patch),
-  appGetLoggingNamespaces: (satelliteId: string): Promise<RemoteLoggingNamespacesResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_LOGGING_NAMESPACES, satelliteId),
-  appGetTheme: (satelliteId: string): Promise<RemoteThemeResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_THEME, satelliteId),
-  appGetOrchestratorSettings: (satelliteId: string): Promise<RemoteOrchestratorSettingsResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_ORCHESTRATOR_SETTINGS, satelliteId),
-  appGetHeadlessSettings: (satelliteId: string): Promise<RemoteHeadlessSettingsResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_HEADLESS_SETTINGS, satelliteId),
-  appGetUsageSummary: (satelliteId: string, days: UsageSummaryDays, options?: UsageSummaryOptions): Promise<UsageSummary> =>
-    options !== undefined
-      ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY, satelliteId, days, options)
-      : ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY, satelliteId, days),
-  appSaveTheme: (satelliteId: string, input: RemoteThemeSaveRequest): Promise<RemoteThemeResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_THEME, satelliteId, input),
-  appSaveOrchestratorSettings: (satelliteId: string, patch: RemoteOrchestratorSettingsPatch): Promise<RemoteOrchestratorSettingsResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATOR_SETTINGS, satelliteId, patch),
-  appSetOrchestratorHookServer: (satelliteId: string, input: RemoteOrchestratorHookServerRequest): Promise<RemoteOrchestratorSettingsResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SET_ORCHESTRATOR_HOOK_SERVER, satelliteId, input),
-  appSaveHeadlessSettings: (satelliteId: string, patch: RemoteHeadlessSettingsPatch): Promise<RemoteHeadlessSettingsResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_HEADLESS_SETTINGS, satelliteId, patch),
-  appGetDefaultAccess: (satelliteId: string): Promise<RemoteDefaultAccessResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_DEFAULT_ACCESS, satelliteId),
-  appSetDefaultAccess: (satelliteId: string, input: RemoteDefaultAccessRequest): Promise<RemoteDefaultAccessResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SET_DEFAULT_ACCESS, satelliteId, input),
-  appGetFeedbackStatus: (satelliteId: string): Promise<FeedbackStatus> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, satelliteId),
-  appConnectFeedback: (satelliteId: string, invitation: string): Promise<FeedbackConnectResult> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK, satelliteId, invitation),
-  appDisconnectFeedback: (satelliteId: string): Promise<FeedbackDisconnectResult> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK, satelliteId),
-  appReleaseHeldFeedback: (satelliteId: string, releaseToken: string): Promise<FeedbackHeldReleaseResult> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK, satelliteId, releaseToken),
-  appClearHeldFeedback: (satelliteId: string, clearToken: string): Promise<FeedbackHeldClearResult> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK, satelliteId, clearToken),
-  appGetTelemetryStatus: (satelliteId: string): Promise<RemoteTelemetryStatus> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_STATUS, satelliteId),
-  appSaveTelemetryAzure: (
-    satelliteId: string,
-    connectionString: string,
-    ack?: RemoteTelemetrySaveAcknowledgements,
-  ): Promise<RemoteTelemetryEnableResult> =>
-    ack !== undefined
-      ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_AZURE, satelliteId, connectionString, ack)
-      : ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_AZURE, satelliteId, connectionString),
-  appClearTelemetryAzure: (satelliteId: string): Promise<RemoteTelemetryActionResult> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_AZURE, satelliteId),
-  appSaveTelemetryOtlp: (
-    satelliteId: string,
-    input: RemoteTelemetryOtlpConfigInput,
-    ack?: RemoteTelemetrySaveAcknowledgements,
-  ): Promise<RemoteTelemetryEnableResult> =>
-    ack !== undefined
-      ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_OTLP, satelliteId, input, ack)
-      : ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_OTLP, satelliteId, input),
-  appClearTelemetryOtlp: (satelliteId: string): Promise<RemoteTelemetryActionResult> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_OTLP, satelliteId),
+  agentDeleteHelpersPreview: forward<Agents['requestAgentDeleteHelpersPreview']>(IPC.ANNEX_CLIENT.AGENT_DELETE_HELPERS_PREVIEW),
+  agentGetGrants: forward<Agents['requestAgentGrants']>(IPC.ANNEX_CLIENT.AGENT_GET_GRANTS),
+  agentGetGrantTools: forward<Agents['requestAgentGrantTools']>(IPC.ANNEX_CLIENT.AGENT_GET_GRANT_TOOLS),
+  agentBackupInfo: forward<Agents['requestAgentBackupInfo']>(IPC.ANNEX_CLIENT.AGENT_BACKUP_INFO),
+  agentTurnOffOrchestration: forward<Agents['requestTurnOffOrchestration']>(IPC.ANNEX_CLIENT.AGENT_TURN_OFF_ORCHESTRATION),
+  agentUpdateSessionName: forward<Agents['requestUpdateSessionName']>(IPC.ANNEX_CLIENT.AGENT_UPDATE_SESSION_NAME),
+  agentSetGrant: forward<Agents['requestSetAgentGrant']>(IPC.ANNEX_CLIENT.AGENT_SET_GRANT),
+  agentResetGrants: forward<Agents['requestResetAgentGrants']>(IPC.ANNEX_CLIENT.AGENT_RESET_GRANTS),
+  agentUndoGrantChange: forward<Agents['requestUndoAgentGrantChange']>(IPC.ANNEX_CLIENT.AGENT_UNDO_GRANT_CHANGE),
+  agentRestoreFromBackup: forward<Agents['requestRestoreFromBackup']>(IPC.ANNEX_CLIENT.AGENT_RESTORE_FROM_BACKUP),
+  appGetLoggingSettings: forward<AppSettings['requestAppLoggingSettings']>(IPC.ANNEX_CLIENT.APP_GET_LOGGING_SETTINGS),
+  appSaveLoggingSettings: forward<AppSettings['requestSaveAppLoggingSettings']>(IPC.ANNEX_CLIENT.APP_SAVE_LOGGING_SETTINGS),
+  appGetLoggingNamespaces: forward<AppSettings['requestAppLoggingNamespaces']>(IPC.ANNEX_CLIENT.APP_GET_LOGGING_NAMESPACES),
+  appGetTheme: forward<AppSettings['requestAppTheme']>(IPC.ANNEX_CLIENT.APP_GET_THEME),
+  appGetOrchestratorSettings: forward<AppSettings['requestAppOrchestratorSettings']>(IPC.ANNEX_CLIENT.APP_GET_ORCHESTRATOR_SETTINGS),
+  appGetHeadlessSettings: forward<AppSettings['requestAppHeadlessSettings']>(IPC.ANNEX_CLIENT.APP_GET_HEADLESS_SETTINGS),
+  appGetUsageSummary: forward<AppSettings['requestAppUsageSummary']>(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY),
+  appSaveTheme: forward<AppSettings['requestSaveAppTheme']>(IPC.ANNEX_CLIENT.APP_SAVE_THEME),
+  appSaveOrchestratorSettings: forward<AppSettings['requestSaveAppOrchestratorSettings']>(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATOR_SETTINGS),
+  appSetOrchestratorHookServer: forward<AppSettings['requestSetAppOrchestratorHookServer']>(IPC.ANNEX_CLIENT.APP_SET_ORCHESTRATOR_HOOK_SERVER),
+  appSaveHeadlessSettings: forward<AppSettings['requestSaveAppHeadlessSettings']>(IPC.ANNEX_CLIENT.APP_SAVE_HEADLESS_SETTINGS),
+  appGetDefaultAccess: forward<AppSettings['requestAppDefaultAccess']>(IPC.ANNEX_CLIENT.APP_GET_DEFAULT_ACCESS),
+  appSetDefaultAccess: forward<AppSettings['requestSetAppDefaultAccess']>(IPC.ANNEX_CLIENT.APP_SET_DEFAULT_ACCESS),
+  appGetFeedbackStatus: forward<AppSettings['requestAppFeedbackStatus']>(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS),
+  appConnectFeedback: forward<AppSettings['requestConnectAppFeedback']>(IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK),
+  appDisconnectFeedback: forward<AppSettings['requestDisconnectAppFeedback']>(IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK),
+  appReleaseHeldFeedback: forward<AppSettings['requestReleaseHeldAppFeedback']>(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK),
+  appClearHeldFeedback: forward<AppSettings['requestClearHeldAppFeedback']>(IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK),
+  appGetTelemetryStatus: forward<Telemetry['requestAppTelemetryStatus']>(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_STATUS),
+  appSaveTelemetryAzure: forward<Telemetry['requestAppTelemetrySaveAzure']>(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_AZURE),
+  appClearTelemetryAzure: forward<Telemetry['requestAppTelemetryClearAzure']>(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_AZURE),
+  appSaveTelemetryOtlp: forward<Telemetry['requestAppTelemetrySaveOtlp']>(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_OTLP),
+  appClearTelemetryOtlp: forward<Telemetry['requestAppTelemetryClearOtlp']>(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_OTLP),
   agentReorder: (satelliteId: string, projectId: string, orderedIds: string[]) =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_REORDER, satelliteId, projectId, orderedIds),
   canvasMutation: (satelliteId: string, projectId: string, canvasId: string, scope: string, mutation: unknown): Promise<void> =>
@@ -425,21 +359,15 @@ export const annexClient = {
   agentPermissionsReview: (host: string, change: import('../shared/remote-agent-permissions').LocalAgentPermissionsChange): Promise<import('../shared/remote-agent-permissions').AgentPermissionsAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_PERMISSIONS, host, 'review', change),
   agentPermissionsSubmit: (host: string, target: import('../shared/remote-agent-permissions').AgentPermissionsTarget, admission: { operation: string; admission: string }): Promise<import('../shared/remote-agent-permissions').AgentPermissionsReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_PERMISSIONS, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
   agentPermissionsOutcome: (host: string, target: import('../shared/remote-agent-permissions').AgentPermissionsTarget, operation: string): Promise<import('../shared/remote-agent-permissions').AgentPermissionsReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_PERMISSIONS, host, 'status', { target, operation }),
-  projectClubhouseFiles: (satelliteId: string, projectId: string): Promise<string[]> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_CLUBHOUSE_FILES, satelliteId, projectId),
+  projectClubhouseFiles: forward<Projects['requestProjectClubhouseFiles']>(IPC.ANNEX_CLIENT.PROJECT_CLUBHOUSE_FILES),
   projectWriteLaunchWrapper: (satelliteId: string, projectId: string, wrapper: import('../shared/types').LaunchWrapperConfig | null): Promise<import('../shared/remote-project-management').RemoteLaunchWrapperWriteResult> =>
     wrapper === null
       ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_WRITE_LAUNCH_WRAPPER, satelliteId, projectId)
       : ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_WRITE_LAUNCH_WRAPPER, satelliteId, projectId, wrapper),
-  projectWriteMcpCatalog: (satelliteId: string, projectId: string, catalog: import('../shared/types').McpCatalogEntry[]): Promise<{ count: number }> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_WRITE_MCP_CATALOG, satelliteId, projectId, catalog),
-  projectWriteDefaultMcps: (satelliteId: string, projectId: string, mcpIds: string[]): Promise<string[]> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS, satelliteId, projectId, mcpIds),
-  projectReset: (satelliteId: string, projectId: string, confirmName: string): Promise<boolean> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_RESET, satelliteId, projectId, confirmName),
-  projectImportRetireReview: (satelliteId: string, agentId: string, importId: string, destination: string): Promise<import('../shared/project-import').ImportUserResult<import('../shared/project-import').ImportRetirementReview>> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW, satelliteId, agentId, importId, destination),
-  projectImportRetire: (satelliteId: string, reviewId: string): Promise<import('../shared/project-import').ImportUserResult<import('../shared/project-import').ImportStatus>> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE, satelliteId, reviewId),
+  projectWriteMcpCatalog: forward<Projects['requestProjectWriteMcpCatalog']>(IPC.ANNEX_CLIENT.PROJECT_WRITE_MCP_CATALOG),
+  projectWriteDefaultMcps: forward<Projects['requestProjectWriteDefaultMcps']>(IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS),
+  projectReset: forward<Projects['requestProjectReset']>(IPC.ANNEX_CLIENT.PROJECT_RESET),
+  projectImportRetireReview: forward<Projects['requestProjectImportRetireReview']>(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW),
+  projectImportRetire: forward<Projects['requestProjectImportRetire']>(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE),
   },
 };
