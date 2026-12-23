@@ -1,7 +1,8 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 import { create } from 'zustand';
 import { DISPATCHER_DEBUG_FLAG } from '../../../shared/types';
 import type { InspectorControllerHelper, InspectorScribeSummary } from '../../../shared/dispatcher-inspector';
+import { useOrchestratorStore } from '../../stores/orchestratorStore';
 
 /**
  * The Dispatcher debug view (#3188, #4757), a switch in Settings > Experimental. It
@@ -156,4 +157,10 @@ export function useDispatcherDebugHelpers(): InspectorControllerHelper[] {
 
 export function useDispatcherDebugScribes(): InspectorScribeSummary[] {
   return useDispatcherDebugStore((s) => (s.on ? s.scribes : EMPTY_SCRIBES));
+}
+
+/** A CLI's display name by id; an id nothing names reads as itself. */
+export function useProviderName(): (id: string | null) => string {
+  const all = useOrchestratorStore((s) => s.allOrchestrators);
+  return useCallback((id) => (id ? all.find((o) => o.id === id)?.displayName ?? id : ''), [all]);
 }

@@ -479,26 +479,17 @@ export function computeZoneBounds(
   containedViews: CanvasView[],
   padding: number = ZONE_PADDING,
 ): { position: Position; size: Size } {
-  if (containedViews.length === 0) {
-    return { position: zone.position, size: zone.size };
-  }
-
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const v of containedViews) {
-    minX = Math.min(minX, v.position.x);
-    minY = Math.min(minY, v.position.y);
-    maxX = Math.max(maxX, v.position.x + v.size.width);
-    maxY = Math.max(maxY, v.position.y + v.size.height);
-  }
+  const contents = computeBoundingBox(containedViews);
+  if (!contents) return { position: zone.position, size: zone.size };
 
   // Account for zone card at top-left
   const topPadding = Math.max(padding, ZONE_CARD_HEIGHT + 10);
 
   return {
-    position: snapPosition({ x: minX - padding, y: minY - topPadding }),
+    position: snapPosition({ x: contents.x - padding, y: contents.y - topPadding }),
     size: {
-      width: Math.max(MIN_ZONE_WIDTH, snapToGrid(maxX - minX + padding * 2)),
-      height: Math.max(MIN_ZONE_HEIGHT, snapToGrid(maxY - minY + topPadding + padding)),
+      width: Math.max(MIN_ZONE_WIDTH, snapToGrid(contents.width + padding * 2)),
+      height: Math.max(MIN_ZONE_HEIGHT, snapToGrid(contents.height + topPadding + padding)),
     },
   };
 }

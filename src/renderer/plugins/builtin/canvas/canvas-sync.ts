@@ -60,6 +60,19 @@ export function applyCanvasMutation(
     store.getState().setActiveCanvas(canvasId);
   }
 
+  applyToActiveCanvas(store, mutation);
+
+  // Restore active canvas if we switched
+  if (prevActive !== canvasId) {
+    store.getState().setActiveCanvas(prevActive);
+  }
+
+  // Broadcast updated state to pop-out windows and annex clients
+  broadcastCanvasState(store, canvasId, projectId, scope);
+}
+
+/** Apply a change to the views, zones or viewport of the canvas that is active in the store. */
+export function applyToActiveCanvas(store: UseBoundStore<StoreApi<CanvasState>>, mutation: CanvasMutation): void {
   switch (mutation.type) {
     case 'addView':
       store.getState().addView(mutation.viewType as CanvasViewType, mutation.position);
@@ -76,11 +89,9 @@ export function applyCanvasMutation(
     case 'moveView':
       store.getState().moveView(mutation.viewId, mutation.position);
       break;
-    case 'moveViews': {
-      const posMap = new Map(Object.entries(mutation.positions));
-      store.getState().moveViews(posMap);
+    case 'moveViews':
+      store.getState().moveViews(new Map(Object.entries(mutation.positions)));
       break;
-    }
     case 'resizeView':
       store.getState().resizeView(mutation.viewId, mutation.size);
       break;
@@ -106,14 +117,6 @@ export function applyCanvasMutation(
       store.getState().updateZoneTheme(mutation.zoneId, mutation.themeId);
       break;
   }
-
-  // Restore active canvas if we switched
-  if (prevActive !== canvasId) {
-    store.getState().setActiveCanvas(prevActive);
-  }
-
-  // Broadcast updated state to pop-out windows and annex clients
-  broadcastCanvasState(store, canvasId, projectId, scope);
 }
 
 /**

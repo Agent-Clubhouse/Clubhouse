@@ -1,8 +1,8 @@
 import { applyCanvasSelection, canvasSelectionToken, cancelCanvasSelection } from './canvas-hub-selection';
-import React, { useEffect, useCallback, useRef, useState } from 'react';
+import React, { useEffect, useCallback, useMemo, useRef, useState } from 'react';
 import type { PluginContext, PluginAPI, PluginModule, CanvasWidgetFilter } from '../../../../shared/plugin-types';
 import type { CanvasMutation } from '../../../../shared/types';
-import type { CanvasView, CanvasViewType, AgentCanvasView } from './canvas-types';
+import type { CanvasView, CanvasViewType, AgentCanvasView, Position, Size } from './canvas-types';
 import { createCanvasStore, type CanvasSaveToken, type DeletedCanvas } from './canvas-store';
 import { withCanvasPersistenceTimeout } from './canvas-persistence-timeout';
 import { canPlaceAgentCard, queueAgentCard, takeAgentCards, subscribeAgentCards, placeAgentCard, canvasOfView, type PendingAgentCard } from './agent-card-queue';
@@ -14,7 +14,7 @@ import { isDispatcherAgent } from '../../../features/dispatcher/dispatcherStore'
 import { CanvasTabBar, type RemoveCanvasResult } from './CanvasTabBar';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import { setCanvasQueryProvider } from '../../plugin-api-canvas';
-import { broadcastCanvasState, sendRemoteCanvasMutation } from './canvas-sync';
+import { applyToActiveCanvas, broadcastCanvasState, sendRemoteCanvasMutation } from './canvas-sync';
 import { PoppedOutPlaceholder } from '../../../features/popout/PoppedOutPlaceholder';
 import { usePopouts } from '../../../hooks/usePopouts';
 import { isRemoteProjectId, parseNamespacedId, useRemoteProjectStore } from '../../../stores/remoteProjectStore';
@@ -41,6 +41,16 @@ export function bindingsToCleanUpOnRemove(view: CanvasView, views: readonly Canv
   const agentId = view.type === 'agent' ? (view as AgentCanvasView).agentId : null;
   if (agentId && findAgentCard(views, agentId, view.id)) return [];
   return findBindingsForView(view, bindings);
+}
+
+/** Unbind the wires of a removed card. Cleanup, not a wire deletion: main keeps helper wires (#2225). */
+function cleanUpBindings(store: ReturnType<typeof createCanvasStore>, stale: McpBindingEntry[]): void {
+  const { unbind } = useMcpBindingStore.getState();
+  const { removeWireDefinition } = store.getState();
+  for (const b of stale) {
+    unbind(b.agentId, b.targetId, MCP_UNBIND_CANVAS_CLEANUP);
+    removeWireDefinition(b.agentId, b.targetId);
+  }
 }
 
 // App-mode canvas store: single instance shared across all projects
@@ -589,17 +599,25 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     store.getState().setViewport(vp);
   }, [store]);
 
-  const handleAddView = useCallback((type: CanvasViewType, position: { x: number; y: number }) => {
-    remoteForward({ type: 'addView', viewType: type, position });
-    store.getState().addView(type, position);
-  }, [store, remoteForward]);
-
-  const handleAddPluginView = useCallback((
-    pluginId: string, qualifiedType: string, label: string,
-    position: { x: number; y: number }, defaultSize?: { width: number; height: number },
-  ) => {
-    remoteForward({ type: 'addPluginView', pluginId, qualifiedType, label, position, defaultSize });
-    store.getState().addPluginView(pluginId, qualifiedType, label, position, undefined, defaultSize);
+  // Changes made on this canvas and, for a paired computer's canvas, sent there too.
+  const edits = useMemo(() => {
+    const change = (mutation: CanvasMutation) => {
+      remoteForward(mutation);
+      applyToActiveCanvas(store, mutation);
+    };
+    return {
+      onAddView: (viewType: CanvasViewType, position: Position) => change({ type: 'addView', viewType, position }),
+      onAddPluginView: (pluginId: string, qualifiedType: string, label: string, position: Position, defaultSize?: Size) =>
+        change({ type: 'addPluginView', pluginId, qualifiedType, label, position, defaultSize }),
+      onMoveView: (viewId: string, position: Position) => change({ type: 'moveView', viewId, position }),
+      onMoveViews: (positions: Map<string, Position>) => change({ type: 'moveViews', positions: Object.fromEntries(positions) }),
+      onResizeView: (viewId: string, size: Size) => change({ type: 'resizeView', viewId, size }),
+      onFocusView: (viewId: string) => change({ type: 'focusView', viewId }),
+      onUpdateView: (viewId: string, updates: Partial<CanvasView>) => change({ type: 'updateView', viewId, updates: updates as Record<string, unknown> }),
+      onZoomView: (viewId: string | null) => change({ type: 'zoomView', viewId }),
+      onSelectView: (viewId: string | null) => change({ type: 'selectView', viewId }),
+      onUpdateZoneTheme: (zoneId: string, themeId: string) => change({ type: 'updateZoneTheme', zoneId, themeId }),
+    };
   }, [store, remoteForward]);
 
   const handleRemoveView = useCallback((viewId: string) => {
@@ -608,36 +626,9 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     const views = store.getState().activeCanvas().views;
     const view = views.find((v) => v.id === viewId);
     if (view) {
-      const stale = bindingsToCleanUpOnRemove(view, views, bindingsRef.current);
-      const unbind = useMcpBindingStore.getState().unbind;
-      const { removeWireDefinition } = store.getState();
-      for (const b of stale) {
-        // Cleanup, not a wire deletion: main keeps helper wires (#2225).
-        unbind(b.agentId, b.targetId, MCP_UNBIND_CANVAS_CLEANUP);
-        removeWireDefinition(b.agentId, b.targetId);
-      }
+      cleanUpBindings(store, bindingsToCleanUpOnRemove(view, views, bindingsRef.current));
     }
     store.getState().removeView(viewId);
-  }, [store, remoteForward]);
-
-  const handleMoveView = useCallback((viewId: string, position: { x: number; y: number }) => {
-    remoteForward({ type: 'moveView', viewId, position });
-    store.getState().moveView(viewId, position);
-  }, [store, remoteForward]);
-
-  const handleResizeView = useCallback((viewId: string, size: { width: number; height: number }) => {
-    remoteForward({ type: 'resizeView', viewId, size });
-    store.getState().resizeView(viewId, size);
-  }, [store, remoteForward]);
-
-  const handleFocusView = useCallback((viewId: string) => {
-    remoteForward({ type: 'focusView', viewId });
-    store.getState().focusView(viewId);
-  }, [store, remoteForward]);
-
-  const handleUpdateView = useCallback((viewId: string, updates: Partial<any>) => {
-    remoteForward({ type: 'updateView', viewId, updates });
-    store.getState().updateView(viewId, updates);
   }, [store, remoteForward]);
 
   // LB-M68: a new agent made from a card's picker lands in a NEW card next to
@@ -663,7 +654,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     // The agent already has a card here: focus it rather than add another (#2415).
     const existing = findAgentCard(store.getState().views, card.agentId);
     if (existing) {
-      handleFocusView(existing.id);
+      edits.onFocusView(existing.id);
       return;
     }
     const { position, size: newSize } = placeAgentCard(card, store.getState().views);
@@ -690,14 +681,12 @@ export function MainPanel({ api }: { api: PluginAPI }) {
         model: agent?.model ?? null,
       },
     };
-    remoteForward({ type: 'updateView', viewId: newViewId, updates: updates as Record<string, unknown> });
-    store.getState().updateView(newViewId, updates);
+    edits.onUpdateView(newViewId, updates);
     // Resize the new card to match the parent if the default differs.
     if (newSize.width !== undefined && newSize.height !== undefined) {
-      remoteForward({ type: 'resizeView', viewId: newViewId, size: newSize });
-      store.getState().resizeView(newViewId, newSize);
+      edits.onResizeView(newViewId, newSize);
     }
-  }, [store, remoteForward, api, handleFocusView]);
+  }, [store, remoteForward, api, edits]);
 
   const [agentCardTick, setAgentCardTick] = useState(0);
   useEffect(() => subscribeAgentCards(store, () => setAgentCardTick((n) => n + 1)), [store]);
@@ -712,22 +701,6 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     scheduleSave();
     flushSave();
   }, [hydrated, loaded, originMatchesContext, activeCanvasId, agentCardTick, store, placeQueuedAgentCard, scheduleSave, flushSave]);
-
-  const handleZoomView = useCallback((viewId: string | null) => {
-    remoteForward({ type: 'zoomView', viewId });
-    store.getState().zoomView(viewId);
-  }, [store, remoteForward]);
-
-  const handleSelectView = useCallback((viewId: string | null) => {
-    remoteForward({ type: 'selectView', viewId });
-    store.getState().selectView(viewId);
-  }, [store, remoteForward]);
-
-  const handleMoveViews = useCallback((positions: Map<string, { x: number; y: number }>) => {
-    const posObj = Object.fromEntries(positions);
-    remoteForward({ type: 'moveViews', positions: posObj });
-    store.getState().moveViews(positions);
-  }, [store, remoteForward]);
 
   const handleToggleSelectView = useCallback((viewId: string) => {
     store.getState().toggleSelectView(viewId);
@@ -745,31 +718,13 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     remoteForward({ type: 'removeZone', zoneId, removeContents });
     // Unbind any MCP wires and remove wire definitions for zone contents
     const zone = store.getState().activeCanvas().views.find((v) => v.id === zoneId && v.type === 'zone');
-    if (zone) {
-      const unbind = useMcpBindingStore.getState().unbind;
-      const { removeWireDefinition } = store.getState();
-      // Unbind wires for contained views if they're being removed
-      if (removeContents && 'containedViewIds' in zone) {
-        const contained = (zone as any).containedViewIds as string[];
-        for (const viewId of contained) {
-          const view = store.getState().activeCanvas().views.find((v) => v.id === viewId);
-          if (view) {
-            const stale = findBindingsForView(view, bindingsRef.current);
-            for (const b of stale) {
-              // Cleanup, not a wire deletion: main keeps helper wires (#2225).
-              unbind(b.agentId, b.targetId, MCP_UNBIND_CANVAS_CLEANUP);
-              removeWireDefinition(b.agentId, b.targetId);
-            }
-          }
-        }
+    if (zone && removeContents && 'containedViewIds' in zone) {
+      for (const viewId of (zone as any).containedViewIds as string[]) {
+        const view = store.getState().activeCanvas().views.find((v) => v.id === viewId);
+        if (view) cleanUpBindings(store, findBindingsForView(view, bindingsRef.current));
       }
     }
     store.getState().removeZone(zoneId, removeContents);
-  }, [store, remoteForward]);
-
-  const handleUpdateZoneTheme = useCallback((zoneId: string, themeId: string) => {
-    remoteForward({ type: 'updateZoneTheme', zoneId, themeId });
-    store.getState().updateZoneTheme(zoneId, themeId);
   }, [store, remoteForward]);
 
   if (navigationUnavailable) {
@@ -862,22 +817,13 @@ export function MainPanel({ api }: { api: PluginAPI }) {
             onRemoveZoneWireDefinition: (wireId: string) => store.getState().removeZoneWireDefinition(wireId),
             api,
             onViewportChange: handleViewportChange,
-            onAddView: handleAddView,
-            onAddPluginView: handleAddPluginView,
+            ...edits,
             onRemoveView: handleRemoveView,
-            onMoveView: handleMoveView,
-            onMoveViews: handleMoveViews,
-            onResizeView: handleResizeView,
-            onFocusView: handleFocusView,
-            onUpdateView: handleUpdateView,
             onCreateAgentCard: handleCreateAgentCard,
-            onZoomView: handleZoomView,
-            onSelectView: handleSelectView,
             onToggleSelectView: handleToggleSelectView,
             onSetSelectedViewIds: handleSetSelectedViewIds,
             onClearSelection: handleClearSelection,
             onRemoveZone: handleRemoveZone,
-            onUpdateZoneTheme: handleUpdateZoneTheme,
             minimapAutoHide,
             onMinimapAutoHideChange: (value: boolean) => store.getState().setMinimapAutoHide(value),
             elkAlgorithm,

@@ -19,6 +19,8 @@ const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/browser/BrowserCanvasWidget.tsx',
   'src/renderer/plugins/builtin/canvas/AgentCanvasView.tsx',
   'src/renderer/plugins/builtin/canvas/CanvasView.tsx',
+  // Split out of CanvasView and CanvasControls; same Tooltip import.
+  'src/renderer/plugins/builtin/canvas/canvas-buttons.tsx',
   'src/renderer/plugins/builtin/canvas/CanvasWorkspace.tsx',
   'src/renderer/plugins/builtin/canvas/CanvasContextMenu.tsx',
   // Adapts the shared file tree in features/files (#5458).

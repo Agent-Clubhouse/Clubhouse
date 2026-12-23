@@ -14,7 +14,6 @@ const mockGpUpdate = vi.fn().mockResolvedValue(undefined);
 const mockGpBulletinDigest = vi.fn().mockResolvedValue([]);
 const mockGpBulletinTopic = vi.fn().mockResolvedValue([]);
 const mockGpBulletinAll = vi.fn().mockResolvedValue([]);
-const mockGpInjectMessage = vi.fn().mockResolvedValue(true);
 const mockGpDeleteMessage = vi.fn().mockResolvedValue({ deleted: true });
 const mockGpDeleteTopic = vi.fn().mockResolvedValue({ deleted: true });
 const mockGpSetTopicProtection = vi.fn().mockResolvedValue(undefined);
@@ -25,7 +24,6 @@ const mockAnnex = {
   gpBulletinDigest: mockGpBulletinDigest,
   gpBulletinTopic: mockGpBulletinTopic,
   gpBulletinAll: mockGpBulletinAll,
-  gpInjectMessage: mockGpInjectMessage,
   gpDeleteMessage: mockGpDeleteMessage,
   gpDeleteTopic: mockGpDeleteTopic,
   gpSetTopicProtection: mockGpSetTopicProtection,
@@ -39,7 +37,6 @@ beforeEach(() => {
       getBulletinDigest: vi.fn().mockResolvedValue([]),
       getTopicMessages: vi.fn().mockResolvedValue([]),
       getAllMessages: vi.fn().mockResolvedValue([]),
-      injectMessage: vi.fn().mockResolvedValue(undefined),
       deleteMessage: vi.fn().mockResolvedValue(true),
       deleteTopic: vi.fn().mockResolvedValue(true),
       setTopicProtection: vi.fn().mockResolvedValue(true),
@@ -186,18 +183,6 @@ describe('useGroupProjectContext — remote optimistic update', () => {
     expect(mockGpBulletinAll).toHaveBeenCalledWith(SAT_ID, GP_ID, undefined, undefined);
     expect(messages).toEqual(mockMessages);
   });
-
-  it('routes injectMessage through annex client when remote', async () => {
-    seedRemoteGP();
-    const { result } = renderHook(() => useGroupProjectContext(GP_ID, true, SAT_ID, mockAnnex));
-
-    await act(async () => {
-      await result.current.injectMessage('agent-1', 'hello world');
-    });
-
-    expect(mockGpInjectMessage).toHaveBeenCalledWith(SAT_ID, 'agent-1', 'hello world');
-  });
-
 
   it('reads and sets lead on the satellite that holds the group project, by its bare id (#3360)', async () => {
     seedRemoteGP();

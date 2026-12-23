@@ -10,6 +10,7 @@ import { ZONE_CARD_HEIGHT, ZONE_CARD_WIDTH } from './canvas-types';
 import { InlineRename } from './InlineRename';
 import { getAllThemeIds, getTheme } from '../../../themes';
 import { CANVAS_Z } from './canvas-chrome';
+import { WireIcon } from './canvas-buttons';
 import { Tooltip } from '../../../components/Tooltip';
 
 interface ZoneCardProps {
@@ -119,11 +120,7 @@ export const ZoneCard = React.memo(function ZoneCard({ zone, dragOffset, onRenam
         onMouseDown={(e) => e.stopPropagation()}
         aria-label="Connect zone"
       >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-          <circle cx="5" cy="12" r="3" />
-          <circle cx="19" cy="12" r="3" />
-          <line x1="8" y1="12" x2="16" y2="12" />
-        </svg>
+        <WireIcon size={14} />
       </button>
       </Tooltip>
 

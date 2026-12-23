@@ -208,42 +208,32 @@ export function useCanvasAttention(
 }
 
 /**
- * Hook for cycling through attention-needing views.
- * Returns the current index, total count, and navigation callbacks.
+ * Hook for cycling through some of the canvas's views. When the list gets
+ * shorter than the current position, it goes on from the first or last view.
  */
-export function useAttentionCycler(
-  attentionMap: Map<string, CanvasViewAttention>,
+export function useViewCycler(
+  viewIds: string[],
   onNavigate: (viewId: string) => void,
-): {
-  count: number;
-  currentIndex: number;
-  goNext: () => void;
-  goPrev: () => void;
-} {
+  outOfRange: 'first' | 'last',
+): { count: number; goNext: () => void; goPrev: () => void } {
   const [currentIndex, setCurrentIndex] = useState(0);
-  const attentionIds = useMemo(() => Array.from(attentionMap.keys()), [attentionMap]);
-  const count = attentionIds.length;
+  const count = viewIds.length;
 
-  // Reset index if it's out of bounds
   useEffect(() => {
     if (currentIndex >= count && count > 0) {
-      setCurrentIndex(0);
+      setCurrentIndex(outOfRange === 'first' ? 0 : count - 1);
     }
-  }, [count, currentIndex]);
+  }, [count, currentIndex, outOfRange]);
 
-  const goNext = useCallback(() => {
+  const go = useCallback((index: number) => {
     if (count === 0) return;
-    const next = (currentIndex + 1) % count;
+    const next = (index + count) % count;
     setCurrentIndex(next);
-    onNavigate(attentionIds[next]);
-  }, [count, currentIndex, attentionIds, onNavigate]);
+    onNavigate(viewIds[next]);
+  }, [count, viewIds, onNavigate]);
 
-  const goPrev = useCallback(() => {
-    if (count === 0) return;
-    const prev = (currentIndex - 1 + count) % count;
-    setCurrentIndex(prev);
-    onNavigate(attentionIds[prev]);
-  }, [count, currentIndex, attentionIds, onNavigate]);
+  const goNext = useCallback(() => go(currentIndex + 1), [go, currentIndex]);
+  const goPrev = useCallback(() => go(currentIndex - 1), [go, currentIndex]);
 
-  return { count, currentIndex, goNext, goPrev };
+  return { count, goNext, goPrev };
 }

@@ -1,52 +1,10 @@
-import React, { useMemo, useState, useCallback, useEffect } from 'react';
+import React, { useMemo, useState, useCallback } from 'react';
 import type { CanvasView, CanvasViewAttention } from './canvas-types';
-import type { PluginAPI } from '../../../../shared/plugin-types';
 import { CanvasSearch } from './CanvasSearch';
-import { useAttentionCycler } from './canvas-attention';
+import { useViewCycler } from './canvas-attention';
+import { AnchorIcon, CanvasIconButton, CenterIcon } from './canvas-buttons';
 import type { ElkAlgorithm, LayeredDirection } from '../../../../shared/canvas-layout-types';
 import { Tooltip } from '../../../components/Tooltip';
-
-/** Hook for cycling through anchor views on the canvas. */
-export function useAnchorCycler(
-  views: CanvasView[],
-  onNavigate: (viewId: string) => void,
-): {
-  count: number;
-  currentIndex: number;
-  goNext: () => void;
-  goPrev: () => void;
-} {
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const anchorIds = useMemo(
-    () => views.filter((v) => v.type === 'anchor').map((v) => v.id),
-    [views],
-  );
-  const count = anchorIds.length;
-
-  const goNext = useCallback(() => {
-    if (count === 0) return;
-    const next = (currentIndex + 1) % count;
-    setCurrentIndex(next);
-    onNavigate(anchorIds[next]);
-  }, [count, currentIndex, anchorIds, onNavigate]);
-
-  const goPrev = useCallback(() => {
-    if (count === 0) return;
-    const prev = (currentIndex - 1 + count) % count;
-    setCurrentIndex(prev);
-    onNavigate(anchorIds[prev]);
-  }, [count, currentIndex, anchorIds, onNavigate]);
-
-  // Reset index when out of bounds (in useEffect to avoid state update during render)
-  const safeIndex = count > 0 ? Math.min(currentIndex, count - 1) : 0;
-  useEffect(() => {
-    if (safeIndex !== currentIndex && count > 0) {
-      setCurrentIndex(safeIndex);
-    }
-  }, [safeIndex, currentIndex, count]);
-
-  return { count, currentIndex: safeIndex, goNext, goPrev };
-}
 
 export interface AutolayoutOptions {
   algorithm: ElkAlgorithm;
@@ -79,6 +37,36 @@ const DIRECTION_LABELS: Record<LayeredDirection, string> = {
 const DIRECTIONS: LayeredDirection[] = ['RIGHT', 'DOWN', 'LEFT', 'UP'];
 const ALGORITHMS: ElkAlgorithm[] = ['layered', 'radial', 'force', 'mrtree'];
 
+const BUTTON_SIZE = 'w-7 h-7';
+
+/** Previous and next buttons around a count, and the divider after them. */
+function Cycler({ what, testId, goPrev, goNext, children }: {
+  what: string;
+  testId: string;
+  goPrev: () => void;
+  goNext: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <>
+      <div className="flex items-center gap-0.5" data-testid={`${testId}-cycler`}>
+        <CanvasIconButton tooltip={`Previous ${what}`} size={BUTTON_SIZE} testId={`${testId}-prev`} onClick={goPrev}>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+        </CanvasIconButton>
+        {children}
+        <CanvasIconButton tooltip={`Next ${what}`} size={BUTTON_SIZE} testId={`${testId}-next`} onClick={goNext}>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="9 18 15 12 9 6" />
+          </svg>
+        </CanvasIconButton>
+      </div>
+      <div className="w-px h-4 bg-surface-1 mx-0.5" />
+    </>
+  );
+}
+
 interface CanvasControlsProps {
   zoom: number;
   hasViews?: boolean;
@@ -97,21 +85,17 @@ interface CanvasControlsProps {
   onElkAlgorithmChange?: (algorithm: ElkAlgorithm) => void;
   onElkDirectionChange?: (direction: LayeredDirection) => void;
   attentionMap?: Map<string, CanvasViewAttention>;
-  api?: PluginAPI;
 }
 
-export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZoomReset, onCenter, onSizeToFit, onSelectView, onAutolayout, hasSelection, elkAlgorithm: storedAlgorithm, elkDirection: storedDirection, layoutCenterId, onElkAlgorithmChange, onElkDirectionChange, attentionMap, api: _api }: CanvasControlsProps) {
+export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZoomReset, onCenter, onSizeToFit, onSelectView, onAutolayout, hasSelection, elkAlgorithm: storedAlgorithm, elkDirection: storedDirection, layoutCenterId, onElkAlgorithmChange, onElkDirectionChange, attentionMap }: CanvasControlsProps) {
   const zoomPercent = Math.round(zoom * 100);
-  const effectiveMap = attentionMap ?? new Map();
-  const { count, goNext, goPrev } = useAttentionCycler(effectiveMap, onSelectView);
-  const { count: anchorCount, goNext: anchorNext, goPrev: anchorPrev } = useAnchorCycler(views, onSelectView);
+  const { count, goNext, goPrev } = useViewCycler(useMemo(() => Array.from(attentionMap?.keys() ?? []), [attentionMap]), onSelectView, 'first');
+  const anchors = useViewCycler(useMemo(() => views.filter((v) => v.type === 'anchor').map((v) => v.id), [views]), onSelectView, 'last');
   const [showLayoutMenu, setShowLayoutMenu] = useState(false);
   const algorithm = storedAlgorithm ?? 'layered';
   const direction = storedDirection ?? 'RIGHT';
   const setAlgorithm = useCallback((alg: ElkAlgorithm) => onElkAlgorithmChange?.(alg), [onElkAlgorithmChange]);
   const setDirection = useCallback((dir: LayeredDirection) => onElkDirectionChange?.(dir), [onElkDirectionChange]);
-
-  const btnClass = 'w-7 h-7 flex items-center justify-center rounded-md text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text transition-colors';
 
   const handleLayout = useCallback(() => {
     if (!onAutolayout) return;
@@ -131,160 +115,87 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
       data-testid="canvas-controls"
     >
       {count > 0 && (
-        <>
-          <div className="flex items-center gap-0.5" data-testid="canvas-attention-cycler">
-            <Tooltip content="Previous attention item">
-              <button
-                onClick={goPrev}
-                className={btnClass}
-                aria-label="Previous attention item"
-                data-testid="canvas-attention-prev"
-              >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="15 18 9 12 15 6" />
-                </svg>
-              </button>
-            </Tooltip>
-            <div
-              className="flex items-center gap-1.5 px-1"
-              title={`${count} card${count !== 1 ? 's' : ''} need${count === 1 ? 's' : ''} you`}
-            >
-              <span className="w-2 h-2 rounded-full bg-ctp-warning flex-shrink-0" aria-hidden="true" />
-              <span className="text-xs text-ctp-text whitespace-nowrap">
-                {count} need{count === 1 ? 's' : ''} you
-              </span>
-            </div>
-            <Tooltip content="Next attention item">
-              <button
-                onClick={goNext}
-                className={btnClass}
-                aria-label="Next attention item"
-                data-testid="canvas-attention-next"
-              >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="9 18 15 12 9 6" />
-                </svg>
-              </button>
-            </Tooltip>
+        <Cycler what="attention item" testId="canvas-attention" goPrev={goPrev} goNext={goNext}>
+          <div
+            className="flex items-center gap-1.5 px-1"
+            title={`${count} card${count !== 1 ? 's' : ''} need${count === 1 ? 's' : ''} you`}
+          >
+            <span className="w-2 h-2 rounded-full bg-ctp-warning flex-shrink-0" aria-hidden="true" />
+            <span className="text-xs text-ctp-text whitespace-nowrap">
+              {count} need{count === 1 ? 's' : ''} you
+            </span>
           </div>
-          <div className="w-px h-4 bg-surface-1 mx-0.5" />
-        </>
+        </Cycler>
       )}
 
-      {anchorCount > 0 && (
-        <>
-          <div className="flex items-center gap-0.5" data-testid="canvas-anchor-cycler">
-            <Tooltip content="Previous anchor">
-              <button
-                onClick={anchorPrev}
-                className={btnClass}
-                aria-label="Previous anchor"
-                data-testid="canvas-anchor-prev"
-              >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="15 18 9 12 15 6" />
-                </svg>
-              </button>
-            </Tooltip>
-            <div
-              className="flex items-center gap-1 px-1"
-              title={`${anchorCount} anchor${anchorCount !== 1 ? 's' : ''}`}
-            >
-              {/* Anchor icon */}
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" className="text-ctp-overlay1" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="5" r="3" />
-                <line x1="12" y1="8" x2="12" y2="22" />
-                <path d="M5 12H2a10 10 0 0 0 20 0h-3" />
-              </svg>
-              <span className="text-xs text-ctp-subtext1 min-w-[2ch] text-center">
-                {anchorCount}
-              </span>
-            </div>
-            <Tooltip content="Next anchor">
-              <button
-                onClick={anchorNext}
-                className={btnClass}
-                aria-label="Next anchor"
-                data-testid="canvas-anchor-next"
-              >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="9 18 15 12 9 6" />
-                </svg>
-              </button>
-            </Tooltip>
+      {anchors.count > 0 && (
+        <Cycler what="anchor" testId="canvas-anchor" goPrev={anchors.goPrev} goNext={anchors.goNext}>
+          <div
+            className="flex items-center gap-1 px-1"
+            title={`${anchors.count} anchor${anchors.count !== 1 ? 's' : ''}`}
+          >
+            <AnchorIcon size={14} className="text-ctp-overlay1" />
+            <span className="text-xs text-ctp-subtext1 min-w-[2ch] text-center">
+              {anchors.count}
+            </span>
           </div>
-          <div className="w-px h-4 bg-surface-1 mx-0.5" />
-        </>
+        </Cycler>
       )}
 
       {hasViews && <CanvasSearch views={views} onSelectView={onSelectView} />}
 
       {hasViews && <div className="w-px h-4 bg-surface-1 mx-0.5" />}
 
-      <Tooltip content="Center viewport">
-        <button
-          onClick={onCenter}
-          className={btnClass}
-          aria-label="Center viewport"
-          data-testid="canvas-center"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-            <circle cx="12" cy="12" r="3" />
-            <line x1="12" y1="2" x2="12" y2="6" />
-            <line x1="12" y1="18" x2="12" y2="22" />
-            <line x1="2" y1="12" x2="6" y2="12" />
-            <line x1="18" y1="12" x2="22" y2="12" />
-          </svg>
-        </button>
-      </Tooltip>
+      <CanvasIconButton
+        tooltip="Center viewport"
+        size={BUTTON_SIZE}
+        testId="canvas-center"
+        onClick={onCenter}
+      >
+        <CenterIcon size={14} />
+      </CanvasIconButton>
 
       {hasViews && (
-        <Tooltip content="Size to fit all views">
-          <button
-            onClick={onSizeToFit}
-            className={btnClass}
-            aria-label="Size to fit all views"
-            data-testid="canvas-size-to-fit"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <rect x="3" y="3" width="18" height="18" rx="2" />
-              <rect x="7" y="7" width="10" height="10" rx="1" />
-            </svg>
-          </button>
-        </Tooltip>
+        <CanvasIconButton
+          tooltip="Size to fit all views"
+          size={BUTTON_SIZE}
+          testId="canvas-size-to-fit"
+          onClick={onSizeToFit}
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <rect x="7" y="7" width="10" height="10" rx="1" />
+          </svg>
+        </CanvasIconButton>
       )}
 
       {hasViews && onAutolayout && (
         <div className="relative flex items-center gap-0.5">
-          <Tooltip content={`Auto layout (${ALGORITHM_LABELS[algorithm]}${algorithm === 'layered' || algorithm === 'mrtree' ? ' ' + DIRECTION_LABELS[direction] : ''})`}>
-            <button
-              onClick={handleLayout}
-              className={btnClass}
-              aria-label={`Auto layout (${ALGORITHM_LABELS[algorithm]}${algorithm === 'layered' || algorithm === 'mrtree' ? ' ' + DIRECTION_LABELS[direction] : ''})`}
-              data-testid="canvas-auto-layout"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                {/* Flow graph: left node branching to two right nodes */}
-                <rect x="2" y="9" width="6" height="6" rx="1" />
-                <rect x="16" y="3" width="6" height="6" rx="1" />
-                <rect x="16" y="15" width="6" height="6" rx="1" />
-                <path d="M 8 12 L 12 12 L 12 6 L 16 6" />
-                <path d="M 12 12 L 12 18 L 16 18" />
-              </svg>
-            </button>
-          </Tooltip>
-          <Tooltip content="Layout options">
-            <button
-              onClick={() => setShowLayoutMenu(!showLayoutMenu)}
-              className="w-4 h-7 flex items-center justify-center rounded-md text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text transition-colors"
-              aria-label="Layout options"
-              data-testid="canvas-auto-layout-menu-toggle"
-            >
-              <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round">
-                <polyline points={showLayoutMenu ? '18 15 12 9 6 15' : '6 9 12 15 18 9'} />
-              </svg>
-            </button>
-          </Tooltip>
+          <CanvasIconButton
+            tooltip={`Auto layout (${ALGORITHM_LABELS[algorithm]}${algorithm === 'layered' || algorithm === 'mrtree' ? ' ' + DIRECTION_LABELS[direction] : ''})`}
+            size={BUTTON_SIZE}
+            testId="canvas-auto-layout"
+            onClick={handleLayout}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              {/* Flow graph: left node branching to two right nodes */}
+              <rect x="2" y="9" width="6" height="6" rx="1" />
+              <rect x="16" y="3" width="6" height="6" rx="1" />
+              <rect x="16" y="15" width="6" height="6" rx="1" />
+              <path d="M 8 12 L 12 12 L 12 6 L 16 6" />
+              <path d="M 12 12 L 12 18 L 16 18" />
+            </svg>
+          </CanvasIconButton>
+          <CanvasIconButton
+            tooltip="Layout options"
+            size="w-4 h-7"
+            testId="canvas-auto-layout-menu-toggle"
+            onClick={() => setShowLayoutMenu(!showLayoutMenu)}
+          >
+            <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round">
+              <polyline points={showLayoutMenu ? '18 15 12 9 6 15' : '6 9 12 15 18 9'} />
+            </svg>
+          </CanvasIconButton>
           {showLayoutMenu && (
             <div
               className="absolute top-full right-0 mt-1 w-60 bg-ctp-mantle border border-surface-1 rounded-lg shadow-xl p-1 z-dropdown"
@@ -360,18 +271,16 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
 
       <div className="w-px h-4 bg-surface-1 mx-0.5" />
 
-      <Tooltip content="Zoom out">
-        <button
-          onClick={onZoomOut}
-          className={btnClass}
-          aria-label="Zoom out"
-          data-testid="canvas-zoom-out"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-            <line x1="5" y1="12" x2="19" y2="12" />
-          </svg>
-        </button>
-      </Tooltip>
+      <CanvasIconButton
+        tooltip="Zoom out"
+        size={BUTTON_SIZE}
+        testId="canvas-zoom-out"
+        onClick={onZoomOut}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <line x1="5" y1="12" x2="19" y2="12" />
+        </svg>
+      </CanvasIconButton>
       <Tooltip content="Reset zoom">
         <button
           onClick={onZoomReset}
@@ -382,19 +291,17 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
           {zoomPercent}%
         </button>
       </Tooltip>
-      <Tooltip content="Zoom in">
-        <button
-          onClick={onZoomIn}
-          className={btnClass}
-          aria-label="Zoom in"
-          data-testid="canvas-zoom-in"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-            <line x1="12" y1="5" x2="12" y2="19" />
-            <line x1="5" y1="12" x2="19" y2="12" />
-          </svg>
-        </button>
-      </Tooltip>
+      <CanvasIconButton
+        tooltip="Zoom in"
+        size={BUTTON_SIZE}
+        testId="canvas-zoom-in"
+        onClick={onZoomIn}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <line x1="12" y1="5" x2="12" y2="19" />
+          <line x1="5" y1="12" x2="19" y2="12" />
+        </svg>
+      </CanvasIconButton>
     </div>
   );
 }

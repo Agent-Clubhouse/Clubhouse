@@ -245,8 +245,8 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
       for (const [id, group] of groupOf) {
         const i = group.indexOf(id);
         const list: ActionDef[] = [];
-        if (i > 0) list.push({ id: 'move-up', label: 'Move up', icon: null, hoverColor: '', visible: true, handler: () => { move(id, group[i - 1]); } });
-        if (i < group.length - 1) list.push({ id: 'move-down', label: 'Move down', icon: null, hoverColor: '', visible: true, handler: () => { move(id, group[i + 1]); } });
+        if (i > 0) list.push({ id: 'move-up', label: 'Move up', icon: null, visible: true, handler: () => { move(id, group[i - 1]); } });
+        if (i < group.length - 1) list.push({ id: 'move-down', label: 'Move down', icon: null, visible: true, handler: () => { move(id, group[i + 1]); } });
         actions.set(id, list);
       }
     }

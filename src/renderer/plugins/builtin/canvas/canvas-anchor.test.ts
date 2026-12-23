@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
 import {
   createView,
   updateViewSize,
@@ -6,6 +7,7 @@ import {
 import type { CanvasView, AnchorCanvasView } from './canvas-types';
 import { DEFAULT_ANCHOR_WIDTH, DEFAULT_ANCHOR_HEIGHT, ANCHOR_HEIGHT, GRID_SIZE } from './canvas-types';
 import { createCanvasStore } from './canvas-store';
+import { useViewCycler } from './canvas-attention';
 import type { ScopedStorage } from '../../../../shared/plugin-types';
 
 // ── Inline search logic (mirroring canvas-search.test.ts pattern) ─────
@@ -258,34 +260,37 @@ describe('anchor canvas widget', () => {
     });
   });
 
-  describe('anchor cycler', () => {
-    it('counts anchor views correctly', () => {
-      const views: CanvasView[] = [
-        { id: 'cv_1', type: 'anchor', position: { x: 0, y: 0 }, size: { width: 240, height: ANCHOR_HEIGHT }, title: 'A', displayName: 'A', metadata: {}, zIndex: 0, label: 'A' } as AnchorCanvasView,
-        { id: 'cv_2', type: 'agent', position: { x: 200, y: 0 }, size: { width: 480, height: 480 }, title: 'Agent', displayName: 'Agent', metadata: {}, zIndex: 1, agentId: null },
-        { id: 'cv_3', type: 'anchor', position: { x: 400, y: 0 }, size: { width: 240, height: ANCHOR_HEIGHT }, title: 'B', displayName: 'B', metadata: {}, zIndex: 2, label: 'B' } as AnchorCanvasView,
-      ];
+  describe('view cycler', () => {
+    function cycler(viewIds: string[], outOfRange: 'first' | 'last') {
+      const visited: string[] = [];
+      const visit = (id: string) => { visited.push(id); };
+      const hook = renderHook(({ ids }) => useViewCycler(ids, visit, outOfRange), { initialProps: { ids: viewIds } });
+      return { ...hook, visited };
+    }
 
-      const anchorIds = views.filter((v) => v.type === 'anchor').map((v) => v.id);
-      expect(anchorIds).toEqual(['cv_1', 'cv_3']);
-      expect(anchorIds).toHaveLength(2);
+    it('goes both ways and wraps around', () => {
+      const { result, visited } = cycler(['cv_1', 'cv_3', 'cv_5'], 'last');
+      expect(result.current.count).toBe(3);
+      act(() => result.current.goNext());
+      act(() => result.current.goNext());
+      act(() => result.current.goNext());
+      act(() => result.current.goPrev());
+      expect(visited).toEqual(['cv_3', 'cv_5', 'cv_1', 'cv_5']);
     });
 
-    it('cycles through anchors wrapping around', () => {
-      const anchors = ['cv_1', 'cv_3', 'cv_5'];
-      let index = 0;
+    it.each([['first', 'cv_3'], ['last', 'cv_1']] as const)('goes on from the %s view when the list gets shorter', (outOfRange, next) => {
+      const { result, rerender, visited } = cycler(['cv_1', 'cv_3', 'cv_5'], outOfRange);
+      act(() => result.current.goPrev());
+      rerender({ ids: ['cv_1', 'cv_3'] });
+      act(() => result.current.goNext());
+      expect(visited).toEqual(['cv_5', next]);
+    });
 
-      // Go next 3 times — should wrap around
-      index = (index + 1) % anchors.length; // 1
-      expect(anchors[index]).toBe('cv_3');
-      index = (index + 1) % anchors.length; // 2
-      expect(anchors[index]).toBe('cv_5');
-      index = (index + 1) % anchors.length; // 0 (wrap)
-      expect(anchors[index]).toBe('cv_1');
-
-      // Go prev from 0 — should wrap to end
-      index = (index - 1 + anchors.length) % anchors.length; // 2
-      expect(anchors[index]).toBe('cv_5');
+    it('does nothing with no views', () => {
+      const { result, visited } = cycler([], 'first');
+      act(() => result.current.goNext());
+      act(() => result.current.goPrev());
+      expect(visited).toEqual([]);
     });
   });
 });

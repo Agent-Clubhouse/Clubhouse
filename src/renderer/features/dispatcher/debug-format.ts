@@ -6,6 +6,7 @@ import type {
   InspectorHelperStatus,
   InspectorScribeSpend,
   InspectorScribeStatus,
+  InspectorScribeSummary,
 } from '../../../shared/dispatcher-inspector';
 
 /**
@@ -63,12 +64,35 @@ export function formatScribeStatus(status: InspectorScribeStatus, running: boole
   }
 }
 
+const counted = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+/** How far a scribe has got. A scribe whose episodes aren't counted can show its passes instead. */
+export function formatScribeCounts(
+  scribe: Pick<InspectorScribeSummary, 'cursor' | 'rawEventCount' | 'episodeCount' | 'lastPass' | 'openFindingsCount'>,
+  passesInstead = false,
+): string {
+  return [
+    `Cursor ${scribe.cursor}`,
+    formatScribeRecordCounts(scribe),
+    passesInstead && scribe.episodeCount === undefined && scribe.lastPass > 0 ? counted(scribe.lastPass, 'pass', 'passes') : null,
+    counted(scribe.openFindingsCount, 'open finding'),
+  ].filter(Boolean).join(', ');
+}
+
+/** The raw events and episodes a scribe has recorded, or '' when neither is counted. */
+export function formatScribeRecordCounts({ rawEventCount, episodeCount }: Pick<InspectorScribeSummary, 'rawEventCount' | 'episodeCount'>): string {
+  return [
+    rawEventCount !== undefined ? counted(rawEventCount, 'raw event') : null,
+    episodeCount !== undefined ? counted(episodeCount, 'episode') : null,
+  ].filter(Boolean).join(', ');
+}
+
 /**
  * Direct scribe spend formatted per usage-attribution rules:
  * absent provider figures remain "unknown", never "0".
  */
 export function formatScribeSpend(spend: InspectorScribeSpend): string {
-  const turnsText = `${spend.turns} ${spend.turns === 1 ? 'turn' : 'turns'}`;
+  const turnsText = counted(spend.turns, 'turn');
   const hasAnyTokens = spend.inputTokens !== null
     || spend.outputTokens !== null
     || spend.cachedInputTokens !== null

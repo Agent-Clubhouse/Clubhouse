@@ -9,7 +9,7 @@ import React from 'react';
 import type { ZoneCanvasView, Size, Position } from './canvas-types';
 import { GRID_SIZE } from './canvas-types';
 import { getTheme } from '../../../themes';
-import type { ResizeDirection } from './CanvasView';
+import { ResizeHandles, type ResizeDirection } from './ResizeHandles';
 
 /**
  * Zone backgrounds paint in a dedicated band strictly below every widget.
@@ -24,22 +24,6 @@ import type { ResizeDirection } from './CanvasView';
  * the same class of bug for wires.
  */
 export const ZONE_BACKGROUND_Z_BASE = -100000;
-
-/** Size of edge resize zones in pixels */
-const EDGE_SIZE = 6;
-/** Size of corner resize zones in pixels */
-const CORNER_SIZE = 14;
-
-const CURSOR_MAP: Record<ResizeDirection, string> = {
-  n: 'ns-resize',
-  s: 'ns-resize',
-  e: 'ew-resize',
-  w: 'ew-resize',
-  ne: 'nesw-resize',
-  sw: 'nesw-resize',
-  nw: 'nwse-resize',
-  se: 'nwse-resize',
-};
 
 interface ZoneBackgroundProps {
   zone: ZoneCanvasView;
@@ -88,64 +72,12 @@ export function ZoneBackground({ zone, dragOffset, resizeOverride, onResizeStart
     >
       {/* ── Resize handles ─────────────────────────────────── */}
       {onResizeStart && (
-        <>
-          {/* Edge handles */}
-          <div
-            className="absolute top-0 left-[14px] right-[14px] pointer-events-auto"
-            style={{ height: EDGE_SIZE, cursor: CURSOR_MAP.n }}
-            onMouseDown={(e) => onResizeStart('n', e)}
-            data-testid={`zone-resize-n-${zone.id}`}
-          />
-          <div
-            className="absolute bottom-0 left-[14px] right-[14px] pointer-events-auto"
-            style={{ height: EDGE_SIZE, cursor: CURSOR_MAP.s }}
-            onMouseDown={(e) => onResizeStart('s', e)}
-            data-testid={`zone-resize-s-${zone.id}`}
-          />
-          <div
-            className="absolute left-0 top-[14px] bottom-[14px] pointer-events-auto"
-            style={{ width: EDGE_SIZE, cursor: CURSOR_MAP.w }}
-            onMouseDown={(e) => onResizeStart('w', e)}
-            data-testid={`zone-resize-w-${zone.id}`}
-          />
-          <div
-            className="absolute right-0 top-[14px] bottom-[14px] pointer-events-auto"
-            style={{ width: EDGE_SIZE, cursor: CURSOR_MAP.e }}
-            onMouseDown={(e) => onResizeStart('e', e)}
-            data-testid={`zone-resize-e-${zone.id}`}
-          />
-
-          {/* Corner handles */}
-          <div
-            className="absolute top-0 left-0 pointer-events-auto"
-            style={{ width: CORNER_SIZE, height: CORNER_SIZE, cursor: CURSOR_MAP.nw }}
-            onMouseDown={(e) => onResizeStart('nw', e)}
-            data-testid={`zone-resize-nw-${zone.id}`}
-          />
-          <div
-            className="absolute top-0 right-0 pointer-events-auto"
-            style={{ width: CORNER_SIZE, height: CORNER_SIZE, cursor: CURSOR_MAP.ne }}
-            onMouseDown={(e) => onResizeStart('ne', e)}
-            data-testid={`zone-resize-ne-${zone.id}`}
-          />
-          <div
-            className="absolute bottom-0 left-0 pointer-events-auto"
-            style={{ width: CORNER_SIZE, height: CORNER_SIZE, cursor: CURSOR_MAP.sw }}
-            onMouseDown={(e) => onResizeStart('sw', e)}
-            data-testid={`zone-resize-sw-${zone.id}`}
-          />
-          <div
-            className="absolute bottom-0 right-0 pointer-events-auto"
-            style={{ width: CORNER_SIZE, height: CORNER_SIZE, cursor: CURSOR_MAP.se }}
-            onMouseDown={(e) => onResizeStart('se', e)}
-            data-testid={`zone-resize-se-${zone.id}`}
-          >
-            <svg width="12" height="12" viewBox="0 0 12 12" className="absolute bottom-0.5 right-0.5" style={{ color: `${borderColor}80` }}>
-              <line x1="10" y1="2" x2="2" y2="10" stroke="currentColor" strokeWidth="1" />
-              <line x1="10" y1="6" x2="6" y2="10" stroke="currentColor" strokeWidth="1" />
-            </svg>
-          </div>
-        </>
+        <ResizeHandles
+          corner={14}
+          testId={(direction) => `zone-resize-${direction}-${zone.id}`}
+          onResizeStart={onResizeStart}
+          grip={{ className: 'absolute bottom-0.5 right-0.5', style: { color: `${borderColor}80` } }}
+        />
       )}
     </div>
   );

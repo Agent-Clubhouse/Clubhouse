@@ -27,7 +27,6 @@ export interface ActionDef {
   id: string;
   label: string;
   icon: React.ReactNode;
-  hoverColor: string;
   visible: boolean;
   handler: (e?: React.MouseEvent) => void;
 }
@@ -237,7 +236,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
         id: 'change-cli',
         label: 'Change CLI',
         icon: <span aria-hidden="true">{'\u21C4'}</span>,
-        hoverColor: 'hover:text-ctp-accent',
         visible: true,
         handler: handleChangeCli,
       });
@@ -251,7 +249,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
         label: isDurable ? 'Sleep' : 'Stop',
         // Sleep shows the moon Review uses; a quick agent's Stop keeps the square.
         icon: isDurable ? <MoonIcon size={12} /> : <span>{'\u25A0'}</span>,
-        hoverColor: 'hover:text-status-warning',
         visible: true,
         handler: handleStopOrRemove,
       });
@@ -260,7 +257,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
         id: 'wake',
         label: 'Wake & Resume',
         icon: <span>{'\u25B6'}</span>,
-        hoverColor: 'hover:text-ctp-success',
         visible: true,
         handler: handleWake,
       });
@@ -273,7 +269,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
             <path d="M5 12h14" />
           </svg>
         ),
-        hoverColor: 'hover:text-ctp-success',
         visible: true,
         handler: handleWakeNewSession,
       });
@@ -284,7 +279,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
       id: 'popout',
       label: 'Pop Out',
       icon: <PopOutIcon />,
-      hoverColor: 'hover:text-ctp-text',
       visible: true,
       handler: handlePopOut,
     });
@@ -300,7 +294,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
         ),
-        hoverColor: 'hover:text-ctp-accent',
         visible: true,
         handler: handleSettings,
       });
@@ -309,7 +302,7 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
     // Available after an app reopen, including when a failed restart left a durable agent stopped.
     if (isDurable && !isRestartDispatcher && (isRemote || activeProject)) list.push({
       id: 'restart-status', label: 'Restart status', icon: <span aria-hidden="true">i</span>,
-      hoverColor: 'hover:text-ctp-text', visible: true,
+      visible: true,
       handler: () => openRestartStatus({ projectPath: isRemote ? '__remote__' : activeProject!.path, agentId: agent.id, agentName: agent.name }),
     });
 
@@ -324,7 +317,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
             <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
           </svg>
         ),
-        hoverColor: 'hover:text-ctp-accent',
         visible: true,
         handler: handleSetUp,
       });
@@ -342,7 +334,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
             <path d="M15 9l-6 6" />
           </svg>
         ),
-        hoverColor: 'hover:text-ctp-accent',
         visible: true,
         handler: handleClearChat,
       });
@@ -358,7 +349,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
             <polyline points="3 3 3 9 9 9" />
           </svg>
         ),
-        hoverColor: 'hover:text-ctp-accent',
         visible: true,
         handler: handleStartFresh,
       });
@@ -376,7 +366,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
         id: 'restart',
         label: 'Restart',
         icon: restartIcon,
-        hoverColor: 'hover:text-ctp-accent',
         visible: true,
         handler: handleRestart,
       });
@@ -384,7 +373,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
         id: 'restart-fresh',
         label: 'Restart with a new session',
         icon: restartIcon,
-        hoverColor: 'hover:text-ctp-accent',
         visible: true,
         handler: handleRestartFresh,
       });
@@ -397,7 +385,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
         id: 'delete',
         label: 'Delete',
         icon: <span>{'\u2715'}</span>,
-        hoverColor: 'hover:text-ctp-error',
         visible: true,
         handler: handleDelete,
       });
@@ -406,7 +393,6 @@ export function useAgentRowActions(agent: Agent): ActionDef[] {
         id: 'remove',
         label: 'Remove',
         icon: <span>{'\u2715'}</span>,
-        hoverColor: 'hover:text-ctp-error',
         visible: true,
         handler: handleStopOrRemove,
       });

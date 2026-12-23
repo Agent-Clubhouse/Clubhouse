@@ -288,18 +288,7 @@ function updateActiveCanvas(state: CanvasState, updater: (canvas: CanvasInstance
     if (c.id !== state.activeCanvasId) return c;
     return { ...c, ...updater(c) };
   });
-  const active = canvases.find((c) => c.id === state.activeCanvasId)!;
-  return {
-    canvases,
-    views: active.views,
-    viewport: active.viewport,
-    zoomedViewId: active.zoomedViewId,
-    selectedViewId: active.selectedViewId,
-    minimapAutoHide: active.minimapAutoHide,
-    elkAlgorithm: active.elkAlgorithm,
-    elkDirection: active.elkDirection,
-    layoutCenterId: active.layoutCenterId,
-  };
+  return { canvases, ...syncDerivedState(canvases, state.activeCanvasId) };
 }
 
 function syncDerivedState(canvases: CanvasInstance[], activeCanvasId: string): Pick<CanvasState, 'views' | 'viewport' | 'zoomedViewId' | 'selectedViewId' | 'minimapAutoHide' | 'elkAlgorithm' | 'elkDirection' | 'layoutCenterId'> {
@@ -372,19 +361,8 @@ function normalizeCanvasInstance(
     rendererLog('canvas', 'error', `Skipped malformed canvas instance on ${options.source}`, {
       meta: { id: s?.id, error: err instanceof Error ? err.message : String(err) },
     });
-    return {
-      id: s?.id ?? generateCanvasId(),
-      name: s?.name ?? generateCanvasName(),
-      views: [],
-      viewport: { panX: 0, panY: 0, zoom: 1 },
-      nextZIndex: 0,
-      zoomedViewId: null,
-      selectedViewId: null,
-      minimapAutoHide: true,
-      elkAlgorithm: 'layered',
-      elkDirection: 'RIGHT',
-      layoutCenterId: null,
-    };
+    const empty = createCanvasInstance();
+    return { ...empty, id: s?.id ?? empty.id, name: s?.name ?? empty.name };
   }
 }
 

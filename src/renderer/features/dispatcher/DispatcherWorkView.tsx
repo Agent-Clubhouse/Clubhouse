@@ -1,11 +1,10 @@
 import { ControllerAskView } from './ControllerAskView';
 import { useDispatcherStore } from './dispatcherStore';
 import { useControllerWaiting } from '../../chrome/sidebar/useNeedsAttention';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { InspectorScribeDetail } from '../../../shared/dispatcher-inspector';
 import { createChatViewState, useAnswering } from '../../stores/chatStore';
 import { QueuePermissionCard } from '../agents/QueuePermissionCard';
-import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { ChatStream } from '../agents/chat/ChatStream';
 import { formatWhen } from '../agents/chat/MessageBlocks';
 import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatLoading, useChatState, useChatTranscript, useEarlierHistory } from '../agents/chat/useChatSession';
@@ -16,8 +15,8 @@ import { commandForRequest, diffsForRequest, planForRequest } from '../agents/ch
 import { useDispatcherHelpers } from './dispatcherHelpers';
 import { helperStatusLine } from '../../../shared/helper-ownership';
 import { activeRunSince, startedFreshNotice } from './work-conversation';
-import { useDispatcherDebugHelpers, useDispatcherDebugScribes } from './dispatcherDebug';
-import { formatExpiryCountdown, formatHelperStatus, formatModelBadge, formatScribeSpend, formatScribeStatus } from './debug-format';
+import { useDispatcherDebugHelpers, useDispatcherDebugScribes, useProviderName } from './dispatcherDebug';
+import { formatExpiryCountdown, formatHelperStatus, formatModelBadge, formatScribeCounts, formatScribeSpend, formatScribeStatus } from './debug-format';
 import { requestErrorText } from './inspector/inspector-text';
 import { DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
 
@@ -95,11 +94,6 @@ export function DispatcherWorkView({ agentId }: { agentId: string }) {
       </div>
     </div>
   );
-}
-
-function useProviderName(): (id: string | null) => string {
-  const all = useOrchestratorStore((s) => s.allOrchestrators);
-  return useCallback((id) => (id ? all.find((o) => o.id === id)?.displayName ?? id : ''), [all]);
 }
 
 /**
@@ -217,14 +211,7 @@ export function DispatcherScribeDebugView({ scribeId, fallbackAgentId }: { scrib
                   scribe.lastPass > 0 ? `Pass ${scribe.lastPass}` : null,
                 ].filter((p): p is string => !!p).join(', ')}
               </p>
-              <p data-testid="scribe-debug-counts">
-                {[
-                  `Cursor ${scribe.cursor}`,
-                  scribe.rawEventCount !== undefined ? `${scribe.rawEventCount} raw ${scribe.rawEventCount === 1 ? 'event' : 'events'}` : null,
-                  scribe.episodeCount !== undefined ? `${scribe.episodeCount} ${scribe.episodeCount === 1 ? 'episode' : 'episodes'}` : null,
-                  `${scribe.openFindingsCount} open ${scribe.openFindingsCount === 1 ? 'finding' : 'findings'}`,
-                ].filter((p): p is string => !!p).join(', ')}
-              </p>
+              <p data-testid="scribe-debug-counts">{formatScribeCounts(scribe)}</p>
               <p data-testid="scribe-debug-spend">Spend {formatScribeSpend(scribe.spend)}</p>
             </>
           )}
