@@ -148,9 +148,8 @@ export interface InitializeResponse {
   agentInfo?: Implementation | null;
 }
 
-export type McpServer =
-  | { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }
-  | { type: 'http' | 'sse'; name: string; url: string; headers: Array<{ name: string; value: string }> };
+/** The stdio shape, the one Clubhouse sends; the schema also has `http` and `sse`. */
+export interface McpServer { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }
 
 export interface SystemPrompt { mode: 'append'; content: ContentBlock[] }
 

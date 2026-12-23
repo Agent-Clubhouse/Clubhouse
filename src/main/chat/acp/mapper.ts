@@ -19,7 +19,6 @@ import type {
   TurnStopReason,
 } from '../../../shared/chat/events';
 import type { ChatDriverId } from '../../../shared/chat/capabilities';
-import type { McpHttpEndpoint } from '../../../shared/chat/runtime';
 import { selectOption, type AcpNegotiated } from './capabilities';
 import {
   ACP_SESSION_UPDATE_KINDS,
@@ -74,37 +73,15 @@ function link(target: string, name?: string, mimeType?: string): ContentBlock {
 // ── MCP servers ────────────────────────────────────────────────────────────
 
 /**
- * `ChatDriverStartOptions.mcpServers` as ACP McpServer entries. Stdio is
- * baseline. An entry with an HTTP endpoint goes as HTTP only when the agent
- * advertised `mcpCapabilities.http`; header values are read from `env` by
- * name, so secrets never sit in the options object. Entries that fit neither
- * come back in `skipped`.
+ * `ChatDriverStartOptions.mcpServers` as ACP McpServer entries. Every one is a
+ * stdio server: the transport each agent must take, and all the provider
+ * driver passes (../antigravity/driver.ts).
  */
-export function toAcpMcpServers(
-  servers: Record<string, unknown> | undefined,
-  env: Record<string, string | undefined> | undefined,
-  endpoints: Record<string, McpHttpEndpoint> | undefined,
-  mcp: AcpNegotiated['mcp'],
-): { servers: McpServer[]; skipped: string[] } {
-  const out: McpServer[] = [];
-  const skipped: string[] = [];
-  for (const [name, raw] of Object.entries(servers ?? {})) {
-    const s = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
-    const endpoint = endpoints?.[name];
-    if (endpoint && mcp.http) {
-      const headers = Object.entries(endpoint.headersFromEnv ?? {})
-        .map(([header, varName]) => ({ name: header, value: env?.[varName] }))
-        .filter((h): h is { name: string; value: string } => typeof h.value === 'string');
-      out.push({ type: 'http', name, url: endpoint.url, headers });
-    } else if (typeof s.command === 'string') {
-      out.push({ name, command: s.command, args: Array.isArray(s.args) ? s.args.map(String) : [], env: pairs(s.env) });
-    } else if (typeof s.url === 'string' && (s.type === 'sse' ? mcp.sse : mcp.http)) {
-      out.push({ type: s.type === 'sse' ? 'sse' : 'http', name, url: s.url, headers: pairs(s.headers) });
-    } else {
-      skipped.push(name);
-    }
-  }
-  return { servers: out, skipped };
+export function toAcpMcpServers(servers: Record<string, unknown> | undefined): McpServer[] {
+  return Object.entries(servers ?? {}).map(([name, raw]) => {
+    const s = raw as { command: string; args: string[]; env?: unknown };
+    return { name, command: s.command, args: s.args, env: pairs(s.env) };
+  });
 }
 
 function pairs(v: unknown): Array<{ name: string; value: string }> {

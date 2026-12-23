@@ -24,7 +24,6 @@ export interface AcpNegotiated {
   close: boolean;
   systemPrompt: boolean;
   prompt: { image: boolean; audio: boolean; embeddedContext: boolean };
-  mcp: { http: boolean; sse: boolean };
   authMethods: AuthMethod[];
   /** Clubhouse advertised form elicitation in its own clientCapabilities. */
   clientElicitationForm: boolean;
@@ -143,7 +142,6 @@ export function negotiate(init: InitializeResponse, clientElicitationForm: boole
     close: has(session.close),
     systemPrompt: has(session.systemPrompt),
     prompt: { image: prompt.image === true, audio: prompt.audio === true, embeddedContext: prompt.embeddedContext === true },
-    mcp: { http: caps.mcpCapabilities?.http === true, sse: caps.mcpCapabilities?.sse === true },
     authMethods: Array.isArray(init.authMethods) ? init.authMethods : [],
     clientElicitationForm,
   };

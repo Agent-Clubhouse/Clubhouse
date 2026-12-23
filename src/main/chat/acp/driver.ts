@@ -380,15 +380,9 @@ class AcpDriverSession implements ChatDriverSession {
     const n = negotiate(response, true);
     this.negotiated = n;
 
-    const env = { ...process.env, ...opts.env };
-    const { servers, skipped } = toAcpMcpServers(opts.mcpServers, env, opts.mcpHttpEndpoints, n.mcp);
-    if (skipped.length) {
-      this.log('warn', 'MCP servers the agent cannot take over ACP', { skipped });
-      this.push({ type: 'notice', data: { level: 'warn', code: 'mcp_servers_unsupported', message: `This agent can't load these MCP servers in chat: ${skipped.join(', ')}.` } });
-    }
     const setup: SessionSetup = {
       cwd: opts.cwd,
-      mcpServers: servers,
+      mcpServers: toAcpMcpServers(opts.mcpServers),
       ...(opts.systemPrompt && n.systemPrompt && { systemPrompt: { mode: 'append', content: [{ type: 'text', text: opts.systemPrompt }] } }),
     };
 

@@ -90,13 +90,10 @@ export function createAntigravityAcpDriver(deps: AntigravityAcpDriverDeps = {}):
     id: inner.id,
     provider: inner.provider,
     probe: (binaryPath: string, env?: Record<string, string>, opts?: { commandPrefix?: string }): Promise<ChatDriverProbe> => inner.probe(binaryPath, env, opts),
-    start: async (opts: ChatDriverStartOptions): Promise<ChatDriverSession> => {
-      // No HTTP endpoints: the bridge goes as its stdio entry. Before agy 1.5.26,
-      // `agy acp` took HTTP MCP servers only with `--process-per-session`, which
-      // this launch doesn't use, and the version floor is older than that.
-      const { mcpHttpEndpoints: _http, ...rest } = opts;
-      return inner.start({ ...rest, mcpServers: antigravityMcpServers(opts, deps.log) });
-    },
+    // The bridge goes as its stdio entry, not over HTTP. Before agy 1.5.26,
+    // `agy acp` took HTTP MCP servers only with `--process-per-session`, which
+    // this launch doesn't use, and the version floor is older than that.
+    start: async (opts: ChatDriverStartOptions): Promise<ChatDriverSession> => inner.start({ ...opts, mcpServers: antigravityMcpServers(opts, deps.log) }),
   };
 }
 
