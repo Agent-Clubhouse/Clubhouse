@@ -43,10 +43,10 @@ vi.mock('../../project-store', async (original) => ({
   list: async () => [{ id: 'p1', name: 'one', displayName: 'One', path: '/one' }, { id: 'p2', name: 'two', path: '/two' }],
 }));
 vi.mock('../../annex-agent-call-peers', async (original) => ({
-  ...await original<typeof import('../../annex-agent-call-peers')>(), isNetworkComputer: (machine: string) => machine === 'cc'.repeat(32),
+  ...await original<typeof import('../../annex-agent-call-peers')>(), isNetworkComputer: (machine: string) => machine === Array(32).fill('cc').join(':'),
 }));
 vi.mock('../../annex-identity', async (original) => ({
-  ...await original<typeof import('../../annex-identity')>(), getIdentity: () => ({ fingerprint: 'aa'.repeat(32) }),
+  ...await original<typeof import('../../annex-identity')>(), getIdentity: () => ({ fingerprint: Array(32).fill('aa').join(':') }),
 }));
 vi.mock('../../scribe/scribe-notes', () => ({ MAX_NOTE_CHARS: 4000, addScribeNote: h.addNote }));
 vi.mock('../../scribe/scribe-service', () => ({
@@ -81,7 +81,7 @@ import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry'
 import { registerScribeTools } from './scribe-tools';
 
 const PROJECT = '/one';
-const OTHER_MACHINE = 'cc'.repeat(32);
+const OTHER_MACHINE = Array(32).fill('cc').join(':');
 const FOR_DISPATCHER = ['start_scribe', 'update_scribe', 'extend_scribe', 'stop_scribe', 'list_scribes'];
 const START = { title: 'Night', brief: 'Look for stalls', agents: ['a1'] };
 const run = (tool: string, args: Record<string, unknown>, caller = 'dispatcher') => (h.handlers.get(tool) as Handler)(caller, args);
@@ -164,7 +164,7 @@ describe('who may call the Scribe tools', () => {
     expect((await callTool('dispatcher', 'list_scribes', {})).isError).toBeFalsy();
     expect((await callTool('dispatcher', 'extend_scribe', { scribeId: 'scribe', addMinutes: 5 })).isError).toBeFalsy();
     expect(h.extend).toHaveBeenCalledWith('dispatcher', 'scribe', 5);
-    await updateAgentGrantChanges('dispatcher', () => ({ changes: [{ action: 'agent.observe', target: { kind: 'app' }, mode: 'off' }] }));
+    await updateAgentGrantChanges('dispatcher', () => ({ changes: [{ action: 'agent.observe', target: { kind: 'any' }, mode: 'off' }] }));
     expect((await callTool('dispatcher', 'stop_scribe', { scribeId: 'scribe' })).isError).toBe(true);
     expect(h.stop).not.toHaveBeenCalled();
   });
@@ -236,8 +236,8 @@ describe('start_scribe', () => {
     await run('start_scribe', { ...START, agents: undefined, remoteAgents: [far] });
     expect(h.start).toHaveBeenCalledWith('dispatcher', expect.objectContaining({ agentIds: [], remoteAgents: [far] }), undefined);
     expect(await refusal('start_scribe', { ...START, remoteAgents: ['a1'] })).toContain('is on this computer');
-    expect(await refusal('start_scribe', { ...START, remoteAgents: [`a1@${'aa'.repeat(32)}`] })).toContain('is on this computer');
-    expect(await refusal('start_scribe', { ...START, remoteAgents: [`far@${'dd'.repeat(32)}`] })).toContain('not in this Annex Network');
+    expect(await refusal('start_scribe', { ...START, remoteAgents: [`a1@${Array(32).fill('aa').join(':')}`] })).toContain('is on this computer');
+    expect(await refusal('start_scribe', { ...START, remoteAgents: [`far@${Array(32).fill('dd').join(':')}`] })).toContain('not in this Annex Network');
   });
 });
 

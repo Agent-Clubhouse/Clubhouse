@@ -541,8 +541,6 @@ describe('grant check parity (#2968)', () => {
     expect(diffs.sort()).toEqual([
       ...CALLERS.map((caller) => `${caller}: send_file_to_computer`), // New send permission defaults to Ask first.
       ...['helper', 'orchestrator', 'plain'].flatMap((caller) => localAnnexTools.map((tool) => `${caller}: ${tool}`)),
-      // An agent on another computer that a Scribe should watch asks first, like any new connection to one.
-      'dispatcher: start_scribe', 'dispatcher: update_scribe',
       // check_app_update (#4702) uses the existing app.update grant, Ask first for the Dispatcher by default.
       'dispatcher: check_app_update', 'dispatcher: message_parent', ...manage.map((t) => `dispatcher: ${t}`), 'dispatcher: set_helper_presets',
       ...deviceTools.map((t) => `helper: ${t}`), 'helper: set_helper_presets',
@@ -584,6 +582,20 @@ describe('everyday flows keep working (#2968)', () => {
     // Reading, never changing: the builder's writes stay the Dispatcher's.
     for (const name of ['save_agent_template', 'create_agent_part', 'push_agent_template']) {
       expect(ok('orchestrator', 'global', name), name).toBe(false);
+    }
+  });
+
+  it('the Dispatcher asks first before a Scribe watches an agent on another computer it has no connection to', () => {
+    const far = `far@${Array(32).fill('cc').join(':')}`;
+    for (const name of ['start_scribe', 'update_scribe']) {
+      const { grant } = byName('global', name);
+      const check = (relations: GrantCallTarget['relations']) => {
+        const targets = new Map<ToolGrantDeclaration, GrantCallTarget[]>();
+        for (const d of toolGrantDeclarations(grant!)) if (d.target === 'agent_arg') targets.set(d, [{ kind: 'agent', agentId: far, relations }]);
+        return checkToolGrant('dispatcher', grant, { remoteAgents: [far] }, undefined, targets);
+      };
+      expect(check([]), name).toMatchObject({ ok: false, reason: 'ask_first', asks: [{ action: 'connection.manage' }] });
+      expect(check(['connected']).ok, name).toBe(true);
     }
   });
 
