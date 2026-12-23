@@ -73,6 +73,9 @@ export interface GitDirs {
   commonDir: string;
 }
 
+/** A file's text, or null for one that isn't there or can't be read. */
+const readText = (file: string): Promise<string | null> => fsp.readFile(file, 'utf-8').catch((): null => null);
+
 /**
  * The git dirs of a worktree. A main worktree's `.git` is a directory; a
  * linked worktree's is a file `gitdir: <common>/worktrees/<name>`, and that
@@ -91,26 +94,14 @@ export async function resolveGitDirs(worktreePath: string): Promise<GitDirs | nu
   if (stat.isDirectory()) {
     gitDir = dotGit;
   } else if (stat.isFile()) {
-    let text: string;
-    try {
-      text = await fsp.readFile(dotGit, 'utf-8');
-    } catch {
-      // telemetry-exempt: an unreadable .git file is not a repo we can watch
-      return null;
-    }
-    const m = /^gitdir:\s*(.+?)\s*$/m.exec(text);
+    const m = /^gitdir:\s*(.+?)\s*$/m.exec(await readText(dotGit) ?? '');
     if (!m) return null;
     gitDir = path.resolve(worktreePath, m[1]);
   } else {
     return null;
   }
-  let commonDir = gitDir;
-  try {
-    const common = (await fsp.readFile(path.join(gitDir, 'commondir'), 'utf-8')).trim();
-    if (common) commonDir = path.resolve(gitDir, common);
-  } catch {
-    // telemetry-exempt: no commondir file means a main worktree
-  }
+  // No commondir file means a main worktree.
+  const commonDir = path.resolve(gitDir, (await readText(path.join(gitDir, 'commondir')) ?? '').trim());
   // Real paths, so a project root and its worktrees agree on the common dir
   // (git writes real paths into a worktree's .git file; a project path may
   // go through a symlink, such as /var on macOS).
@@ -120,12 +111,7 @@ export async function resolveGitDirs(worktreePath: string): Promise<GitDirs | nu
 
 /** True when the repo keeps its refs in reftable, which this watcher can't read. */
 export async function isReftableRepo(commonDir: string): Promise<boolean> {
-  try {
-    const config = await fsp.readFile(path.join(commonDir, 'config'), 'utf-8');
-    if (/^\s*refstorage\s*=\s*reftable\s*$/im.test(config)) return true;
-  } catch {
-    // telemetry-exempt: no config; fall through to the folder check
-  }
+  if (/^\s*refstorage\s*=\s*reftable\s*$/im.test(await readText(path.join(commonDir, 'config')) ?? '')) return true;
   try {
     return (await fsp.stat(path.join(commonDir, 'reftable'))).isDirectory();
   } catch {
@@ -187,12 +173,9 @@ async function walkRefs(dir: string, prefix: string, refs: Map<string, string>, 
     if (e.isDirectory()) {
       await walkRefs(full, ref, refs, dirs);
     } else if (e.isFile() && !e.name.endsWith('.lock')) {
-      try {
-        const value = (await fsp.readFile(full, 'utf-8')).trim();
-        if (SHA_RE.test(value)) refs.set(ref, value);
-      } catch {
-        // telemetry-exempt: gone between readdir and read; the packed value (if any) stands
-      }
+      // Gone between readdir and read: the packed value (if any) stands.
+      const value = (await readText(full) ?? '').trim();
+      if (SHA_RE.test(value)) refs.set(ref, value);
     }
   }
 }
@@ -214,12 +197,8 @@ export async function readRefs(commonDir: string): Promise<RefRead> {
   }
   await walkRefs(path.join(commonDir, 'refs', 'heads'), 'refs/heads', refs, dirs);
   await walkRefs(path.join(commonDir, 'refs', 'remotes'), 'refs/remotes', refs, dirs);
-  try {
-    for (const [ref, sha] of parsePackedRefs(await fsp.readFile(path.join(commonDir, 'packed-refs'), 'utf-8'))) {
-      if (!refs.has(ref)) refs.set(ref, sha);
-    }
-  } catch {
-    // telemetry-exempt: no packed-refs yet
+  for (const [ref, sha] of parsePackedRefs(await readText(path.join(commonDir, 'packed-refs')) ?? '')) {
+    if (!refs.has(ref)) refs.set(ref, sha);
   }
   return { ok: true, refs, dirs };
 }
@@ -650,15 +629,10 @@ export class GitWatcher {
       const ref = `refs/heads/${head.branch}`;
       // Each joining worktree needs its own baseline: refreshing the shared
       // refs here would hide a concurrent commit in an existing worktree.
-      let sha: string | undefined;
-      try {
-        sha = (await fsp.readFile(path.join(g.commonDir, ref), 'utf-8')).trim();
-      } catch {
-        // telemetry-exempt: a new worktree can check out a packed branch
-        if (!packed) {
-          packed = await fsp.readFile(path.join(g.commonDir, 'packed-refs'), 'utf-8')
-            .then(parsePackedRefs, () => new Map<string, string>());
-        }
+      let sha = (await readText(path.join(g.commonDir, ref)))?.trim();
+      if (sha === undefined) {
+        // A new worktree can check out a packed branch.
+        packed ??= parsePackedRefs(await readText(path.join(g.commonDir, 'packed-refs')) ?? '');
         sha = packed.get(ref);
       }
       worktrees.set(wp.key, { branch: head.branch, lastBranch: head.branch, baselineSha: sha && SHA_RE.test(sha) ? sha : null });
@@ -731,20 +705,15 @@ export class GitWatcher {
   }
 
   private async readHead(g: Group, wp: WatchedPath): Promise<{ branch: string | null } | null> {
-    try {
-      return { branch: parseHead(await fsp.readFile(path.join(wp.gitDir, 'HEAD'), 'utf-8')) };
-    } catch {
-      // telemetry-exempt: the worktree may have moved its admin folder; resolve again once
-    }
+    const text = await readText(path.join(wp.gitDir, 'HEAD'));
+    if (text !== null) return { branch: parseHead(text) };
+    // The worktree may have moved its admin folder; resolve again once.
     const dirs = await resolveGitDirs(wp.path);
     if (!dirs || keyOf(dirs.commonDir) !== g.key || dirs.gitDir === wp.gitDir) return null;
     wp.gitDir = dirs.gitDir;
-    try {
-      return { branch: parseHead(await fsp.readFile(path.join(wp.gitDir, 'HEAD'), 'utf-8')) };
-    } catch {
-      // telemetry-exempt: unreadable HEAD (mid-removal); the caller keeps what it had
-      return null;
-    }
+    // Still unreadable (mid-removal): the caller keeps what it had.
+    const moved = await readText(path.join(wp.gitDir, 'HEAD'));
+    return moved === null ? null : { branch: parseHead(moved) };
   }
 
   private async scanOnce(g: Group, full: boolean): Promise<void> {
