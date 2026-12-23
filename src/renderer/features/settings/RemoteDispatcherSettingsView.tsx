@@ -65,7 +65,6 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
   const [settings, setSettings] = useState<MobileDispatcherSettings | null>(null);
   const [offForget, setOffForget] = useState<{ expectedState: string | null } | null>(null);
   const [draft, setDraft] = useState<DispatcherDraft | null>(null);
-  const [dispatcherDirty, setDispatcherDirty] = useState(false);
   const [changedFields, setChangedFields] = useState<Set<keyof DispatcherDraft>>(new Set());
   const [byHand, setByHand] = useState(false);
   const [role, setRole] = useState('chat');
@@ -170,7 +169,6 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
     }
     setSettings(value);
     setDraft(draftOf(value));
-    setDispatcherDirty(false);
     setChangedFields(new Set());
   });
 
@@ -215,6 +213,12 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
     );
   };
 
+  const edit = (field: keyof DispatcherDraft, value: string) => {
+    if (!draft) return;
+    setDraft({ ...draft, [field]: value });
+    setChangedFields((prev) => new Set([...prev, field]));
+  };
+
   const locked = busy || !connected;
 
   return (
@@ -248,7 +252,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
           <SettingsSection
             title="Identity"
             actions={
-              <Button disabled={locked || !dispatcherDirty} onClick={saveDispatcher}>
+              <Button disabled={locked || changedFields.size === 0} onClick={saveDispatcher}>
                 Save Dispatcher settings
               </Button>
             }
@@ -261,11 +265,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
                 value={draft.name}
                 disabled={locked}
                 maxLength={settings.identity.name.maxLength}
-                onChange={(e) => {
-                  setDraft({ ...draft, name: e.target.value });
-                  setDispatcherDirty(true);
-                  setChangedFields((prev) => new Set([...prev, 'name']));
-                }}
+                onChange={(e) => edit('name', e.target.value)}
               />
             </SettingsField>
             <SettingsField label="Color" htmlFor="remote-dispatcher-color">
@@ -275,11 +275,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
                 className={`${settingsInput} w-[180px]`}
                 value={draft.color}
                 disabled={locked}
-                onChange={(e) => {
-                  setDraft({ ...draft, color: e.target.value });
-                  setDispatcherDirty(true);
-                  setChangedFields((prev) => new Set([...prev, 'color']));
-                }}
+                onChange={(e) => edit('color', e.target.value)}
               />
             </SettingsField>
             <SettingsField label="Emoji" htmlFor="remote-dispatcher-emoji">
@@ -289,11 +285,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
                 className={`${settingsInput} w-[140px]`}
                 value={draft.emoji}
                 disabled={locked}
-                onChange={(e) => {
-                  setDraft({ ...draft, emoji: e.target.value });
-                  setDispatcherDirty(true);
-                  setChangedFields((prev) => new Set([...prev, 'emoji']));
-                }}
+                onChange={(e) => edit('emoji', e.target.value)}
               />
             </SettingsField>
             <SettingsBlock>
@@ -308,11 +300,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
                 value={draft.personality}
                 disabled={locked}
                 maxLength={settings.personality.maxLength}
-                onChange={(e) => {
-                  setDraft({ ...draft, personality: e.target.value });
-                  setDispatcherDirty(true);
-                  setChangedFields((prev) => new Set([...prev, 'personality']));
-                }}
+                onChange={(e) => edit('personality', e.target.value)}
               />
               <p className={`${settingsHelp} mt-1`}>Personality changes apply at its next start.</p>
             </SettingsBlock>
@@ -326,11 +314,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
                 className={`${settingsInput} w-[200px]`}
                 value={draft.behavior}
                 disabled={locked}
-                onChange={(e) => {
-                  setDraft({ ...draft, behavior: e.target.value });
-                  setDispatcherDirty(true);
-                  setChangedFields((prev) => new Set([...prev, 'behavior']));
-                }}
+                onChange={(e) => edit('behavior', e.target.value)}
               >
                 {settings.behavior.choices.map((choice) => (
                   <option key={choice.id} value={choice.id}>{choice.label}</option>
