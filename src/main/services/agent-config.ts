@@ -3174,12 +3174,8 @@ export async function beginDurableCreation(
   activeCreations.set(id, active);
   agents.push(config);
   try {
-    if (options.writePrecondition) {
-      const preCheck: AgentConfigWritePrecondition = { check: () => options.writePrecondition!.check() };
-      await writeAgents(projectPath, agents, false, undefined, undefined, undefined, preCheck);
-    } else {
-      await writeAgents(projectPath, agents);
-    }
+    const { writePrecondition } = options;
+    await writeAgents(projectPath, agents, false, undefined, undefined, undefined, writePrecondition && { check: () => writePrecondition.check() });
     // With a worktree to make, the record must be on disk before git starts,
     // so a quit mid-create is found on the next launch. Without one there is
     // nothing to clean up, so the usual debounced write is enough.
