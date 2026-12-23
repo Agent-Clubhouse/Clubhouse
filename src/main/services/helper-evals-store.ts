@@ -308,6 +308,11 @@ function renderCloseoutMarkdown(params: {
   return `${lines.join('\n')}\n`;
 }
 
+/** The count was given before the helper was last woken, so it leaves out the work since. */
+function reviewRoundsStale({ outcome, execution }: HelperLifecycleEvalRecord): boolean {
+  return typeof outcome.reviewRounds === 'number' && (outcome.reviewRoundsWakeCount ?? 0) < execution.wakeCount;
+}
+
 /** One writer per base directory in the main process. JSONL is authoritative after a crash. */
 export class HelperEvalsStore {
   readonly root: string;
@@ -759,6 +764,11 @@ export class HelperEvalsStore {
       if (review.reviewRounds !== undefined) {
         record.outcome.reviewRounds = review.reviewRounds;
         record.outcome.reviewRoundsFromParent = true;
+        record.outcome.reviewRoundsWakeCount = record.execution.wakeCount;
+      } else if (reviewRoundsStale(record)) {
+        delete record.outcome.reviewRounds;
+        delete record.outcome.reviewRoundsFromParent;
+        delete record.outcome.reviewRoundsWakeCount;
       }
       if (review.verdict !== undefined) {
         record.outcome.verdict = review.verdict;
@@ -814,7 +824,9 @@ export class HelperEvalsStore {
           }
         }
       }
-      let reviewRounds: number | null = existing.outcome.reviewRounds ?? null;
+      const stale = reviewRoundsStale(existing);
+      let reviewRounds: number | null = stale ? null : existing.outcome.reviewRounds ?? null;
+      let roundsGiven = false;
       let reviewNotes: string[] = [];
       let redactionCount = 0;
       if (input.reviewFeedback !== undefined) {
@@ -828,7 +840,10 @@ export class HelperEvalsStore {
             || input.reviewFeedback.rounds > HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS) {
             throw new Error(`Closeout reviewFeedback.rounds must be an integer between 0 and ${HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS}`);
           }
-          if (!existing.outcome.reviewRoundsFromParent) reviewRounds = input.reviewFeedback.rounds;
+          if (stale || !existing.outcome.reviewRoundsFromParent) {
+            reviewRounds = input.reviewFeedback.rounds;
+            roundsGiven = true;
+          }
         }
         const cleanedNotes = sanitizeCloseoutList(input.reviewFeedback.notes, 'reviewFeedback.notes');
         reviewNotes = cleanedNotes.items;
@@ -869,7 +884,11 @@ export class HelperEvalsStore {
       await this.atomicWriteCloseout(file, markdown);
 
       record.outcome.artifacts = artifacts;
-      if (reviewRounds !== null) record.outcome.reviewRounds = reviewRounds;
+      if (roundsGiven) {
+        record.outcome.reviewRounds = reviewRounds;
+        record.outcome.reviewRoundsWakeCount = record.execution.wakeCount;
+        delete record.outcome.reviewRoundsFromParent;
+      }
       record.outcome.closeout = {
         present: true,
         writtenAtMs,

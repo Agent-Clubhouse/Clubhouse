@@ -387,8 +387,9 @@ export function blindHelperEvalRollup(
       p90ActiveDurationMs: bucket.p90ActiveDurationMs,
       medianWallDurationMs: bucket.medianWallDurationMs,
       p90WallDurationMs: bucket.p90WallDurationMs,
-      medianTurns: bucket.medianTurns,
-      p90Turns: bucket.p90Turns,
+      // Turns without any figures would point to the one chat CLI that reports none.
+      medianTurns: tokenCoverage === 'known' ? bucket.medianTurns : null,
+      p90Turns: tokenCoverage === 'known' ? bucket.p90Turns : null,
       medianReviewRounds: bucket.medianReviewRounds,
       medianQuotaBurnWeeklyBp: bucket.medianQuotaBurnWeeklyBp,
       medianQuotaBurnFiveHourBp: bucket.medianQuotaBurnFiveHourBp,
@@ -456,6 +457,7 @@ export async function buildBlindedHelperEvalPacket(
       }
     }
 
+    const blinded = blindTokens(record.execution.tokens);
     records.push({
       evalId: record.evalId,
       helperAlias,
@@ -472,9 +474,9 @@ export async function buildBlindedHelperEvalPacket(
       activeRunDurationMs: record.execution.activeRunDurationMs,
       wallDurationMs: record.execution.wallDurationMs,
       // Earlier records hold 0 for unknown.
-      turns: record.execution.turns || null,
+      turns: blinded.tokenCoverage === 'known' ? record.execution.turns || null : null,
       reviewRounds: record.outcome.reviewRounds ?? null,
-      ...blindTokens(record.execution.tokens),
+      ...blinded,
       closeoutPresent: Boolean(record.outcome.closeout?.present),
       ...(closeoutExcerpt !== undefined ? { closeoutExcerpt } : {}),
     });

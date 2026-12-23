@@ -79,6 +79,8 @@ and disposal never asks for them. Left out, they stay unknown.
 
 - **`reviewRounds`**: how many review rounds the work took. A closeout report
   (`write_helper_closeout`) can also give it, but doesn't replace the parent's.
+  If the helper is woken, the earlier count no longer stands: a later closeout
+  replaces it, and a hand-off without one drops it.
 - **`verdict`**: `accepted`, `accepted_with_changes` or `rejected`. It is the
   parent's opinion, not a check of the work. If the helper is woken and handed off
   again without one, the earlier verdict is dropped.
@@ -154,4 +156,5 @@ numbers, never titles or file names.
 Scribe's judge gets the blinded roll-up. `usage`, `verdict`, the links and later
 fixes stay out of it, because a gap, a model or a pull request could name what the labels hide.
 Coverage is only `known` or `unknown`, and of the tokens only input and output are
-given, both or neither: which other figures are missing, and why, depends on the CLI.
+given, both or neither: which other figures are missing, and why, depends on the CLI. Turns
+are left out when coverage is `unknown`.
