@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { AgentArtifactApi, AgentArtifactConsent, AgentArtifactFrame, AgentArtifactMetadata } from '../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_AGENT_WAITING } from '../../shared/agent-artifact-types';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { AgentPanelArtifactsSurface } from './AgentPanelArtifactsSurface';
 import { DEFAULT_PANEL, DISPATCHER_PANEL_SURFACES, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
@@ -148,6 +149,23 @@ describe('trusted artifact surface', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & Send' })); await settle();
     expect(screen.getByRole('alert')).toHaveTextContent('Review again'); expect(api.confirm).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('button', { name: 'Confirm & Send' })).not.toBeInTheDocument();
+  });
+  it.each([
+    [AGENT_ARTIFACT_AGENT_WAITING, 'The agent is waiting for an answer in its terminal, so nothing was sent. Answer it there first, then send again.'],
+    [`${AGENT_ARTIFACT_AGENT_WAITING} PRIVATE_DETAIL`, 'This action could not complete.'],
+    ['PRIVATE_DETAIL', 'This action could not complete.'],
+  ])('says why a comment was not sent (%s) without the error\'s own text, and keeps the comment', async (message, shown) => {
+    // As Electron hands a main-process error to the renderer.
+    vi.mocked(api.confirm).mockRejectedValue(new Error(`Error invoking remote method 'agent-artifact:confirm': Error: ${message}`));
+    render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }));
+    fireEvent.click(screen.getByRole('group', { name: 'Artifact surface' }), { clientX: 50, clientY: 60 }); await settle();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Comment text' }), { target: { value: 'Change this' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review comment' })); await settle();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Send' })); await settle();
+    expect(screen.getByRole('alert')).toHaveTextContent(shown);
+    expect(document.body.textContent).not.toMatch(/PRIVATE_DETAIL|agent-artifact:/);
+    expect(screen.getByRole('textbox', { name: 'Comment text' })).toHaveValue('Change this');
   });
   it('closes a late opening view after unmount without starting captures', async () => {
     let resolve: ((value: { view: string; documentGeneration: string }) => void) | undefined;

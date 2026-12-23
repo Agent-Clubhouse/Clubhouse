@@ -17,6 +17,8 @@ vi.mock('../clubhouse-mcp/dispatcher-gate', () => ({ isTrackedDispatcherChat: (i
 vi.mock('../project-store', () => ({ list: mocks.projects }));
 vi.mock('../agent-artifact-sandbox', () => ({ openAgentArtifactSandbox: vi.fn() }));
 import { AgentArtifactManager } from './manager';
+import { AgentWaitingError } from '../agent-runtime/terminal-input-guard';
+import { AGENT_ARTIFACT_AGENT_WAITING } from '../../../shared/agent-artifact-types';
 interface Raster { isEmpty(): boolean; getSize(): { width: number; height: number }; resize(size: { width: number; height: number }): Raster; toPNG(): Buffer }
 const anchor = { selector: '#chart', textQuote: 'Chart', offset: 0, rect: { x: 10, y: 20, width: 40, height: 50 } };
 function fixture() {
@@ -50,6 +52,22 @@ it.each(['stopping', 'ordinary'] as const)('retains artifact confirmation failur
   f.send.mockRejectedValueOnce(error);
   await expect(f.manager.confirmations.consume(f.owner.id, preview.token)).rejects.toBe(error);
   expect(f.comments.reanchor(2, [anchor])).toEqual([]);
+});
+
+it('sends a terminal agent a comment as text Clubhouse types, and says when it waits for an answer', async () => {
+  mocks.runtime.mockReturnValue({ agentId: 'agent', kind: 'pty', getState: () => 'idle', isRunning: () => true, sendMessage: f.send });
+  const review = async () => {
+    const observation = await f.manager.observe(f.owner, 'view', 15, 25);
+    return f.manager.preview(f.owner, 'view', { observationToken: observation!.token, comment: 'Reviewed' });
+  };
+  const refused = await review();
+  f.send.mockRejectedValueOnce(new AgentWaitingError('agent'));
+  await expect(f.manager.confirmations.consume(f.owner.id, refused.token)).rejects.toThrow(new Error(AGENT_ARTIFACT_AGENT_WAITING));
+  expect(f.comments.reanchor(2, [anchor])).toEqual([]);
+  await f.manager.confirmations.consume(f.owner.id, (await review()).token);
+  // Only 'user' passes unchecked.
+  expect(f.send.mock.calls.map((call) => call[1].source)).toEqual(['system', 'system']);
+  expect(f.comments.reanchor(2, [anchor])).toHaveLength(1);
 });
 
 describe('artifact host presentation and confirmation boundary', () => {
