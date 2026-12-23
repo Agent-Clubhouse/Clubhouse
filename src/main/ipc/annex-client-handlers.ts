@@ -718,10 +718,7 @@ export function registerAnnexClientHandlers(): void {
     throw new Error('agent_helper_template_invalid');
   }, IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE));
   // Human-click surfaces only: a main-frame request from a real window, never an agent or tool.
-  const humanWindow = (event: Electron.IpcMainInvokeEvent, code: string) => {
-    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error(code);
-  };
-  const humanOnly = (prefix: string) => (event: Electron.IpcMainInvokeEvent): [] => { humanWindow(event, `${prefix}_human_window_required`); return []; };
+  const humanOnly = (prefix: string) => (event: Electron.IpcMainInvokeEvent): [] => { assertHumanWindow(event, `${prefix}_human_window_required`); return []; };
   ipcMain.handle(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION, reviewedOperationHandler(IPC.ANNEX_CLIENT.CHECKPOINT_OPERATION, humanOnly('checkpoint'), {
     prefix: 'checkpoint', isTarget: isCheckpointTarget, changeKeys: ['target', 'revision', 'action', 'force'],
     isChange: (change: Record<string, unknown>): change is Record<string, unknown> & CheckpointChange => isCheckpointTarget(change.target) && isRevision(change.revision) && (change.action === 'revert' || change.action === 'undo')
@@ -818,27 +815,21 @@ export function registerAnnexClientHandlers(): void {
   }, IPC.ANNEX_CLIENT.FILE_WATCH_STOP));
 
   const instructionDocument = humanWindowScopes(() => new Error('agent_instructions_human_window_required'), true);
-  ipcMain.handle(IPC.ANNEX_CLIENT.GET_NOTIFICATION_SETTINGS, withHostSender(async (event, host: string) => {
-    const document = instructionDocument(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    const result = await annexClient.requestNotificationSettings(host, document); document.current(); return result;
-  }, IPC.ANNEX_CLIENT.GET_NOTIFICATION_SETTINGS));
-  ipcMain.handle(IPC.ANNEX_CLIENT.GET_MANAGED_LIBRARY, withHostSender(async (event, host: string, query: unknown) => {
-    const document = instructionDocument(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+  /** A read for one open document, which must still be open when the answer arrives. */
+  const documentRead = (channel: string, read: (document: annexClient.InstructionDocumentScope, host: string, query: unknown) => Promise<unknown>) => {
+    ipcMain.handle(channel, withHostSender(async (event, host: string, query: unknown) => {
+      const document = instructionDocument(event);
+      stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+      const result = await read(document, host, query); document.current(); return result;
+    }, channel));
+  };
+  documentRead(IPC.ANNEX_CLIENT.GET_NOTIFICATION_SETTINGS, (document, host) => annexClient.requestNotificationSettings(host, document));
+  documentRead(IPC.ANNEX_CLIENT.GET_MANAGED_LIBRARY, (document, host, query) => {
     if (!isManagedLibraryQuery(query)) throw new Error('managed_library_invalid');
-    const result = await annexClient.requestManagedLibrary(host, query, document); document.current(); return result;
-  }, IPC.ANNEX_CLIENT.GET_MANAGED_LIBRARY));
-  ipcMain.handle(IPC.ANNEX_CLIENT.GET_AGENT_APP_DEFAULTS, withHostSender(async (event, host: string) => {
-    const document = instructionDocument(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    const result = await annexClient.requestAgentAppDefaults(host, document); document.current(); return result;
-  }, IPC.ANNEX_CLIENT.GET_AGENT_APP_DEFAULTS));
-  ipcMain.handle(IPC.ANNEX_CLIENT.GET_OTHER_APP_PREFERENCES, withHostSender(async (event, host: string) => {
-    const document = instructionDocument(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    const result = await annexClient.requestOtherAppPreferences(host, document); document.current(); return result;
-  }, IPC.ANNEX_CLIENT.GET_OTHER_APP_PREFERENCES));
+    return annexClient.requestManagedLibrary(host, query, document);
+  });
+  documentRead(IPC.ANNEX_CLIENT.GET_AGENT_APP_DEFAULTS, (document, host) => annexClient.requestAgentAppDefaults(host, document));
+  documentRead(IPC.ANNEX_CLIENT.GET_OTHER_APP_PREFERENCES, (document, host) => annexClient.requestOtherAppPreferences(host, document));
   const openDocument = (event: Electron.IpcMainInvokeEvent): [annexClient.InstructionDocumentScope] => [instructionDocument(event)];
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, reviewedOperationHandler(IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS, openDocument, {
     ...agentFileRules(AGENT_INSTRUCTIONS),
@@ -872,13 +863,10 @@ export function registerAnnexClientHandlers(): void {
     prefix: 'managed_mcps', isTarget: isManagedPartTarget, changeKeys: ['target', 'revision', 'action', 'draft', 'readProof'], isChange: isLocalManagedMcpChange,
     read: annexClient.requestManagedMcps, review: annexClient.reviewManagedMcps, submit: annexClient.submitManagedMcps, outcome: annexClient.requestManagedMcpsOutcome,
   }));
-  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_LAUNCH_CATALOG, withHostSender(async (event, host: string, target: unknown) => {
-    const document = instructionDocument(event);
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
+  documentRead(IPC.ANNEX_CLIENT.AGENT_LAUNCH_CATALOG, (document, host, target) => {
     if (!isAgentLaunchCatalogTarget(target)) throw new Error('agent_launch_catalog_invalid');
-    const result = await annexClient.requestAgentLaunchCatalog(host, target, document);
-    document.current(); return result;
-  }, IPC.ANNEX_CLIENT.AGENT_LAUNCH_CATALOG));
+    return annexClient.requestAgentLaunchCatalog(host, target, document);
+  });
   ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_TEMPLATES, reviewedOperationHandler(IPC.ANNEX_CLIENT.MANAGED_TEMPLATES, openDocument, {
     prefix: 'managed_templates', isTarget: isTemplateTarget, changeKeys: ['target', 'revision', 'action', 'draft', 'consumers', 'readProof'], isChange: withReadProof(isTemplateChange),
     read: annexClient.requestManagedTemplates, review: annexClient.reviewManagedTemplates, submit: annexClient.submitManagedTemplates, outcome: annexClient.requestManagedTemplatesOutcome,
