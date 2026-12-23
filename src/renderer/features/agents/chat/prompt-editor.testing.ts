@@ -1,10 +1,13 @@
 import { act } from '@testing-library/react';
 import { TextSelection } from 'prosemirror-state';
-import { promptView, setPromptText } from './PromptEditor';
-import { serializePrompt, sourcePosition } from './prompt-codec';
+import { promptView } from './PromptEditor';
+import { parsePrompt, serializePrompt, sourcePosition } from './prompt-codec';
 
 export function typePrompt(element: HTMLElement, text: string, caret = text.length) {
-  act(() => setPromptText(element, text, caret));
+  const view = promptView(element);
+  const doc = parsePrompt(text, { exact: true });
+  const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, doc.content);
+  act(() => view.dispatch(tr.setSelection(TextSelection.create(tr.doc, sourcePosition(tr.doc, caret)))));
 }
 export const promptSource = (element: HTMLElement) => serializePrompt(promptView(element).state.doc).text;
 export function promptSelection(element: HTMLElement): [number, number] {
