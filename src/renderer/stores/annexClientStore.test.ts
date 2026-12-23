@@ -21,9 +21,7 @@ const mockAnnexClient = {
   ptyInput: vi.fn(),
   clipboardImage: vi.fn(),
   ptyResize: vi.fn(),
-  ptyGetBuffer: vi.fn(async () => ''),
   ptySpawnShell: vi.fn(async () => {}),
-  agentSpawn: vi.fn(),
   agentKill: vi.fn(),
   agentWake: vi.fn(),
   agentCreateDurable: vi.fn(async () => ({})),
@@ -37,8 +35,6 @@ const mockAnnexClient = {
   sessionTranscript: vi.fn(async () => ({})),
   sessionSummary: vi.fn(async () => ({})),
   canvasMutation: vi.fn(async () => {}),
-  forgetSatellite: vi.fn(),
-  forgetAllSatellites: vi.fn(),
   onSatellitesChanged: vi.fn((_cb: (satellites: SatelliteConnection[]) => void): (() => void) => vi.fn()),
   onDiscoveredChanged: vi.fn((_cb: (services: DiscoveredService[]) => void): (() => void) => vi.fn()),
   onSatelliteEvent: vi.fn((_cb: (event: { satelliteId: string; type: string; payload: unknown }) => void): (() => void) => vi.fn()),
@@ -1228,7 +1224,6 @@ describe('annexClientStore', () => {
   // -------------------------------------------------------------------------
 
   it.each([
-    ['agentSpawn', 'sendAgentSpawn', ['sat', { projectId: 'p', prompt: 'Task' }]],
     ['agentKill', 'sendAgentKill', ['sat', 'a']],
     ['agentReorder', 'sendAgentReorder', ['sat', 'p', ['a']]],
   ] as const)('shows failures and accepts success for %s', async (ipc, action, args) => {

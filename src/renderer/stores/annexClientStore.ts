@@ -635,8 +635,6 @@ interface AnnexClientStoreState {
   pairWithEndpoint: (address: string, pin: string, certificateFingerprint: string) => Promise<PairResult>;
   connect: (fingerprint: string, bearerToken?: string) => Promise<void>;
   disconnect: (fingerprint: string) => Promise<void>;
-  forgetSatellite: (fingerprint: string) => Promise<void>;
-  forgetAllSatellites: () => Promise<void>;
   retry: (fingerprint: string) => Promise<void>;
   scan: () => Promise<void>;
   sendPtyInput: (satelliteId: string, agentId: string, data: string) => Promise<void>;
@@ -644,10 +642,8 @@ interface AnnexClientStoreState {
   sendPtyBinary: (satelliteId: string, agentId: string, data: string) => Promise<void>;
   sendClipboardImage: (satelliteId: string, agentId: string, base64: string, mimeType: string) => Promise<void>;
   sendPtyResize: (satelliteId: string, agentId: string, cols: number, rows: number) => Promise<void>;
-  sendAgentSpawn: (satelliteId: string, params: unknown) => Promise<void>;
   sendAgentKill: (satelliteId: string, agentId: string) => Promise<void>;
   sendAgentWake: (satelliteId: string, agentId: string, options?: { resume?: boolean; mission?: string }) => Promise<void>;
-  requestPtyBuffer: (satelliteId: string, agentId: string) => Promise<string>;
   /** The buffer plus the seq it includes; `satellitePtyDataBus` chunks carry the same seq. */
   requestPtyBufferSnapshot: (satelliteId: string, agentId: string) => Promise<{ data: string; seq: number }>;
   sendAgentCreateDurable: (satelliteId: string, projectId: string, params: {
@@ -727,9 +723,6 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
     runLogged('connect', [fingerprint], () => window.clubhouse.annexClient.connect(fingerprint, bearerToken)),
   disconnect: (fingerprint) =>
     runLogged('disconnect', [fingerprint], () => window.clubhouse.annexClient.disconnect(fingerprint)),
-  forgetSatellite: (fingerprint) =>
-    runLogged('forgetSatellite', [fingerprint], () => window.clubhouse.annexClient.forgetSatellite(fingerprint)),
-  forgetAllSatellites: () => runLogged('forgetAllSatellites', [], () => window.clubhouse.annexClient.forgetAllSatellites()),
   retry: (fingerprint) => runLogged('retry', [fingerprint], () => window.clubhouse.annexClient.retry(fingerprint)),
   scan: () => runLogged('scan', [], () => window.clubhouse.annexClient.scan()),
 
@@ -742,21 +735,10 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
   sendPtyResize: (satelliteId, agentId, cols, rows) =>
     runLogged('sendPtyResize', [satelliteId, agentId], () => window.clubhouse.annexClient.ptyResize(satelliteId, agentId, cols, rows)),
 
-  sendAgentSpawn: (satelliteId, params) =>
-    showFailure('sendAgentSpawn', [satelliteId], () => window.clubhouse.annexClient.agentSpawn(satelliteId, params)),
   sendAgentKill: (satelliteId, agentId) =>
     showFailure('sendAgentKill', [satelliteId, agentId], () => window.clubhouse.annexClient.agentKill(satelliteId, agentId)),
   sendAgentWake: (satelliteId, agentId, options) =>
     showFailure('sendAgentWake', [satelliteId, agentId], () => window.clubhouse.annexClient.agentWake(satelliteId, agentId, options)),
-
-  requestPtyBuffer: async (satelliteId, agentId) => {
-    try {
-      return await window.clubhouse.annexClient.ptyGetBuffer(satelliteId, agentId);
-    } catch (err) {
-      console.warn('[annex-client] requestPtyBuffer failed:', satelliteId, agentId, err);
-      return '';
-    }
-  },
 
   requestPtyBufferSnapshot: (satelliteId, agentId) =>
     window.clubhouse.annexClient.ptyGetBufferSnapshot(satelliteId, agentId),

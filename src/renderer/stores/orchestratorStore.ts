@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { ProviderCapabilities, OrchestratorInfo } from '../../shared/types';
+import type { OrchestratorInfo } from '../../shared/types';
 import { beginLoad, optimisticUpdate } from './optimistic-update';
 
 /** The only orchestrator whose hook server defaults to ON when unset. */
@@ -13,11 +13,8 @@ interface OrchestratorState {
   hookServerEnabled: Record<string, boolean>;
   loadSettings: () => Promise<void>;
   setEnabled: (id: string, enabled: boolean) => Promise<void>;
-  /** Resolve the effective hook server state for an orchestrator (applies default). */
-  isHookServerEnabled: (id: string) => boolean;
   setHookServerEnabled: (id: string, enabled: boolean) => Promise<void>;
   checkAllAvailability: () => Promise<void>;
-  getCapabilities: (orchestratorId: string) => ProviderCapabilities | undefined;
 }
 
 export const useOrchestratorStore = create<OrchestratorState>((set, get) => ({
@@ -64,12 +61,6 @@ export const useOrchestratorStore = create<OrchestratorState>((set, get) => ({
     );
   },
 
-  isHookServerEnabled: (id) => {
-    const explicit = get().hookServerEnabled[id];
-    if (explicit !== undefined) return explicit;
-    return id === DEFAULT_HOOK_SERVER_ORCHESTRATOR;
-  },
-
   setHookServerEnabled: async (id, enabled) => {
     const next = { ...get().hookServerEnabled, [id]: enabled };
     await optimisticUpdate(set, get,
@@ -92,9 +83,5 @@ export const useOrchestratorStore = create<OrchestratorState>((set, get) => ({
       })
     );
     set({ availability: results });
-  },
-
-  getCapabilities: (orchestratorId: string) => {
-    return get().allOrchestrators.find((o) => o.id === orchestratorId)?.capabilities;
   },
 }));

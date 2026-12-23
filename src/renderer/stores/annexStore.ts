@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { AnnexDevice, AnnexPeerListing, AnnexSettings, AnnexStatus } from '../../shared/types';
+import type { AnnexDevice, AnnexSettings, AnnexStatus } from '../../shared/types';
 
 const DEFAULT_SETTINGS: AnnexSettings = {
   enableServer: false,
@@ -33,11 +33,6 @@ interface AnnexStoreState {
   /** Reopens pairing after too many wrong PINs paused it. */
   allowPairingAgain: () => Promise<void>;
   purgeServerConfig: () => Promise<void>;
-  /** Everything paired with this machine, phones and computers both ways. */
-  peers: AnnexPeerListing[];
-  loadPeers: () => Promise<void>;
-  /** Removes a pairing and closes its connections. */
-  removePeer: (fingerprint: string) => Promise<void>;
   /** Every paired device, whichever way it's paired, with where it stands (#3057). */
   devices: AnnexDevice[];
   loadDevices: () => Promise<void>;
@@ -50,7 +45,6 @@ interface AnnexStoreState {
 export const useAnnexStore = create<AnnexStoreState>((set) => ({
   settings: DEFAULT_SETTINGS,
   status: DEFAULT_STATUS,
-  peers: [],
   devices: [],
 
   loadSettings: async () => {
@@ -109,32 +103,13 @@ export const useAnnexStore = create<AnnexStoreState>((set) => ({
   purgeServerConfig: async () => {
     // A reset that didn't finish rejects, so the caller can't take it for done.
     await window.clubhouse.annex.purgeServerConfig();
-    set({ status: DEFAULT_STATUS, peers: [], devices: [] });
+    set({ status: DEFAULT_STATUS, devices: [] });
     try {
       // Main keeps the names through a reset, so show what it saved rather than blank defaults.
       const settings = await window.clubhouse.annex.getSettings();
       set({ settings: settings ? { ...DEFAULT_SETTINGS, ...settings } : DEFAULT_SETTINGS });
     } catch {
       // The reset itself finished; the next settings load shows what main saved.
-    }
-  },
-
-  loadPeers: async () => {
-    try {
-      const peers = await window.clubhouse.annex.listPeers();
-      set({ peers: Array.isArray(peers) ? peers : [] });
-    } catch {
-      // Keep the current list
-    }
-  },
-
-  removePeer: async (fingerprint: string) => {
-    try {
-      await window.clubhouse.annex.removePeer(fingerprint);
-      // The fresh list arrives via onPeersChanged; drop it here too so the row goes at once.
-      set((state) => ({ peers: state.peers.filter((p) => p.fingerprint !== fingerprint) }));
-    } catch {
-      // Error handled in main
     }
   },
 
@@ -163,10 +138,7 @@ export const useAnnexStore = create<AnnexStoreState>((set) => ({
     try {
       await window.clubhouse.annex.removeDevice(fingerprint);
       // The fresh list arrives via onDevicesChanged; drop it here too so the row goes at once.
-      set((state) => ({
-        devices: state.devices.filter((d) => d.fingerprint !== fingerprint),
-        peers: state.peers.filter((p) => p.fingerprint !== fingerprint),
-      }));
+      set((state) => ({ devices: state.devices.filter((d) => d.fingerprint !== fingerprint) }));
     } catch {
       // Error handled in main
     }
