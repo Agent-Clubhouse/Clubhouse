@@ -39,6 +39,7 @@ const REASONS: Record<string, string> = {
   not_stopped: 'Stop the original agent and any running agents in its worktree before exporting.',
   has_helpers: 'This plain patch cannot represent the agent’s helpers; handle them separately.',
   destination_inside_source: 'Choose a destination outside the registered projects, original worktree and Git metadata.',
+  other_branch: 'The worktree is on a different branch from the agent’s own, so a patch can’t be saved. Switch it back to the agent’s branch first.',
   no_changes: 'There are no working-file changes to export.',
   git_failed: 'Repository evidence could not be read; export was refused.',
   ignored_list: LEGACY_IGNORED_LIST_REFUSAL,

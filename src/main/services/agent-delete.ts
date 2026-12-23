@@ -169,7 +169,7 @@ async function deleteLocked(projectPath: string, agentId: string, request: Agent
     catch (error) {
       const refused = savePatchRefusal(error);
       appLog('core:agent-config', 'info', 'Plain patch deletion refused', { meta: { agentId, reason: refused.code } });
-      return { ok: false, message: `${refused.message} Nothing was stopped or deleted; any partial output was kept.` };
+      return { ok: false, message: `${refused.message} Nothing was stopped or deleted; any saved patch was kept.` };
     }
   }
 

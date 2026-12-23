@@ -353,7 +353,7 @@ describe('who may save a patch, and when', () => {
 
   it('refuses a worktree that is on another branch, or an agent without one', async () => {
     git(wt, 'checkout', '-q', '-b', 'task');
-    await expectKept(await deleteAgent(project, 'agent', request()), 'Nothing was stopped or deleted');
+    await expectKept(await deleteAgent(project, 'agent', request()), 'on a different branch from the agent’s own');
     git(wt, 'checkout', '-q', 'agent');
     await saveAgent({ worktreePath: undefined });
     await expectKept(await deleteAgent(project, 'agent', request()), 'A finished worktree is required for a recoverable plain patch.');
