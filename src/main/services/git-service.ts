@@ -207,12 +207,15 @@ interface SessionConfigSide {
 
 /**
  * What a link's text holds as the config file `configPath`. Where links are
- * checked out as text files, git stores a whole config file as a link, and one
- * with generated entries is read as the file it is.
+ * checked out as text files, git stores a whole config file as a link. Text
+ * that no path would have is read as that file, and refused like one; the
+ * error names `rel`.
  */
-function linkTextSide(configPath: string, text: string): SessionConfigSide {
-  const { kind } = filterSessionConfigSide(configPath, text);
-  return kind === 'omit' || kind === 'replace' ? { link: null, raw: text } : { link: text, raw: null };
+function linkTextSide(configPath: string, text: string, rel: string): SessionConfigSide {
+  const side = filterSessionConfigSide(configPath, text);
+  const isFile = side.kind === 'omit' || side.kind === 'replace' || /^\s*\{|[\r\n]/.test(text);
+  if (isFile && side.kind === 'refuse') throw new SessionConfigRefusalError(side.reason, rel);
+  return isFile ? { link: null, raw: text } : { link: text, raw: null };
 }
 
 /** The text of the link whose target is the blob `oid`. */
@@ -234,7 +237,7 @@ async function readSessionConfigTreeSide(gitCwd: string, ref: string, repoRel: s
     if (!(err instanceof SessionConfigRefusalError) || err.reason !== 'session_config_unsupported_mode') throw err;
     const entry = parseTreeEntry((await git.text(['ls-tree', '-z', '-l', ref, '--', repoRel])).split('\0')[0]);
     if (entry?.mode !== '120000') throw err;
-    return { mode: entry.mode, oid: entry.oid, ...linkTextSide(repoRel, await readLinkBlob(gitCwd, entry.oid, repoRel)) };
+    return { mode: entry.mode, oid: entry.oid, ...linkTextSide(repoRel, await readLinkBlob(gitCwd, entry.oid, repoRel), repoRel) };
   }
 }
 
@@ -290,7 +293,7 @@ async function readSessionConfigWorkingBlob(workRoot: string, repoRel: string): 
 async function readSessionConfigSide(topRoot: string, rel: string, from: 'index' | 'worktree', configPath = rel): Promise<SessionConfigSide> {
   if (from === 'index') {
     const [entry] = await readSessionConfigIndexEntries(sessionGit(topRoot), rel);
-    if (entry?.stage === '0' && entry.mode === '120000') return linkTextSide(configPath, await readLinkBlob(topRoot, entry.oid, rel));
+    if (entry?.stage === '0' && entry.mode === '120000') return linkTextSide(configPath, await readLinkBlob(topRoot, entry.oid, rel), rel);
     return { link: null, raw: await readSessionConfigIndexBlob(topRoot, rel) };
   }
   try {

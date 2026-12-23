@@ -303,6 +303,26 @@ describe('Stage all in less usual repositories', () => {
     expect(servers(':.mcp.json')).toEqual({ mine: MINE });
   });
 
+  it.each([
+    ['broken', '{ "mcpServers": ', 'JSON syntax'],
+    ['with a duplicate key', '{ "mcpServers": {}, "mcpServers": {} }', 'duplicate keys'],
+  ])('refuses a config file git stored as a link, %s', async (_what, text, reason) => {
+    linkAsText(); write('.mcp.json', text); git('add', '.mcp.json');
+    expect(git('ls-files', '--stage', '.mcp.json')).toMatch(/^120000 /);
+    await expect(getGitInfo(repo)).rejects.toThrow(reason);
+    await expect(getFileDiff(repo, '.mcp.json', true)).rejects.toThrow(reason);
+    git('commit', '-q', '-m', 'Stored');
+    await expect(getCommitFileDiff(repo, git('rev-parse', 'HEAD'), '.mcp.json')).rejects.toThrow(reason);
+  });
+
+  it('shows the user’s own config file git stored as a link', async () => {
+    linkAsText(); write('.mcp.json', ONLY_MINE);
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(git('ls-files', '--stage', '.mcp.json')).toMatch(/^120000 /);
+    expect((await getGitInfo(repo)).status.map((file) => `${file.status} ${file.path}`)).toEqual(['M .mcp.json']);
+    expect(await getFileDiff(repo, '.mcp.json', true)).toEqual({ original: 'shared.json', modified: ONLY_MINE });
+  });
+
   it('leaves generated entries out of the view of a commit that has them in a link', async () => {
     linkAsText(); write('.mcp.json', BOTH); git('add', '.mcp.json'); git('commit', '-q', '-m', 'Both');
     expect(git('ls-tree', 'HEAD', '.mcp.json')).toMatch(/^120000 /);
