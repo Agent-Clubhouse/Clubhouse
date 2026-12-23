@@ -3,12 +3,12 @@ import { create, StoreApi, UseBoundStore } from 'zustand';
 import type { ScopedStorage } from '../../../../shared/plugin-types';
 import { generateCanvasName } from '../../../../shared/name-generator';
 import { rendererLog } from '../../renderer-logger';
-import type { CanvasView, CanvasViewType, CanvasInstance, CanvasInstanceData, AgentCanvasView, ZoneCanvasView, Position, Size, Viewport } from './canvas-types';
+import type { CanvasView, CanvasViewType, CanvasInstance, CanvasInstanceData, ZoneCanvasView, Position, Size, Viewport } from './canvas-types';
 import type { CanvasWidgetMetadata, CanvasWidgetFilter, CanvasWidgetHandle } from '../../../../shared/plugin-types';
 import { useMcpBindingStore, type McpBindingEntry } from '../../../stores/mcpBindingStore';
 import { MCP_UNBIND_CANVAS_CLEANUP } from '../../../../shared/mcp-unbind';
-import { connectionKey, connectionKeysForViews, findBindingsForView } from './canvas-bindings';
-import { generateZoneWireId, type ZoneWireDefinition } from './zone-wire-store';
+import { connectionKey, connectionKeysForViews, findBindingsForView, isShellTerminalView, wireEndId, wireRecord } from './canvas-bindings';
+import { generateZoneWireId, zoneWireRecord, type ZoneWireDefinition } from './zone-wire-store';
 import { withCanvasPersistenceTimeout } from './canvas-persistence-timeout';
 import { persist } from '../../../telemetry/persist';
 import { ATTR, tel } from '../../../telemetry';
@@ -47,7 +47,7 @@ import { errorText } from '../../../../shared/error-text';
 // reparenting, snapshot replacement and component unmount must retain shells.
 // Undoing a canvas deletion restores the board, not these sessions.
 function closeRemovedTerminal(view: CanvasView, projectId?: string): void {
-  if (view.type !== 'plugin' || view.pluginWidgetType !== 'plugin:terminal:shell') return;
+  if (!isShellTerminalView(view)) return;
   const ownerProjectId = (view.metadata.projectId as string | undefined) ?? projectId;
   const sessionId = `canvas-widget-terminal:${view.id}`;
   let close: Promise<void>;
@@ -777,12 +777,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       // satellite's canvas while these writes are in flight.
       const { canvases, activeCanvasId, zoneWireDefinitions } = get();
       const zoneWiresBlocked = _zoneWiresPersistBlocked;
-      const zoneData = zoneWireDefinitions.map((w) => ({
-        id: w.id,
-        sourceZoneId: w.sourceZoneId,
-        targetId: w.targetId,
-        targetType: w.targetType,
-      }));
+      const zoneData = zoneWireDefinitions.map(zoneWireRecord);
       const data: CanvasInstanceData[] = canvases.map((c) => ({
         id: c.id,
         name: c.name,
@@ -919,17 +914,9 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       assertCurrent();
       // Persist wire definitions — the canvas-owned source of truth.
       // Unlike MCP bindings, wire definitions are not cleared when agents sleep.
-      const data = get().wireDefinitions.map((b) => ({
-        agentId: b.agentId,
-        targetId: b.targetId,
-        targetKind: b.targetKind,
-        label: b.label,
-        agentName: b.agentName,
-        targetName: b.targetName,
-        projectName: b.projectName,
-        ...(b.instructions ? { instructions: b.instructions } : {}),
-        ...(b.disabledTools && b.disabledTools.length > 0 ? { disabledTools: b.disabledTools } : {}),
-        ...(b.routedPath ? { routedPath: b.routedPath } : {}),
+      const data = get().wireDefinitions.map((wire) => ({
+        ...wireRecord(wire),
+        ...(wire.routedPath ? { routedPath: wire.routedPath } : {}),
       }));
       await writeInOrder(storage, STORAGE_KEY_WIRES, data, assertCurrent);
       diskBaseline.set(STORAGE_KEY_WIRES, diskFingerprint(data));
@@ -1216,9 +1203,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       // other views use the view id directly (mirrors moveView logic).
       const removedView = get().views.find((v) => v.id === viewId);
       if (removedView) closeRemovedTerminal(removedView, projectId);
-      const wireId = (removedView?.type === 'agent' && (removedView as AgentCanvasView).agentId)
-        ? (removedView as AgentCanvasView).agentId!
-        : viewId;
+      const wireId = removedView ? wireEndId(removedView) : viewId;
       // A duplicate agent card (saved before #2415): the agent's other card
       // stays, and so do the wires it shares with this one.
       const agentStays = wireId !== viewId && !!findAgentCard(get().views, wireId, viewId);
@@ -1255,9 +1240,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
     moveView: (viewId, position) => {
       // Atomic update — move view and invalidate wire paths in a single set()
       const movedView = get().views.find((v) => v.id === viewId);
-      const affectedId = (movedView?.type === 'agent' && (movedView as AgentCanvasView).agentId)
-        ? (movedView as AgentCanvasView).agentId!
-        : viewId;
+      const affectedId = movedView ? wireEndId(movedView) : viewId;
 
       const canvasUpdate = updateActiveCanvas(get(), (canvas) => ({
         views: recomputeZones(updateViewPosOp(canvas.views, viewId, position)),
@@ -1335,10 +1318,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       if (removeContents) {
         for (const containedId of zone.containedViewIds) {
           const containedView = state.views.find((v) => v.id === containedId);
-          const wireId = (containedView?.type === 'agent' && (containedView as AgentCanvasView).agentId)
-            ? (containedView as AgentCanvasView).agentId!
-            : containedId;
-          removedWireIds.add(wireId);
+          removedWireIds.add(containedView ? wireEndId(containedView) : containedId);
         }
       }
       const filtered = state.wireDefinitions.filter(
@@ -1347,10 +1327,8 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
 
       // Remove zone wires originating from or targeting this zone (and, when
       // removeContents, any contained views identified above).
-      const removedZoneIds = new Set<string>(removedWireIds);
-      removedZoneIds.add(zoneId);
       const zoneFiltered = state.zoneWireDefinitions.filter(
-        (w) => !removedZoneIds.has(w.sourceZoneId) && !removedZoneIds.has(w.targetId),
+        (w) => !removedWireIds.has(w.sourceZoneId) && !removedWireIds.has(w.targetId),
       );
 
       set({ ...canvasUpdate, wireDefinitions: filtered, zoneWireDefinitions: zoneFiltered });

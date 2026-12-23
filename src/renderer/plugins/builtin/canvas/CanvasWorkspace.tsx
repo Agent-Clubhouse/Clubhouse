@@ -7,6 +7,7 @@ import { ZoneBackground } from './ZoneBackground';
 import { ZoneCard } from './ZoneCard';
 import { ZoneDeleteDialog } from './ZoneDeleteDialog';
 import { ZoneThemeProvider } from './ZoneThemeProvider';
+import { isGroupProjectView } from './canvas-bindings';
 import { useZoneContainment, getViewThemeOverride } from './zone-containment';
 import { CanvasViewComponent, type CanvasViewComponentProps } from './CanvasView';
 import { CanvasControls } from './CanvasControls';
@@ -865,8 +866,7 @@ export function CanvasWorkspace({
               icon: <CenterIcon size={14} />,
               onSelect: () => handleCenterViewFromMenu(viewContextMenu.viewId, handleCenterView),
             },
-            ...views.filter((view) => view.id === viewContextMenu.viewId && view.type === 'plugin'
-              && view.pluginWidgetType === 'plugin:group-project:group-project'
+            ...views.filter((view) => view.id === viewContextMenu.viewId && isGroupProjectView(view)
               && typeof view.metadata.groupProjectId === 'string').map((view) => ({
                 id: 'delete-group-project', label: 'Delete group project', danger: true,
                 onSelect: () => setDeleteGroup({ id: view.metadata.groupProjectId as string, name: view.displayName }),

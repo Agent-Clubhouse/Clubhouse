@@ -42,7 +42,6 @@ export interface SelectionManagerResult {
   handleViewDragMove: (viewId: string, position: Position) => void;
   handleViewDragEnd: (viewId: string, position: Position, onMoveView: (id: string, pos: Position) => void) => void;
   startSelectionRect: (canvasX: number, canvasY: number) => void;
-  clearSingleDragPos: (viewId: string) => void;
   setSingleDragPos: React.Dispatch<React.SetStateAction<Map<string, Position>>>;
 }
 
@@ -149,14 +148,6 @@ export function useSelectionManager({
     onMoveView(viewId, snapPosition(position));
   }, [multiDrag]);
 
-  const clearSingleDragPos = useCallback((viewId: string) => {
-    setSingleDragPos((prev) => {
-      const next = new Map(prev);
-      next.delete(viewId);
-      return next;
-    });
-  }, []);
-
   return {
     selectionRect,
     multiDrag,
@@ -166,7 +157,6 @@ export function useSelectionManager({
     handleViewDragMove,
     handleViewDragEnd,
     startSelectionRect,
-    clearSingleDragPos,
     setSingleDragPos,
   };
 }

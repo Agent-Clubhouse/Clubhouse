@@ -13,6 +13,8 @@ import type { CanvasState } from './canvas-store';
 import type { CanvasMutation, CanvasStateSnapshot } from '../../../../shared/types';
 import type { CanvasView, CanvasViewType } from './canvas-types';
 import { parseNamespacedId } from '../../../stores/remoteProjectStore';
+import { wireRecord } from './canvas-bindings';
+import { zoneWireRecord } from './zone-wire-store';
 
 /**
  * Apply a mutation forwarded from a pop-out window or annex controller
@@ -151,27 +153,12 @@ export function broadcastCanvasState(
     // Every wire, for annex controllers. An empty list says there are none, so it's left out
     // while the wires are still being read.
     wireDefinitions: state.wiresLoaded || state.wireDefinitions.length > 0
-      ? state.wireDefinitions.map((w) => ({
-        agentId: w.agentId,
-        targetId: w.targetId,
-        targetKind: w.targetKind,
-        label: w.label,
-        agentName: w.agentName,
-        targetName: w.targetName,
-        projectName: w.projectName,
-        ...(w.instructions ? { instructions: w.instructions } : {}),
-        ...(w.disabledTools && w.disabledTools.length > 0 ? { disabledTools: w.disabledTools } : {}),
-      }))
+      ? state.wireDefinitions.map(wireRecord)
       : undefined,
     // Zone wire definitions for annex controllers — zone wires render as a
     // single visual wire to the zone and must survive the round-trip. They load with the canvases.
     zoneWireDefinitions: state.loaded || state.zoneWireDefinitions.length > 0
-      ? state.zoneWireDefinitions.map((w) => ({
-        id: w.id,
-        sourceZoneId: w.sourceZoneId,
-        targetId: w.targetId,
-        targetType: w.targetType,
-      }))
+      ? state.zoneWireDefinitions.map(zoneWireRecord)
       : undefined,
   };
 

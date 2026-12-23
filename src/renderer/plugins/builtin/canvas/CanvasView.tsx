@@ -4,6 +4,7 @@ import { InlineRename } from './InlineRename';
 import { ResizeHandles, type ResizeDirection } from './ResizeHandles';
 import { ANCHOR_HEIGHT } from './canvas-types';
 import { resizeByDrag } from './canvas-operations';
+import { isGroupProjectView } from './canvas-bindings';
 import type { ProjectInfo } from '../../../../shared/plugin-types';
 import { AgentCanvasView } from './AgentCanvasView';
 import type { PluginAPI, CanvasWidgetMetadata } from '../../../../shared/plugin-types';
@@ -743,8 +744,8 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
             );
           })()}
           <CanvasIconButton
-            tooltip={view.type === 'plugin' && (view as PluginCanvasViewType).pluginWidgetType === 'plugin:group-project:group-project' ? 'Remove from this canvas. The group project stays.' : 'Close view'}
-            label={view.type === 'plugin' && (view as PluginCanvasViewType).pluginWidgetType === 'plugin:group-project:group-project' ? 'Remove from this canvas' : 'Close view'}
+            tooltip={isGroupProjectView(view) ? 'Remove from this canvas. The group project stays.' : 'Close view'}
+            label={isGroupProjectView(view) ? 'Remove from this canvas' : 'Close view'}
             size="w-6 h-6"
             testId="canvas-view-close"
             onClick={(e) => { e.stopPropagation(); onClose(); }}
