@@ -247,23 +247,15 @@ function planCompaction(
     const attempt = attempts[i];
     if (attempt.state === 'reserved' || attempt.state === 'uncertain') continue;
     const ts = attemptTimestampMs(attempt);
-    if (ts < cutoff) {
-      drop.add(i);
-    } else {
-      evictable.push({ index: i, attempt, ts });
-    }
+    if (ts < cutoff) drop.add(i);
+    else evictable.push({ index: i, attempt, ts });
   }
 
   if (evictable.length > maxSettled) {
     // Hysteresis: once above maxSettled, compact down to compactTarget (~75%) to batch sidecar appends.
     // Evict oldest replaced_unsent first, then oldest confirmed.
-    evictable.sort((a, b) => {
-      const priorityA = a.attempt.state === 'replaced_unsent' ? 0 : 1;
-      const priorityB = b.attempt.state === 'replaced_unsent' ? 0 : 1;
-      if (priorityA !== priorityB) return priorityA - priorityB;
-      if (a.ts !== b.ts) return a.ts - b.ts;
-      return a.index - b.index;
-    });
+    const last = ({ attempt }: { attempt: DeliveryAttemptRecord }) => (attempt.state === 'replaced_unsent' ? 0 : 1);
+    evictable.sort((a, b) => last(a) - last(b) || a.ts - b.ts || a.index - b.index);
     const excess = evictable.length - compactTarget;
     for (let i = 0; i < excess; i++) drop.add(evictable[i].index);
   }
@@ -300,18 +292,11 @@ function planCompaction(
   }
 
   const deltaSummaries: CompactedRecipientSummary[] = [];
-  for (const entry of deltaMap.values()) {
-    const confirmedPostIds = [...entry.confirmed].sort();
-    const unfencedEntries = [...entry.unfenced.entries()].sort(([a], [b]) => a.localeCompare(b));
+  for (const { confirmed, unfenced, ...recipient } of deltaMap.values()) {
+    const confirmedPostIds = [...confirmed].sort();
+    const unfencedEntries = [...unfenced].sort(([a], [b]) => a.localeCompare(b));
     if (confirmedPostIds.length === 0 && unfencedEntries.length === 0) continue;
-    deltaSummaries.push({
-      groupProjectId: entry.groupProjectId,
-      boardIncarnation: entry.boardIncarnation,
-      machineId: entry.machineId,
-      agentId: entry.agentId,
-      confirmedPostIds,
-      ...(unfencedEntries.length > 0 ? { unfencedSeqs: Object.fromEntries(unfencedEntries) } : {}),
-    });
+    deltaSummaries.push({ ...recipient, confirmedPostIds, ...(unfencedEntries.length > 0 ? { unfencedSeqs: Object.fromEntries(unfencedEntries) } : {}) });
   }
   deltaSummaries.sort((a, b) => summaryKey(a).localeCompare(summaryKey(b)));
 
@@ -335,28 +320,17 @@ export function deliveryFenceKey(boardIncarnation: string, postId: string, machi
 }
 
 function canonicalPostIds(postIds: readonly string[]): string[] {
-  const unique = new Set<string>();
-  for (const id of postIds) {
-    if (isValidPostId(id)) unique.add(id);
-  }
-  return [...unique].sort();
-}
-
-function sanitizePostSeqs(postIds: readonly string[], postSeqs?: Record<string, number>): Record<string, number> | undefined {
-  if (!postSeqs) return undefined;
-  const result: Record<string, number> = {};
-  let count = 0;
-  for (const id of postIds) {
-    const seq = postSeqs[id];
-    if (typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0) {
-      result[id] = seq;
-      count++;
-    }
-  }
-  return count > 0 ? result : undefined;
+  return [...new Set(postIds.filter(isValidPostId))].sort();
 }
 
 const isSeq = whole(0);
+
+function sanitizePostSeqs(postIds: readonly string[], postSeqs?: Record<string, number>): Record<string, number> | undefined {
+  if (!postSeqs) return undefined;
+  const known = postIds.filter((id) => isSeq(postSeqs[id]));
+  return known.length > 0 ? Object.fromEntries(known.map((id) => [id, postSeqs[id]])) : undefined;
+}
+
 const isState = oneOf<DeliveryAttemptState>('reserved', 'confirmed', 'uncertain', 'replaced_unsent');
 const isNamed = (value: unknown): value is string => isString(value) && value.trim() !== '';
 const BOARD_FIELDS = { groupProjectId: isNamed, boardIncarnation: isValidBoardIncarnation };
@@ -406,16 +380,6 @@ function validateRecord(raw: unknown): DeliveryAttemptRecord {
   if (!isRecord(raw.recipient)) throw new DeliveryLedgerUnavailableError('Invalid recipient in delivery ledger.');
   const recipient = checkedFields<DeliveryAttemptRecipient>(raw.recipient, RECIPIENT_FIELDS, 'delivery ledger', 'recipient ');
   const postIds = validatePostIds(raw.postIds, 'postId', 'delivery ledger');
-function validateDistinct<T>(items: unknown[], validate: (item: unknown) => T, keyOf: (value: T) => string, name: string): T[] {
-  const seen = new Set<string>();
-  return items.map((item) => {
-    const value = validate(item);
-    if (seen.has(keyOf(value))) throw new DeliveryLedgerUnavailableError(`Duplicate ${name} in delivery ledger.`);
-    seen.add(keyOf(value));
-    return value;
-  });
-}
-
   if (postIds.length === 0) throw new DeliveryLedgerUnavailableError('Invalid postIds in delivery ledger.');
   if (!isState(raw.state)) throw new DeliveryLedgerUnavailableError('Invalid attempt state in delivery ledger.');
   const details = checkedFields<Pick<DeliveryAttemptRecord, keyof typeof DETAIL_FIELDS>>(raw, DETAIL_FIELDS, 'delivery ledger');
@@ -440,6 +404,16 @@ function validateCompactedSummary(raw: unknown): CompactedRecipientSummary {
   const unfencedSeqs = validateSeqs(raw.unfencedSeqs, 'unfencedSeqs', 'compacted summary');
 
   return { ...recipient, confirmedPostIds, ...(unfencedSeqs ? { unfencedSeqs } : {}) };
+}
+
+function validateDistinct<T>(items: unknown[], validate: (item: unknown) => T, keyOf: (value: T) => string, name: string): T[] {
+  const seen = new Set<string>();
+  return items.map((item) => {
+    const value = validate(item);
+    if (seen.has(keyOf(value))) throw new DeliveryLedgerUnavailableError(`Duplicate ${name} in delivery ledger.`);
+    seen.add(keyOf(value));
+    return value;
+  });
 }
 
 function validateLedger(raw: unknown): PersistedDeliveryLedger {
@@ -584,6 +558,7 @@ async function loadSidecar(sidecarPath: string): Promise<Map<string, MutableComp
     } catch (err) {
       throw unavailable('Compacted delivery sidecar is corrupted', err);
     }
+    applySidecarRecord(compacted, record);
   }
 
   // Only a trailing segment WITHOUT a terminating '\n' may be a torn append.
@@ -605,7 +580,6 @@ async function loadSidecar(sidecarPath: string): Promise<Map<string, MutableComp
   } catch (err) {
     throw unavailable('Could not normalize compacted delivery sidecar newline', err);
   }
-
   return compacted;
 }
 
@@ -796,11 +770,7 @@ export function reserveDeliveryAttempt(input: ReserveAttemptInput): Promise<Deli
       attemptId: `dlv_${crypto.randomBytes(16).toString('hex')}`,
       groupProjectId: input.groupProjectId,
       boardIncarnation: input.boardIncarnation,
-      recipient: {
-        machineId: input.recipient.machineId,
-        agentId: input.recipient.agentId,
-        kind: input.recipient.kind,
-      },
+      recipient: copyFields<DeliveryAttemptRecipient>(RECIPIENT_FIELDS, input.recipient),
       postIds: selectedPostIds,
       ...(postSeqs ? { postSeqs } : {}),
       state: 'reserved',
