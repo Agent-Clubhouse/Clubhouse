@@ -230,6 +230,7 @@ export function completeTheme(theme: ThemeSource): ThemeDefinition {
   return { ...theme, colors: palette.colors, hljs, terminal };
 }
 
-export function completeThemes(themes: readonly ThemeSource[]): readonly ThemeDefinition[] {
-  return themes.map(completeTheme);
+/** The themes of one collection. */
+export function completeThemes(collection: string, themes: readonly ThemeSource[]): readonly ThemeDefinition[] {
+  return themes.map((theme) => completeTheme({ ...theme, collection }));
 }

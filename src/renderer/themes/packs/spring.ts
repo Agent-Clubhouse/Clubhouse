@@ -6,12 +6,11 @@
  */
 import { completeThemes } from '../../../shared/theme-colors';
 
-export const SPRING_THEMES = completeThemes([
+export const SPRING_THEMES = completeThemes('Spring', [
   {
     id: 'cherry-blossom',
     name: 'Cherry Blossom',
     type: 'light',
-    collection: 'Spring',
     fonts: {
       ui: "Georgia, 'Noto Serif', serif",
     },
@@ -65,7 +64,6 @@ export const SPRING_THEMES = completeThemes([
     id: 'spring-meadow',
     name: 'Spring Meadow',
     type: 'light',
-    collection: 'Spring',
     colors: {
       base: '#f5faf2',
       mantle: '#ecf5e8',
@@ -110,7 +108,6 @@ export const SPRING_THEMES = completeThemes([
     id: 'wisteria',
     name: 'Wisteria',
     type: 'light',
-    collection: 'Spring',
     gradients: {
       background: 'linear-gradient(160deg, #f9f5fc, #f0e8f6 50%, #e9e0f2)',
       accent: 'linear-gradient(135deg, #8a5cb5, #c06888)',
@@ -161,7 +158,6 @@ export const SPRING_THEMES = completeThemes([
     id: 'daffodil',
     name: 'Daffodil',
     type: 'light',
-    collection: 'Spring',
     colors: {
       base: '#fdfaf0',
       mantle: '#faf5e5',
@@ -205,7 +201,6 @@ export const SPRING_THEMES = completeThemes([
     id: 'moonlit-garden',
     name: 'Moonlit Garden',
     type: 'dark',
-    collection: 'Spring',
     gradients: {
       background: 'linear-gradient(135deg, #161b28, #121722 50%, #1a1530)',
       accent: 'linear-gradient(135deg, #a88ed0, #88c0d8)',

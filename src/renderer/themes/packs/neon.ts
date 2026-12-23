@@ -6,12 +6,11 @@
  */
 import { completeThemes } from '../../../shared/theme-colors';
 
-export const NEON_THEMES = completeThemes([
+export const NEON_THEMES = completeThemes('Neon', [
   {
     id: 'neon-cyberpunk',
     name: 'Neon Cyberpunk',
     type: 'dark',
-    collection: 'Neon',
     fonts: {
       mono: "'Fira Code', 'Cascadia Code', 'JetBrains Mono', monospace",
     },
@@ -62,7 +61,6 @@ export const NEON_THEMES = completeThemes([
     id: 'synthwave',
     name: 'Synthwave',
     type: 'dark',
-    collection: 'Neon',
     gradients: {
       background: 'linear-gradient(180deg, #1a0e28, #180828 50%, #200e30)',
       accent: 'linear-gradient(135deg, #ff7edb, #36f9f6)',
@@ -113,7 +111,6 @@ export const NEON_THEMES = completeThemes([
     id: 'neon-tokyo',
     name: 'Neon Tokyo',
     type: 'dark',
-    collection: 'Neon',
     gradients: {
       accent: 'linear-gradient(135deg, #e83838, #c060e0)',
     },
@@ -159,7 +156,6 @@ export const NEON_THEMES = completeThemes([
     id: 'electric',
     name: 'Electric',
     type: 'dark',
-    collection: 'Neon',
     gradients: {
       background: 'linear-gradient(135deg, #0a1018, #061020 50%, #0c1420)',
       accent: 'linear-gradient(135deg, #00b0ff, #00e068)',
@@ -205,7 +201,6 @@ export const NEON_THEMES = completeThemes([
     id: 'vaporwave',
     name: 'Vaporwave',
     type: 'light',
-    collection: 'Neon',
     gradients: {
       background: 'linear-gradient(135deg, #f8f0fa, #f0e4f4 50%, #ece0f4)',
       accent: 'linear-gradient(135deg, #e060a0, #5080d0)',

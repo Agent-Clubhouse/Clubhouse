@@ -6,12 +6,11 @@
  */
 import { completeThemes } from '../../../shared/theme-colors';
 
-export const TECH_MODERN_THEMES = completeThemes([
+export const TECH_MODERN_THEMES = completeThemes('Tech Modern', [
   {
     id: 'redmond',
     name: 'Redmond',
     type: 'dark',
-    collection: 'Tech Modern',
     fonts: {
       ui: "'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif",
       mono: "'Cascadia Code', 'Cascadia Mono', Consolas, monospace",
@@ -57,7 +56,6 @@ export const TECH_MODERN_THEMES = completeThemes([
     id: 'mountain-view',
     name: 'Mountain View',
     type: 'light',
-    collection: 'Tech Modern',
     gradients: {
       accent: 'linear-gradient(135deg, #1a73e8, #4285f4)',
     },
@@ -111,7 +109,6 @@ export const TECH_MODERN_THEMES = completeThemes([
     id: 'cupertino',
     name: 'Cupertino',
     type: 'light',
-    collection: 'Tech Modern',
     fonts: {
       ui: "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif",
       mono: "'SF Mono', SFMono-Regular, Menlo, Monaco, monospace",
@@ -172,7 +169,6 @@ export const TECH_MODERN_THEMES = completeThemes([
     id: 'ai-lab',
     name: 'AI Lab',
     type: 'light',
-    collection: 'Tech Modern',
     colors: {
       base: '#fafaf5',
       mantle: '#f3ede7',
@@ -221,7 +217,6 @@ export const TECH_MODERN_THEMES = completeThemes([
     id: 'seattle',
     name: 'Seattle',
     type: 'dark',
-    collection: 'Tech Modern',
     gradients: {
       background: 'linear-gradient(180deg, #232f3e, #141e28 60%, #1b2530)',
       accent: 'linear-gradient(135deg, #ff9900, #f0a050)',

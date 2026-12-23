@@ -6,12 +6,11 @@
  */
 import { completeThemes } from '../../../shared/theme-colors';
 
-export const FALL_THEMES = completeThemes([
+export const FALL_THEMES = completeThemes('Fall', [
   {
     id: 'maple',
     name: 'Maple',
     type: 'light',
-    collection: 'Fall',
     gradients: {
       accent: 'linear-gradient(135deg, #c84830, #d87838)',
     },
@@ -60,7 +59,6 @@ export const FALL_THEMES = completeThemes([
     id: 'harvest',
     name: 'Harvest',
     type: 'light',
-    collection: 'Fall',
     fonts: {
       ui: "'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif",
     },
@@ -107,7 +105,6 @@ export const FALL_THEMES = completeThemes([
     id: 'pumpkin-spice',
     name: 'Pumpkin Spice',
     type: 'light',
-    collection: 'Fall',
     colors: {
       base: '#fdf4ec',
       mantle: '#f8eadc',
@@ -152,7 +149,6 @@ export const FALL_THEMES = completeThemes([
     id: 'amber-forest',
     name: 'Amber Forest',
     type: 'light',
-    collection: 'Fall',
     colors: {
       base: '#f8f5ec',
       mantle: '#f0ecde',
@@ -197,7 +193,6 @@ export const FALL_THEMES = completeThemes([
     id: 'twilight-ember',
     name: 'Twilight Ember',
     type: 'dark',
-    collection: 'Fall',
     gradients: {
       background: 'linear-gradient(180deg, #1c1418, #100c0e 60%, #1a1018)',
       accent: 'linear-gradient(135deg, #e87048, #c878b0)',
