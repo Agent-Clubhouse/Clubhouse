@@ -27,7 +27,7 @@ import { MANAGED_HOOK_EVENTS } from '../../../shared/managed-hook-types';
 import { isSafeSkillPathSegment, MAX_SKILL_PATH_CHARS, SKILL_ENTRYPOINT } from '../../../shared/skill-paths';
 import { containsSecretToken, isSecretKey, redactSecretValues } from '../../telemetry/diag-redaction';
 import { isRecord } from '../../../shared/records';
-import { isPositive, oneOfText } from '../../../shared/remote-page';
+import { isPositive } from '../../../shared/remote-page';
 import { closedRecord, either, exactRecord, isBoolean, isString, matching, oneOf, openRecord, optional, text, whole, type Check } from '../../../shared/shapes';
 
 export const MAX_BLOCK_BYTES = 1024 * 1024;
@@ -360,9 +360,9 @@ export function confinedPluginPath(value: unknown): value is string {
 export const isSha256 = matching(/^[0-9a-f]{64}$/);
 export const HOOK_EVENTS = [...MANAGED_HOOK_EVENTS, 'unknown'] as const;
 
-export const isActivation = oneOfText('always', 'directory', 'glob', 'manual', 'model-decision');
-const isPluginFormat = oneOfText('claude-code', 'antigravity', 'clubhouse');
-export const isSourceContract = oneOfText('claude-code', 'antigravity', 'copilot', 'codex', 'clubhouse');
+export const isActivation = oneOf('always', 'directory', 'glob', 'manual', 'model-decision');
+const isPluginFormat = oneOf('claude-code', 'antigravity', 'clubhouse');
+export const isSourceContract = oneOf('claude-code', 'antigravity', 'copilot', 'codex', 'clubhouse');
 const metadataText = (max: number, min = 0) => (value: unknown): value is string => text(max, min)(value) && safePluginMetadata(value);
 
 function validateRule(raw: Record<string, unknown>, issues: Issues): RuleAssetPayload | null {
@@ -383,7 +383,7 @@ function validateRule(raw: Record<string, unknown>, issues: Issues): RuleAssetPa
   return block ? raw as unknown as RuleAssetPayload : null;
 }
 
-const isMatcher = openRecord({ language: oneOfText('all', 'exact', 'regex'), pattern: optional(text(1024)), dialect: optional(isString) });
+const isMatcher = openRecord({ language: oneOf('all', 'exact', 'regex'), pattern: optional(text(1024)), dialect: optional(isString) });
 
 function validateHook(raw: Record<string, unknown>, issues: Issues): HookAssetPayload | null {
   issues.closed(raw, ['event', 'sourceEvent', 'sourceContract', 'matcher', 'command', 'args', 'files', 'timeoutSeconds', 'async', 'cwdPolicy', 'envVars', 'outputContract', 'unsupportedFields'], '');
@@ -407,7 +407,7 @@ function validateHook(raw: Record<string, unknown>, issues: Issues): HookAssetPa
   if (raw.timeoutSeconds !== undefined && (!isPositive(raw.timeoutSeconds) || raw.timeoutSeconds > 3600)) issues.add('invalid_shape', 'timeoutSeconds');
   if (!optional(isBoolean)(raw.async)) issues.add('invalid_shape', 'async');
   if (!optional(oneOf('bundle-root', 'worktree'))(raw.cwdPolicy)) issues.add('invalid_shape', 'cwdPolicy');
-  if (!optional(oneOfText('observational', 'restrictive', 'source-specific'))(raw.outputContract)) issues.add('invalid_shape', 'outputContract');
+  if (!optional(oneOf('observational', 'restrictive', 'source-specific'))(raw.outputContract)) issues.add('invalid_shape', 'outputContract');
   if (raw.unsupportedFields !== undefined && (!isRecord(raw.unsupportedFields) || !safePluginMetadata(raw.unsupportedFields))) issues.add('invalid_shape', 'unsupportedFields');
   const bundle = validateSkill({ skillName: 'hook-bundle', files: raw.files }, issues, false, false);
   return bundle ? { ...raw, files: bundle.files } as unknown as HookAssetPayload : null;
@@ -416,7 +416,7 @@ function validateHook(raw: Record<string, unknown>, issues: Issues): HookAssetPa
 const isScope = either(exactRecord({ kind: oneOf('app') }), exactRecord({ kind: oneOf('project'), projectId: isCatalogId }));
 const isSourceIntent = closedRecord({ disabled: optional(isBoolean), metadata: optional(isRecord) });
 const isConstituent = openRecord({
-  key: isCatalogId, kind: oneOfText('skill', 'rule', 'mcp', 'hook'), assetId: isAssetId, revision: whole(1), sha256: isSha256,
+  key: isCatalogId, kind: oneOf('skill', 'rule', 'mcp', 'hook'), assetId: isAssetId, revision: whole(1), sha256: isSha256,
 });
 const isProvenance = openRecord({
   format: isPluginFormat, importerVersion: whole(1), sourceKey: isCatalogId, projectId: optional(isCatalogId),

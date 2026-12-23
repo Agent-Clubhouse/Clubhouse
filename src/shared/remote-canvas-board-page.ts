@@ -1,8 +1,8 @@
 /** One selected, membership-bound saved board, redacted to layout and labels. Never navigation, hydration or a write. */
 import { REMOTE_CANVAS_MEMBERSHIP_SOURCE } from './remote-canvas-membership-page';
-import { allDifferent, isPageReason, isPositive, oneOfText } from './remote-page';
+import { isPageReason, isPositive } from './remote-page';
 import { isRevision } from './remote-host-operation';
-import { closedRecord, isBoolean, line, listOf, oneOf, whole, type Checked } from './shapes';
+import { allDifferent, closedRecord, isBoolean, isFiniteNumber, line, listOf, oneOf, whole, type Checked } from './shapes';
 
 export const REMOTE_CANVAS_BOARD_SOURCE = 'selected-canvas-board' as const;
 export const REMOTE_CANVAS_BOARD_MAX_VIEWS = 500;
@@ -11,11 +11,10 @@ export const REMOTE_CANVAS_BOARD_VIEW_TYPES = ['agent', 'anchor', 'plugin', 'sti
 export const isRemoteCanvasBoardQuery = closedRecord({ card: oneOf('canvases'), source: oneOf(REMOTE_CANVAS_BOARD_SOURCE), member: isRevision, selection: isRevision });
 export type RemoteCanvasBoardQuery = Checked<typeof isRemoteCanvasBoardQuery>;
 
-const isFiniteNumber = (value: unknown): value is number => Number.isFinite(value);
 const isSize = (value: unknown): value is number => isFiniteNumber(value) && value >= 0;
 const isView = closedRecord({
   /** The member view's key is the membership row key; other keys are opaque and never derived by clients. */
-  key: isRevision, type: oneOfText(...REMOTE_CANVAS_BOARD_VIEW_TYPES), label: line(240), member: isBoolean,
+  key: isRevision, type: oneOf(...REMOTE_CANVAS_BOARD_VIEW_TYPES), label: line(240), member: isBoolean,
   x: isFiniteNumber, y: isFiniteNumber, w: isSize, h: isSize, z: isFiniteNumber,
 });
 export type RemoteCanvasBoardView = Checked<typeof isView>;
@@ -24,7 +23,7 @@ const page = {
   observedAt: isPositive, notes: listOf(line(2048), 10),
 };
 const isRecorded = closedRecord({
-  ...page, state: oneOf('recorded'), scope: oneOfText('app', 'project'), canvasId: line(200), viewId: line(200), name: line(240),
+  ...page, state: oneOf('recorded'), scope: oneOf('app', 'project'), canvasId: line(200), viewId: line(200), name: line(240),
   views: listOf(isView, REMOTE_CANVAS_BOARD_MAX_VIEWS), total: whole(0),
 });
 const isUnavailable = closedRecord({ ...page, state: oneOf('unavailable'), reason: isPageReason });

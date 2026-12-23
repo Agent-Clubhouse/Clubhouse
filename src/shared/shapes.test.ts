@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  closedRecord, copyFields, exactRecord, isBoolean, isFiniteNumber, isString, listOf, mapOf, matching, nullable, oneOf, openRecord, optional, text, whole, type Checked,
+  allDifferent, closedRecord, copyFields, exactRecord, isBoolean, isFiniteNumber, isString, listOf, mapOf, matching, nullable, oneOf, openRecord, optional, text, whole, type Checked,
 } from './shapes';
 
 describe('single values', () => {
@@ -55,6 +55,11 @@ describe('single values', () => {
 });
 
 describe('listOf', () => {
+  it('has rows that differ by what a caller names them by', () => {
+    expect(allDifferent([{ id: 'a' }, { id: 'b' }], (row) => row.id)).toBe(true);
+    expect(allDifferent([{ id: 'a' }, { id: 'a' }], (row) => row.id)).toBe(false);
+  });
+
   it('checks each item and the length', () => {
     const names = listOf(isString, 2);
     expect([[], ['a'], ['a', 'a']].every(names)).toBe(true);

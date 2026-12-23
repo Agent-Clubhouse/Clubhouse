@@ -61,6 +61,8 @@ export const listOf = <T>(check: Check<T>, max = Infinity): Check<T[]> =>
 export const mapOf = <T>(check: Check<T>): Check<Record<string, T>> =>
   (value: unknown): value is Record<string, T> => isRecord(value) && Object.values(value).every((item) => check(item));
 
+export const allDifferent = <T>(items: readonly T[], by: (item: T) => string): boolean => new Set(items.map(by)).size === items.length;
+
 /** A record whose named fields fit. Other fields are ignored. */
 export const openRecord = <F extends Fields>(fields: F): Check<RecordOf<F>> => {
   const checks = Object.entries(fields);

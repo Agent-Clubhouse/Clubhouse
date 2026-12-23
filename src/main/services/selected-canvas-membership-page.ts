@@ -8,7 +8,7 @@ import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { isRemoteCanvasMembershipQuery, REMOTE_CANVAS_MEMBERSHIP_MAX_ITEMS, REMOTE_CANVAS_MEMBERSHIP_PAGE_SIZE, REMOTE_CANVAS_MEMBERSHIP_SOURCE, type RemoteCanvasMembershipPage, type RemoteCanvasMembershipQuery, type RemoteCanvasMembershipRow } from '../../shared/remote-canvas-membership-page';
 import type { AgentConfigTarget } from './agent-config-reader';
-import { isCurrent } from './display-evidence';
+import { isCurrent } from './display-receipt';
 import type { DisplayReceipt } from './display-settings';
 import { createReadOnlyMetadataBudget, readReadOnlyConnectionSourceMetadata, ReadOnlyMetadataLimitError, type ReadOnlyConnectionSourceMetadata } from './read-only-agent-target-witness';
 import { isDispatcherIdentityAgentId } from './dispatcher/dispatcher-service';

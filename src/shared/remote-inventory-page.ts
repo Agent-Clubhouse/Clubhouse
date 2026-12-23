@@ -3,9 +3,9 @@ import { isRemoteCanvasMembershipPage, isRemoteCanvasMembershipQuery, REMOTE_CAN
 import { isRemoteActionRelationshipPage, REMOTE_ACTION_PAGE_SOURCE, type RemoteActionRelationshipPage } from './remote-action-page';
 import { isRemoteCanvasBoardPage, REMOTE_CANVAS_BOARD_SOURCE, type RemoteCanvasBoardPage } from './remote-canvas-board-page';
 import { isRecord } from './records';
-import { allDifferent, isPageOffset, isPageReason, isPageTotal, isPositive, pageFits, pageOf, pageQuery, REMOTE_PAGE_MAX_ITEMS, REMOTE_PAGE_SIZE, type RemotePageQuery } from './remote-page';
+import { isPageOffset, isPageReason, isPageTotal, isPositive, pageFits, pageOf, pageQuery, REMOTE_PAGE_MAX_ITEMS, REMOTE_PAGE_SIZE, type RemotePageQuery } from './remote-page';
 import { isRevision } from './remote-host-operation';
-import { closedRecord, either, isBoolean, line, listOf, oneOf, whole, type Checked } from './shapes';
+import { allDifferent, closedRecord, either, isBoolean, line, listOf, oneOf, whole, type Checked } from './shapes';
 export const REMOTE_INVENTORY_PAGE_SIZE = REMOTE_PAGE_SIZE;
 export const REMOTE_INVENTORY_MAX_ITEMS = REMOTE_PAGE_MAX_ITEMS;
 export const REMOTE_MANAGED_INVENTORY_SOURCES = ['selected-managed-blocks', 'selected-managed-skills', 'selected-managed-mcps'] as const;

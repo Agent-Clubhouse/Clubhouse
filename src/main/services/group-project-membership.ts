@@ -55,6 +55,7 @@ import { appLog } from './log-service';
 import { pendingCall } from './timing';
 import { type LinkedAgents, linkedAgents, previewLinkedAgents, linkedProjectCopies, watchLinkedAgents } from './group-project-linked-agents';
 import { groupProjectLabel } from '../../shared/group-project-labels';
+import { groupProjectRegistry } from './group-project-registry';
 import { previewCoverage } from './group-project-coverage';
 import { groupCopyActive, groupMemberActive, groupMemberBound, groupMemberInactive, personInLocalWindow, rebindGroupMember } from './group-project-bindings';
 import { listenerSet } from '../util/listener-set';
@@ -522,9 +523,9 @@ function notify(groupProjectId: string): void {
 }
 
 /** Whether a group project's members come from its record (not canvas wires). */
-export async function isMembershipManaged(groupProjectId: string): Promise<boolean> {
+export async function isMembershipManaged(groupProjectId: string, read = (id: string) => groupProjectHost.getMembership(id)): Promise<boolean> {
   try {
-    return isManagedMembership(await groupProjectHost.getMembership(groupProjectId));
+    return isManagedMembership(await read(groupProjectId));
   } catch (err) {
     // telemetry-exempt: an unreadable record is treated as unmanaged, so its wires keep working; logged
     logFailure('core:group-project', 'Group project membership could not be read', err, { groupProjectId });
@@ -532,10 +533,15 @@ export async function isMembershipManaged(groupProjectId: string): Promise<boole
   }
 }
 
-/** Ids of every group project whose members come from its record. */
-export async function managedGroupProjectIds(): Promise<Set<string>> {
+/**
+ * Ids of every group project whose members come from its record. The host's own list and membership reads
+ * finish interrupted deletes and may migrate the registry, so an inspection reads the saved files instead.
+ */
+export async function managedGroupProjectIds(options: { inspect?: boolean } = {}): Promise<Set<string>> {
   const out = new Set<string>();
-  for (const gp of await groupProjectHost.list()) if (await isMembershipManaged(gp.id)) out.add(gp.id);
+  const projects = options.inspect ? await groupProjectRegistry.peek({ strict: true }) : await groupProjectHost.list();
+  const read = options.inspect ? (id: string) => groupProjectHost.peekMembership(id) : undefined;
+  for (const gp of projects) if (await isMembershipManaged(gp.id, read)) out.add(gp.id);
   return out;
 }
 

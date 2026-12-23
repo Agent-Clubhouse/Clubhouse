@@ -1039,6 +1039,11 @@ class GroupProjectHostService {
     return readMembershipFile(id, this.hostMachineOf(project));
   }
 
+  /** The saved record for an inspection: finishes no interrupted delete and loads no registry. */
+  peekMembership(id: string): Promise<GroupProjectMembership> {
+    return readMembershipFile(id, null);
+  }
+
   /** Change the membership record. `fn` edits a copy; a throw changes nothing. */
   async updateMembership(
     id: string,

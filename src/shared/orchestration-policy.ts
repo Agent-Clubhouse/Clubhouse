@@ -109,7 +109,7 @@ export const CROSS_PROJECT_OFF_MESSAGE = 'Cross-project helpers are turned off f
 export const MCP_CALLER_UNKNOWN_MESSAGE = 'Clubhouse couldn\'t read this agent\'s settings, so Clubhouse tools are unavailable. Restart the agent, or tell the user.';
 
 /** Where each field of a resolved policy came from. */
-export type OrchestrationPolicySource = 'agent' | 'default';
+type OrchestrationPolicySource = 'agent' | 'default';
 
 export interface ResolvedOrchestrationPolicy extends OrchestrationPolicy {
   sources: Record<keyof OrchestrationPolicy, OrchestrationPolicySource>;
