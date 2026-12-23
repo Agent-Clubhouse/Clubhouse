@@ -447,11 +447,7 @@ function startupJournal() {
         if (validId(p.requestId)) {
           operations.push({ kind: 'settled', requestId: p.requestId, ...(validId(p.agentId) && { agentId: p.agentId }) });
         }
-      } else if (type === 'canvas:mutation:error' || type === 'error') {
-      const message = (payload as { message?: unknown })?.message;
-      // A refused terminal size has its own notice, shown once (#4409); every other failure as before.
-      if (!routeSizeRefusal(satelliteId, payload) && typeof message === 'string') useToastStore.getState().addToast(`Remote action failed: ${message}`, 'error');
-    } else if (type === 'permission:request') {
+      } else if (type === 'permission:request') {
         const permission = remotePermission(satelliteId, payload);
         if (permission && validId(p.requestId) && validId(p.agentId)) {
           // Copy only the validated permission projection, never sibling payload fields.
