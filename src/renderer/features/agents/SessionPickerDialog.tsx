@@ -252,7 +252,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
     setEditValue(session.friendlyName || '');
   }, []);
 
-  const sessionRow = (session: SessionEntry, idx: number) => (
+  const sessionRow = (session: SessionListEntry, idx: number) => (
     <SessionRow
       key={session.sessionId}
       session={session}

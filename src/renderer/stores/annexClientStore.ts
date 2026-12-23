@@ -660,7 +660,7 @@ interface AnnexClientStoreState {
 }
 
 /** Runs a request to a satellite. A failure is only logged, with the ids it was for. */
-async function logFailure(name: string, ids: string[], run: () => Promise<unknown>): Promise<void> {
+async function runLogged(name: string, ids: string[], run: () => Promise<unknown>): Promise<void> {
   try {
     await run();
   } catch (err) {
@@ -724,23 +724,23 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
     pairingRequest(() => window.clubhouse.annexClient.pairWithEndpoint(address, pin, certificateFingerprint)),
 
   connect: (fingerprint, bearerToken) =>
-    logFailure('connect', [fingerprint], () => window.clubhouse.annexClient.connect(fingerprint, bearerToken)),
+    runLogged('connect', [fingerprint], () => window.clubhouse.annexClient.connect(fingerprint, bearerToken)),
   disconnect: (fingerprint) =>
-    logFailure('disconnect', [fingerprint], () => window.clubhouse.annexClient.disconnect(fingerprint)),
+    runLogged('disconnect', [fingerprint], () => window.clubhouse.annexClient.disconnect(fingerprint)),
   forgetSatellite: (fingerprint) =>
-    logFailure('forgetSatellite', [fingerprint], () => window.clubhouse.annexClient.forgetSatellite(fingerprint)),
-  forgetAllSatellites: () => logFailure('forgetAllSatellites', [], () => window.clubhouse.annexClient.forgetAllSatellites()),
-  retry: (fingerprint) => logFailure('retry', [fingerprint], () => window.clubhouse.annexClient.retry(fingerprint)),
-  scan: () => logFailure('scan', [], () => window.clubhouse.annexClient.scan()),
+    runLogged('forgetSatellite', [fingerprint], () => window.clubhouse.annexClient.forgetSatellite(fingerprint)),
+  forgetAllSatellites: () => runLogged('forgetAllSatellites', [], () => window.clubhouse.annexClient.forgetAllSatellites()),
+  retry: (fingerprint) => runLogged('retry', [fingerprint], () => window.clubhouse.annexClient.retry(fingerprint)),
+  scan: () => runLogged('scan', [], () => window.clubhouse.annexClient.scan()),
 
   sendPtyInput: (satelliteId, agentId, data) =>
-    logFailure('sendPtyInput', [satelliteId, agentId], () => window.clubhouse.annexClient.ptyInput(satelliteId, agentId, data)),
+    runLogged('sendPtyInput', [satelliteId, agentId], () => window.clubhouse.annexClient.ptyInput(satelliteId, agentId, data)),
   sendPtyBinary: (satelliteId, agentId, data) =>
-    logFailure('sendPtyBinary', [satelliteId, agentId], () => window.clubhouse.annexClient.ptyInputBinary(satelliteId, agentId, data)),
+    runLogged('sendPtyBinary', [satelliteId, agentId], () => window.clubhouse.annexClient.ptyInputBinary(satelliteId, agentId, data)),
   sendClipboardImage: (satelliteId, agentId, base64, mimeType) =>
-    logFailure('sendClipboardImage', [satelliteId, agentId], () => window.clubhouse.annexClient.clipboardImage(satelliteId, agentId, base64, mimeType)),
+    runLogged('sendClipboardImage', [satelliteId, agentId], () => window.clubhouse.annexClient.clipboardImage(satelliteId, agentId, base64, mimeType)),
   sendPtyResize: (satelliteId, agentId, cols, rows) =>
-    logFailure('sendPtyResize', [satelliteId, agentId], () => window.clubhouse.annexClient.ptyResize(satelliteId, agentId, cols, rows)),
+    runLogged('sendPtyResize', [satelliteId, agentId], () => window.clubhouse.annexClient.ptyResize(satelliteId, agentId, cols, rows)),
 
   sendAgentSpawn: (satelliteId, params) =>
     showFailure('sendAgentSpawn', [satelliteId], () => window.clubhouse.annexClient.agentSpawn(satelliteId, params)),
