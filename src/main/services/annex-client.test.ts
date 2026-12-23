@@ -9,7 +9,6 @@ import { localAnnexClientInfo } from './annex-client-info';
 import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { REMOTE_DETAILS_CARD_IDS, REMOTE_DETAILS_MAX_BYTES, type RemoteAgentDetails, type RemoteDetailsCard } from '../../shared/remote-agent-details';
 import { REMOTE_CHANGES_MAX_BYTES, type RemoteAgentChanges } from '../../shared/remote-agent-changes';
-import { REMOTE_SETTINGS_MAX_BYTES, type RemoteAgentSettings } from '../../shared/remote-agent-settings';
 import type { SelectedDispatcherDetails } from '../../shared/selected-dispatcher-details';
 /**
  * Tests for the Annex V2 Client — discovery, pairing, and connection management.
@@ -1800,11 +1799,6 @@ describe('annex-client', () => {
           id, title: id, state: 'ok', summary: '', rows: [], notes: [], omitted: 0, observedAt: 1,
         })),
       });
-      const settings = (): RemoteAgentSettings => ({
-        version: 1, agentId, readOnly: true, provider: 'test', model: 'test', runtime: 'chat',
-        access: 'paired', executionPolicy: 'read-only', autoSleep: null, context: null,
-        setup: { state: 'ok', managed: false, template: null, instructions: '', skills: null, mcps: null },
-      });
       const changes = (): RemoteAgentChanges => ({
         version: 1, agentId, readOnly: true, observedAt: 1, scope: 'branch', state: 'ok',
         branch: 'main', base: null, sessionId: null, turnId: null, live: true, shared: false,
@@ -1812,8 +1806,6 @@ describe('annex-client', () => {
         skippedLarge: [], skippedRepos: [], skippedOmitted: 0,
       });
       const readers = [
-        { name: 'settings', read: () => annexClient.requestAgentSettings(fingerprint, agentId), value: settings,
-          path: '/api/v1/agents/details%20%2Fagent/settings-details', maxBytes: REMOTE_SETTINGS_MAX_BYTES },
         { name: 'role', read: () => annexClient.requestDispatcherDetails(fingerprint),
           value: (): SelectedDispatcherDetails => ({ version: 1, role: 'dispatcher', agentId, details: details() }),
           path: '/api/v1/dispatcher/details', maxBytes: REMOTE_DETAILS_MAX_BYTES },
@@ -1937,7 +1929,7 @@ describe('annex-client', () => {
           if (reason === 'opposite') accepted = false;
           if (reason === 'off') vi.mocked(annexSettings.getSettings).mockReturnValue({ ...annexSettings.getSettings(), enableClient: false });
           if (reason === 'paused') annexClient.disconnect(fingerprint);
-          expect(await annexClient.requestAgentSettings(fingerprint, agentId)).toEqual({ status: 'offline' });
+          expect(await annexClient.requestAgentDetails(fingerprint, agentId)).toEqual({ status: 'offline' });
           expect(annexControl.request).not.toHaveBeenCalled();
           expect(https.request).not.toHaveBeenCalled();
         },
@@ -2085,8 +2077,8 @@ describe('annex-client', () => {
         subscriptions[0].handlers.onFrame({ type: 'error', payload: { message: 'snapshot_failed' } });
         expect(annexClient.getSatellite(fingerprint)?.snapshotUnavailable).toBe(true);
         expect(annexClient.getSatellite(fingerprint)?.snapshotReceipt).toBeUndefined();
-        vi.mocked(annexControl.request).mockResolvedValue({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(settings())) });
-        expect(await annexClient.requestAgentSettings(fingerprint, agentId)).toEqual({ status: 'ok', value: settings() });
+        vi.mocked(annexControl.request).mockResolvedValue({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(details())) });
+        expect(await annexClient.requestAgentDetails(fingerprint, agentId)).toEqual({ status: 'ok', value: details() });
         expect(JSON.parse(JSON.stringify(annexClient.getSatellites()))[0].snapshotReceipt).toBeUndefined();
         subscriptions[0].handlers.onFrame(snapshot(4));
         expect(annexClient.getSatellite(fingerprint)?.snapshotReceipt).toEqual(expect.any(String));
@@ -9093,7 +9085,7 @@ describe('annex-client', () => {
         expect(requests).toHaveLength(0);
         expect(annexClient.isMachineConnected(FP)).toBe(false);
         vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 404, headers: {}, body: Buffer.from('{}') });
-        expect(await annexClient.requestAgentSettings(FP, 'a')).toEqual({ status: 'unavailable' });
+        expect(await annexClient.requestAgentDetails(FP, 'a')).toEqual({ status: 'unavailable' });
         expect(annexControl.request).toHaveBeenCalledTimes(3);
         await expect(annexClient.postToMachine(FP, '/api/v1/anything', {})).resolves.toEqual({ status: 200, body: value });
         expect(annexControl.request).toHaveBeenCalledTimes(4);
@@ -9199,7 +9191,7 @@ describe('annex-client', () => {
       });
     });
 
-    it.each(['requestAgentSettings', 'requestAgentDetails', 'requestAgentChanges'] as const)('discards %s responses across an in-place disconnect/reconnect epoch', async (method) => {
+    it.each(['requestAgentDetails', 'requestAgentChanges'] as const)('discards %s responses across an in-place disconnect/reconnect epoch', async (method) => {
       let finish!: () => void;
       vi.mocked(https.request).mockImplementationOnce(((_url: string, _opts: unknown, callback: (response: unknown) => void) => {
         const req = Object.assign(new EventEmitter(), { end: () => {
@@ -9368,7 +9360,6 @@ describe('annex-client', () => {
 
     it.each([404, 405])('keeps new-client/older-host selected reads unavailable (%s), with no projection fallback (#5527)', async status => {
       for (const [route, read] of [
-        ['settings-details', () => annexClient.requestAgentSettings(FP, 'a1')],
         ['details', () => annexClient.requestAgentDetails(FP, 'a1')],
         ['changes?scope=branch', () => annexClient.requestAgentChanges(FP, 'a1', { scope: 'branch' })],
       ] as const) {
@@ -9463,31 +9454,6 @@ describe('annex-client', () => {
       answers.push({ status: 202, body: result });
       expect(await annexClient.requestProjectManagement(FP, 'add', { path: '/typed/on/host', operationId: 'chosen' })).toEqual(result);
       expect(requests[0]).toMatchObject({ method: 'POST', body: { path: '/typed/on/host', operationId: 'chosen' } });
-    });
-
-    it.each([404, 405])('represents an older Settings host (%s) without retries or local fallback', async (status) => {
-      answers.push({ status, body: {} });
-      expect(await annexClient.requestAgentSettings(FP, 'a1')).toEqual({ status: 'unavailable' });
-      expect(requests).toHaveLength(1);
-      expect(requests[0]).toMatchObject({ method: 'GET', body: undefined });
-      expect(requests[0].url).toMatch(/\/agents\/a1\/settings-details$/);
-    });
-    it('reads only the fixed Settings route and rejects malformed or wrong-agent data', async () => {
-      const value: Record<string, unknown> = { version: 1, readOnly: true, agentId: 'a?/#', provider: 'Host', model: 'Model', runtime: 'terminal', access: 'Ask first', executionPolicy: 'Host defaults', autoSleep: null, context: null,
-        setup: { state: 'ok', managed: false, template: null, instructions: 'None', skills: null, mcps: null } };
-      answers.push({ status: 200, body: value });
-      expect(await annexClient.requestAgentSettings(FP, 'a?/#')).toEqual({ status: 'ok', value });
-      expect(requests[0].url).toContain('/agents/a%3F%2F%23/settings-details');
-      answers.push({ status: 200, body: value });
-      expect(await annexClient.requestAgentSettings(FP, 'other')).toEqual({ status: 'error' });
-      // An id that can't be written in an address is refused like any other failed read.
-      expect(await annexClient.requestAgentSettings(FP, '\ud800')).toEqual({ status: 'error' });
-      expect(await annexClient.requestAgentDetails(FP, '\ud800')).toEqual({ status: 'error' });
-      answers.push({ status: 200, body: {} });
-      expect(await annexClient.requestAgentSettings(FP, 'a')).toEqual({ status: 'error' });
-      answers.push({ status: 403, body: { error: 'private-error' } });
-      expect(await annexClient.requestAgentSettings(FP, 'a')).toEqual({ status: 'forbidden' });
-      expect(await annexClient.requestAgentSettings('missing', 'a')).toEqual({ status: 'offline' });
     });
 
     it.each([404, 405])('represents an old controller-chat server (%s) without retrying', async (status) => {

@@ -22,7 +22,6 @@ import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../shared/remote
 import type { SelectedDispatcherDetails, SelectedDispatcherPageQuery } from '../shared/selected-dispatcher-details';
 import type { RemoteDetailsQuery } from '../shared/remote-details-query';
 import { ipcRenderer } from 'electron';
-import type { RemoteAgentSettings } from '../shared/remote-agent-settings';
 import type { RemoteAgentDetails } from '../shared/remote-agent-details';
 import type { RemoteAgentChanges, RemoteChangesQuery } from '../shared/remote-agent-changes';
 import { IPC } from '../shared/ipc-channels';
@@ -140,8 +139,6 @@ export const annexClient = {
   clipboardImage: (satelliteId: string, agentId: string, base64: string, mimeType: string): Promise<void> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CLIPBOARD_IMAGE, satelliteId, agentId, base64, mimeType),
   /** A page of a satellite chat agent's transcript and state (#2390). */
-  agentSettings: (machine: string, agentId: string): Promise<ControllerReadResult<RemoteAgentSettings>> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_SETTINGS, machine, agentId),
   dispatcherDetails: (machine: string, query?: SelectedDispatcherPageQuery, expectedAgentId?: string): Promise<ControllerReadResult<SelectedDispatcherDetails>> =>
     query === undefined ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS, machine) : ipcRenderer.invoke(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS, machine, query, expectedAgentId),
   agentDetails: (machine: string, agentId: string, query?: RemoteDetailsQuery): Promise<ControllerReadResult<RemoteAgentDetails>> =>

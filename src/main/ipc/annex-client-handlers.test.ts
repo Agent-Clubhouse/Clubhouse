@@ -133,7 +133,6 @@ vi.mock('../services/annex-client', () => ({
   requestMarketplaceSubmit: vi.fn(async () => ({ state: 'running' })),
   requestMarketplaceStatus: vi.fn(async () => ({ state: 'installed' })),
   requestAppSettings: vi.fn(async () => ({})),
-  requestAgentSettings: vi.fn(async () => ({ status: 'offline' })),
   requestRuntimeInfo: vi.fn(async () => ({ agentId: 'runtime-agent', runtime: 'terminal' })),
   requestRuntimeSwitch: vi.fn(async () => ({ agentId: 'runtime-agent', runtime: 'chat' })),
   requestMobileRead: vi.fn(async () => ({ settings: {} })),
@@ -615,12 +614,6 @@ describe('annex-client-handlers', () => {
     expect(() => handler({}, 'host', 'other-settings', 'a')).toThrow('Unsupported remote read');
     expect(() => handler({}, 'host', 'toString')).toThrow('Unsupported remote read');
     expect(annexClient.requestMobileRead).not.toHaveBeenCalled();
-  });
-
-  it('delegates only a fixed remote Settings read, with bounded ids', async () => {
-    await handlers.get(IPC.ANNEX_CLIENT.AGENT_SETTINGS)!({}, 'sat', 'agent');
-    expect(annexClient.requestAgentSettings).toHaveBeenCalledWith('sat', 'agent');
-    expect(() => handlers.get(IPC.ANNEX_CLIENT.AGENT_SETTINGS)!({}, 'sat', 'a'.repeat(241))).toThrow();
   });
 
   it('delegates desktop controller reads without a command or arbitrary URL channel', async () => {
