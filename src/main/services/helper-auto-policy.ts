@@ -398,6 +398,30 @@ function buildBurnPacingReceipt(
   };
 }
 
+/** The lightest of the tied candidates, taking turns between those that are equally light. */
+function breakTie(
+  tied: readonly AutoEvaluation[],
+  bandBp: number,
+  cursors: AutoPolicyInput['cursors'],
+  loadOf: (e: AutoEvaluation) => number,
+): { chosen: AutoEvaluation; tie: AutoTie } {
+  const lightest = Math.min(...tied.map(loadOf));
+  const light = tied.filter((e) => loadOf(e) === lightest);
+  const set = tied.map((e) => e.key).sort();
+  const tie: AutoTie = { set, bandBp, byLoad: light.length < tied.length };
+  let chosen = light[0];
+  if (light.length > 1) {
+    const cursorKey = tieSetKey(set);
+    const before = cursors[cursorKey];
+    const from = before === undefined ? -1 : set.indexOf(before);
+    const lightKeys = new Set(light.map((e) => e.key));
+    const next = [...set.slice(from + 1), ...set.slice(0, from + 1)].find((key) => lightKeys.has(key))!;
+    chosen = light.find((e) => e.key === next)!;
+    Object.assign(tie, { cursorKey, ...(before !== undefined && { cursorBefore: before }), cursorAfter: next });
+  }
+  return { chosen, tie };
+}
+
 function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
   const { now, candidates, cursors } = input;
   const useForecasts = input.options?.useBurnForecasts ?? AUTO_USE_BURN_FORECASTS;
@@ -470,20 +494,7 @@ function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
     ? group
     : group.filter((e) => (e.score.pressureBp ?? 0) - (best.score.pressureBp ?? 0) <= bandBp);
 
-  const lightest = Math.min(...tied.map((e) => e.load));
-  const light = tied.filter((e) => e.load === lightest);
-  const set = tied.map((e) => e.key).sort();
-  const tie: AutoTie = { set, bandBp, byLoad: light.length < tied.length };
-  let chosen = light[0];
-  if (light.length > 1) {
-    const cursorKey = tieSetKey(set);
-    const before = cursors[cursorKey];
-    const from = before === undefined ? -1 : set.indexOf(before);
-    const lightKeys = new Set(light.map((e) => e.key));
-    const next = [...set.slice(from + 1), ...set.slice(0, from + 1)].find((key) => lightKeys.has(key))!;
-    chosen = light.find((e) => e.key === next)!;
-    Object.assign(tie, { cursorKey, ...(before !== undefined && { cursorBefore: before }), cursorAfter: next });
-  }
+  const { chosen, tie } = breakTie(tied, bandBp, cursors, (e) => e.load);
 
   const chosenPacing = chosen.pacing ? { ...chosen.pacing, ...(pacingPromoted && { promoted: true }) } : undefined;
   if (chosenPacing) chosen.pacing = chosenPacing;
@@ -663,21 +674,7 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
     const group = ranked.filter((e) => subTier(e) === bestSubTier);
     const tied = group.filter((e) => (e.burnPacing!.coastScoreBp! - best.burnPacing!.coastScoreBp!) <= bandBp);
 
-    const loadOf = (e: AutoEvaluation) => e.burnPacing!.combinedActiveHelperLoad;
-    const lightest = Math.min(...tied.map(loadOf));
-    const light = tied.filter((e) => loadOf(e) === lightest);
-    const set = tied.map((e) => e.key).sort();
-    const tie: AutoTie = { set, bandBp, byLoad: light.length < tied.length };
-    let chosen = light[0];
-    if (light.length > 1) {
-      const cursorKey = tieSetKey(set);
-      const before = input.cursors[cursorKey];
-      const from = before === undefined ? -1 : set.indexOf(before);
-      const lightKeys = new Set(light.map((e) => e.key));
-      const next = [...set.slice(from + 1), ...set.slice(0, from + 1)].find((key) => lightKeys.has(key))!;
-      chosen = light.find((e) => e.key === next)!;
-      Object.assign(tie, { cursorKey, ...(before !== undefined && { cursorBefore: before }), cursorAfter: next });
-    }
+    const { chosen, tie } = breakTie(tied, bandBp, input.cursors, (e) => e.burnPacing!.combinedActiveHelperLoad);
     const chosenPacing = chosen.pacing
       ? { ...chosen.pacing, ...(group.length < measuredEligible.length || group.length > tied.length ? { promoted: true } : {}) }
       : undefined;
