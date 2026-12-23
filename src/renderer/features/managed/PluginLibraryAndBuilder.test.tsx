@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   InertManagedPartSummary,
   ManagedPluginInspection,
-  ManagedPluginMcpGovernanceStatus,
   ManagedSetupProjectionPreview,
 } from '../../../shared/managed-agents-types';
 import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
@@ -668,53 +667,17 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
 });
 
 
-describe('host-only bundled MCP review UI', () => {
-  beforeEach(() => { vi.restoreAllMocks(); });
-
-  it('shows blocked digest status, reviews only a host proposal and revokes without offering activation', async () => {
-    const detail = samplePluginInspection();
-    detail.usedBy = [{ projectPath: '/project', projectName: 'Project', agentId: 'agent', agentName: 'Agent', color: 'blue', running: false }];
-    const status: ManagedPluginMcpGovernanceStatus = {
-      pluginId: detail.id, constituentKey: 'mcp:linear', digest: 'a'.repeat(64), proposalDigest: null, recordId: null,
-      state: 'unapproved', review: 'not_requested', enabled: true, excluded: true,
-      route: 'installation_route_disabled', verification: 'unavailable', admission: 'blocked', consent: 'needs_you', routeContractVersion: 1,
-    };
-    vi.spyOn(m(), 'inspectPlugin').mockResolvedValue({ ok: true, value: detail });
-    vi.spyOn(m(), 'onChanged').mockReturnValue(() => {});
-    vi.spyOn(m(), 'listPluginMcpGovernance').mockResolvedValue({ ok: true, value: [status] });
-    const proposal = { ...status, recordId: 'host-record', proposalDigest: status.digest, state: 'proposed' as const };
-    const propose = vi.spyOn(m(), 'proposePluginMcp').mockResolvedValue({ ok: true, value: proposal });
-    const review = vi.spyOn(m(), 'reviewPluginMcp').mockResolvedValue({ ok: true, value: { ...proposal, review: 'route_unavailable' } });
-    const revoke = vi.spyOn(m(), 'revokePluginMcp').mockResolvedValue({ ok: true, value: { ...proposal, state: 'retired', review: 'revoked' } });
-    render(<PluginInspectionDetail plugin={samplePluginSummary()} />);
-    const panel = await screen.findByTestId('plugin-mcp-governance');
-    const row = await screen.findByTestId('plugin-mcp-status-mcp:linear');
-    await waitFor(() => expect(row.textContent).toContain(status.digest));
-    expect(panel.textContent).toContain('blocked — installation route disabled');
-    expect(row.textContent).toContain('Explicitly excluded');
-    expect(panel.textContent).toContain('Needs you');
-    expect(within(panel).queryByRole('button', { name: /activate|install|allow/i })).toBeNull();
-    fireEvent.click(within(panel).getByRole('button', { name: 'Review blocked proposal' }));
-    await waitFor(() => expect(review).toHaveBeenCalledWith('/project', 'agent', detail.id, 'mcp:linear', 'host-record', status.digest));
-    expect(propose).toHaveBeenCalledWith('/project', 'agent', detail.id, 'mcp:linear');
-    await waitFor(() => expect(row.textContent).toContain('route_unavailable'));
-    fireEvent.click(within(panel).getByRole('button', { name: 'Revoke proposal' }));
-    await waitFor(() => expect(row.textContent).toContain('retired'));
-    expect(revoke).toHaveBeenCalledWith('/project', 'agent', detail.id, 'mcp:linear', 'host-record');
-  });
-
-  it('shows unavailable evidence as unapproved and never starts a proposal automatically', async () => {
+describe('plugin parts Clubhouse never uses', () => {
+  it('lists bundled hooks and MCP servers as inert, with nothing to approve', async () => {
     const detail = samplePluginInspection();
     detail.usedBy = [{ projectPath: '/project', projectName: 'Project', agentId: 'agent', agentName: 'Agent', color: 'blue', running: false }];
     vi.spyOn(m(), 'inspectPlugin').mockResolvedValue({ ok: true, value: detail });
-    vi.spyOn(m(), 'onChanged').mockReturnValue(() => {});
-    vi.spyOn(m(), 'listPluginMcpGovernance').mockResolvedValue({ ok: false, code: 'failed', message: 'Host evidence is unavailable.' });
-    const propose = vi.spyOn(m(), 'proposePluginMcp');
     render(<PluginInspectionDetail plugin={samplePluginSummary()} />);
-    const panel = await screen.findByTestId('plugin-mcp-governance');
-    await waitFor(() => expect(panel.textContent).toContain('Host evidence is unavailable.'));
-    expect((within(panel).getByRole('button', { name: 'Review blocked proposal' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(panel.textContent).toContain('unapproved');
-    expect(propose).not.toHaveBeenCalled();
+    for (const [group, name] of [['plugin-group-mcps', 'Linear MCP'], ['plugin-group-hooks', 'Pre-tool hook']]) {
+      const row = await screen.findByTestId(group);
+      expect(row.textContent).toContain(name);
+      expect(row.textContent).toContain('are not activated in Phase 1');
+    }
+    expect(within(screen.getByTestId('managed-plugin-detail')).queryAllByRole('button')).toEqual([]);
   });
 });

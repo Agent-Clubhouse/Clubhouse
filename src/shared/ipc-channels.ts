@@ -85,10 +85,6 @@ export const IPC = {
     /** Managed plugins (#6004 Phase 1): list, inspect, discover, preview import, import independent copy, and live projection/budget preview. */
     LIST_PLUGIN_HOOKS: 'managed:list-plugin-hooks',
     PLUGIN_HOOK_ACTION: 'managed:plugin-hook-action',
-    LIST_PLUGIN_MCP_GOVERNANCE: 'managed:list-plugin-mcp-governance',
-    PROPOSE_PLUGIN_MCP: 'managed:propose-plugin-mcp',
-    REVIEW_PLUGIN_MCP: 'managed:review-plugin-mcp',
-    REVOKE_PLUGIN_MCP: 'managed:revoke-plugin-mcp',
     LIST_PLUGINS: 'managed:list-plugins',
     INSPECT_PLUGIN: 'managed:inspect-plugin',
     DISCOVER_PLUGINS: 'managed:discover-plugins',

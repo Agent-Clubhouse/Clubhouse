@@ -15,7 +15,6 @@ import { validateExecutionPolicy } from '../../../shared/execution-policy';
 import { managedPluginSelections, supportedManagedSetupVersion } from '../../../shared/managed-agents-types';
 import type { PluginSnapshot } from './plugin-import';
 import { createPluginLifecycle } from './plugin-lifecycle';
-import { createPluginMcpHost } from './plugin-mcp-host';
 import { createPluginHookHost } from './plugin-hook-host';
 import type { ExecutionFence } from './execution-plan';
 import { withCodexHelperNote } from './codex-helper-note';
@@ -352,13 +351,12 @@ async function auditManagedSetting(key: string, before: unknown, after: unknown)
 
 export function createManagedAgentsService(deps: ManagedAgentsDeps) {
   const { catalog, state } = deps;
-  const pluginMcps = createPluginMcpHost(deps, readPluginBundle);
   const pluginHooks = createPluginHookHost(deps, readPluginBundle, async (agent, provider, projectId, admissionBinding, projectPath) =>
     planManagedPluginProjection({ ...await loadProjectionInputs(withClubhouseSetup(agent.managed!), await liveEntries()),
       selections: managedPluginSelections(agent.managed!.plugins), target: { provider, runtime: resolveManagedRuntimePreference(provider, agent.runtimeMode).mode },
       projectId, admissionBinding,
       renderInstructions: text => withCodexHelperNote(replaceManagedWildcards(text, buildWildcardContext(agent, projectPath)), agent, provider) }));
-  const changed = () => { pluginMcps.invalidatePluginMcps(); try { deps.onChanged?.(); } catch { /* telemetry-exempt: a refresh listener never fails a write */ } };
+  const changed = () => { try { deps.onChanged?.(); } catch { /* telemetry-exempt: a refresh listener never fails a write */ } };
 
   async function liveEntries(): Promise<Record<string, CatalogEntry>> {
     const index = await catalog.read();
@@ -862,7 +860,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     }
   }
 
-  const lifecycle = createPluginLifecycle({ deps, retirePluginHooks: pluginHooks.retirePluginHooks, retireHookTarget: pluginHooks.retireHookTarget, invalidatePluginMcp: pluginMcps.invalidatePluginMcp, retirePluginMcp: pluginMcps.retirePluginMcp, retirePluginMcpTarget: pluginMcps.retirePluginMcpTarget, templates: allTemplates, readBundle: readPluginBundle,
+  const lifecycle = createPluginLifecycle({ deps, retirePluginHooks: pluginHooks.retirePluginHooks, retireHookTarget: pluginHooks.retireHookTarget, templates: allTemplates, readBundle: readPluginBundle,
     inputs: async (setup, agent) => {
       const live = await liveEntries(), inputs = await loadProjectionInputs(setup, live);
       for (const id of agent ? deps.pluginGrantedSkillIds?.(agent) ?? [] : []) {
@@ -888,10 +886,6 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       if (!deps.pluginConsumerFence || !(await deps.pluginConsumerFence()).executionGeneration) return undefined;
       return (await pluginHooks.resolveHookBinding(projectPath, agentId)).binding;
     },
-    listPluginMcpGovernance: pluginMcps.listPluginMcpGovernance,
-    proposePluginMcp: pluginMcps.proposePluginMcp,
-    reviewPluginMcp: pluginMcps.reviewPluginMcp,
-    revokePluginMcp: pluginMcps.revokePluginMcp,
     isRunning: deps.isRunning,
     /** Selected committed head metadata, without payload reads or ordinary content/global settings paths. */
     openSetupMetadataForDisplay: () => catalog.openMetadataForDisplay(),
@@ -1372,7 +1366,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         ...measuredInstructions(providerId, agent, projectPath),
       });
       if (canonicalHash(agent.managed?.plugins ?? []) !== canonicalHash(next.plugins ?? []) || providerIdOverride) {
-        pluginMcps.retirePluginMcpTarget(projectPath, agentId); pluginHooks.retireHookTarget(projectPath, agentId);
+        pluginHooks.retireHookTarget(projectPath, agentId);
       }
       const written = await writeAgentSetup(projectPath, agentId, next, { before: agent, ...writeOpts });
       changed();
@@ -1388,7 +1382,6 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     async unmanage(projectPath: string, agentId: string): Promise<void> {
       const agent = await deps.getAgent(projectPath, agentId);
       const wasManaged = !!agent?.managed;
-      pluginMcps.retirePluginMcpTarget(projectPath, agentId);
       pluginHooks.retireHookTarget(projectPath, agentId);
       await deps.setManagedSetup(projectPath, agentId, null);
       if (agent && wasManaged) await deps.onUnmanaged?.(projectPath, agent);

@@ -259,24 +259,6 @@ export interface ManagedPluginProjectionSummary {
   }>;
 }
 
-/** Redacted host-only review projection. No command, URL, environment value, slot or approval handle. */
-export interface ManagedPluginMcpGovernanceStatus {
-  pluginId: string;
-  constituentKey: string;
-  digest: string;
-  proposalDigest: string | null;
-  recordId: string | null;
-  state: 'unapproved' | 'proposed' | 'review_required' | 'retired';
-  review: 'not_requested' | 'route_unavailable' | 'stale' | 'revoked';
-  enabled: boolean;
-  excluded: boolean;
-  route: 'installation_route_disabled';
-  verification: 'unavailable';
-  admission: 'blocked';
-  consent: 'needs_you';
-  routeContractVersion: number;
-}
-
 /** One projection contract for configuration, activation, library and move evidence. */
 export type ProjectionPlanSummary = ManagedPluginProjectionSummary;
 

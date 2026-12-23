@@ -39,11 +39,8 @@ export interface PluginLifecycleDependencies {
   inputs(setup: ManagedAgentSetup, agent?: DurableAgentConfig): Promise<Omit<CanonicalProjectionInput, 'selections' | 'target'>>;
   render(agent: DurableAgentConfig, projectPath: string, text: string, provider: string): string;
   changed(): void;
-  retirePluginMcp?(pluginId: string): void;
   retirePluginHooks?(pluginId: string): void;
   retireHookTarget?(projectPath: string, agentId: string): void;
-  invalidatePluginMcp?(pluginId: string): void;
-  retirePluginMcpTarget?(projectPath: string, agentId: string): void;
 }
 
 export function createPluginLifecycle(host: PluginLifecycleDependencies) {
@@ -258,8 +255,7 @@ export function createPluginLifecycle(host: PluginLifecycleDependencies) {
       token.fence(); planned.fence(); current.fence(); authorize?.();
     };
     const publicationFence = () => { token.fence(); planned.fence(); if (Date.now() >= token.expires) throw stale(); authorize?.();
-      if (token.target.operation === 'remove') { host.retirePluginMcp?.(pluginId); host.retirePluginHooks?.(pluginId); }
-      else host.invalidatePluginMcp?.(pluginId);
+      if (token.target.operation === 'remove') host.retirePluginHooks?.(pluginId);
     };
     let revision = planned.entry.headRevision;
     if (token.target.unchanged) {
@@ -327,7 +323,6 @@ export function createPluginLifecycle(host: PluginLifecycleDependencies) {
     const next = { ...setup, plugins: setup.plugins.map(selection => selection.id === pluginId ? { ...selection, id: copied.id } : selection) };
     try {
       if (target.kind === 'agent') {
-        host.retirePluginMcpTarget?.(target.projectPath, target.agentId);
         host.retireHookTarget?.(target.projectPath, target.agentId);
         await deps.setManagedSetup(target.projectPath, target.agentId, next as ManagedAgentSetup, {
           prepare: async () => {}, check: current => { if (canonicalHash(current) !== canonicalHash(consumer)) throw stale(); },

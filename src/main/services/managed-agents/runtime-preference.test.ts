@@ -6,8 +6,6 @@ import type { DurableAgentConfig } from '../../../shared/types';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { RUNTIME_PREFERENCE_CASES, type RuntimePreferenceCase } from '../dispatcher/__fixtures__/runtime-preference-cases';
 import { createPluginHookHost } from './plugin-hook-host';
-import { createPluginMcpHost } from './plugin-mcp-host';
-import { PluginMcpGovernance } from './plugin-mcp-governance';
 import type { LoadedPluginBundle } from './projection';
 import { resolveManagedRuntimePreference } from './runtime-preference';
 import type { ManagedAgentsDeps } from './service';
@@ -32,7 +30,6 @@ function use(enabled: boolean, providerRuntime: ChatRuntimeSettings): void {
 beforeEach(() => use(true, {}));
 
 const PROJECT = { id: 'project', path: path.join(os.tmpdir(), 'runtime-preference-project'), name: 'Project' };
-const CALLER = 'renderer:1';
 const definition = { serverKey: 'search', transport: 'stdio' as const, command: 'node', args: ['server.js'] };
 const constituent = { key: 'mcp:search', kind: 'mcp' as const, assetId: 'search', revision: 1, sha256: canonicalHash(definition) };
 const bundle: LoadedPluginBundle = {
@@ -61,7 +58,6 @@ function depsFor(agent: DurableAgentConfig): ManagedAgentsDeps {
   return deps as ManagedAgentsDeps;
 }
 const hookHost = (agent: DurableAgentConfig) => createPluginHookHost(depsFor(agent), async () => bundle, async () => { throw new Error('No projection is needed.'); });
-const mcpHost = (agent: DurableAgentConfig) => createPluginMcpHost(depsFor(agent), async () => bundle);
 
 describe('resolveManagedRuntimePreference (#5462)', () => {
   it.each(PROVIDERS)('keeps the exact shape and hash for every preference on %s', (provider) => {
@@ -116,36 +112,5 @@ describe('plugin hook host runtime fence (#5462)', () => {
     use(true, { 'claude-code': { mode: 'terminal' } }); expect(current).not.toThrow();
     use(false, {}); expect(current).not.toThrow();
     use(true, { 'claude-code': { mode: 'chat', driver: 'claude_agent_sdk' } }); expect(current).toThrow('Hook target evidence is unavailable.');
-  });
-});
-
-describe('plugin MCP host runtime evidence (#5462)', () => {
-  it.each(PROVIDERS)('gives the ledger the exact runtime for every preference on %s', async (provider) => {
-    const status = vi.spyOn(PluginMcpGovernance.prototype, 'status');
-    for (const c of casesFor(provider)) {
-      use(c.chatEnabled, c.providerRuntime);
-      const agent = agentOn(provider, c.runtimeMode);
-      expect(await mcpHost(agent).listPluginMcpGovernance(PROJECT.path, 'agent', CALLER), c.name).toHaveLength(1);
-      expect(status, c.name).toHaveBeenLastCalledWith(expect.objectContaining({
-        provider, runtime: c.mode, driver: c.driver ?? null, authorizationDigest: canonicalHash({ agent, runtime: expected(c) }),
-      }));
-      expect(prefs.reads, c.name).toBe(c.chatEnabled ? 1 : 0);
-    }
-  });
-
-  it('retires earlier reviews when the runtime changes, and only then', async () => {
-    const retire = vi.spyOn(PluginMcpGovernance.prototype, 'retire');
-    const host = mcpHost(agentOn('claude-code'));
-    const retiredBy = async (enabled: boolean, providerRuntime: ChatRuntimeSettings): Promise<number> => {
-      use(enabled, providerRuntime); retire.mockClear();
-      await host.listPluginMcpGovernance(PROJECT.path, 'agent', CALLER);
-      return retire.mock.calls.length;
-    };
-    expect(await retiredBy(true, {})).toBe(0);
-    expect(await retiredBy(true, { 'claude-code': { mode: 'chat' }, 'codex-cli': { mode: 'terminal' } })).toBe(0); // Still Chat, no driver.
-    expect(await retiredBy(true, { 'claude-code': { mode: 'chat', driver: 'claude_agent_sdk' } })).toBe(1);
-    expect(await retiredBy(true, { 'claude-code': { mode: 'terminal', driver: 'claude_agent_sdk' } })).toBe(1);
-    expect(await retiredBy(true, { 'claude-code': { mode: 'terminal' } })).toBe(1);
-    expect(await retiredBy(false, { 'claude-code': { mode: 'chat' } })).toBe(0); // Chat off is the terminal too.
   });
 });

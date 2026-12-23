@@ -17,7 +17,6 @@ import type {
   ManagedPluginDiscoveryResult,
   ManagedPluginImportPreview,
   ManagedPluginInspection,
-  ManagedPluginMcpGovernanceStatus,
   ManagedPluginImpactPreview,
   ManagedPluginLifecycleReceipt,
   ManagedPluginLifecycleRequest,
@@ -119,14 +118,6 @@ const managed = {
     call<ManagedHookStatus[]>(IPC.MANAGED.LIST_PLUGIN_HOOKS, projectPath, agentId),
   pluginHookAction: (projectPath: string, agentId: string, request: ManagedHookRequest) =>
     call<ManagedHookActionResult>(IPC.MANAGED.PLUGIN_HOOK_ACTION, projectPath, agentId, request),
-  listPluginMcpGovernance: (projectPath: string, agentId: string) =>
-    call<ManagedPluginMcpGovernanceStatus[]>(IPC.MANAGED.LIST_PLUGIN_MCP_GOVERNANCE, projectPath, agentId),
-  proposePluginMcp: (projectPath: string, agentId: string, pluginId: string, constituentKey: string) =>
-    call<ManagedPluginMcpGovernanceStatus>(IPC.MANAGED.PROPOSE_PLUGIN_MCP, projectPath, agentId, pluginId, constituentKey),
-  reviewPluginMcp: (projectPath: string, agentId: string, pluginId: string, constituentKey: string, recordId: string, digest: string) =>
-    call<ManagedPluginMcpGovernanceStatus>(IPC.MANAGED.REVIEW_PLUGIN_MCP, projectPath, agentId, pluginId, constituentKey, recordId, digest),
-  revokePluginMcp: (projectPath: string, agentId: string, pluginId: string, constituentKey: string, recordId: string) =>
-    call<ManagedPluginMcpGovernanceStatus>(IPC.MANAGED.REVOKE_PLUGIN_MCP, projectPath, agentId, pluginId, constituentKey, recordId),
   /** Managed plugins (#6004 Phase 1): list imported plugins in the library. */
   listPlugins: () => call<InertManagedPartSummary[]>(IPC.MANAGED.LIST_PLUGINS),
   /** Safe metadata & constituent inspection for one imported managed plugin. */

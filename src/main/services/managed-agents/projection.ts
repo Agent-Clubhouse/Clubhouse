@@ -465,8 +465,8 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
         continue;
       }
 
-      // Bundled MCP governance never supplies an ordinary MCP delivery entry.
-      inert('mcp', 'bundled_mcp_disabled', `bundled MCP "${constituent.key}" (${child.payload.serverKey}) is blocked — installation route disabled. Host-only review cannot activate it.`, { approval: 'needs_review' });
+      // Never an ordinary MCP delivery entry.
+      inert('mcp', 'bundled_mcp_disabled', `bundled MCP "${constituent.key}" (${child.payload.serverKey}) is blocked — installation route disabled.`, {});
     }
 
     pluginSummaries.push({

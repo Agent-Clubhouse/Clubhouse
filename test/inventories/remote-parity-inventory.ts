@@ -66,10 +66,6 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "agent:read-cli-config-scopes": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/projects/project/agents/agent/cli-config-scopes' } }, reason: 'Reads the same closed allowlist of read-only managed/global CLI preferences via readCliConfigScopes with host-resolved project/agent witness checks, sanitized file paths (no home paths or env values), token redaction and UTF-8 response caps (#4013).' },
   "managed:restart-status": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/agents/agent/managed' } }, reason: 'The authenticated managed host transport reads the same closed restart-status projection with operation restart-status; no lifecycle action is added.' },
   // MANAGED
-  "managed:list-plugin-mcp-governance": { kind: 'host-only', reason: 'Bundled MCP governance is pinned to this host, owner and session. Approval records never travel; all installation routes remain disabled (#6004 Phase 3).' },
-  "managed:propose-plugin-mcp": { kind: 'host-only', reason: 'Bundled MCP governance is pinned to this host, owner and session. Approval records never travel; all installation routes remain disabled (#6004 Phase 3).' },
-  "managed:review-plugin-mcp": { kind: 'host-only', reason: 'Bundled MCP governance is pinned to this host, owner and session. Approval records never travel; all installation routes remain disabled (#6004 Phase 3).' },
-  "managed:revoke-plugin-mcp": { kind: 'host-only', reason: 'Bundled MCP governance is pinned to this host, owner and session. Approval records never travel; all installation routes remain disabled (#6004 Phase 3).' },
   "managed:list-parts": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/app/managed-library' } }, reason: 'Lists the library parts of a kind a page at a time, with secrets redacted and folders left out.' },
   "managed:get-part": { kind: 'host-only', reason: HOST_LIBRARY },
   "managed:create-part": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/managed-parts/operations' } }, reason: AGENT_PART },

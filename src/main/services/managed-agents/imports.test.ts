@@ -255,7 +255,7 @@ describe('atomic inert managed plugin imports (#6004)', () => {
         loadedPlugins: new Map([[imported.id, await service.readPluginBundle(imported.id)]]),
         selections: [{ id: imported.id, enabled: true, excludedConstituents: [] }], target: { provider }, projectId: 'project-1' });
       expect(projected.mcps).toEqual([]);
-      expect(projected.summary.constituents.find(child => child.constituentKind === 'mcp')).toMatchObject({ compatibility: 'unsupported', approval: 'needs_review', delivery: 'not_materialized' });
+      expect(projected.summary.constituents.find(child => child.constituentKind === 'mcp')).toMatchObject({ compatibility: 'unsupported', approval: 'not_required', delivery: 'not_materialized' });
       expect(projected.reasons.some(reason => reason.code === 'bundled_mcp_disabled')).toBe(true);
     }
 

@@ -268,7 +268,7 @@ export function PluginSelectionSection({ selections, onChange, projection, antig
                             Inert {item.kind}
                           </span>
                           <span className="block text-xs text-ctp-subtext0">{item.message}</span>
-                          {item.kind === 'mcp' && <span className="block text-xs text-ctp-warning">Blocked — installation route disabled. Review in the plugin library; any future eligible route requires human consent in Needs you. Exclusion and template saves never grant approval.</span>}
+                          {item.kind === 'mcp' && <span className="block text-xs text-ctp-warning">Blocked — installation route disabled.</span>}
                         </span>
                       </label>
                     ))}
