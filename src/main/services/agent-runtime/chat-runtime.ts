@@ -1794,7 +1794,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   getPendingSnapshot(): RuntimePendingSnapshot {
     const MAX_SNAPSHOT_BYTES = 32 * 1024;
-    const items = this.pendingDispatch ? [this.pendingDispatch, ...this.queued] : this.queued;
+    const items = this.heldItems();
     const queuedMessages: PreservedQueuedMessage[] = items.map((item) => ({
       messageId: item.messageId,
       source: item.source,
@@ -2578,7 +2578,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private armQueueExpiry(): void {
     if (this.queueExpiryTimer) clearTimeout(this.queueExpiryTimer);
     this.queueExpiryTimer = undefined;
-    const items = this.pendingDispatch ? [this.pendingDispatch, ...this.queued] : this.queued;
+    const items = this.heldItems();
     const due = items.reduce((earliest, item) => Math.min(earliest, item.expiresAt ?? Infinity), Infinity);
     if (!Number.isFinite(due) || this.ended || this.queueFreezeCount > 0) return;
     this.queueExpiryTimer = setTimeout(() => {
@@ -2661,7 +2661,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private discardQueue(reason: QueueDropReason, sessionEndReason?: SessionEndReason): void {
-    const items = this.pendingDispatch ? [this.pendingDispatch, ...this.queued] : [...this.queued];
+    const items = this.heldItems();
     if (reason === 'session_close' && this.turnId !== undefined && items.length) {
       appLog('core:chat', 'warn', 'Chat session closed with held messages', {
         meta: { ...this.heldQueueSummary(items), reason: sessionEndReason },
@@ -3122,11 +3122,11 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   /** Hold transport admission and expiry while recovery or its caller owns request bookkeeping. */
   setRecoveryHold(held: boolean): void {
-    if (held) { this.clearIdleTimer(); if (!this.recoveryFreeze) { this.restartRefusalNotified = false; for (const item of this.restartHeldItems()) item.releaseChecks = true; this.recoveryFreeze = this.freezeQueueForStop(); } }
+    if (held) { this.clearIdleTimer(); if (!this.recoveryFreeze) { this.restartRefusalNotified = false; for (const item of this.heldItems()) item.releaseChecks = true; this.recoveryFreeze = this.freezeQueueForStop(); } }
     else {
       if (this.restoredRestartCustody) {
         const held = restartQueues.get(this.restoredRestartCustody);
-        if (held?.target === this) held.items.splice(0, held.items.length, ...this.restartHeldItems());
+        if (held?.target === this) held.items.splice(0, held.items.length, ...this.heldItems());
         restartQueues.delete(this.restoredRestartCustody);
         this.restoredRestartCustody = undefined;
       }
@@ -3226,11 +3226,11 @@ export class ChatAgentRuntime implements AgentRuntime {
     // reconstructed authority from a display snapshot.
   }
 
-  private restartHeldItems(): QueuedMessage[] { return this.pendingDispatch ? [this.pendingDispatch, ...this.queued] : [...this.queued]; }
+  private heldItems(): QueuedMessage[] { return this.pendingDispatch ? [this.pendingDispatch, ...this.queued] : [...this.queued]; }
 
   ownsRestartQueue(custody: ChatRestartCustody): boolean {
     const held = restartQueues.get(custody);
-    const current = this.restartHeldItems();
+    const current = this.heldItems();
     return !this.ended && !held?.ended && !!this.recoveryFreeze && held?.target === this
       && !this.dispatchInFlight && held.items.every((item, index) => current[index] === item);
   }
@@ -3239,7 +3239,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     const custody = this.restoredRestartCustody;
     if (!custody || !this.recoveryFreeze) return;
     const held = restartQueues.get(custody);
-    const current = this.restartHeldItems();
+    const current = this.heldItems();
     if (held?.target !== this || this.dispatchInFlight || !held.items.every((item, index) => current[index] === item)) throw new Error('The held queue cannot be reclaimed after provider dispatch.');
     held.items.splice(0, held.items.length, ...current);
     held.target = undefined;
@@ -3261,7 +3261,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (held.ended) return held.ended;
     if (held.target && held.target !== this) return held.target.endHeldQueueForRestart(custody);
     if (held.target === this && !this.ownsRestartQueue(custody)) throw new Error('Only never-dispatched held input can be ended.');
-    const items = held.target ? this.restartHeldItems() : [...held.items];
+    const items = held.target ? this.heldItems() : [...held.items];
     const result = Object.freeze({ notSentMessageIds: Object.freeze(items.flatMap(item => item.partAdmissions?.map(part => part.messageId) ?? [item.messageId])),
       notSentTaskIds: Object.freeze([...new Set(items.flatMap(item => item.taskIds ?? []))]) });
     held.hadOriginInput ||= this.sessionHadOriginInput;
@@ -3289,7 +3289,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   getRestartNoticeSnapshot(): { turnLive: boolean; lastRealProgressAt: number | null; toolOrHelperRunning: boolean; personVisibleRequestWaiting: boolean; messagesWaiting: number } {
     const evidence = this.detailsRecorder?.read(this.now());
-    const waiting = new Set(this.restartHeldItems().map(item => item.messageId));
+    const waiting = new Set(this.heldItems().map(item => item.messageId));
     for (const id of this.restartCustody?.restoredMessageIds ?? []) waiting.add(id);
     const session = this.session;
     if (session) {
@@ -3336,7 +3336,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private holdRestartQueue(entry: RestartQueueEntry, ids: Record<'unknownMessageIds' | 'unknownTaskIds' | 'provenUnsentMessageIds' | 'provenUnsentTaskIds', Iterable<string>>): ChatRestartCustody {
     const once = (list: Iterable<string>) => Object.freeze([...new Set(list)]);
     // Once the receipt is let go, the entry's own items speak for it, not the runtime that took them.
-    const currentItems = (): QueuedMessage[] => restartQueues.get(custody)?.target?.restartHeldItems() ?? entry.items;
+    const currentItems = (): QueuedMessage[] => restartQueues.get(custody)?.target?.heldItems() ?? entry.items;
     const custody: ChatRestartCustody = Object.freeze({
       get hadOriginInput() { return restartHadOriginInput(entry); },
       get restoredMessageIds() { return Object.freeze(currentItems().map(item => item.messageId)); },
