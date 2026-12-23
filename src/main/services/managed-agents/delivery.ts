@@ -63,6 +63,7 @@ import { isManagedStartRefused, ManagedStartRefused } from './start-refused';
 import { withCodexHelperNote } from './codex-helper-note';
 import {
   blockingErrorMessage,
+  loadStandaloneParts,
   materializeProjectionSummary,
   planManagedPluginProjection,
   type LoadedPluginEntry,
@@ -125,22 +126,7 @@ async function resolveSetup(
   // A setup never chooses a grant-gated skill: what the agent may do decides it, after the person's own skills.
   const setup = { ...base, skills: base.skills.filter((id) => !GRANT_GATED_SKILL_IDS.includes(id)) };
   const granted = agent ? grantedSkills(agent).filter((id) => GRANT_GATED_SKILL_IDS.includes(id)) : [];
-  const out: Resolved = { blocks: [], skills: [], mcps: [], missing: [] };
-  for (const id of setup.blocks) {
-    const head = await service.headContent(id);
-    if (!head || head.content.kind !== 'block') { out.missing.push(id); continue; }
-    out.blocks.push({ id, name: head.entry.name, builtin: head.entry.source.kind === 'builtin', revision: head.entry.headRevision, content: head.content.content });
-  }
-  for (const id of setup.skills) {
-    const head = await service.headContent(id);
-    if (!head || head.content.kind !== 'skill') { out.missing.push(id); continue; }
-    out.skills.push({ id, name: head.entry.name, revision: head.entry.headRevision, builtin: head.entry.source.kind === 'builtin', ...(head.fromRetiredBuiltin && { retiredCopy: true as const }), content: head.content });
-  }
-  for (const id of setup.mcps) {
-    const head = await service.headContent(id);
-    if (!head || head.content.kind !== 'mcp') { out.missing.push(id); continue; }
-    out.mcps.push({ id, name: head.entry.name, revision: head.entry.headRevision, builtin: head.entry.source.kind === 'builtin', content: head.content, droppedEnvValues: head.droppedEnvValues });
-  }
+  const out: Resolved = await loadStandaloneParts(setup, (id) => service.headContent(id));
   const plugins = setup.plugins ?? [];
   // A resolved managed setup has known desired evidence even after its final plugin is removed.
   const loadedPlugins = new Map<string, LoadedPluginEntry>();
