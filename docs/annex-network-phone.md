@@ -119,6 +119,7 @@ Refusals:
 |---|---|---|
 | 403 | `client_certificate_required` | No pinned client certificate. |
 | 403 | `not_a_member` | This phone isn't a member of this desktop's network. Pair again with `network: 1`. |
+| 409 | `removed_from_network` | This desktop was removed from its network, so it takes no new members until the person there chooses Leave network or pairs it again. Nothing was added. `message` is a sentence to show. |
 | 400 | `invalid_json` | The body isn't JSON. |
 | 400 | `invalid_members` | A record isn't well formed, or there are more than 64. Nothing was added. |
 | 413 | `too_large` | Over 512 KB (`maxBytes` says the limit). |
