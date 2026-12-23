@@ -22,17 +22,12 @@ const W = vi.hoisted(() => ({
   isUnlisted: null as null | ((id: string) => Promise<boolean>),
   /** Project paths whose archive is damaged. */
   damaged: new Set<string>(),
-  listener: null as null | ((event: { type: string; agentId?: string; projectPath?: string }) => void),
   userData: '',
 }));
 
-vi.mock('electron', () => ({ app: { getPath: () => W.userData } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./project-store', () => ({
   list: async () => { if (W.listFails) throw new Error('projects.json unreadable'); return W.registered.map((p) => ({ path: p })); },
-}));
-vi.mock('./app-event-bus', () => ({
-  onAppEvent: (l: typeof W.listener) => { W.listener = l; return () => { W.listener = null; }; },
 }));
 vi.mock('./connection-grants', () => ({ forgetConnectionAgent: vi.fn(), forgetConnectionAgents: vi.fn() }));
 vi.mock('./connection-grants-store', () => ({ listAllConnectionDirections: () => [] }));
@@ -61,9 +56,6 @@ vi.mock('./disposed-helper-archive', async (original) => ({
 
 import {
   archiveOldDisposedHelpers,
-  removeDisposedHelpersOf,
-  removeOrphanedDisposedHelpers,
-  removeOrphanedDisposedHelpersOnce,
   retainDisposedHelperChats,
   startDisposedHelperCleanup,
 } from './disposed-helper-cleanup';
@@ -94,138 +86,6 @@ afterEach(() => {
   removeTestTempDirSync(W.userData);
 });
 
-describe('removeDisposedHelpersOf (#3186)', () => {
-  it('removes a deleted orchestrator\'s disposed helpers in its project and others, and theirs, keeping live and unrelated rows', async () => {
-    W.agents.set(A, [
-      row('other-lead'),
-      row('h1', { parentAgentId: 'lead', disposedAt: DISPOSED }),
-      row('h2', { parentAgentId: 'lead' }), // live: delete releases it, never removed here
-      row('h3', { parentAgentId: 'other-lead', disposedAt: DISPOSED }),
-      row('h1-child', { parentAgentId: 'h1', disposedAt: DISPOSED }),
-    ]);
-    W.agents.set(B, [
-      row('x1', { parentAgentId: 'lead', parentProjectPath: A, disposedAt: DISPOSED }),
-      // Same id, but its parent is a `lead` in beta, which isn't the one deleted.
-      row('x2', { parentAgentId: 'lead', disposedAt: DISPOSED }),
-      row('lead'),
-    ]);
-    expect(await removeDisposedHelpersOf(A, 'lead')).toBe(3);
-    expect(ids(A)).toEqual(['other-lead', 'h2', 'h3']);
-    expect(ids(B)).toEqual(['x2', 'lead']);
-  });
-
-  it.each([['the same project', A], ['another', B]])('keeps one a helper still in use, in %s, names as its orchestrator, and those above it', async (_name, home) => {
-    W.agents.set(A, [
-      row('mid', { parentAgentId: 'lead', disposedAt: DISPOSED }), row('low', { parentAgentId: 'mid', disposedAt: DISPOSED }),
-      row('free', { parentAgentId: 'lead', disposedAt: DISPOSED }),
-    ]);
-    W.agents.set(home, [...W.agents.get(home) ?? [], row('live', { parentAgentId: 'low', ...(home !== A && { parentProjectPath: A }) })]);
-    expect(await removeDisposedHelpersOf(A, 'lead')).toBe(1);
-    expect(await removeOrphanedDisposedHelpers()).toEqual({ removed: 0, complete: true });
-    expect(W.removed).toEqual([[A, 'free']]);
-  });
-
-  it('does nothing while the orchestrator is still there, as when a helper is only disposed', async () => {
-    W.agents.set(A, [row('lead', { disposedAt: DISPOSED }), row('h1', { parentAgentId: 'lead', disposedAt: DISPOSED })]);
-    expect(await removeDisposedHelpersOf(A, 'lead')).toBe(0);
-    expect(W.removed).toEqual([]);
-  });
-
-  it('does nothing when the orchestrator\'s project can\'t be read, and skips another unreadable project', async () => {
-    W.agents.set(A, [row('h1', { parentAgentId: 'lead', disposedAt: DISPOSED })]);
-    W.unreadable.add(A);
-    expect(await removeDisposedHelpersOf(A, 'lead')).toBe(0);
-    W.unreadable.clear();
-    W.unreadable.add(B);
-    expect(await removeDisposedHelpersOf(A, 'lead')).toBe(1);
-  });
-
-  it('runs when an agent.deleted event arrives', async () => {
-    W.agents.set(A, [row('h1', { parentAgentId: 'lead', disposedAt: DISPOSED })]);
-    const stop = startDisposedHelperCleanup();
-    W.listener!({ type: 'agent.created', agentId: 'lead', projectPath: A });
-    W.listener!({ type: 'agent.deleted', agentId: 'lead', projectPath: A });
-    await vi.waitFor(() => expect(ids(A)).toEqual([]));
-    stop();
-    expect(W.listener).toBeNull();
-  });
-});
-
-describe('removeOrphanedDisposedHelpers (#3186)', () => {
-  it('removes disposed helpers with no parent or a missing one, through nested helpers, and keeps what it can\'t judge', async () => {
-    W.agents.set(A, [
-      row('lead'),
-      row('kept', { parentAgentId: 'lead', disposedAt: DISPOSED }),
-      row('gone1', { parentAgentId: 'missing', disposedAt: DISPOSED }),
-      row('released', { disposedAt: DISPOSED }),
-      row('plain'),
-    ]);
-    W.agents.set(B, [
-      row('nested', { parentAgentId: 'gone1', parentProjectPath: A, disposedAt: DISPOSED }),
-      row('cross-kept', { parentAgentId: 'lead', parentProjectPath: A, disposedAt: DISPOSED }),
-      // Its parent's project isn't registered: it might come back, so it stays for Settings.
-      row('unregistered', { parentAgentId: 'lead', parentProjectPath: path.join('/work', 'removed'), disposedAt: DISPOSED }),
-    ]);
-    expect(await removeOrphanedDisposedHelpers()).toEqual({ removed: 3, complete: true });
-    expect(ids(A)).toEqual(['lead', 'kept', 'plain']);
-    expect(ids(B)).toEqual(['cross-kept', 'unregistered']);
-  });
-
-  it('leaves helpers whose parent project can\'t be read, and says it wasn\'t complete', async () => {
-    W.agents.set(B, [row('x', { parentAgentId: 'lead', parentProjectPath: A, disposedAt: DISPOSED })]);
-    W.unreadable.add(A);
-    expect(await removeOrphanedDisposedHelpers()).toEqual({ removed: 0, complete: false });
-  });
-
-  it('leaves what a project that was only partly read may still need', async () => {
-    // A's missing row could be `lead`, and one of a live helper that names `led` as its orchestrator.
-    W.agents.set(A, [row('old', { disposedAt: DISPOSED })]);
-    W.agents.set(B, [
-      row('x', { parentAgentId: 'lead', parentProjectPath: A, disposedAt: DISPOSED }),
-      row('led', { orchestration: { allowed: true } as never, disposedAt: DISPOSED }),
-      row('free', { disposedAt: DISPOSED }),
-    ]);
-    W.partial.add(A);
-    expect(await removeOrphanedDisposedHelpers()).toEqual({ removed: 1, complete: false });
-    expect(ids(A)).toEqual(['old']);
-    expect(ids(B)).toEqual(['x', 'led']);
-  });
-
-  it('isn\'t complete when the project list can\'t be read, so the one-time pass runs again', async () => {
-    W.agents.set(A, [row('a', { disposedAt: DISPOSED })]);
-    W.listFails = true;
-    expect(await removeOrphanedDisposedHelpers()).toEqual({ removed: 0, complete: false });
-    await removeOrphanedDisposedHelpersOnce();
-    expect(fs.existsSync(path.join(W.userData, 'disposed-helpers-cleaned.json'))).toBe(false);
-    W.listFails = false;
-    await removeOrphanedDisposedHelpersOnce();
-    expect(ids(A)).toEqual([]);
-    expect(fs.existsSync(path.join(W.userData, 'disposed-helpers-cleaned.json'))).toBe(true);
-  });
-
-  it('leaves the rows of a project whose archive can\'t be written, and still does the others', async () => {
-    W.agents.set(A, [row('stuck', { disposedAt: DISPOSED })]);
-    W.agents.set(B, [row('goes', { disposedAt: DISPOSED })]);
-    W.archiveFails.add(A);
-    expect(await removeOrphanedDisposedHelpers()).toEqual({ removed: 1, complete: true });
-    expect(W.removed).toEqual([[B, 'goes']]);
-  });
-
-  it('runs once, and again only while a project couldn\'t be read', async () => {
-    W.agents.set(A, [row('a', { disposedAt: DISPOSED })]);
-    W.unreadable.add(B);
-    await removeOrphanedDisposedHelpersOnce();
-    expect(ids(A)).toEqual([]);
-    W.agents.set(A, [row('b', { disposedAt: DISPOSED })]);
-    W.unreadable.clear();
-    await removeOrphanedDisposedHelpersOnce();
-    expect(ids(A)).toEqual([]);
-    W.agents.set(A, [row('c', { disposedAt: DISPOSED })]);
-    await removeOrphanedDisposedHelpersOnce();
-    expect(ids(A)).toEqual(['c']);
-  });
-});
-
 describe('archiveOldDisposedHelpers', () => {
   const NOW = Date.parse(DISPOSED) + 30 * 24 * 60 * 60_000;
 
@@ -236,6 +96,29 @@ describe('archiveOldDisposedHelpers', () => {
     W.agents.set(W.dispatcherHelpers, [row('c1', { parentAgentId: 'dispatcher', disposedAt: DISPOSED })]);
     expect(await archiveOldDisposedHelpers(NOW)).toBe(3);
     expect([ids(A), ids(B), ids(W.dispatcherHelpers)]).toEqual([['lead', 'h2'], ['new'], []]);
+  });
+
+  it('keeps those of a deleted orchestrator for the same week, theirs too, and longer while a helper in use names one', async () => {
+    W.agents.set(A, [
+      row('h1', { parentAgentId: 'gone', disposedAt: DISPOSED }), row('h1-child', { parentAgentId: 'h1', disposedAt: DISPOSED }),
+      row('led', { parentAgentId: 'gone', disposedAt: DISPOSED }), row('no-parent', { disposedAt: DISPOSED }),
+    ]);
+    W.agents.set(B, [
+      row('x1', { parentAgentId: 'gone', parentProjectPath: A, disposedAt: DISPOSED }),
+      row('live', { parentAgentId: 'led', parentProjectPath: A }),
+    ]);
+    const week = Date.parse(DISPOSED) + 7 * 24 * 60 * 60_000;
+    expect(await archiveOldDisposedHelpers(week - 1)).toBe(0);
+    expect(await archiveOldDisposedHelpers(week)).toBe(4);
+    expect([ids(A), ids(B)]).toEqual([['led'], ['live']]);
+  });
+
+  it('keeps what a project that was only partly read may still need, and archives the rest', async () => {
+    // One of A's missing rows could be a live helper that names `led` as its orchestrator.
+    W.agents.set(B, [row('led', { orchestration: { allowed: true } as never, disposedAt: DISPOSED }), row('free', { disposedAt: DISPOSED })]);
+    W.partial.add(A);
+    expect(await archiveOldDisposedHelpers(NOW)).toBe(1);
+    expect(ids(B)).toEqual(['led']);
   });
 
   it('does nothing when the project list can\'t be read, and keeps going when one archive can\'t be written', async () => {

@@ -139,11 +139,6 @@ function withOrchestrators(all: readonly DurableAgentConfig[], agents: DurableAg
   return found;
 }
 
-/** The agents that aren't deleted, and every deleted one they still name as their orchestrator. `complete` as below. */
-export function neededByLiveAgents(all: readonly DurableAgentConfig[], complete: boolean): Set<DurableAgentConfig> {
-  return withOrchestrators(all, all.filter((agent) => !isDisposedAgent(agent) || (!complete && !!agent.orchestration)));
-}
-
 /**
  * The deleted helpers that may be archived, per project. One stays while a
  * record that stays names it as its orchestrator, in any project. `complete`:

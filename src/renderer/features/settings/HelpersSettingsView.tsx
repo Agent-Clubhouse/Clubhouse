@@ -1,43 +1,23 @@
 /**
  * App settings, Helpers (#2232): the app-wide cap on running helpers across
- * every orchestrator, the default helper template, and disposed helpers no
- * Helpers card can reach because their orchestrator is gone. Each agent's own
+ * every orchestrator, and the default helper template. Each agent's own
  * switches are in its Orchestration card and on its Helpers settings page.
  * Auto and the difficulty presets are on Smart selection (#3186).
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { readThen } from '../../hooks/useRead';
 import { useBusy } from '../../hooks/useSaving';
-import type { DurableAgentConfig } from '../../../shared/types';
 import { errorText } from '../../../shared/error-text';
 import { MAX_HELPER_LIMIT } from '../../../shared/orchestration-policy';
 import { isListed, type ManagedResult } from '../../../shared/managed-agents-types';
-import { useProjectStore } from '../../stores/projectStore';
-import { isRemoteProjectId } from '../../stores/remoteProjectStore';
-import { Button } from '../../components/Button';
-import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
-import { orphanedDisposed } from '../agents/helpers/helper-model';
-import { sameProjectPath } from '../../utils/project-path';
 import { parseHelperCount, useGlobalHelperCap } from '../agents/helpers/orchestration-hooks';
-import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, SettingsToggleField, settingsHelp, settingsInput } from './SettingsLayout';
+import { SettingsField, SettingsPage, SettingsSection, SettingsToggleField, settingsInput } from './SettingsLayout';
 import { errorText as managedErrorText, managed, unwrap, useManagedTemplates } from '../managed/managedApi';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { reportChromeActionFailed, type ChromeAction } from '../../chrome/telemetry';
 import { OrchestrationIntro } from './OrchestrationIntro';
 import { RemoteHelpersSettingsView } from './RemoteHelpersSettingsView';
-
-interface OrphanRow {
-  projectId: string;
-  projectName: string;
-  projectPath: string;
-  config: DurableAgentConfig;
-}
-
-function formatWhen(iso: string | undefined): string {
-  const t = iso ? Date.parse(iso) : NaN;
-  return Number.isFinite(t) ? new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) : '';
-}
 
 /** One saved choice: read once, shown as soon as it is picked, and put back when the save fails. */
 function useManagedChoice<T>(read: () => Promise<ManagedResult<T>>, write: (value: T) => Promise<ManagedResult<unknown>>, action: ChromeAction) {
@@ -136,70 +116,6 @@ function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }
     });
   };
 
-  const projects = useProjectStore((s) => s.projects);
-  const [orphans, setOrphans] = useState<OrphanRow[] | null>(null);
-  const [removing, setRemoving] = useState<OrphanRow | null>(null);
-  const [clearing, setClearing] = useState<'confirm' | 'busy' | null>(null);
-  const [removeError, setRemoveError] = useState<string | null>(null);
-  const [nonce, setNonce] = useState(0);
-
-  useEffect(() => {
-    let alive = true;
-    const local = projects.filter((p) => !isRemoteProjectId(p.id));
-    Promise.all(local.map(async (p): Promise<DurableAgentConfig[] | null> => {
-      try {
-        const configs: DurableAgentConfig[] = await window.clubhouse.agent.listDurable(p.path);
-        return configs ?? [];
-      } catch {
-        // telemetry-exempt: a project that can't be read lists nothing here.
-        return null;
-      }
-    })).then((lists) => {
-      if (!alive) return;
-      // A helper whose orchestrator is in another project (#2514) is reachable
-      // while that orchestrator is there. A project that couldn't be read
-      // counts as still holding it, so nothing is listed by mistake.
-      const hasParentElsewhere = (c: DurableAgentConfig) => {
-        const i = local.findIndex((p) => sameProjectPath(p.path, c.parentProjectPath!));
-        if (i < 0) return false;
-        const other = lists[i];
-        return other === null || other.some((o) => o.id === c.parentAgentId);
-      };
-      setOrphans(local.flatMap((p, i) => orphanedDisposed(lists[i] ?? [], hasParentElsewhere)
-        .map((config) => ({ projectId: p.id, projectName: p.displayName || p.name, projectPath: p.path, config }))));
-    });
-    return () => { alive = false; };
-  }, [projects, nonce]);
-
-  const remove = useCallback(async (row: OrphanRow) => {
-    setRemoving(null);
-    setRemoveError(null);
-    try {
-      const result = await window.clubhouse.agent.removeDisposed(row.projectPath, row.config.id);
-      if (!result.ok) setRemoveError(result.message);
-    } catch (err) {
-      reportChromeActionFailed('helpers_orphan_remove', err);
-      setRemoveError(errorText(err));
-    }
-    setNonce((n) => n + 1);
-  }, []);
-
-  const clearAll = useCallback(async (rows: OrphanRow[]) => {
-    setClearing('busy');
-    setRemoveError(null);
-    try {
-      const result = await window.clubhouse.agent.removeDisposedMany(rows.map((r) => ({ projectPath: r.projectPath, agentId: r.config.id })));
-      if (result.failed.length > 0) {
-        setRemoveError(`Couldn’t remove ${result.failed.length} of ${rows.length}. ${result.failed[0].message}`);
-      }
-    } catch (err) {
-      reportChromeActionFailed('helpers_orphans_clear_all', err);
-      setRemoveError(errorText(err));
-    }
-    setClearing(null);
-    setNonce((n) => n + 1);
-  }, []);
-
   return (
     <SettingsPage
       title="Helpers"
@@ -235,54 +151,6 @@ function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }
       </SettingsSection>
 
       <DefaultHelperTemplateSection />
-
-      <SettingsSection title="Deleted helpers without an orchestrator" meta={orphans && orphans.length > 0 ? String(orphans.length) : undefined}>
-        <SettingsBlock>
-          {orphans === null ? (
-            <p className={settingsHelp}>Loading…</p>
-          ) : orphans.length === 0 ? (
-            <p className={settingsHelp} data-testid="helpers-orphans-empty">None. Deleted helpers show in their orchestrator’s Helpers card for a week. After that, or when the orchestrator is deleted, Clubhouse archives them.</p>
-          ) : (
-            <>
-              <div className="flex items-center gap-2.5">
-                <p className={`${settingsHelp} min-w-0 flex-1`}>Their orchestrator is gone, or its project isn’t open here.</p>
-                <Button kind="quiet" disabled={clearing !== null} aria-busy={clearing === 'busy'} onClick={() => setClearing('confirm')} data-testid="helpers-orphans-clear-all">
-                  {clearing === 'busy' ? 'Clearing…' : 'Clear all'}
-                </Button>
-              </div>
-              <ul className="flex flex-col" data-testid="helpers-orphans">
-                {orphans.map((row) => (
-                  <li key={`${row.projectId}:${row.config.id}`} className="h-8 flex items-center gap-2.5 text-[13px]" data-testid="helpers-orphan-row">
-                    <span className="text-ctp-text truncate">{row.config.name}</span>
-                    <span className="text-xs text-ctp-overlay1 truncate">{row.projectName}</span>
-                    <span className="text-xs text-ctp-overlay1 whitespace-nowrap">{formatWhen(row.config.disposedAt)}</span>
-                    <Button kind="quiet" className="ml-auto" onClick={() => setRemoving(row)} data-testid="helpers-orphan-remove">Remove</Button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          {removeError && <p className="mt-1.5 text-xs text-ctp-error" role="alert">{removeError}</p>}
-        </SettingsBlock>
-      </SettingsSection>
-
-      <ConfirmDestructiveAction
-        open={removing !== null}
-        title={`Remove ${removing?.config.name ?? ''} for good?`}
-        description={`Its folder is already gone. This removes ${removing?.config.name ?? 'it'} and its session list from Clubhouse. It can’t be undone.`}
-        confirmLabel="Remove"
-        onCancel={() => setRemoving(null)}
-        onConfirm={() => { if (removing) void remove(removing); }}
-      />
-
-      <ConfirmDestructiveAction
-        open={clearing === 'confirm'}
-        title={`Remove all ${orphans?.length ?? 0} deleted helpers for good?`}
-        description="Their folders are already gone. This removes them and their session lists from Clubhouse. It can’t be undone."
-        confirmLabel="Clear all"
-        onCancel={() => setClearing(null)}
-        onConfirm={() => { if (orphans) void clearAll(orphans); }}
-      />
     </SettingsPage>
   );
 }

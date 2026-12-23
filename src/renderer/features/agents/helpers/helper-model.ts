@@ -87,25 +87,6 @@ export function splitHelpers<H extends { config: DurableAgentConfig }>(helpers: 
   };
 }
 
-/**
- * Disposed helpers nobody can reach from a Helpers card: their orchestrator is
- * gone, or they were released before being disposed. `configs` is one
- * project's; a helper whose orchestrator is in another project (#2514) is
- * reachable from that orchestrator's card when `hasParentElsewhere` says the
- * orchestrator is still there, and orphaned otherwise.
- */
-export function orphanedDisposed(
-  configs: readonly DurableAgentConfig[],
-  hasParentElsewhere: (config: DurableAgentConfig) => boolean = () => false,
-): DurableAgentConfig[] {
-  const ids = new Set(configs.map((c) => c.id));
-  return configs.filter((c) => {
-    if (!isDisposedAgent(c)) return false;
-    if (!c.parentAgentId) return true;
-    return c.parentProjectPath ? !hasParentElsewhere(c) : !ids.has(c.parentAgentId);
-  });
-}
-
 // ── Dispose checks ──────────────────────────────────────────────────────
 
 /** Past this an exact count says nothing more (a branch with its whole history unpushed). */

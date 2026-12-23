@@ -229,7 +229,6 @@ it('backs the #4666 read channels with registered host routes', () => {
 it('backs the #4666 write channels with registered host routes', () => {
   const expected: ReadonlyArray<[string, string]> = [
     [IPC.AGENT.REMOVE_DISPOSED, '/api/v1/projects/project/agents/agent/remove-disposed'],
-    [IPC.AGENT.REMOVE_DISPOSED_MANY, '/api/v1/agents/remove-disposed'],
     [IPC.AGENT.TURN_OFF_ORCHESTRATION, '/api/v1/projects/project/agents/agent/turn-off-orchestration'],
     [IPC.AGENT.UPDATE_SESSION_NAME, '/api/v1/agents/agent/sessions/session/name'],
     [IPC.AGENT.SET_GRANT, '/api/v1/projects/project/agents/agent/grants'],
