@@ -3,6 +3,7 @@ import type { CanvasView, CanvasViewAttention, Viewport, Size } from './canvas-t
 import {
   computeMinimapBounds,
   canvasToMinimap,
+  fitToMinimap,
   viewportToCanvasRect,
   minimapToCanvas,
   centerViewportOn,
@@ -31,74 +32,63 @@ interface CanvasMinimapProps {
 
 // ── Tiny SVG icons for minimap view type badges ─────────────────────
 
-function AgentIcon() {
+function BadgeIcon({ children }: { children: React.ReactNode }) {
   return (
     <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+      {children}
+    </svg>
+  );
+}
+
+const BADGE_SHAPES = {
+  agent: (
+    <>
       <rect x="3" y="11" width="18" height="10" rx="2" />
       <circle cx="12" cy="5" r="4" />
-    </svg>
-  );
-}
-
-function FileIcon() {
-  return (
-    <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    </>
+  ),
+  file: (
+    <>
       <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" />
       <polyline points="14 2 14 8 20 8" />
-    </svg>
-  );
-}
-
-function TerminalIcon() {
-  return (
-    <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    </>
+  ),
+  terminal: (
+    <>
       <polyline points="4 17 10 11 4 5" />
       <line x1="12" y1="19" x2="20" y2="19" />
-    </svg>
-  );
-}
-
-function BrowserIcon() {
-  return (
-    <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    </>
+  ),
+  browser: (
+    <>
       <circle cx="12" cy="12" r="10" />
       <line x1="2" y1="12" x2="22" y2="12" />
       <path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z" />
-    </svg>
-  );
-}
-
-function GitIcon() {
-  return (
-    <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    </>
+  ),
+  git: (
+    <>
       <circle cx="12" cy="18" r="3" />
       <circle cx="6" cy="6" r="3" />
       <circle cx="18" cy="6" r="3" />
       <path d="M18 9a9 9 0 01-9 9" />
       <path d="M6 9v3a3 3 0 003 3h6" />
-    </svg>
-  );
-}
-
-function PluginIcon() {
-  return (
-    <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="4" y="4" width="16" height="16" rx="2" />
-    </svg>
-  );
-}
+    </>
+  ),
+  plugin: <rect x="4" y="4" width="16" height="16" rx="2" />,
+};
 
 function viewIcon(view: CanvasView): React.ReactNode {
   if (view.type === 'anchor') return <AnchorIcon size={10} strokeWidth={2.5} />;
-  if (view.type === 'agent') return <AgentIcon />;
+  if (view.type === 'agent') return <BadgeIcon>{BADGE_SHAPES.agent}</BadgeIcon>;
   if (view.type === 'plugin') {
     const pv = view as PluginCanvasView;
     const wt = pv.pluginWidgetType;
-    if (wt.includes('file')) return <FileIcon />;
-    if (wt.includes('terminal') || wt.includes('shell')) return <TerminalIcon />;
-    if (wt.includes('browser') || wt.includes('webview')) return <BrowserIcon />;
-    if (wt.includes('git')) return <GitIcon />;
-    return <PluginIcon />;
+    if (wt.includes('file')) return <BadgeIcon>{BADGE_SHAPES.file}</BadgeIcon>;
+    if (wt.includes('terminal') || wt.includes('shell')) return <BadgeIcon>{BADGE_SHAPES.terminal}</BadgeIcon>;
+    if (wt.includes('browser') || wt.includes('webview')) return <BadgeIcon>{BADGE_SHAPES.browser}</BadgeIcon>;
+    if (wt.includes('git')) return <BadgeIcon>{BADGE_SHAPES.git}</BadgeIcon>;
+    return <BadgeIcon>{BADGE_SHAPES.plugin}</BadgeIcon>;
   }
   return null;
 }
@@ -211,9 +201,7 @@ export function CanvasMinimap({
       if (!el) return;
 
       // Convert pixel delta on minimap to canvas-space delta
-      const scaleX = minimapSize.width / worldBounds.width;
-      const scaleY = minimapSize.height / worldBounds.height;
-      const scale = Math.min(scaleX, scaleY);
+      const { scale } = fitToMinimap(worldBounds, minimapSize);
 
       const dxMinimap = e.clientX - start.mx;
       const dyMinimap = e.clientY - start.my;

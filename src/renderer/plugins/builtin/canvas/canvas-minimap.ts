@@ -109,6 +109,16 @@ export function computeMinimapBounds(
 
 // ── Coordinate mapping ───────────────────────────────────────────────
 
+/** The scale that fits worldBounds into minimapSize, preserving aspect ratio, and the offset that centers it. */
+export function fitToMinimap(worldBounds: MinimapBounds, minimapSize: Size): { scale: number; offsetX: number; offsetY: number } {
+  const scale = Math.min(minimapSize.width / worldBounds.width, minimapSize.height / worldBounds.height);
+  return {
+    scale,
+    offsetX: (minimapSize.width - worldBounds.width * scale) / 2,
+    offsetY: (minimapSize.height - worldBounds.height * scale) / 2,
+  };
+}
+
 /**
  * Map a canvas-space rectangle into minimap pixel coordinates.
  * The minimap preserves aspect ratio and centers the content.
@@ -118,16 +128,7 @@ export function canvasToMinimap(
   worldBounds: MinimapBounds,
   minimapSize: Size,
 ): MinimapRect {
-  // Determine scale that fits worldBounds into minimapSize, preserving aspect ratio
-  const scaleX = minimapSize.width / worldBounds.width;
-  const scaleY = minimapSize.height / worldBounds.height;
-  const scale = Math.min(scaleX, scaleY);
-
-  // Centered offset
-  const renderedW = worldBounds.width * scale;
-  const renderedH = worldBounds.height * scale;
-  const offsetX = (minimapSize.width - renderedW) / 2;
-  const offsetY = (minimapSize.height - renderedH) / 2;
+  const { scale, offsetX, offsetY } = fitToMinimap(worldBounds, minimapSize);
 
   return {
     x: offsetX + (canvasRect.x - worldBounds.x) * scale,
@@ -147,14 +148,7 @@ export function minimapToCanvas(
   worldBounds: MinimapBounds,
   minimapSize: Size,
 ): Position {
-  const scaleX = minimapSize.width / worldBounds.width;
-  const scaleY = minimapSize.height / worldBounds.height;
-  const scale = Math.min(scaleX, scaleY);
-
-  const renderedW = worldBounds.width * scale;
-  const renderedH = worldBounds.height * scale;
-  const offsetX = (minimapSize.width - renderedW) / 2;
-  const offsetY = (minimapSize.height - renderedH) / 2;
+  const { scale, offsetX, offsetY } = fitToMinimap(worldBounds, minimapSize);
 
   return {
     x: worldBounds.x + (minimapX - offsetX) / scale,

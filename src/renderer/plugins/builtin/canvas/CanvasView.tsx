@@ -514,6 +514,24 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
         ? `var(--shadow-depth), 0 0 0 2px rgb(var(--ctp-accent))`
         : `var(--shadow-depth), 0 0 0 1px rgb(var(--ctp-surface2))`;
 
+  // The card's root element, compact or full: selecting it, its menu, and what tests read from it
+  const rootProps = {
+    onMouseDown: (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (e.metaKey || e.ctrlKey) {
+        onToggleSelect();
+      } else if (!isMultiSelected) {
+        onSelect();
+      }
+    },
+    onContextMenu: onViewContextMenu,
+    'data-testid': `canvas-view-${view.id}`,
+    'data-attention': attention?.level,
+    'data-selected': isSelected ? 'true' : undefined,
+    'data-multi-selected': isMultiSelected ? 'true' : undefined,
+    'data-layout-center': isLayoutCenter ? 'true' : undefined,
+  };
+
   // ── Compact anchor strip ──────────────────────────────────────
   if (view.type === 'anchor') {
     const anchorView = view as AnchorCanvasViewType;
@@ -534,23 +552,10 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
           ...(isDragActive && { willChange: 'transform' as const }),
           ...(dragOffset && { transform: `translate(${dragOffset.dx}px, ${dragOffset.dy}px)` }),
         }}
-        onMouseDown={(e) => {
-          e.stopPropagation();
-          if (e.metaKey || e.ctrlKey) {
-            onToggleSelect();
-          } else if (!isMultiSelected) {
-            onSelect();
-          }
-        }}
+        {...rootProps}
         onMouseEnter={() => setAnchorHovered(true)}
         onMouseLeave={() => setAnchorHovered(false)}
-        onContextMenu={onViewContextMenu}
-        data-testid={`canvas-view-${view.id}`}
-        data-attention={attention?.level ?? undefined}
-        data-selected={isSelected ? 'true' : undefined}
-        data-multi-selected={isMultiSelected ? 'true' : undefined}
         data-collapsed={isCollapsedVisually ? 'true' : undefined}
-        data-layout-center={isLayoutCenter ? 'true' : undefined}
       >
         {/* Anchor icon — always visible, acts as drag handle */}
         <div
@@ -638,20 +643,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
         ...(isDragActive && { willChange: 'transform' as const }),
         ...(dragOffset && { transform: `translate(${dragOffset.dx}px, ${dragOffset.dy}px)` }),
       }}
-      onMouseDown={(e) => {
-        e.stopPropagation();
-        if (e.metaKey || e.ctrlKey) {
-          onToggleSelect();
-        } else if (!isMultiSelected) {
-          onSelect();
-        }
-      }}
-      onContextMenu={onViewContextMenu}
-      data-testid={`canvas-view-${view.id}`}
-      data-attention={attention?.level ?? undefined}
-      data-selected={isSelected ? 'true' : undefined}
-      data-multi-selected={isMultiSelected ? 'true' : undefined}
-      data-layout-center={isLayoutCenter ? 'true' : undefined}
+      {...rootProps}
     >
       {/* Layout center indicator */}
       {isLayoutCenter && (

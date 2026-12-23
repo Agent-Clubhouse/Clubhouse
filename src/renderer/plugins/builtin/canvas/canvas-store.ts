@@ -361,19 +361,8 @@ function normalizeCanvasInstance(
     rendererLog('canvas', 'error', `Skipped malformed canvas instance on ${options.source}`, {
       meta: { id: s?.id, error: err instanceof Error ? err.message : String(err) },
     });
-    return {
-      id: s?.id ?? generateCanvasId(),
-      name: s?.name ?? generateCanvasName(),
-      views: [],
-      viewport: { panX: 0, panY: 0, zoom: 1 },
-      nextZIndex: 0,
-      zoomedViewId: null,
-      selectedViewId: null,
-      minimapAutoHide: true,
-      elkAlgorithm: 'layered',
-      elkDirection: 'RIGHT',
-      layoutCenterId: null,
-    };
+    const empty = createCanvasInstance();
+    return { ...empty, id: s?.id ?? empty.id, name: s?.name ?? empty.name };
   }
 }
 

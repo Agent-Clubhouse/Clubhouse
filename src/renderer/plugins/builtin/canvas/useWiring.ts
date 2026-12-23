@@ -21,15 +21,8 @@ export interface WireDragState {
 
 export function isValidWireTarget(source: CanvasView, target: CanvasView): boolean {
   if (target.id === source.id) return false;
-  // Zones can target agents, browsers, group projects, and other zones
-  if (source.type === 'zone' || target.type === 'zone') {
-    if (target.type === 'zone' && source.type === 'zone') return true;
-    if (target.type === 'zone') return true; // agent -> zone
-    if (target.type === 'agent' && (target as AgentCanvasViewType).agentId) return true;
-    if (target.type === 'plugin' && (target as PluginCanvasViewType).pluginWidgetType === 'plugin:browser:webview') return true;
-    if (target.type === 'plugin' && (target as PluginCanvasViewType).pluginWidgetType === 'plugin:group-project:group-project' && target.metadata?.groupProjectId) return true;
-    return false;
-  }
+  // Agents and zones can both target agents, browsers, group projects and zones
+  if (target.type === 'zone') return true;
   if (target.type === 'agent' && (target as AgentCanvasViewType).agentId) return true;
   if (target.type === 'plugin' && (target as PluginCanvasViewType).pluginWidgetType === 'plugin:browser:webview') return true;
   if (target.type === 'plugin' && (target as PluginCanvasViewType).pluginWidgetType === 'plugin:group-project:group-project' && target.metadata?.groupProjectId) return true;
