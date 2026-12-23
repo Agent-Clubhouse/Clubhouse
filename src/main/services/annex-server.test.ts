@@ -3923,7 +3923,8 @@ describe('annex-server', () => {
         const { port, token } = await startAndPair();
         // This server fixture stubs experimental getters; real migration gates have separate coverage.
         const telemetry = await import('../telemetry/settings');
-        vi.spyOn(telemetry, 'getTelemetrySettings').mockReturnValue(structuredClone(telemetry.DEFAULT_TELEMETRY_SETTINGS));
+        const { TELEMETRY_SETTINGS } = await import('../../shared/settings-definitions');
+        vi.spyOn(telemetry, 'getTelemetrySettings').mockReturnValue(structuredClone(TELEMETRY_SETTINGS.defaults));
         const file = path.join(root, 'update-settings.json');
         if (kind === 'corrupt') fs.writeFileSync(file, '{broken');
         if (kind === 'backup-only') fs.writeFileSync(file + '.bak', '{"previewChannel":true}');
@@ -10080,10 +10081,11 @@ describe('annex-server', () => {
         await startAndPair();
         await upgradeControl();
         expect(annexControl._inboundSocketForTesting(MEMBER.fingerprint)).toBeDefined();
-        expect(annexControl.canServe()).toBe(true);
+        const setTarget = vi.spyOn(annexControl, 'setControlTarget');
         annexServer.stop();
         expect(annexControl._inboundSocketForTesting(MEMBER.fingerprint)).toBeUndefined();
-        expect(annexControl.canServe()).toBe(false);
+        expect(setTarget.mock.calls).toEqual([[null]]);
+        setTarget.mockRestore();
       }, 15_000);
     });
   });

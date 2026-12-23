@@ -45,24 +45,8 @@ export const ANTIGRAVITY_PATHS = {
   hooks: '.agents/hooks.json',
 } as const;
 
-/**
- * The person's own Antigravity files, relative to the home folder. Read-only.
- * Only `cliSettings` (allowlisted non-secret fields) and `globalMcp` (server
- * names) are ever parsed; the rest are listed, never read.
- */
-export const ANTIGRAVITY_GLOBAL_PATHS = {
-  cliSettings: '.gemini/antigravity-cli/settings.json',
-  globalMcp: '.gemini/config/mcp_config.json',
-  globalHooks: '.gemini/config/hooks.json',
-  rules: [
-    '.gemini/AGENTS.md',
-    '.gemini/GEMINI.md',
-    '.gemini/config/AGENTS.md',
-    '.gemini/config/GEMINI.md',
-    '.gemini/config/rules',
-  ],
-  skills: ['.gemini/config/skills', '.gemini/antigravity-cli/skills', '.gemini/skills'],
-} as const;
+/** The person's own Antigravity MCP servers file, relative to the home folder. Read-only: only its server names are parsed. */
+export const ANTIGRAVITY_GLOBAL_MCP_PATH = '.gemini/config/mcp_config.json';
 
 /** Whether Clubhouse writes hooks on this platform. Google documents no hook shell for Windows (#3802). */
 export function antigravityHooksSupported(platform: NodeJS.Platform = process.platform): boolean {

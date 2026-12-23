@@ -14,7 +14,6 @@ import {
   broadcastToAllWindows,
   onWindowBroadcast,
   setChannelPolicy,
-  clearChannelPolicy,
   clearAllPolicies,
   flushAllPending,
   flushPendingFor,
@@ -316,19 +315,6 @@ describe('broadcastToAllWindows', () => {
   });
 
   describe('policy management', () => {
-    it('clearChannelPolicy removes throttling for a channel', () => {
-      const win = createMockWindow();
-      mockGetAllWindows.mockReturnValue([win]);
-
-      setChannelPolicy('ch', { intervalMs: 100, merge: true });
-      clearChannelPolicy('ch');
-
-      broadcastToAllWindows('ch', 'data');
-
-      // Should send immediately since policy was cleared
-      expect(win.webContents.send).toHaveBeenCalledWith('ch', 'data');
-    });
-
     it('clearAllPolicies removes all policies', () => {
       const win = createMockWindow();
       mockGetAllWindows.mockReturnValue([win]);

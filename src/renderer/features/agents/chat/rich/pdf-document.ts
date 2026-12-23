@@ -36,8 +36,6 @@ function ensureWorker(): Worker {
   return started;
 }
 
-export type PdfOpenError = 'password' | 'invalid';
-
 export interface OpenedPdf {
   numPages: number;
   /** Draw page `n` (1-based) into `canvas`, fit inside `width` x `height` CSS pixels. */
@@ -45,7 +43,7 @@ export interface OpenedPdf {
   close(): void;
 }
 
-/** Open PDF bytes. Rejects with an Error whose message is a PdfOpenError. */
+/** Open PDF bytes. Rejects with an Error whose message is 'password' or 'invalid'. */
 export async function openPdf(data: Uint8Array): Promise<OpenedPdf> {
   let activeWorker: Worker;
   try { activeWorker = ensureWorker(); }

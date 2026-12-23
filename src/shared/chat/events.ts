@@ -757,8 +757,6 @@ interface ChatEnvelopeBase<T extends ChatEventType> {
   data: ChatEventDataMap[T];
 }
 
-export type ChatEventOf<T extends ChatEventType> = ChatEnvelopeBase<T>;
-
 /** Discriminated union of every chat event. Narrow on `type`. */
 export type ChatEvent = { [T in ChatEventType]: ChatEnvelopeBase<T> }[ChatEventType];
 

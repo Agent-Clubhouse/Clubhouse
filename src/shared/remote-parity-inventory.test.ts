@@ -264,7 +264,7 @@ it('backs the #4140/#4674 logging and read-only app settings channels with regis
   for (const [channel, method, routePath] of expected) {
     expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
   }
-  for (const hostOnlyChannel of [IPC.APP.APPLY_UPDATE, IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE, IPC.APP.RESOLVE_WORKING_AGENT]) {
+  for (const hostOnlyChannel of [IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE, IPC.APP.RESOLVE_WORKING_AGENT]) {
     expect(REMOTE_PARITY_INVENTORY[hostOnlyChannel].kind, hostOnlyChannel).toBe('host-only');
   }
 });
@@ -447,7 +447,6 @@ it('backs all #4677 group-project write and create parity channels with register
   const remoteWrites: ReadonlyArray<[string, string, string]> = [
     [IPC.GROUP_PROJECT.DISMISS_REFUSALS, 'POST', '/api/v1/group-projects/gp/dismiss-refusals'],
     [IPC.GROUP_PROJECT.SAVE_RETENTION_CONFIG, 'POST', '/api/v1/group-projects/gp/retention'],
-    [IPC.GROUP_PROJECT.INJECT_MESSAGE, 'POST', '/api/v1/group-projects/inject-message'],
     [IPC.GROUP_PROJECT.ANSWER_AUTO_JOIN_OFFER, 'POST', '/api/v1/group-projects/gp/auto-join-offer'],
     [IPC.GROUP_PROJECT.SET_OWN_GRANT, 'POST', '/api/v1/group-projects/gp/own-grants'],
     [IPC.GROUP_PROJECT.ADD_MEMBER, 'POST', '/api/v1/group-projects/gp/members/add'],

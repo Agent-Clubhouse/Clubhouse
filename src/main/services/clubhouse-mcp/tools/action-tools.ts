@@ -211,11 +211,11 @@ function onceAt(value: unknown): unknown {
   return at;
 }
 
-/** A whole number in range, the fallback when left out, or invalid_input. */
-function numberIn(v: unknown, field: string, min: number, max: number, fallback: number): number {
+/** A whole number from 0 to `max`, the fallback when left out, or invalid_input. */
+function numberIn(v: unknown, field: string, max: number, fallback: number): number {
   if (v === undefined || v === null) return fallback;
-  if (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max) return v;
-  throw new ActionError('invalid_input', `${field} must be a whole number from ${min} to ${max}.`);
+  if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= max) return v;
+  throw new ActionError('invalid_input', `${field} must be a whole number from 0 to ${max}.`);
 }
 
 function prepareTrigger(raw: unknown, ctx: InputContext): unknown {
@@ -227,9 +227,9 @@ function prepareTrigger(raw: unknown, ctx: InputContext): unknown {
       throw new ActionError('invalid_input', 'A schedule needs a preset (daily, weekdays, weekly or hourly) with hour and minute, or a cron line.');
     }
     const fields = {
-      hour: numberIn(t.hour, 'hour', 0, 23, DEFAULT_PRESET_FIELDS.hour),
-      minute: numberIn(t.minute, 'minute', 0, 59, DEFAULT_PRESET_FIELDS.minute),
-      weekday: numberIn(t.weekday, 'weekday', 0, 6, DEFAULT_PRESET_FIELDS.weekday),
+      hour: numberIn(t.hour, 'hour', 23, DEFAULT_PRESET_FIELDS.hour),
+      minute: numberIn(t.minute, 'minute', 59, DEFAULT_PRESET_FIELDS.minute),
+      weekday: numberIn(t.weekday, 'weekday', 6, DEFAULT_PRESET_FIELDS.weekday),
     };
     t.cron = presetToCron(preset, fields);
   }

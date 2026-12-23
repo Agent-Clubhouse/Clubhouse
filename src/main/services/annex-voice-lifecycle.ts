@@ -19,11 +19,6 @@ export function registerAnnexVoiceLifecycle(next: AnnexVoiceLifecycleTarget): vo
   if (quitting) void next.dispose().catch((): void => undefined);
 }
 
-/** Quit began: no broker is made after this. */
-export function annexVoiceQuitting(): boolean {
-  return quitting;
-}
-
 /** Quit: every paired-device call ends. Awaited by the shutdown. */
 export async function stopAnnexVoice(): Promise<void> {
   quitting = true;

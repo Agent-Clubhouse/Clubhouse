@@ -486,11 +486,6 @@ class BulletinBoard {
     return this.protectedTopics.has(normalizeChannelName(topic));
   }
 
-  /** Return all protected topic names. */
-  getProtectedTopics(): string[] {
-    return [...this.protectedTopics];
-  }
-
   // ── Network copies (#3363) ──────────────────────────────────────────────
 
   /** What a copy needs to catch up from `since`: newer messages, and every id still held. */

@@ -58,7 +58,7 @@ function install() {
     ...w.clubhouse,
     app: { ...(w.clubhouse?.app as object), getExperimentalSettings: vi.fn(async () => ({ [VOICE_DISPATCHER_FLAG]: flag })) },
     voice: {
-      getKeyStatus: vi.fn(), checkKeyAgain: vi.fn(), startSession, stopSession, isDisclosureAccepted, acceptDisclosure, prepare, getUsage,
+      checkKeyAgain: vi.fn(), startSession, stopSession, isDisclosureAccepted, acceptDisclosure, prepare, getUsage,
       onSessionEnded: (l: (e: VoiceSessionEnded) => void) => { ended.add(l); return () => { ended.delete(l); }; },
       onFlagChanged: (l: (enabled: boolean) => void) => { flagListeners.add(l); return () => { flagListeners.delete(l); }; },
       onTranscriptChanged: (l: (changed: VoiceTranscriptChanged) => void) => { wordsListeners.add(l); return () => { wordsListeners.delete(l); }; },

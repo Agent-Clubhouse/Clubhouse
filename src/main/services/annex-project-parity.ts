@@ -122,8 +122,8 @@ function orderFrom(body: unknown): string[] {
   return orderedIds.every(isValidParityId) ? orderedIds : invalidId();
 }
 
-const textFrom = (value: unknown, max = MAX_LAUNCH_WRAPPER_TEXT_LENGTH): string => (
-  typeof value === 'string' && value.length <= max && !value.includes('\0') ? value : invalidBody()
+const textFrom = (value: unknown): string => (
+  typeof value === 'string' && value.length <= MAX_LAUNCH_WRAPPER_TEXT_LENGTH && !value.includes('\0') ? value : invalidBody()
 );
 
 /** Named things, each read with `read`. */

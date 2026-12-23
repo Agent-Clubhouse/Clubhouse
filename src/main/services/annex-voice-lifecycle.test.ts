@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
-  _resetAnnexVoiceLifecycleForTesting, annexVoiceQuitting, recheckAnnexVoice, registerAnnexVoiceLifecycle, stopAnnexVoice, suspendAnnexVoice,
+  _resetAnnexVoiceLifecycleForTesting, recheckAnnexVoice, registerAnnexVoiceLifecycle, stopAnnexVoice, suspendAnnexVoice,
 } from './annex-voice-lifecycle';
 
 function target() {
@@ -36,7 +36,6 @@ describe('annex voice lifecycle', () => {
 
   it('a broker made after quit began is disposed at once', async () => {
     await stopAnnexVoice();
-    expect(annexVoiceQuitting()).toBe(true);
     const t = target();
     registerAnnexVoiceLifecycle(t);
     expect(t.dispose).toHaveBeenCalledTimes(1);

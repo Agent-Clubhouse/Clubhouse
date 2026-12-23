@@ -22,8 +22,8 @@ export interface CoreAppItem {
 }
 
 /** A board above two member nodes, in the stroke style of the Canvas icon. */
-export const groupProjectsIcon = (size = 15) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+export const groupProjectsIcon = (
+  <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <rect x="5" y="3" width="14" height="6" rx="1.5" />
     <path d="M8 9v4M16 9v4" />
     <circle cx="8" cy="16.5" r="3" />
@@ -34,7 +34,7 @@ export const groupProjectsIcon = (size = 15) => (
 /** In the order the row shows them, before More. */
 export const CHROME_CORE_APP_ITEMS: readonly CoreAppItem[] = [
   { id: CANVAS_VIEW_ID, label: 'Canvas', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18M9 9v12" /></svg> },
-  { id: GROUP_PROJECTS_VIEW_ID, label: 'Group Projects', icon: groupProjectsIcon() },
+  { id: GROUP_PROJECTS_VIEW_ID, label: 'Group Projects', icon: groupProjectsIcon },
 ];
 
 export const chromeCoreAppItemFor = (id: string): CoreAppItem | undefined => CHROME_CORE_APP_ITEMS.find((item) => item.id === (id === CANVAS_HUB_VIEW_ID ? CANVAS_VIEW_ID : id));

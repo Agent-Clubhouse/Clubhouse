@@ -250,14 +250,14 @@ let listening = false;
 /** Fired on a card's player when another chat player starts, so the card can let its source go. */
 export const MEDIA_SUPERSEDED = 'chat-media-superseded';
 
-export function installSinglePlayback(doc: Document = document): void {
+export function installSinglePlayback(): void {
   if (listening) return;
   listening = true;
   // `play` doesn't bubble; the capture phase still sees it.
-  doc.addEventListener('play', (e) => {
+  document.addEventListener('play', (e) => {
     const playing = e.target;
     if (!(playing instanceof HTMLMediaElement) || !playing.closest(CHAT_MEDIA_SELECTOR)) return;
-    for (const other of Array.from(doc.querySelectorAll<HTMLMediaElement>('audio, video'))) {
+    for (const other of Array.from(document.querySelectorAll<HTMLMediaElement>('audio, video'))) {
       if (other === playing || !other.closest(CHAT_MEDIA_SELECTOR)) continue;
       if (!other.paused) other.pause();
       // A paused card still holds its source: it closes too.

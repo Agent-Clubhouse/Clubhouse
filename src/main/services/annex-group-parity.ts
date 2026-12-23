@@ -371,7 +371,7 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
     return { saved: true, trimmed };
   });
 
-  // Note: PTY injection does not verify PTY process identity, matching local group-project:inject-message.
+  // Note: PTY injection does not verify PTY process identity.
   const injectMessage = (body: unknown, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async ({ step, check }) => {
     const { agentId, message } = bodyFields(body, ['agentId', 'message']);
     if (!isValidGroupParityId(agentId) || typeof message !== 'string' || message.length === 0) return invalidBody();

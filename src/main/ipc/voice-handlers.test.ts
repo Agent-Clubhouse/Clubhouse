@@ -32,7 +32,7 @@ vi.mock('./voice-group-handlers', () => ({
   noteHandedOverDataPort: group.noteHandedOverDataPort,
   setOneToOneOwnerLookup: (fn: (sessionId: string) => number | null) => { group.lookup = fn; },
 }));
-vi.mock('../services/voice/voice-credentials', () => ({ getVoiceKeyStatus: vi.fn(), checkVoiceKeyAgain: vi.fn(), isVoiceEnabled: () => gates.voice, isVoiceAzureEnabled: () => false }));
+vi.mock('../services/voice/voice-credentials', () => ({ checkVoiceKeyAgain: vi.fn(), isVoiceEnabled: () => gates.voice, isVoiceAzureEnabled: () => false }));
 vi.mock('../services/voice/disclosure', () => ({ isVoiceDisclosureAccepted: () => gates.disclosure, acceptVoiceDisclosure: vi.fn() }));
 vi.mock('../services/voice/voice-session-service', () => ({
   startVoiceSession: svc.start,

@@ -3442,7 +3442,8 @@ async function handleIconRequest(req: http.IncomingMessage, res: http.ServerResp
  * registration completes, so a brief poll avoids the race where
  * broadcastSnapshotRefresh() builds a snapshot showing 'sleeping'.
  */
-async function waitForAgentRunning(agentId: string, maxAttempts = 10, intervalMs = 100): Promise<void> {
+async function waitForAgentRunning(agentId: string): Promise<void> {
+  const maxAttempts = 10, intervalMs = 100;
   for (let i = 0; i < maxAttempts; i++) {
     if (isAgentRunning(agentId)) {
       return;

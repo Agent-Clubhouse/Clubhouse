@@ -41,7 +41,7 @@ import { ChatView } from '../../features/agents/chat/ChatView';
 import { reduceChatEvent, createChatViewState, foldChatEvents, useChatStore } from '../../stores/chatStore';
 import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import type { Agent, AgentDetailedStatus, SatelliteSnapshot } from '../../../shared/types';
-import { CHAT_CONTRACT_VERSION, type ChatEvent, type ChatEventOf } from '../../../shared/chat';
+import { CHAT_CONTRACT_VERSION, type ChatEvent } from '../../../shared/chat';
 import type { GrantRequest } from '../../../shared/grant-requests';
 
 async function renderSidebar(ui: React.ReactElement) {
@@ -1037,7 +1037,7 @@ describe('Needs you selection is consumed once after its request hydrates (#5261
       ...(chat ? { chatRequestId: `chat-${letter}` } : {}),
     };
   }
-  function event(letter: string, index: number): ChatEventOf<'permission_request'> {
+  function event(letter: string, index: number): Extract<ChatEvent, { type: 'permission_request' }> {
     return {
       v: CHAT_CONTRACT_VERSION, agentId: 'helper-l', sessionId: 'selection-session', seq: index + 2, ts: NOW + index,
       type: 'permission_request', data: {

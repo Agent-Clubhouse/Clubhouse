@@ -81,7 +81,7 @@ describe('Annex Network channel (#3060)', () => {
     ws.deliver({ v: 1, type: 'members', members: [remote], removals: [] });
     expect(ws.closed).toBeNull();
     expect(channel.connectedMembers()).toEqual(new Set([FP]));
-    expect(channel.memberViews().get(FP)).toMatchObject({ member: { name: 'Studio' }, members: [{ fingerprint: FP }] });
+    expect(channel.listMembers()).toEqual([expect.objectContaining({ fingerprint: FP, name: 'Studio', memberCount: 1 })]);
     expect(heard).toHaveBeenCalledTimes(2);
     expect(heard).toHaveBeenCalledWith(FP, expect.objectContaining({ type: 'members' }));
     expect(channel.localMembers().map((m) => m.fingerprint)).toEqual([SELF_FP, FP]);
@@ -255,10 +255,13 @@ describe('Annex Network channel (#3060)', () => {
   it('forgets what a device said once it is removed and its channels closed', () => {
     const ws = open();
     ws.deliver(hello);
-    expect(channel.memberViews().has(FP)).toBe(true);
+    expect(channel.listMembers().map((m) => m.fingerprint)).toEqual([FP]);
+    const peer = peers.get(FP)!;
     peers.delete(FP);
     channel.closeFor(FP);
-    expect(channel.memberViews().has(FP)).toBe(false);
+    // Paired again, it is listed only once it has said something new.
+    peers.set(FP, peer);
+    expect(channel.listMembers()).toEqual([]);
   });
 
   it('refuses a first message that is not hello, and a second hello', () => {

@@ -675,11 +675,6 @@ class GroupProjectHostService {
     }
   }
 
-  /** Current verified board incarnation for this group project, or null when held/missing. */
-  async boardIncarnationOf(id: string): Promise<string | null> {
-    return (await this.deliveryIdentity(id)).boardIncarnation;
-  }
-
   private replicaStateHold(id: string, state: HostState): GroupProjectDeliveryHold | null {
     const integrity = this.replicaIntegrityHolds.get(id);
     if (integrity) return integrity;
@@ -1713,11 +1708,6 @@ class GroupProjectHostService {
       if (!(await board.hasTopic(name)) || !board.isTopicProtected(name)) return false;
     }
     return true;
-  }
-
-  /** Single joins share the same admission transaction as automatic batches. */
-  async ensureMemberAdmission(id: string, name: string, address: string): Promise<void> {
-    return this.ensureMemberAdmissions(id, [{ name, address }]);
   }
 
   /** One sequenced board change per reconcile, with fresh membership checked under its lock. */

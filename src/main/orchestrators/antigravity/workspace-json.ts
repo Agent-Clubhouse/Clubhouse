@@ -42,7 +42,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { app } from 'electron';
-import { ANTIGRAVITY_GLOBAL_PATHS } from '../../../shared/providers/antigravity';
+import { ANTIGRAVITY_GLOBAL_MCP_PATH } from '../../../shared/providers/antigravity';
 import { keyedSerialQueue } from '../../util/serial-queue';
 import { cutRanges, memberOf, parseJsonc, type JsoncNode } from './profile-reads';
 
@@ -365,7 +365,7 @@ async function safeTarget(worktree: string, relFile: string, home: string = os.h
   }
   const fileStat = await lstatOrNull(file);
   if (fileStat && (fileStat.isSymbolicLink() || !fileStat.isFile())) throw unsafe(relFile, 'the file is a link or not a regular file');
-  const gemini = path.join(home, ANTIGRAVITY_GLOBAL_PATHS.globalMcp.split('/')[0]);
+  const gemini = path.join(home, ANTIGRAVITY_GLOBAL_MCP_PATH.split('/')[0]);
   const realGemini = await fsp.realpath(gemini).catch(() => path.resolve(gemini));
   if (within(dir, realGemini)) throw unsafe(relFile, 'the target is inside the Antigravity profile folder');
   return { file, dir };

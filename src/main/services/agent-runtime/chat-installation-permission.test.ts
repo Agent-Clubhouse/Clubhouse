@@ -95,7 +95,7 @@ describe('per-agent installation permission decisions (off)', () => {
       expect(snapshot.pendingPermissionIds).toEqual(['']);
       expect(JSON.stringify([result, snapshot])).not.toContain(requestId);
       const [placeholder] = snapshot.pendingPermissionIds;
-      expect(queue.getPermission(placeholder)).toBeUndefined();
+      expect(queue.listPending().some((entry) => entry.requestId === placeholder)).toBe(false);
       expect(queue.installationPrompt(agentId, placeholder, 'viewer')).toBeUndefined();
       expect(queue.cancelPermission(placeholder, 'fixture', agentId)).toBe(false);
       await expect(runtime.respondPermission(placeholder, optionId)).rejects.toBeInstanceOf(PendingChatRequestError);

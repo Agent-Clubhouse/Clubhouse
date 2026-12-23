@@ -29,7 +29,7 @@ function sameRequest(a: SpawnAgentParams, b: SpawnAgentParams): boolean {
     && a.agentId === b.agentId && a.kind === b.kind
     && path.resolve(a.projectPath) === path.resolve(b.projectPath) && path.resolve(a.cwd) === path.resolve(b.cwd)
     && a.model === b.model && a.orchestrator === b.orchestrator && !!a.resume === !!b.resume && a.sessionId === b.sessionId
-    && a.systemPrompt === b.systemPrompt && a.maxTurns === b.maxTurns && a.maxBudgetUsd === b.maxBudgetUsd
+    && a.systemPrompt === b.systemPrompt
     && a.sandbox === b.sandbox && a.approvalPolicy === b.approvalPolicy && a.effort === b.effort && a.contextWindow === b.contextWindow
     && a.agentFile === b.agentFile && a.agentSource === b.agentSource && a.parentAgentId === b.parentAgentId
     && !!a.interactive === !!b.interactive && !!a.headless === !!b.headless && !!a.strictManagedDelivery === !!b.strictManagedDelivery

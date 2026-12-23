@@ -50,7 +50,7 @@ import { builtinPart, ManagedError, withClubhouseSetup, type ManagedAgentsServic
 import { BUILTIN_BLOCK_IDS, withWorkingIdentity } from './builtins';
 import { MANAGED_SKILLS_MANIFEST, skillsFolderOf } from '../../../shared/skills-folder';
 import { helperTemplateFor } from './helpers';
-import { ANTIGRAVITY_GLOBAL_PATHS, ANTIGRAVITY_PATHS } from '../../../shared/providers/antigravity';
+import { ANTIGRAVITY_GLOBAL_MCP_PATH, ANTIGRAVITY_PATHS } from '../../../shared/providers/antigravity';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import {
   commitAntigravityInstructions,
@@ -1425,7 +1425,7 @@ async function planAntigravityMcpMerge(worktree: string, servers: Record<string,
     const realWorktree = await fsp.realpath(worktree);
     const parts = MCP.split('/');
     const file = path.join(realWorktree, ...parts);
-    const gemini = path.join(os.homedir(), ANTIGRAVITY_GLOBAL_PATHS.globalMcp.split('/')[0]);
+    const gemini = path.join(os.homedir(), ANTIGRAVITY_GLOBAL_MCP_PATH.split('/')[0]);
     const realGemini = await fsp.realpath(gemini).catch(() => path.resolve(gemini));
     if (isWithin(realGemini, path.dirname(file))) {
       return fail(MCP, 'unsafe_path', 'the target is inside the Antigravity profile folder');

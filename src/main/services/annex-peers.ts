@@ -637,19 +637,6 @@ export function unlockPairing(source?: string): void {
   appLog('core:annex', 'info', 'Pairing unlocked', { meta: { source: source || 'all' } });
 }
 
-/**
- * Check if any source is currently locked.
- */
-export function isPairingLocked(): boolean {
-  const now = Date.now();
-  for (const entry of bruteForceState.values()) {
-    if (entry.attempts >= MAX_TOTAL_ATTEMPTS && entry.lockedUntil > now) {
-      return true;
-    }
-  }
-  return false;
-}
-
 // ---------------------------------------------------------------------------
 // Test helpers
 // ---------------------------------------------------------------------------

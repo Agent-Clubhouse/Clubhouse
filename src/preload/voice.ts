@@ -35,8 +35,6 @@ import {
  */
 export const voice = {
   voice: {
-    getKeyStatus: (): Promise<VoiceKeyStatus> =>
-      ipcRenderer.invoke(IPC.VOICE.GET_KEY_STATUS),
     checkKeyAgain: (): Promise<VoiceKeyStatus> =>
       ipcRenderer.invoke(IPC.VOICE.CHECK_KEY_AGAIN),
     /** Only the media offer (and optional main-issued dataPortId) crosses to main, rebuilt from known fields. */

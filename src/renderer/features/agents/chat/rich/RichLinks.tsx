@@ -136,12 +136,15 @@ function makeTokenNode(doc: Document, token: LinkToken, text: string, repo: stri
   return a;
 }
 
-/** `relabel`: show a GitHub URL as its compact label; off for tool output, which stays as printed. */
-export function linkMatcher(repo: string | null, shorthand: boolean, relabel = shorthand): TextMatcher {
+/**
+ * `shorthand`: match `#123` and the like, and show a GitHub URL as its compact
+ * label. Off for tool output, which stays as printed.
+ */
+export function linkMatcher(repo: string | null, shorthand: boolean): TextMatcher {
   return (text) => findLinkTokens(text, { repo, shorthand }).map((t) => ({
     start: t.start,
     end: t.end,
-    make: (doc: Document) => makeTokenNode(doc, t, text.slice(t.start, t.end), repo, relabel),
+    make: (doc: Document) => makeTokenNode(doc, t, text.slice(t.start, t.end), repo, shorthand),
   }));
 }
 

@@ -873,7 +873,7 @@ describe('a copy of a group project hosted on another machine (#3363)', () => {
     const admission = vi.spyOn(groupProjectHost, 'ensureMemberAdmissions');
     const commit = vi.spyOn(groupProjectHost as unknown as { commit: (...args: unknown[]) => unknown }, 'commit');
     await start();
-    await groupProjectHost.ensureMemberAdmission('gp_remote', 'dev', `dev@${SELF}`);
+    await groupProjectHost.ensureMemberAdmissions('gp_remote', [{ name: 'dev', address: `dev@${SELF}` }]);
     expect(admission).toHaveBeenCalledTimes(1); // direct probe only: reconcile never admits a replica
     expect(commit).not.toHaveBeenCalled();
     expect(await groupProjectHost.readTopic('gp_remote', 'system')).toEqual([]);

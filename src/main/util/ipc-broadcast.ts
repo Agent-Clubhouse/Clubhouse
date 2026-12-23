@@ -48,13 +48,6 @@ export function setChannelPolicy(channel: string, policy: ThrottlePolicy): void 
 }
 
 /**
- * Remove a previously registered throttle policy.
- */
-export function clearChannelPolicy(channel: string): void {
-  channelPolicies.delete(channel);
-}
-
-/**
  * Remove all registered throttle policies.
  */
 export function clearAllPolicies(): void {

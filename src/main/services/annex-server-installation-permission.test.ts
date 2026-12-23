@@ -217,7 +217,6 @@ describe('per-agent installation permission prompts (off)', () => {
       expect(JSON.stringify(live)).not.toContain(marker + key);
     }
     clean(denied.frames, removed.frames);
-    expect(queue.getPermission(live.requestId)).toBeUndefined();
     expect(queue.listPendingForAgent('other')).toEqual([]);
     expect(queue.listPending()).toEqual([]);
     expect(runtime.listPendingPermissions()).toEqual([]);
@@ -519,7 +518,7 @@ describe('per-agent installation permission prompts (off)', () => {
     await prompt();
     const [{ requestId }] = reader.prompts();
     expect(shared).toHaveBeenCalledTimes(1);
-    expect(queue.getPermission(requestId)?.chatRequestId).toBe(native);
+    expect(queue.listPending().find((entry) => entry.requestId === requestId)?.chatRequestId).toBe(native);
     expect(runtime.getPendingSnapshot().pendingPermissionIds).toEqual([native]);
     expect(runtime.listPendingPermissions()[0].requestId).toBe(native);
     expect((await request(requestId)).status).toBe(200);

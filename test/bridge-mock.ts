@@ -358,7 +358,6 @@ export function createBridgeMock() {
       saveUpdateSettings: asyncNoop,
       checkForUpdates: asyncNoop,
       getUpdateStatus: async () => ({ state: 'idle' }),
-      applyUpdate: asyncNoop,
       getPendingReleaseNotes: async () => null,
       clearPendingReleaseNotes: asyncNoop,
       getVersionHistory: async () => [],
@@ -895,7 +894,6 @@ export function createBridgeMock() {
       remoteScopeApplyOutcome: async () => { throw new Error('No scope apply outcome fixture'); },
       remoteScopePreview: async (_host: string, groupProjectId: string, scope: unknown) => ({ version: 1, target: { groupProjectId }, scope, leaving: [], returning: [] }),
       setScope: async (id: string) => ({ project: { id }, left: [] }),
-      injectMessage: async () => true,
       listMembers: async (groupProjectId: string) => ({ groupProjectId, managed: true, autoJoin: true, members: [], excluded: [] }),
       addMember: async (groupProjectId: string) => ({ groupProjectId, managed: true, autoJoin: true, members: [], excluded: [] }),
       excludeMember: async (groupProjectId: string) => ({ groupProjectId, managed: true, autoJoin: true, members: [], excluded: [] }),
@@ -971,7 +969,6 @@ export function createBridgeMock() {
       readForNavigation: vi.fn(async () => { throw new Error('Canvas is unavailable in the test fixture.'); }),
     },
     voice: {
-      getKeyStatus: async () => ({ enabled: false, key: 'missing' as const, keySource: { source: 'env' as const, name: 'OPENAI_API_KEY' } }),
       checkKeyAgain: async () => ({ enabled: false, key: 'missing' as const, keySource: { source: 'env' as const, name: 'OPENAI_API_KEY' } }),
       startSession: async () => ({ ok: false as const, code: 'off' as const, message: 'Voice is turned off in Dispatcher settings.' }),
       stopSession: asyncNoop,

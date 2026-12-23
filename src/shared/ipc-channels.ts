@@ -419,7 +419,6 @@ export const IPC = {
     SAVE_UPDATE_SETTINGS: 'app:save-update-settings',
     CHECK_FOR_UPDATES: 'app:check-for-updates',
     GET_UPDATE_STATUS: 'app:get-update-status',
-    APPLY_UPDATE: 'app:apply-update',
     UPDATE_STATUS_CHANGED: 'app:update-status-changed',
     GET_APP_UPDATE_REQUEST: 'app:get-update-request',
     CANCEL_APP_UPDATE_REQUEST: 'app:cancel-update-request',
@@ -777,7 +776,6 @@ export const IPC = {
     REMOTE_SCOPE_PREVIEW: 'group-project:remote-scope-preview',
     REMOTE_SCOPE_APPLY: 'group-project:remote-scope-apply',
     REMOTE_DELETE: 'group-project:remote-delete',
-    INJECT_MESSAGE: 'group-project:inject-message',
     /** Members, exclusions and the auto-join offer, from the membership record (#3357). */
     LIST_MEMBERS: 'group-project:list-members',
     /** Add an agent (removes its exclusion). */
@@ -981,9 +979,7 @@ export const IPC = {
   },
   /** Experimental voice chat with the Dispatcher. No channel takes or returns a key. */
   VOICE: {
-    /** Whether OPENAI_API_KEY is in the environment. Never the key. */
-    GET_KEY_STATUS: 'voice:get-key-status',
-    /** Re-reads the login shell for voice only; other features keep the launch environment. */
+    /** Re-reads the login shell for voice only; other features keep the launch environment. Answers whether OPENAI_API_KEY is in it, never the key. */
     CHECK_KEY_AGAIN: 'voice:check-key-again',
     /** Renderer → main: the media offer ({ transport: 'webrtc', offerSdp }), and nothing else. Answers a VoiceStartResult. */
     START_SESSION: 'voice:start-session',

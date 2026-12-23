@@ -140,8 +140,6 @@ export interface SpawnAgentParams extends ExecutionPolicy {
   systemPrompt?: string;
   allowedTools?: string[];
   orchestrator?: OrchestratorId;
-  maxTurns?: number;
-  maxBudgetUsd?: number;
   freeAgentMode?: boolean;
   /** Access (#2761): the level to start at. Wins over `freeAgentMode` and `permissionMode`, which are derived from it. */
   access?: AccessLevel;

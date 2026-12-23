@@ -91,7 +91,7 @@ describe('resolveHelperOwner', () => {
 
   it('skips a disposed or skipped owner for the one above, then the Dispatcher', async () => {
     add({ id: 'orch', name: 'Orch', parentAgentId: 'lead', disposedAt: '2026-12-02T00:00:00.000Z' });
-    expect(await resolveHelperOwner('h1')).toEqual({ ownerId: 'lead', ownerName: 'Lead', viaChain: true });
+    expect(await resolveHelperOwner('h1')).toEqual({ ownerId: 'lead', ownerName: 'Lead' });
     expect(await resolveHelperOwner('h1', new Set(['lead']))).toEqual({ ownerId: 'disp', ownerName: 'Dispatcher', fallback: 'dispatcher' });
     disp.id = null;
     expect(await resolveHelperOwner('h1', new Set(['lead']))).toBeNull();

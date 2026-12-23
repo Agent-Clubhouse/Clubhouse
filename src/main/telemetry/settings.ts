@@ -69,8 +69,6 @@ export interface TelemetrySettings extends TelemetrySettingsFile {
   legacyDestination?: LegacyDestination;
 }
 
-export const DEFAULT_TELEMETRY_SETTINGS: TelemetrySettings = { ...TELEMETRY_SETTINGS.defaults };
-
 /** The Phase 2 flat fields, before the destinations list. */
 interface Phase2Fields {
   enabled?: unknown;

@@ -111,8 +111,8 @@ export function getDestinationStartError(id: string): string | undefined {
 }
 
 /** The level the SDK records at for these settings: the most verbose enabled destination. */
-export function configuredRecordingLevel(settings: TelemetrySettings = getTelemetrySettings()): TelemetryLevel {
-  return recordingLevel(enabledDestinations(settings).map((d) => d.level));
+export function configuredRecordingLevel(): TelemetryLevel {
+  return recordingLevel(enabledDestinations(getTelemetrySettings()).map((d) => d.level));
 }
 
 const START_ERRORS: Record<string, string> = {

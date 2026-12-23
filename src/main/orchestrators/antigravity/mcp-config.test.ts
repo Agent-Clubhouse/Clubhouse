@@ -15,7 +15,7 @@ vi.mock('../../services/log-service', () => ({ appLog: vi.fn() }));
 
 import {
   awaitAuthenticatedBridge, AntigravityMcpConfigError,
-  bridgeMemberText, checkClubhouseCollisions, CREATED_SKELETON, fileReceiptStore,
+  checkClubhouseCollisions, CREATED_SKELETON, fileReceiptStore,
   findClubhouseCollision, isAntigravityWorkspaceMcpPath, managedMemberText, memoryReceiptStore,
   mergeAntigravityMcpServers, mergeAntigravityWorkspaceMcp, restoreAntigravityWorkspaceMcp,
   setAntigravityReceiptStore, type BridgeIdentityDeps, type ReceiptStore,
@@ -26,6 +26,8 @@ import { injectClubhouseMcp, getBridgeScriptPath } from '../../services/clubhous
 
 const BRIDGE = '/app/.webpack/main/bridge/clubhouse-mcp-bridge.js';
 const OLD_BRIDGE = '/old/build/bridge/clubhouse-mcp-bridge.js';
+/** The line Clubhouse writes for its bridge. No env: no nonce, no identity. */
+const BRIDGE_LINE = `"clubhouse": {"command": "node", "args": ["${BRIDGE}"]}`;
 
 /** A user file with a BOM, comments, a trailing comma, odd spacing and extra keys. */
 const USER_FILE = '﻿{\n  // my servers\n  "mcpServers": {\n    "github": { "command": "gh-mcp", "env": { "TOKEN": "${GH_TOKEN}" } }, /* keep */\n    "docs": {"serverUrl": "https://example.test/mcp", "headers": {"X-Key": "abc"}},\n  },\n  "extra": [1, 2, 3]\n}\n';
@@ -37,7 +39,7 @@ describe('text primitives', () => {
     containers: original.includes('mcpServers') ? [] : ['mcpServers'],
   });
   const all = () => true;
-  const line = bridgeMemberText(BRIDGE);
+  const line = BRIDGE_LINE;
 
   it.each([
     ['user file with BOM, comments, trailing comma and extra keys', USER_FILE],
@@ -109,7 +111,7 @@ describe('workspace files on disk', () => {
   it('merge, then restore, is byte-identical and leaves no receipt', async () => {
     await writeUserFile();
     expect(await mergeAntigravityWorkspaceMcp(worktree, opts())).toEqual({ file, created: false });
-    expect(await read()).toContain(bridgeMemberText(BRIDGE));
+    expect(await read()).toContain(BRIDGE_LINE);
     expect(await read()).not.toMatch(/NONCE|AGENT_ID|FALLBACK/);
     expect(await restoreAntigravityWorkspaceMcp(file, opts())).toBe('restored');
     expect(await read()).toBe(USER_FILE);
@@ -126,7 +128,7 @@ describe('workspace files on disk', () => {
 
   it('a file and folder Clubhouse created are removed; a server the person added keeps the file', async () => {
     expect(await mergeAntigravityWorkspaceMcp(worktree, opts())).toEqual({ file, created: true });
-    expect(await read()).toBe(`{\n  "mcpServers": {\n    ${bridgeMemberText(BRIDGE)}}\n}\n`);
+    expect(await read()).toBe(`{\n  "mcpServers": {\n    ${BRIDGE_LINE}}\n}\n`);
     expect(await restoreAntigravityWorkspaceMcp(file, opts())).toBe('deleted');
     expect(fs.existsSync(path.dirname(file))).toBe(false);
 
@@ -191,7 +193,7 @@ describe('workspace files on disk', () => {
   });
 
   it('identical bytes created by someone else confer no ownership', async () => {
-    await writeUserFile((insertLines(USER_FILE, 'mcpServers', [bridgeMemberText(BRIDGE)]) as { text: string }).text);
+    await writeUserFile((insertLines(USER_FILE, 'mcpServers', [BRIDGE_LINE]) as { text: string }).text);
     const before = await read();
     await expect(mergeAntigravityWorkspaceMcp(worktree, opts())).rejects.toMatchObject({ code: 'collision' });
     expect(await restoreAntigravityWorkspaceMcp(file, opts())).toMatchObject({ repair: expect.any(String) });
@@ -249,7 +251,7 @@ describe('workspace files on disk', () => {
     await mergeAntigravityWorkspaceMcp(worktree, { bridgeScriptPath: BRIDGE });
     expect((await read()).match(/clubhouse-mcp-bridge\.js/g)).toHaveLength(1);
     await configPipeline.restoreForAgent('agent-a');
-    expect(await read()).toContain(bridgeMemberText(BRIDGE));
+    expect(await read()).toContain(BRIDGE_LINE);
     await configPipeline.restoreForAgent('agent-b');
     expect(await read()).toBe(USER_FILE);
   });
@@ -264,13 +266,13 @@ describe('workspace files on disk', () => {
     await configPipeline.snapshotFile('agent-b', file);
     await mergeAntigravityWorkspaceMcp(worktree, { bridgeScriptPath: BRIDGE });
     await configPipeline.restoreForAgent('agent-a');
-    expect(await read()).toContain(bridgeMemberText(BRIDGE));
+    expect(await read()).toContain(BRIDGE_LINE);
     await configPipeline.restoreForAgent('agent-b');
     expect(await read()).toBe(USER_FILE);
   });
 
   it('an interrupted start\'s own line is refused with a repair hint, not adopted (QA M1)', async () => {
-    await writeUserFile((insertLines(USER_FILE, 'mcpServers', [bridgeMemberText(BRIDGE)]) as { text: string }).text);
+    await writeUserFile((insertLines(USER_FILE, 'mcpServers', [BRIDGE_LINE]) as { text: string }).text);
     await expect(mergeAntigravityWorkspaceMcp(worktree, opts())).rejects.toThrow(/interrupted Clubhouse start/);
   });
 

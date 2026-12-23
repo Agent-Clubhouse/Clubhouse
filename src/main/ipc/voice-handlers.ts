@@ -42,7 +42,7 @@ import {
   type VoiceStartResult,
   type VoiceUsageToday,
 } from '../../shared/voice';
-import { checkVoiceKeyAgain, getVoiceKeyStatus, isVoiceAzureEnabled, isVoiceEnabled } from '../services/voice/voice-credentials';
+import { checkVoiceKeyAgain, isVoiceAzureEnabled, isVoiceEnabled } from '../services/voice/voice-credentials';
 import { recheckAnnexVoice } from '../services/annex-voice-lifecycle';
 import { grantMicToken, lastMicDecision, revokeMicToken } from '../services/voice/mic-token';
 import { watchLiveTranscript } from '../services/voice/voice-call-log';
@@ -227,7 +227,8 @@ async function follow(sender: WebContents, sessionId: string, dataPortId: string
   });
 }
 
-function platformName(platform: string = process.platform): VoiceMicStatus['platform'] {
+function platformName(): VoiceMicStatus['platform'] {
+  const { platform } = process;
   return platform === 'darwin' || platform === 'win32' || platform === 'linux' ? platform : 'other';
 }
 
@@ -273,7 +274,6 @@ const dataPortArg = objectArg<{ portId: string }>({
 export function registerVoiceHandlers(): void {
   // Only the window that owns a 1:1 call may turn it into a group call.
   setOneToOneOwnerLookup((sessionId) => (owner !== null && owner.sessionId === sessionId ? owner.senderId : null));
-  handleNoArgs(IPC.VOICE.GET_KEY_STATUS, () => getVoiceKeyStatus());
   handleNoArgs(IPC.VOICE.CHECK_KEY_AGAIN, async () => {
     if (azureEnabled()) {
       const backends = await voiceBackends();

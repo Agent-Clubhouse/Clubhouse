@@ -420,11 +420,6 @@ export function setControlTarget(next: ControlTarget | null): void {
   }
 }
 
-/** Whether this machine can be a target now (its server is running). */
-export function canServe(): boolean {
-  return target !== null;
-}
-
 // ---------------------------------------------------------------------------
 // Seen-cache (target)
 // ---------------------------------------------------------------------------

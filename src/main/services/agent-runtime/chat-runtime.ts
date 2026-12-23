@@ -2209,7 +2209,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         });
         return { delivery: 'queued', messageId: tail.messageId };
       }
-      const preamble = prebuiltPreamble ?? this.withSystemPrompt([], caps);
+      const preamble = prebuiltPreamble ?? this.systemPromptBlocks(caps);
       const item: QueuedMessage = {
         ...this.queuedMessage(messageId, blocks, opts, federationInputs),
         preamble,
@@ -2236,7 +2236,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
 
     // The transcript reaches only the model; the chat shows and saves the person's own words.
-    const preamble = this.withSystemPrompt([], caps);
+    const preamble = this.systemPromptBlocks(caps);
     const outgoing = [...preamble, ...(voiceContext.length ? [...voiceCallBlocks(voiceContext), ...blocks] : blocks)];
 
     const preparation = Symbol();
@@ -2665,12 +2665,12 @@ export class ChatAgentRuntime implements AgentRuntime {
     await settleWithin(this.opts.beforePrompt().catch((): void => undefined), BEFORE_PROMPT_TIMEOUT_MS);
   }
 
-  /** Prepend the system prompt once, for drivers that can't pass it natively. The transcript keeps the user's own text. */
-  private withSystemPrompt(blocks: ContentBlock[], caps: ChatCapabilities): ContentBlock[] {
+  /** The system prompt, once, for drivers that can't pass it natively. The transcript keeps the user's own text. */
+  private systemPromptBlocks(caps: ChatCapabilities): ContentBlock[] {
     const prompt = this.opts.systemPrompt?.trim();
-    if (!prompt || caps.systemPrompt || this.systemPromptApplied) return blocks;
+    if (!prompt || caps.systemPrompt || this.systemPromptApplied) return [];
     this.systemPromptApplied = true;
-    return [{ type: 'text', text: prompt }, ...blocks];
+    return [{ type: 'text', text: prompt }];
   }
 
   /**

@@ -170,6 +170,9 @@ import * as dispatcherService from '../services/dispatcher/dispatcher-service';
 import * as os from 'os';
 import * as nodePath from 'path';
 
+/** The pending entry a surface would show for this request, if there is one. */
+const pendingById = (requestId: string) => permissionQueue.listPending().find((entry) => entry.requestId === requestId);
+
 describe('agent-handlers', () => {
   let handlers: Map<string, (...args: any[]) => any>;
 
@@ -1180,7 +1183,7 @@ describe('agent-handlers', () => {
         expect(result).toEqual({ status: 'rejected', reason: 'invalid_decision' });
       }
       // Still pending — nothing was applied.
-      expect(permissionQueue.getPermission(requestId)).toBeDefined();
+      expect(pendingById(requestId)).toBeDefined();
     });
 
     it('rejects non-string arguments before they reach the queue', async () => {
@@ -1195,7 +1198,7 @@ describe('agent-handlers', () => {
       expect(() => handler({}, 'agent-1', '', 'allow')).toThrow(/at least 1 character/);
       expect(() => handler({}, 'agent-1', requestId)).toThrow(/must be a string/);
 
-      expect(permissionQueue.getPermission(requestId)).toBeDefined();
+      expect(pendingById(requestId)).toBeDefined();
     });
 
     it('refuses to resolve a request belonging to another agent', async () => {
@@ -1208,7 +1211,7 @@ describe('agent-handlers', () => {
       );
 
       expect(result).toEqual({ status: 'rejected', reason: 'agent_mismatch' });
-      expect(permissionQueue.getPermission(requestId)).toBeDefined();
+      expect(pendingById(requestId)).toBeDefined();
       permissionQueue.resolvePermission(requestId, 'deny');
       await expect(decision).resolves.toBe('deny');
     });
@@ -1221,7 +1224,7 @@ describe('agent-handlers', () => {
       );
 
       expect(result).toEqual({ status: 'rejected', reason: 'unknown_agent' });
-      expect(permissionQueue.getPermission(requestId)).toBeDefined();
+      expect(pendingById(requestId)).toBeDefined();
     });
 
     it('refuses an unknown request id', async () => {

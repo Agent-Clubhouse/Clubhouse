@@ -203,8 +203,6 @@ export interface VoiceBridgeOptions {
   waitingItems?: () => PersonWaitingSnapshot;
   /** UTC epoch milliseconds wall clock for item expiry checks (default Date.now). */
   wallNow?: () => number;
-  /** Maximum local receipt age in milliseconds for snapshot freshness (default MAX_WAITING_SNAPSHOT_AGE_MS). */
-  maxSnapshotAgeMs?: number;
   /** Neutral spoken host phrase when no person-set alias is available (default "this computer"). */
   neutralHostLabel?: string;
 }
@@ -907,7 +905,7 @@ export class VoiceDispatcherBridge {
   private takeFreshWaitingNotice(): string | null {
     const snapshot = this.options.waitingItems?.() ?? this.port.waitingItems?.();
     if (!snapshot || snapshot.status !== 'fresh') return null;
-    if (!Number.isFinite(snapshot.capturedAt) || this.now() - snapshot.capturedAt > (this.options.maxSnapshotAgeMs ?? MAX_WAITING_SNAPSHOT_AGE_MS)) return null;
+    if (!Number.isFinite(snapshot.capturedAt) || this.now() - snapshot.capturedAt > MAX_WAITING_SNAPSHOT_AGE_MS) return null;
     if (snapshot.items.length === 0) {
       this.announcedWaitingKeys.clear();
       return null;

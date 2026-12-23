@@ -1017,26 +1017,6 @@ describe('app-handlers', () => {
 
   const updateReady = () => vi.mocked(autoUpdateService.getStatus).mockReturnValue({ state: 'ready' } as never);
 
-  it('APPLY_UPDATE delegates to autoUpdateService.applyUpdate', async () => {
-    updateReady();
-    const handler = handleHandlers.get(IPC.APP.APPLY_UPDATE)!;
-    await handler({});
-    expect(autoUpdateService.applyUpdate).toHaveBeenCalled();
-  });
-
-  it('APPLY_UPDATE flushes pending agent configs before relaunch, after Linux installation', async () => {
-    updateReady();
-    const order: string[] = [];
-    mockFlushAllAgentConfigs.mockImplementationOnce(async () => { order.push('flush'); });
-    vi.mocked(autoUpdateService.applyUpdate).mockImplementationOnce(async (_status, options) => {
-      if (process.platform === 'linux') order.push('install');
-      await options?.beforeRestart?.();
-      order.push('apply');
-    });
-    await handleHandlers.get(IPC.APP.APPLY_UPDATE)!({});
-    expect(order).toEqual(process.platform === 'linux' ? ['install', 'flush', 'apply'] : ['flush', 'apply']);
-  });
-
   it('RESTART awaits the bounded exit flush before exiting', async () => {
     let release!: () => void;
     const flush = vi.spyOn(telemetry, 'flushBeforeExit').mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
@@ -1130,8 +1110,8 @@ describe('app-handlers', () => {
     expect(order).toEqual(['install', 'capture', 'stop', 'flush', 'apply']);
   });
 
-  it('APPLY_UPDATE checks the update is ready before stopping anything', async () => {
-    await expect(handleHandlers.get(IPC.APP.APPLY_UPDATE)!({})).rejects.toThrow('No update ready to apply');
+  it('CONFIRM_UPDATE_RESTART checks the update is ready before stopping anything', async () => {
+    await expect(handleHandlers.get(IPC.APP.CONFIRM_UPDATE_RESTART)!({}, { agentNames: {} })).rejects.toThrow('No update ready to apply');
     expect(ptyManagerMock.killAll).not.toHaveBeenCalled();
     expect(captureSessionState).not.toHaveBeenCalled();
     expect(launchesOpen()).toBe(true);

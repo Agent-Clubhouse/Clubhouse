@@ -100,8 +100,6 @@ export const groupProject = {
     ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_DELETE, host, 'submit', { target, operation: admission.operation, admission: admission.admission }),
   remoteDeleteOutcome: (host: string, target: GroupScopeTarget, operation: string): Promise<GroupDeleteReceipt> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.REMOTE_DELETE, host, 'status', { target, operation }),
-  injectMessage: (agentId: string, message: string): Promise<boolean> =>
-    ipcRenderer.invoke(IPC.GROUP_PROJECT.INJECT_MESSAGE, agentId, message),
   listMembers: (projectId: string): Promise<GroupProjectMembershipView> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.LIST_MEMBERS, projectId),
   addMember: (projectId: string, agentId: string): Promise<GroupProjectMembershipView> =>
