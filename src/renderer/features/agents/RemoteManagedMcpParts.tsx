@@ -2,6 +2,7 @@ import { inputClass } from './agentSettingsUi';
 import { ManagedMcpEditor, parseArgs, parseEnvVars } from '../managed/ManagedMcpEditor';
 import { CLUBHOUSE_MCP_PART_ID, CLUBHOUSE_PART_ALWAYS_ON } from '../../../shared/managed-agents-types';
 import { cleanedManagedMcpDraft, isLocalManagedMcpAdmission, isManagedMcpDraft, isManagedMcpView, type LocalManagedMcpView, type ManagedMcpAdmission, type ManagedMcpDraft, type ManagedMcpView } from '../../../shared/remote-managed-mcps';
+import { annexPort } from './RemoteFileEditor';
 import { RemotePartActions, RemotePartField, usePartDraft, type RemotePartDraftProps, type RemotePartFieldProps, type RemotePartKind, type RemotePartPort } from './RemoteManagedPartEditor';
 
 const empty: ManagedMcpDraft = { name: '', description: '', content: { serverKey: '', transport: 'stdio', command: '', args: [], envVars: [] } };
@@ -27,12 +28,7 @@ export function RemoteMcpDraft(props: RemotePartDraftProps<ManagedMcpDraft, Mana
 
 type ManagedMcpsPort = RemotePartPort<ManagedMcpDraft, LocalManagedMcpView, ManagedMcpAdmission>;
 const mcp: RemotePartKind<ManagedMcpDraft, LocalManagedMcpView, ManagedMcpAdmission> = {
-  port: {
-    read: (host, target) => window.clubhouse.annexClient.managedMcpsRead(host, target),
-    review: (host, change) => window.clubhouse.annexClient.managedMcpsReview(host, change),
-    submit: (host, target, admission) => window.clubhouse.annexClient.managedMcpsSubmit(host, target, admission),
-    status: (host, target, operation) => window.clubhouse.annexClient.managedMcpsOutcome(host, target, operation),
-  },
+  port: annexPort('managedMcps'),
   noun: 'MCP server', short: 'MCP', label: 'Host managed MCP', title: 'Managed MCP server on the host', newTitle: 'New managed MCP server on the host', unavailable: 'MCP unavailable.',
   prefix: 'managed_mcps', refused: 'The host refused the MCP server. Check its fields. Your draft is still here.',
   transferBusy: 'This MCP transfer cannot be staged right now. It may exceed transfer capacity or the host may be busy. Your draft is unchanged.',

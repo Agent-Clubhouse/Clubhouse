@@ -6,7 +6,7 @@ import { ImageCropDialog } from '../../components/ImageCropDialog';
 import { Button } from '../../components/Button';
 import { Field } from './agentSettingsUi';
 import { AgentAvatar } from './AgentAvatar';
-import { useRemoteAgentHost, type RemoteFilePort } from './RemoteFileEditor';
+import { annexPort, useRemoteAgentHost, type RemoteFilePort } from './RemoteFileEditor';
 import { ReviewedOperationError, describeReceipt, describeRefusal, runReviewedOperation } from '../remote/reviewed-operation';
 
 /**
@@ -15,12 +15,7 @@ import { ReviewedOperationError, describeReceipt, describeRefusal, runReviewedOp
  * this computer, exactly as the local Choose image button does, and only the cropped PNG is sent.
  */
 export type AgentIconPort = RemoteFilePort<AgentIconTarget, AgentIconView, AgentIconAdmission, AgentIconReceipt, AgentIconChange>;
-const port: AgentIconPort = {
-  read: (h, t) => window.clubhouse.annexClient.agentIconRead(h, t),
-  review: (h, c) => window.clubhouse.annexClient.agentIconReview(h, c),
-  submit: (h, t, a) => window.clubhouse.annexClient.agentIconSubmit(h, t, a),
-  status: (h, t, o) => window.clubhouse.annexClient.agentIconOutcome(h, t, o),
-};
+const port: AgentIconPort = annexPort('agentIcon');
 
 interface Intent { operation: string; receipt?: AgentIconReceipt }
 /** The last operation per agent, kept across remounts so a lost reply can still be checked. Never resubmitted. */

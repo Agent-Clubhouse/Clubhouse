@@ -1,7 +1,7 @@
 import { textareaClass } from './agentSettingsUi';
 import { AGENT_PERMISSIONS, type AgentPermissionsAdmission, type AgentPermissionsReceipt, type AgentPermissionsTarget, type LocalAgentPermissionsView } from '../../../shared/remote-agent-permissions';
 import { isPermissionRules, permissionRulesFromLines } from '../../../shared/permission-rules';
-import { DraftButtons, remoteAgentEditor, RemoteFileField, useOwnedDraft, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
+import { annexPort, DraftButtons, remoteAgentEditor, RemoteFileField, useOwnedDraft, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
 
 export interface RemotePermissionsSource extends RemoteDraftSource { missing: boolean }
 /** Lines use the same trim/filter conversion as the local permissions editor. */
@@ -36,12 +36,7 @@ export function RemoteAgentPermissionsDraft({ source, scopeId, active, busy = fa
 
 export type AgentPermissionsPort = RemoteFilePort<AgentPermissionsTarget, LocalAgentPermissionsView, AgentPermissionsAdmission, AgentPermissionsReceipt>;
 const permissions: RemoteFileKind<AgentPermissionsTarget, LocalAgentPermissionsView, AgentPermissionsAdmission, AgentPermissionsReceipt> = {
-  port: {
-    read: (host, target) => window.clubhouse.annexClient.agentPermissionsRead(host, target),
-    review: (host, change) => window.clubhouse.annexClient.agentPermissionsReview(host, change),
-    submit: (host, target, admission) => window.clubhouse.annexClient.agentPermissionsSubmit(host, target, admission),
-    status: (host, target, operation) => window.clubhouse.annexClient.agentPermissionsOutcome(host, target, operation),
-  },
+  port: annexPort('agentPermissions'),
   noun: 'permission rules', title: 'Permission rules on the host', differ: 'differ',
   reading: 'Reading the complete permission rules from the host…',
   unavailable: 'Permission rules are unavailable on this host. No empty rules were substituted.',

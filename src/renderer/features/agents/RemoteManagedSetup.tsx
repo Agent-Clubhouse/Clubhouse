@@ -3,7 +3,7 @@ import { ManagedPartField } from './RemoteManagedParts';
 import { ManagedSkillField } from './RemoteManagedSkillParts';
 import type { ManagedPartAction } from '../../../shared/remote-managed-parts';
 import { useLayoutEffect, useState } from 'react';
-import { remoteAgentEditor, ReviewedEditSection, useOwnedDraft, useReviewedEdit, type RemoteFileFieldProps, type RemoteFilePort, type ReviewedEditKind } from './RemoteFileEditor';
+import { annexPort, remoteAgentEditor, ReviewedEditSection, useOwnedDraft, useReviewedEdit, type RemoteFileFieldProps, type RemoteFilePort, type ReviewedEditKind } from './RemoteFileEditor';
 import { Button } from '../../components/Button';
 import { CLUBHOUSE_MCP_PART_ID } from '../../../shared/managed-agents-types';
 import { isManagedSetupView, type ManagedSetupSelection, type ManagedSetupView, type ManagedSetupTarget, type LocalManagedSetupView, type LocalManagedSetupChange, type ManagedSetupAdmission, type ManagedSetupReceipt } from '../../../shared/remote-managed-setup';
@@ -51,12 +51,7 @@ export function ManagedSetupDraft({ source, scopeId, active, busy, onDirty, onSa
 }
 
 export type ManagedSetupPort = RemoteFilePort<ManagedSetupTarget, LocalManagedSetupView, ManagedSetupAdmission, ManagedSetupReceipt, LocalManagedSetupChange>;
-const port: ManagedSetupPort = {
-  read: (host, target) => window.clubhouse.annexClient.managedSetupRead(host, target),
-  review: (host, change) => window.clubhouse.annexClient.managedSetupReview(host, change),
-  submit: (host, target, admission) => window.clubhouse.annexClient.managedSetupSubmit(host, target, admission),
-  status: (host, target, operation) => window.clubhouse.annexClient.managedSetupOutcome(host, target, operation),
-};
+const port: ManagedSetupPort = annexPort('managedSetup');
 const setupKind: ReviewedEditKind<ManagedSetupTarget, ManagedSetupReceipt> = {
   noun: 'setup', title: 'Managed setup on the host', differ: 'differs', thing: 'setup', isView: isManagedSetupView,
   reading: 'Reading complete setup from the host…',
