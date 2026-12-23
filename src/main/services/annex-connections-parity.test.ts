@@ -1,6 +1,11 @@
 import * as os from 'os';
 import { describe, expect, it, vi } from 'vitest';
-import { ConnectionsAuthorizationRevokedError } from './connection-auth-fence';
+import { CONNECTIONS_PARITY_LIMITS } from '../../shared/remote-connections-parity';
+import { ConnectionsAuthorizationRevokedError, isConnectionsAuthRevokedError } from './connection-auth-fence';
+import { MemberEnableUnavailableError } from './connection-grants';
+import type { ConnectionCommitPrecondition } from './connection-grants-store';
+import { GroupProjectHostError } from './group-project-host';
+import type { ParityReply } from './annex-parity-routes';
 import {
   createAnnexConnectionsParityHost,
   type AnnexConnectionsParityDeps,
@@ -573,5 +578,324 @@ describe('annex-connections-parity host read handlers (#4664)', () => {
     });
     expect((await createAnnexConnectionsParityHost(committedDeps).setDisabledToolsForRemote(body, () => true)).status).toBe(409);
     expect(committedDeps.auditChanged).toHaveBeenCalledExactlyOnceWith('agent', 'agent.mcp_binding.disabled_tools', 'a1');
+  });
+});
+
+describe('annex-connections-parity access and changes', () => {
+  type Host = ReturnType<typeof createAnnexConnectionsParityHost>;
+  type Service = keyof AnnexConnectionsParityDeps;
+  type Ask = (host: Host, authorized: () => boolean) => Promise<ParityReply>;
+  const yes = () => true;
+  const refused = (error: string, status = 400) => ({ status, body: { error } });
+  const REVOKED = refused('authorization_revoked', 403);
+  const CHANGED = { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } };
+  const PEER = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
+  const DIRTY = `EIO at ${os.homedir()}/store.json token=sk-secret1234567890123456`;
+  const clean = expect.stringMatching(/^EIO at <home>\/store\.json (?!.*sk-secret)/);
+  const guardOf = (args: unknown[]): ConnectionCommitPrecondition => {
+    const last = args.at(-1) as ConnectionCommitPrecondition | { precondition: ConnectionCommitPrecondition };
+    return 'precondition' in last ? last.precondition : last;
+  };
+  const failing = (error: unknown) => vi.fn(async () => { throw error; });
+
+  const READS: Array<[string, Service, string | null, Ask]> = [
+    ['readBindings', 'getAllBindings', null, (h, a) => h.readBindings(a)],
+    ['readToolConnections', 'listToolConnections', null, (h, a) => h.readToolConnections(a)],
+    ['readDispatcherLinks', 'listDispatcherLinks', 'dispatcher_links_unreadable', (h, a) => h.readDispatcherLinks(a)],
+    ['readConnectionSources', 'listConnectionSources', 'connection_sources_unreadable', (h, a) => h.readConnectionSources('a1', a)],
+    ['readCardTargets', 'listConnectionPickerTargets', 'card_targets_unreadable', (h, a) => h.readCardTargets('a1', a)],
+    ['readTargetCanvases', 'resolveTargetCanvasIndex', 'target_canvases_unreadable', (h, a) => h.readTargetCanvases('browser', 'v1', a)],
+    ['readCanvasNavigation', 'readTargetCanvasForNavigation', 'canvas_navigation_unavailable', (h, a) => h.readCanvasNavigation('browser', 'v1', 'p1', a)],
+    ['readAgentTarget', 'resolveAgentNavigationTarget', 'agent_target_unreadable', (h, a) => h.readAgentTarget('a1', a)],
+    ['readConnectionGuidance', 'getConnectionGuidance', 'connection_guidance_unavailable', (h, a) => h.readConnectionGuidance('a1', 'a2', a)],
+    ['readConnectionToolCatalog', 'getConnectionGuidanceCatalog', 'connection_tool_catalog_unavailable', (h, a) => h.readConnectionToolCatalog('a1', 'a2', a)],
+    ['previewConnectionGuidanceForRemote', 'previewConnectionGuidance', 'connection_guidance_preview_unavailable', (h, a) => h.previewConnectionGuidanceForRemote({ agentId: 'a1', targetId: 'a2', instructions: {} }, a)],
+  ];
+
+  it.each(READS)('%s answers nobody whose access ended, and names its failure without paths or secrets', async (_name, service, error, ask) => {
+    for (const fails of [false, true]) {
+      let still = true;
+      const deps = makeDeps();
+      const real = deps[service] as (...args: unknown[]) => unknown;
+      Object.assign(deps, { [service]: (...args: unknown[]) => { still = false; if (fails) throw new Error(DIRTY); return real(...args); } });
+      expect(await ask(createAnnexConnectionsParityHost(deps), () => still)).toEqual(REVOKED);
+    }
+    const untouched = makeDeps();
+    expect(await ask(createAnnexConnectionsParityHost(untouched), () => false)).toEqual(REVOKED);
+    for (const dep of Object.values(untouched)) expect(dep).not.toHaveBeenCalled();
+    const fail = (cause: unknown) => ask(createAnnexConnectionsParityHost(makeDeps({ [service]: () => { throw cause; } })), yes);
+    if (error === null) return void await expect(fail(new Error('EIO'))).rejects.toThrow('EIO');
+    expect(await fail(new Error(DIRTY))).toEqual({ status: 409, body: { error, message: clean } });
+    expect(await fail('text')).toEqual({ status: 409, body: { error, message: expect.stringMatching(/^\w.* (could not be (read|resolved)|failed)\.$/) } });
+  });
+
+  it('allows more for guidance than for a list, but not everything', async () => {
+    const big = 'x'.repeat(CONNECTIONS_PARITY_LIMITS.maxResponseBytes);
+    const huge = 'x'.repeat(CONNECTIONS_PARITY_LIMITS.maxGuidanceResponseBytes);
+    const TOO_LARGE = refused('response_too_large', 413);
+    const ask = async (text: string) => {
+      const answer = async () => ({ text }) as never;
+      const host = createAnnexConnectionsParityHost(makeDeps({ getConnectionGuidance: answer, saveConnectionGuidance: answer, previewConnectionGuidance: () => ({ text }), listConnectionSources: answer }));
+      return {
+        sources: (await host.readConnectionSources('a1', yes)).status,
+        guidance: [await host.readConnectionGuidance('a1', 'a2', yes), await host.previewConnectionGuidanceForRemote({ agentId: 'a1', targetId: 'a2', instructions: {} }, yes),
+          await host.saveConnectionGuidanceForRemote({ agentId: 'a1', targetId: 'a2', request: { instructions: {}, revision: 'r' } }, yes)],
+      };
+    };
+    const { sources, guidance } = await ask(big);
+    expect([sources, ...guidance.map(({ status }) => status)]).toEqual([413, 200, 200, 200]);
+    expect((await ask(huge)).guidance).toEqual([TOO_LARGE, TOO_LARGE, TOO_LARGE]);
+  });
+
+  it('hides what a store and an index say about this computer, and passes the rest on', async () => {
+    const hits = [{ canvasId: 'c1', name: 'Home', viewId: 'v1', nodeName: 'n' }];
+    const index = { stores: [{ scope: 'app' as const, hits, error: DIRTY }, { scope: 'app' as const, hits }], groupProjects: [], error: DIRTY };
+    const read = async (value: object) => (await createAnnexConnectionsParityHost(makeDeps({ resolveTargetCanvasIndex: async () => value as never })).readTargetCanvases('browser', 'v1', yes)).body;
+    expect(await read(index)).toEqual({ stores: [{ scope: 'app', hits, error: clean }, { scope: 'app', hits }], groupProjects: [], error: clean });
+    expect(await read({ stores: [] })).toEqual({ stores: [] });
+  });
+
+  type Write = [name: string, service: Service, error: string, body: Record<string, unknown>, ask: (host: Host, body: unknown, authorized: () => boolean) => Promise<ParityReply>];
+  const WRITES: Write[] = [
+    ['saveConnectionGuidance', 'saveConnectionGuidance', 'connection_guidance_save_refused', { agentId: 'a1', targetId: 'a2', request: { instructions: {}, revision: 'r' } }, (h, b, a) => h.saveConnectionGuidanceForRemote(b, a)],
+    ['addCardConnection', 'addCardConnection', 'card_connection_refused', { agentId: 'a1', targetId: 'gp-1', targetKind: 'group-project', twoWay: false, allow: [], allowBack: [] }, (h, b, a) => h.addCardConnectionForRemote(b, a)],
+    ['makeTwoWay', 'makeTwoWay', 'make_two_way_refused', { fromAgentId: 'a1', toAgentId: 'a2' }, (h, b, a) => h.makeTwoWayForRemote(b, a)],
+    ['setDisabledTools', 'applyConnectionTools', 'set_disabled_tools_refused', { agentId: 'a1', targetId: 'gp-1', disabledTools: ['x'] }, (h, b, a) => h.setDisabledToolsForRemote(b, a)],
+    ['setLocalWake', 'setLocalWake', 'set_local_wake_refused', { fromAgentId: 'a1', toAgentId: 'a2', on: true }, (h, b, a) => h.setLocalWakeForRemote(b, a)],
+    ['removeConnectionSource', 'removeConnectionSource', 'remove_connection_source_refused', { agentId: 'a1', targetId: 'a2', kind: 'card_link' }, (h, b, a) => h.removeConnectionSourceForRemote(b, a)],
+    ['setToolsAcrossMachines', 'setToolsAcrossMachines', 'set_remote_tools_refused', { agentId: 'a1', address: `a2@${PEER}`, outgoing: true, disabledTools: [] }, (h, b, a) => h.setToolsAcrossMachinesForRemote(b, a)],
+    ['removeRemoteSource', 'removeSourceAcrossMachines', 'remove_remote_source_refused', { agentId: 'a1', address: `a2@${PEER}`, kind: 'tool_link' }, (h, b, a) => h.removeRemoteSourceForRemote(b, a)],
+    ['bindWire', 'bindToGroupProject', 'bind_wire_refused', { agentId: 'a1', target: { targetId: 'gp-1', targetKind: 'group-project', label: 'G' } }, (h, b, a) => h.bindWireForRemote(b, a)],
+  ];
+
+  it.each(WRITES)('%s changes nothing once access has ended, whatever the service makes of that', async (_name, service, _error, body, ask) => {
+    for (const ask4 of ['prepare', 'check'] as const) {
+      let still = true;
+      const changed = vi.fn();
+      const deps = makeDeps({ [service]: vi.fn(async (...args: unknown[]) => { still = false; await guardOf(args)[ask4](); changed(); }) });
+      expect(await ask(createAnnexConnectionsParityHost(deps), body, () => still)).toEqual(REVOKED);
+      expect(changed).not.toHaveBeenCalled();
+    }
+    // Access is back by the time the service has given up. It did give up, though.
+    let ended = false;
+    const back = makeDeps({ [service]: vi.fn(async (...args: unknown[]) => {
+      ended = true;
+      try { guardOf(args).check(); } catch (error) {
+        expect(isConnectionsAuthRevokedError(error)).toBe(true);
+        ended = false;
+        throw error;
+      }
+    }) });
+    expect(await ask(createAnnexConnectionsParityHost(back), body, () => !ended)).toEqual(REVOKED);
+    // The same, but something was saved before.
+    ended = false;
+    const partly = makeDeps({ [service]: vi.fn(async (...args: unknown[]) => {
+      guardOf(args).committed?.([]);
+      ended = true;
+      try { guardOf(args).check(); } finally { ended = false; }
+    }) });
+    expect(await ask(createAnnexConnectionsParityHost(partly), body, () => !ended)).toEqual(CHANGED);
+    const deps = makeDeps();
+    expect(await ask(createAnnexConnectionsParityHost(deps), body, () => false)).toEqual(REVOKED);
+    expect(deps[service]).not.toHaveBeenCalled();
+  });
+
+  it.each(WRITES)('%s says it was changed when access ends after the first save, also when the rest fails', async (_name, service, _error, body, ask) => {
+    for (const says of ['atomicCommitted', 'committed'] as const) {
+      for (const then of ['returns', 'fails', 'is stopped'] as const) {
+        let still = true;
+        const deps = makeDeps({ [service]: vi.fn(async (...args: unknown[]) => {
+          if (says === 'committed') guardOf(args).committed?.([]); else guardOf(args).atomicCommitted?.('');
+          still = false;
+          if (then === 'fails') throw new Error(DIRTY);
+          if (then === 'is stopped') guardOf(args).check();
+          return { ok: false, error: 'half' };
+        }) });
+        expect(await ask(createAnnexConnectionsParityHost(deps), body, () => still)).toEqual(CHANGED);
+      }
+    }
+  });
+
+  it.each(WRITES)('%s names its failure without paths or secrets', async (name, service, error, body, ask) => {
+    const fail = (cause: unknown) => ask(createAnnexConnectionsParityHost(makeDeps({ [service]: failing(cause) })), body, yes);
+    expect(await fail(new Error(DIRTY))).toEqual({ status: 409, body: { error, message: clean } });
+    expect(await fail('text')).toEqual({ status: 409, body: { error, message: expect.stringMatching(/^(Could not .*|Connection guidance could not be saved)\.?$/) } });
+    let still = true;
+    const ending = makeDeps({ [service]: vi.fn(async () => { still = false; throw new Error(DIRTY); }) });
+    expect(await ask(createAnnexConnectionsParityHost(ending), body, () => still)).toEqual(REVOKED);
+    if (name === 'setDisabledTools') expect(ending.copyMemberToolState).not.toHaveBeenCalled();
+  });
+
+  it.each(WRITES)('%s says it was changed when access ends with it', async (name, service, _error, body, ask) => {
+    let still = true;
+    const deps = makeDeps();
+    const real = deps[service] as (...args: unknown[]) => Promise<unknown>;
+    Object.assign(deps, { [service]: async (...args: unknown[]) => { const done = await real(...args); still = false; return done; } });
+    expect(await ask(createAnnexConnectionsParityHost(deps), body, () => still)).toEqual(CHANGED);
+    if (name === 'setDisabledTools') expect(deps.copyMemberToolState).not.toHaveBeenCalled();
+  });
+
+  it('refuses what it cannot read before asking anything', async () => {
+    const deps = makeDeps();
+    const host = createAnnexConnectionsParityHost(deps);
+    const wire = { agentId: 'a1', targetId: 'a2' };
+    const across = { agentId: 'a1', address: `a2@${PEER}` };
+    const target = { targetId: 'v', targetKind: 'browser', label: 'B' };
+    const cases: Array<[(body: unknown) => Promise<ParityReply>, Record<string, unknown>, Array<[object, string]>]> = [
+      [(b) => host.previewConnectionGuidanceForRemote(b, yes), { ...wire, instructions: {} }, [[{ agentId: '' }, 'invalid_agent_id'], [{ targetId: '' }, 'invalid_target_id'], [{ instructions: null }, 'invalid_instructions']]],
+      [(b) => host.saveConnectionGuidanceForRemote(b, yes), { ...wire, request: { instructions: {}, revision: 'r' } }, [[{ agentId: 5 }, 'invalid_agent_id'], [{ targetId: 5 }, 'invalid_target_id'], [{ request: {} }, 'invalid_guidance_request']]],
+      [(b) => host.setWireInstructionsForRemote(b, yes), { ...wire, instructions: {} }, [[{ agentId: 5 }, 'invalid_agent_id'], [{ targetId: 5 }, 'invalid_target_id'], [{ instructions: { a: 1 } }, 'invalid_instructions']]],
+      [(b) => host.makeTwoWayForRemote(b, yes), { fromAgentId: 'a1', toAgentId: 'a2' }, [[{ fromAgentId: '' }, 'invalid_agent_id'], [{ toAgentId: '' }, 'invalid_agent_id']]],
+      [(b) => host.setDisabledToolsForRemote(b, yes), { ...wire, disabledTools: [] }, [[{ agentId: 5 }, 'invalid_agent_id'], [{ targetId: 5 }, 'invalid_target_id'], [{ disabledTools: 'x' }, 'invalid_disabled_tools'], [{ disabledTools: Array(101).fill('t') }, 'invalid_disabled_tools'],
+        ...[null, [], { x: 1 }, { restore: 1 }, { start: 'x' }, { turnOn: [''] }].map((options): [object, string] => [{ options }, 'invalid_options'])]],
+      [(b) => host.setLocalWakeForRemote(b, yes), { fromAgentId: 'a1', toAgentId: 'a2', on: true }, [[{ fromAgentId: '' }, 'invalid_agent_id'], [{ toAgentId: '' }, 'invalid_agent_id'], [{ on: 1 }, 'invalid_wake_flag']]],
+      [(b) => host.removeConnectionSourceForRemote(b, yes), { ...wire, kind: 'canvas' }, [[{ agentId: 5 }, 'invalid_agent_id'], [{ targetId: 5 }, 'invalid_target_id'], [{ kind: 'x' }, 'invalid_source_kind']]],
+      [(b) => host.setToolsAcrossMachinesForRemote(b, yes), { ...across, outgoing: true, disabledTools: [] }, [[{ agentId: 5 }, 'invalid_agent_id'], [{ address: '' }, 'invalid_address'], [{ outgoing: 'x' }, 'invalid_direction'], [{ disabledTools: Array(51).fill('t') }, 'invalid_disabled_tools']]],
+      [(b) => host.removeRemoteSourceForRemote(b, yes), { ...across, kind: 'tool_link' }, [[{ agentId: 5 }, 'invalid_agent_id'], [{ address: '' }, 'invalid_address'], [{ kind: 'x' }, 'invalid_remote_source_kind']]],
+      [(b) => host.bindWireForRemote(b, yes), { agentId: 'a1', target }, [[{ agentId: 5 }, 'invalid_agent_id'], [{ target: null }, 'invalid_bind_target'], [{ cause: 'x' }, 'invalid_bind_cause']]],
+      [(b) => host.unbindWireForRemote(b, yes), wire, [[{ agentId: 5 }, 'invalid_agent_id'], [{ targetId: 5 }, 'invalid_target_id'], [{ cause: 'x' }, 'invalid_unbind_cause']]],
+    ];
+    for (const [ask, body, wrong] of cases) {
+      const wholes: unknown[] = [null, [], 'x', { ...body, x: 1 }];
+      for (const whole of wholes) expect(await ask(whole)).toEqual(refused('invalid_body'));
+      for (const [part, error] of wrong) expect(await ask({ ...body, ...part })).toEqual(refused(error));
+    }
+    expect(await host.addCardConnectionForRemote({}, yes)).toEqual(refused('invalid_card_connection'));
+    expect(await host.readConnectionGuidance('a1', '', yes)).toEqual(refused('invalid_target_id'));
+    expect(await host.readConnectionToolCatalog('', 'a2', yes)).toEqual(refused('invalid_agent_id'));
+    for (const dep of Object.values(deps)) expect(dep).not.toHaveBeenCalled();
+  });
+
+  it('hands on what it was given, and changes no plugin connection', async () => {
+    const deps = makeDeps();
+    const host = createAnnexConnectionsParityHost(deps);
+    const guard = expect.objectContaining({ check: expect.any(Function) });
+    await host.setLocalWakeForRemote({ fromAgentId: 'a1', toAgentId: 'a2', on: false }, yes);
+    expect(deps.setLocalWake).toHaveBeenCalledWith('a1', 'a2', false, guard);
+    await host.makeTwoWayForRemote({ fromAgentId: 'a1', toAgentId: 'a2' }, yes);
+    expect(deps.makeTwoWay).toHaveBeenCalledWith('a1', 'a2', guard);
+    expect(vi.mocked(deps.auditChanged).mock.calls).toEqual([['agent', 'agent.mcp_binding.disabled_tools', 'a1'], ['agent', 'agent.mcp_binding.link', 'a1']]);
+    await host.setToolsAcrossMachinesForRemote({ agentId: 'a1', address: `a2@${PEER}`, outgoing: false, disabledTools: ['t'] }, yes);
+    expect(deps.setToolsAcrossMachines).toHaveBeenCalledWith('a1', `a2@${PEER}`, false, ['t'], guard);
+    await host.setDisabledToolsForRemote({ agentId: 'a1', targetId: 'a2', disabledTools: ['t'], options: { start: true } }, yes);
+    expect(vi.mocked(deps.applyConnectionTools).mock.calls[0]).toEqual(['a1', 'a2', ['t'], { restore: false, start: true, precondition: guard, refuseUnappliedEnable: true, queuedAs: expect.any(Function) }]);
+    await host.readCanvasNavigation('browser', 'v1', 'p1', yes);
+    expect(deps.readTargetCanvasForNavigation).toHaveBeenCalledWith('browser', 'v1', 'p1');
+
+    const plugin = { agentId: 'plug-agent', targetId: 'plug-1' };
+    expect(await host.setDisabledToolsForRemote({ ...plugin, disabledTools: [] }, yes)).toEqual(refused('plugin_binding_forbidden', 403));
+    expect(deps.applyConnectionTools).toHaveBeenCalledTimes(1);
+    // Another connection of the same agent is no plugin's.
+    expect((await host.setDisabledToolsForRemote({ ...plugin, targetId: 'a2', disabledTools: [] }, yes)).status).toBe(200);
+  });
+
+  it('looks for the exact card a caller means', async () => {
+    const card = { agentId: 'a1', targetId: 'x', targetKind: 'agent', machineId: PEER, twoWay: false, allow: [], allowBack: [] };
+    const target = { id: 'x', name: 'X', kind: 'agent' as const, machineId: PEER, controllerOf: 'd' };
+    const add = async (found: object, asked: object = card) => (
+      await createAnnexConnectionsParityHost(makeDeps({ listConnectionPickerTargets: async () => ({ targets: [{ ...target, ...found }], machines: [] }) })).addCardConnectionForRemote(asked, yes)
+    ).status;
+    expect(await add({})).toBe(409);
+    for (const other of [{ id: 'y' }, { kind: 'dispatcher' }, { machineId: undefined }, { machineId: PEER.replace('aa', 'ab') }, { controllerOf: undefined }]) expect(await add(other)).toBe(200);
+    expect(await add({ machineId: undefined }, { ...card, machineId: undefined })).toBe(200);
+  });
+
+  it('binds a wire in the order that keeps it, and tells the others only when that did not', async () => {
+    const body = { agentId: 'a1', target: { targetId: 'v', targetKind: 'browser', label: 'B' } };
+    for (const isNew of [true, false]) {
+      const deps = makeDeps({ bindWire: vi.fn(() => isNew) });
+      expect(await createAnnexConnectionsParityHost(deps).bindWireForRemote(body, yes)).toEqual({ status: 200, body: { result: null } });
+      expect(vi.mocked(deps.clearBindingRemovedByUser).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(deps.bindWire).mock.invocationCallOrder[0]);
+      expect(deps.broadcastBindingsChanged).toHaveBeenCalledTimes(isNew ? 0 : 1);
+      expect(deps.bindToGroupProject).not.toHaveBeenCalled();
+    }
+    const group = { agentId: 'a1', target: { targetId: 'gp-1', targetKind: 'group-project', label: 'G' }, cause: 'restore' };
+    let still = true;
+    const bind = async (run: (hooks: Parameters<AnnexConnectionsParityDeps['bindToGroupProject']>[3]) => void) => {
+      still = true;
+      const deps = makeDeps({ bindToGroupProject: vi.fn(async (_id, _agent, _cause, hooks) => { run(hooks); return { refused: 'x' } as never; }) });
+      return { deps, reply: await createAnnexConnectionsParityHost(deps).bindWireForRemote(group, () => still) };
+    };
+    const joined = await bind((hooks) => { hooks.joined(); still = false; });
+    expect(joined.reply).toEqual(CHANGED);
+    expect(joined.deps.broadcastBindingsChanged).toHaveBeenCalledTimes(1);
+    expect(joined.deps.bindToGroupProject).toHaveBeenCalledWith('gp-1', 'a1', 'restore', expect.any(Object));
+    const late = await bind((hooks) => { still = false; hooks.bindNow(); });
+    expect(late.reply).toEqual(REVOKED);
+    expect(late.deps.bindWire).not.toHaveBeenCalled();
+    expect((await bind(() => { still = false; })).reply).toEqual(REVOKED);
+    expect((await bind(() => {})).reply).toEqual({ status: 200, body: { result: { refused: 'x' } } });
+  });
+
+  it('does not claim a removal that was refused', async () => {
+    let still = true;
+    const host = createAnnexConnectionsParityHost(makeDeps({ removeConnectionSource: async () => { still = false; return { ok: false, error: 'no' }; } }));
+    expect(await host.removeConnectionSourceForRemote({ agentId: 'a1', targetId: 'a2', kind: 'card_link' }, () => still)).toEqual(REVOKED);
+  });
+
+  it('keeps or removes a wire as the app itself would', async () => {
+    const group = vi.fn(() => [{ agentId: 'a1', targetId: 'gp-1', targetKind: 'group-project' as const, label: 'G' }]);
+    const unbind = async (overrides: Partial<AnnexConnectionsParityDeps>, cause?: string, authorized = yes) => {
+      const deps = makeDeps({ getBindingsForAgent: group, isMembershipManaged: vi.fn(async () => true), ...overrides });
+      return { deps, reply: await createAnnexConnectionsParityHost(deps).unbindWireForRemote({ agentId: 'a1', targetId: 'gp-1', ...(cause && { cause }) }, authorized) };
+    };
+    const held = await unbind({ keepHeldBinding: vi.fn(() => true) });
+    expect(held.reply.body).toEqual({ kept: false });
+    expect(held.deps.keepHeldBinding).not.toHaveBeenCalled();
+    const federated = await unbind({ isFederationDirection: () => true });
+    expect(federated.reply.body).toEqual({ kept: true });
+    expect(federated.deps.unbindWire).not.toHaveBeenCalled();
+    const cleanup = await unbind({ isRemovalUnsaved: async () => true }, 'canvas-cleanup');
+    expect(cleanup.reply.body).toEqual({ kept: false, removalNotSaved: true });
+    expect(cleanup.deps.excludeMember).not.toHaveBeenCalled();
+    expect((await unbind({ isMembershipManaged: async () => false })).deps.excludeMember).not.toHaveBeenCalled();
+    const elsewhere = await unbind({ getBindingsForAgent: () => [{ agentId: 'a1', targetId: 'gp-2', targetKind: 'group-project', label: 'G' }] });
+    expect(elsewhere.deps.isMembershipManaged).not.toHaveBeenCalled();
+    expect((await unbind({ excludeMember: failing('text') })).reply).toEqual({ status: 409, body: { error: 'unbind_group_exclude_failed', message: 'Could not exclude agent from group project.', unbound: true } });
+    await expect(unbind({ isRemovalUnsaved: failing(new Error('EIO')) })).rejects.toThrow('EIO');
+    for (const last of ['isMembershipManaged', 'excludeMember', 'isRemovalUnsaved'] as const) {
+      for (const fails of [false, true]) {
+        let still = true;
+        const { deps, reply } = await unbind({ [last]: vi.fn(async () => { still = false; if (fails) throw new Error('EIO'); return true; }) }, undefined, () => still);
+        expect(reply).toEqual(CHANGED);
+        expect(deps.unbindWire).toHaveBeenCalledTimes(1);
+      }
+    }
+  });
+
+  describe('a tool change', () => {
+    const body = { agentId: 'a1', targetId: 'gp-1', disabledTools: ['x'] };
+    const change = (deps: Partial<AnnexConnectionsParityDeps>, authorized = yes) => createAnnexConnectionsParityHost(makeDeps(deps)).setDisabledToolsForRemote(body, authorized);
+    const queued = (then: () => void = () => {}) => vi.fn(async (_agent: string, _target: string, tools: string[], options?: { queuedAs?: (id: string) => void }) => { options?.queuedAs?.('op-1'); then(); return tools; });
+    const state = { disabledTools: ['x'], keptOff: ['x'] };
+
+    it('says what is off now, and what still waits for the group project’s computer', async () => {
+      expect(await change({ copyMemberToolState: async () => ({ ...state, unconfirmed: true }) })).toEqual({ status: 200, body: { ok: true, disabledTools: ['x'], unconfirmed: true } });
+      expect(await change({ applyConnectionTools: queued() })).toEqual({ status: 200, body: { ok: true, waitingForHost: true, operationId: 'op-1' } });
+      expect(await change({ applyConnectionTools: queued(), copyMemberToolState: async () => ({ ...state, waitingForHost: true, operationId: 'op-0' }) })).toEqual({ status: 200, body: { ok: true, disabledTools: ['x'], waitingForHost: true, operationId: 'op-1' } });
+      expect(await change({ copyMemberToolState: failing(new Error(DIRTY)) })).toEqual({ status: 200, body: { ok: true, unconfirmed: true } });
+    });
+
+    it('tells a refusal from an outcome nobody knows', async () => {
+      const fails = (error: unknown, copyMemberToolState: AnnexConnectionsParityDeps['copyMemberToolState'] = async () => state) => change({ applyConnectionTools: failing(error), copyMemberToolState });
+      expect(await fails(new MemberEnableUnavailableError())).toEqual({ status: 409, body: { error: 'set_disabled_tools_enable_unavailable', message: expect.stringContaining('Nothing was changed') } });
+      const refusal = new GroupProjectHostError('read_only', DIRTY);
+      expect(await fails(refusal)).toEqual({ status: 409, body: { error: 'set_disabled_tools_refused', message: expect.stringMatching(/^This group project is read-only.*stay off/), ...state } });
+      expect(await fails(new Error(DIRTY))).toMatchObject({ body: { error: 'set_disabled_tools_unconfirmed', message: expect.not.stringContaining('EIO') } });
+      expect(await fails(new GroupProjectHostError('outcome_unknown', 'Not known.'), async () => undefined)).toEqual({ status: 409, body: { error: 'set_disabled_tools_unconfirmed', message: 'Not known.' } });
+      expect(await fails(Object.assign(new Error('z'), { operationId: 'op-9' }), async () => undefined)).toMatchObject({ body: { error: 'set_disabled_tools_unconfirmed', operationId: 'op-9' } });
+      expect(await change({ applyConnectionTools: queued(() => { throw new Error('z'); }) })).toMatchObject({ body: { error: 'set_disabled_tools_unconfirmed', operationId: 'op-1' } });
+      const unread = await fails(refusal, failing(new Error('EIO')));
+      expect(unread.body).toEqual({ error: 'set_disabled_tools_refused', message: 'This group project is read-only on that computer.' });
+    });
+
+    it('hears that access ended while its outcome was read', async () => {
+      for (const [applied, reply] of [[async () => [], CHANGED], [failing(new Error('z')), REVOKED]] as const) {
+        for (const reads of [async () => state, failing(new Error('EIO'))]) {
+          let still = true;
+          expect(await change({ applyConnectionTools: applied, copyMemberToolState: async () => { still = false; return reads(); } }, () => still)).toEqual(reply);
+        }
+      }
+    });
   });
 });
