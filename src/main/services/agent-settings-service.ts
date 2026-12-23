@@ -114,7 +114,7 @@ export async function readMcpConfig(worktreePath: string, conv?: SettingsConvent
   return [...projectServers, ...uniqueGlobal];
 }
 
-export type SafeEntryKind = 'skill' | 'agent template' | 'mission';
+export type SafeEntryKind = 'skill' | 'agent template';
 
 interface DirWitnessEntry {
   dirPath: string;
