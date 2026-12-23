@@ -107,6 +107,20 @@ export function GroupProjectDetailsSection({ project }: { project: GroupProject 
     }
   };
 
+  const textField = (field: 'description' | 'instructions', label: string, rows: number) => (
+    <>
+      <label htmlFor={`group-project-${field}`} className={settingsLabel}>{label}</label>
+      <textarea
+        id={`group-project-${field}`}
+        className={settingsTextArea}
+        rows={rows}
+        value={draft[field]}
+        disabled={saving}
+        onChange={(event) => { setDraft({ ...draft, [field]: event.target.value }); setSaved(false); }}
+      />
+    </>
+  );
+
   return (
     <>
       <SettingsSection title="Edit group project">
@@ -122,24 +136,8 @@ export function GroupProjectDetailsSection({ project }: { project: GroupProject 
               disabled={saving}
               onChange={(event) => { setDraft({ ...draft, name: event.target.value }); setSaved(false); }}
             />
-            <label htmlFor="group-project-description" className={settingsLabel}>Description</label>
-            <textarea
-              id="group-project-description"
-              className={settingsTextArea}
-              rows={3}
-              value={draft.description}
-              disabled={saving}
-              onChange={(event) => { setDraft({ ...draft, description: event.target.value }); setSaved(false); }}
-            />
-            <label htmlFor="group-project-instructions" className={settingsLabel}>Instructions</label>
-            <textarea
-              id="group-project-instructions"
-              className={settingsTextArea}
-              rows={6}
-              value={draft.instructions}
-              disabled={saving}
-              onChange={(event) => { setDraft({ ...draft, instructions: event.target.value }); setSaved(false); }}
-            />
+            {textField('description', 'Description', 3)}
+            {textField('instructions', 'Instructions', 6)}
             <Button type="submit" kind="primary" disabled={saving || !dirty}>
               {saving ? 'Saving...' : 'Save changes'}
             </Button>

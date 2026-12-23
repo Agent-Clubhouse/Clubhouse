@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Agent } from '../../../shared/types';
+import { readThen } from '../../hooks/useRead';
 import { useAgentStore } from '../../stores/agentStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useChatStore, type ChatViewState } from '../../stores/chatStore';
@@ -54,20 +55,18 @@ function useSessionChanges(agentId: string, chat: Pick<ChatViewState, 'sessionId
   const sessionId = chat?.sessionId ?? null;
   const refreshKey = `${chat?.turnId ?? 'idle'}:${chat?.state ?? ''}`;
   useEffect(() => {
-    if (!sessionId) { setChanges(null); return; }
-    let cancelled = false;
-    window.clubhouse.chat.getChanges(agentId, { sessionId }).then(
+    if (!sessionId) { setChanges(null); return undefined; }
+    return readThen(
+      () => window.clubhouse.chat.getChanges(agentId, { sessionId }),
       (r) => {
-        if (cancelled) return;
         if (!r.available || r.files.length === 0) { setChanges(null); return; }
         setChanges(r.files.reduce(
           (t, f) => ({ files: t.files + 1, added: t.added + f.additions, removed: t.removed + f.deletions }),
           { files: 0, added: 0, removed: 0 },
         ));
       },
-      () => { if (!cancelled) setChanges(null); },
+      () => setChanges(null),
     );
-    return () => { cancelled = true; };
   }, [agentId, sessionId, refreshKey]);
   return changes;
 }

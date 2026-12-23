@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
+import { readThen } from '../../hooks/useRead';
 import { inputClass } from '../agents/agentSettingsUi';
 import { SettingsSection, settingsError, settingsHelp } from '../settings/SettingsLayout';
 import {
@@ -140,13 +141,11 @@ export function ProjectTemplateDialog({ projectPath, item, onClose, onDone }: {
   const { busy, error, run } = useManagedAction();
   const [name, setName] = useState('');
   const [pushing, setPushing] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    void unwrap(managed().reviewProjectTemplate(projectPath, item.key, approve))
-      .then((r) => { if (!cancelled) { setReview(r); setCurrent(true); setReadError(null); setName((n) => n || r.suggestedName); } })
-      .catch((err) => { /* telemetry-exempt: shown to the person */ if (!cancelled) setReadError(errorText(err)); });
-    return () => { cancelled = true; };
-  }, [projectPath, item.key, approve]);
+  useEffect(() => readThen(
+    () => unwrap(managed().reviewProjectTemplate(projectPath, item.key, approve)),
+    (r) => { setReview(r); setCurrent(true); setReadError(null); setName((n) => n || r.suggestedName); },
+    (err) => setReadError(errorText(err)),
+  ), [projectPath, item.key, approve]);
   const hash = review?.item.hash ?? '';
   const unresolved = review?.refs.filter((r) => r.unresolved) ?? [];
   const change = review?.current;

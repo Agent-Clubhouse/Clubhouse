@@ -2,12 +2,11 @@ import { useState } from 'react';
 import type { ActionView } from '../../../shared/actions';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
-import { ipcErrorMessage } from '../../utils/ipc-error';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { ActionCard, statusLine } from '../actions/ActionCard';
 import { ActionForm } from '../actions/ActionForm';
-import { useActionsList } from '../actions/useActions';
+import { useActionChange, useActionsList } from '../actions/useActions';
 import { SettingsBlock, SettingsSection, settingsError, settingsHelp } from '../settings/SettingsLayout';
 
 type FormState = { action?: ActionView } | null;
@@ -56,20 +55,14 @@ function LocalActions({ groupProjectId }: { groupProjectId: string }) {
 }
 
 function ActionRow({ action, onOpen }: { action: ActionView; onOpen: () => void }) {
-  const [error, setError] = useState<string | null>(null);
+  const { error, change } = useActionChange();
   return (
     <li className="flex items-start gap-3 py-2 border-t border-surface-0" data-testid="group-project-action-row">
       <Toggle
         className="mt-0.5"
         checked={action.enabled}
         aria-label={`${action.name} on or off`}
-        onChange={(on) => {
-          setError(null);
-          window.clubhouse.actions.setEnabled(action.id, on).catch((err: unknown) => {
-            // telemetry-exempt: shown on the row; the switch keeps the saved state
-            setError(ipcErrorMessage(err));
-          });
-        }}
+        onChange={(on) => void change(null, () => window.clubhouse.actions.setEnabled(action.id, on))}
       />
       <button type="button" className="flex-1 min-w-0 text-left cursor-pointer group" onClick={onOpen}>
         <span className="block text-[13px] text-ctp-text truncate group-hover:underline">{action.name}</span>

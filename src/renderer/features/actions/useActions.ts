@@ -6,6 +6,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { create } from 'zustand';
 import type { ActionInput, ActionNames, ActionOwner, ActionView } from '../../../shared/actions';
+import { reportChromeActionFailed, type ChromeAction } from '../../chrome/telemetry';
+import { useBusy } from '../../hooks/useSaving';
 import { addressFromNamespacedId, formatAgentAddress } from '../../../shared/agent-address';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
@@ -17,15 +19,16 @@ import { closeDispatcher } from '../dispatcher/dispatcherNav';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { useAnnexStore } from '../../stores/annexStore';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
-import { useActionsApi, useActionsHost } from './ActionsSurface';
+import { useActionsApi, useActionsHost, type ActionsApi } from './ActionsSurface';
 
-export function useActionsList(): { actions: ActionView[] | null; error: string | null; reload: () => void } {
+/** What the Actions of the computer shown answer, asked again whenever they change. */
+export function useActionsRead<T>(read: (api: ActionsApi) => Promise<T>): { value: T | null; error: string | null; reload: () => void } {
   const api = useActionsApi();
-  const [actions, setActions] = useState<ActionView[] | null>(null);
+  const [value, setValue] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const reload = useCallback(() => {
-    api.list().then((list) => {
-      setActions(list);
+    read(api).then((next) => {
+      setValue(next);
       setError(null);
     }).catch((err: unknown) => {
       // telemetry-exempt: shown on the page, which offers a retry
@@ -36,7 +39,22 @@ export function useActionsList(): { actions: ActionView[] | null; error: string 
     reload();
     return api.onChanged(reload);
   }, [reload, api]);
-  return { actions, error, reload };
+  return { value, error, reload };
+}
+
+export function useActionsList(): { actions: ActionView[] | null; error: string | null; reload: () => void } {
+  const { value: actions, ...rest } = useActionsRead((api) => api.list());
+  return { actions, ...rest };
+}
+
+/** One change to an action: whether it is running, and why the last one failed. A failure is reported as `action`, or not when null. */
+export function useActionChange() {
+  const { run, ...state } = useBusy();
+  const change = (action: ChromeAction | null, work: () => Promise<unknown>) => run(work, (err) => {
+    if (action) reportChromeActionFailed(action, err);
+    return ipcErrorMessage(err);
+  });
+  return { ...state, change };
 }
 
 export interface AgentOption {

@@ -42,23 +42,13 @@ export function Part({ n, x, y, w, kind, name, sub, cls = '' }: { n: string; x: 
   );
 }
 
-/** An agent row with a status on the right. */
-export function AgentNode({ n, x, y, w, ch, name, status }: { n: string; x: number; y: number; w: number; ch: string; name: string; status: string }) {
+/** An agent row with a status on the right, or its name over its status when `stacked`. */
+export function AgentNode({ n, x, y, w, ch, name, status, stacked }: { n: string; x: number; y: number; w: number; ch: string; name: string; status: string; stacked?: boolean }) {
+  const text = <><span>{name}</span><span className="st">{status}</span></>;
   return (
     <div className={`an rv n-${n}`} style={pos(x, y, w)}>
       <Av ch={ch} />
-      <span>{name}</span>
-      <span className="st">{status}</span>
-    </div>
-  );
-}
-
-/** An agent with its name over its status. */
-export function AgentStack({ n, x, y, w, ch, name, status }: { n: string; x: number; y: number; w: number; ch: string; name: string; status: string }) {
-  return (
-    <div className={`an rv n-${n}`} style={pos(x, y, w)}>
-      <Av ch={ch} />
-      <span className="an2"><span>{name}</span><span className="st">{status}</span></span>
+      {stacked ? <span className="an2">{text}</span> : text}
     </div>
   );
 }

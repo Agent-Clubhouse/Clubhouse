@@ -6,18 +6,16 @@
 
 import { useEffect, useId, useMemo, useState } from 'react';
 import { describeAction, type ActionInput, type ActionView } from '../../../shared/actions';
-import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { Button } from '../../components/Button';
 import { TabList, tabPanelProps } from '../../components/TabList';
 import { Toggle } from '../../components/Toggle';
-import { ipcErrorMessage } from '../../utils/ipc-error';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { SettingsPage, settingsError, settingsHelp } from '../settings/SettingsLayout';
 import { ActionCard } from './ActionCard';
 import { ActionForm } from './ActionForm';
 import { OutcomeDot, formatWhen, outcomeWords } from './ActionOutcome';
 import { ActionOwnerUsage } from './ActionOwnerUsage';
-import { actionProjectId, ownerLabel, useActionNames, useActionsList, useActionsNav } from './useActions';
+import { actionProjectId, ownerLabel, useActionChange, useActionNames, useActionsList, useActionsNav } from './useActions';
 import { RemoteActionsSurface, useActionsApi, useActionsHost } from './ActionsSurface';
 
 type Filter = 'all' | 'you' | 'agents' | 'off' | 'owners';
@@ -59,23 +57,15 @@ function ActionRow({ action, onOpen }: { action: ActionView; onOpen: () => void 
   const api = useActionsApi();
   const host = useActionsHost();
   const { names, agents } = useActionNames();
-  const [error, setError] = useState<string | null>(null);
+  const { error, change } = useActionChange();
   const projectId = actionProjectId(action, (id) => agents.find((a) => a.id === id)?.projectId);
   const project = projectId ? names.project(projectId) : undefined;
   const attention = !action.enabled ? action.offReason : action.problem;
   return (
     <li className="flex items-start gap-3 py-2.5 border-t border-surface-0" data-testid="action-row">
       <Toggle className="mt-0.5" checked={action.enabled} aria-label={action.name}
-        onChange={(on) => {
-          setError(null);
-          api.setEnabled(action.id, on, action).catch((err: unknown) => {
-            // Keep remote host toggle failures inline-only pending remote telemetry consent clarification.
-            if (!host) {
-              reportChromeActionFailed('action_toggle', err);
-            }
-            setError(ipcErrorMessage(err));
-          });
-        }} />
+        // Keep remote host toggle failures inline-only pending remote telemetry consent clarification.
+        onChange={(on) => void change(host ? null : 'action_toggle', () => api.setEnabled(action.id, on, action))} />
       <button type="button" className="flex-1 min-w-0 text-left cursor-pointer group" onClick={onOpen}>
         <div className="flex items-baseline gap-2">
           <span className="text-[13px] text-ctp-text truncate group-hover:underline">{action.name}</span>

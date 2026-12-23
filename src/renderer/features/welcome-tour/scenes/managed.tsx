@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { create } from 'zustand';
 import { Button } from '../../../components/Button';
 import { curve } from '../scene-engine';
-import { AgentStack, Av, Ov, Part, TourLink, Wire, pos } from '../stage-parts';
+import { AgentNode, Av, Ov, Part, TourLink, Wire, pos } from '../stage-parts';
 import { openAppSettings, openHelpLink } from '../tour-actions';
 import type { SceneDef } from './types';
 
@@ -235,8 +235,7 @@ export const skills: SceneDef = {
       const t = 600 + k * 900;
       const item = ITEMS.find((x) => x[0] === n)!;
       c.on(t, `.n-${n}`, 'lit');
-      c.on(t, `.n-w${n}`);
-      c.on(t, `.n-w${n}`, 'hot');
+      c.hot(t, `.n-w${n}`);
       c.pulse(t + 150, curve(220, item[4] + 15, 290, 150), 'var(--wt-accent)', 500);
       rows.forEach((ti) => {
         c.on(t + 500, `.n-ot${ti}`);
@@ -284,7 +283,7 @@ function UpdatesStage() {
         <span className="row"><i className="kq b" /><b>Clubhouse basics</b><span className="sub">Built-in</span></span>
         <span className="sub">New text in this Clubhouse update</span>
       </div>
-      {USERS.map(([n, ch, name, status, y]) => <AgentStack key={n} n={n} x={498} y={y} w={230} ch={ch} name={name} status={status} />)}
+      {USERS.map(([n, ch, name, status, y]) => <AgentNode stacked key={n} n={n} x={498} y={y} w={230} ch={ch} name={name} status={status} />)}
       <div className="an rv n-r4" style={pos(498, 206, 230)}>
         <i className="kq b tpl" />
         <span className="an2"><span>Template: storefront dev</span><span className="st">Lists Coding standards</span></span>
@@ -321,29 +320,23 @@ export const updates: SceneDef = {
     c.off(3500, '.n-dlg', 'in');
     c.off(3500, '.n-ed', 'dim');
     USERS.forEach(([n, , , , y], i) => {
-      c.on(3600, `.n-e${n}`);
-      c.on(3600, `.n-e${n}`, 'hot');
+      c.hot(3600, `.n-e${n}`);
       c.pulse(3650 + i * 80, curve(290, 76, 498, y + 25), 'var(--wt-accent)', 650);
       c.on(4300, `.n-${n}`, 'lit');
     });
-    c.on(3600, '.n-er4');
-    c.on(3600, '.n-er4', 'hot');
+    c.hot(3600, '.n-er4');
     c.pulse(3900, curve(290, 76, 498, 231), 'var(--wt-accent)', 650);
     c.status(4400, '.n-r1', 'Setup changed. Restarting…', 'warn');
     c.status(4400, '.n-r2', 'Gets it at its next start');
     c.status(4400, '.n-r3', 'Gets it at its next start');
     c.status(4400, '.n-r4', 'Agents made from it later get it too');
     c.status(5300, '.n-r1', 'Restarted. Session kept.', 'ok');
-    c.at(5300, () => {
-      c.qa('.an.lit').forEach((e) => e.classList.remove('lit'));
-      c.qa('.w.hot').forEach((e) => e.classList.remove('hot'));
-    });
+    c.at(5300, c.settle);
     c.on(6000, '.n-er1, .n-er2, .n-er3, .n-er4', 'faint');
     c.on(6100, '.n-bu');
     c.on(6500, '.n-bu', 'lit');
     USERS.forEach(([n, , , , y], i) => {
-      c.on(6600, `.n-u${n}`);
-      c.on(6600, `.n-u${n}`, 'hot');
+      c.hot(6600, `.n-u${n}`);
       c.pulse(6650 + i * 80, curve(290, 221, 498, y + 25), 'var(--wt-accent)', 650);
     });
     c.status(7400, '.n-r1', 'Setup changed. Restart when ready.', 'warn');

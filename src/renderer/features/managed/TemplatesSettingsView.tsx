@@ -18,7 +18,8 @@ import { ProjectTemplatesSection } from './ProjectTemplates';
 import { TemplateGrantsSection } from './TemplateGrantsSection';
 import { settingsAccess } from './create-managed-agent';
 import { errorText, isRefusal, managed, unwrap, useManagedTemplates, useSetupProjection } from './managedApi';
-import { reportChromeActionFailed } from '../../chrome/telemetry';
+import { reportChromeActionFailed, type ChromeAction } from '../../chrome/telemetry';
+import { useBusy } from '../../hooks/useSaving';
 import { changedLine } from './attribution';
 import {
   EffortSelect, HelperSelectionHelp, HELPER_TEMPLATE_HELP, HelperSelectionSelect, HelperTemplateSelect, IDLE_SLEEP_HELP, IdleSleepSelect,
@@ -56,6 +57,12 @@ export function copyName(name: string, taken: string[]): string {
 /** The person's copy of a built-in template an app update retired (D99). */
 const RETIRED_TEMPLATE_NOTE = 'Your copy of a built-in template Clubhouse no longer ships. Edit it like any of your templates.';
 
+/** What a failure of `action` says, reported unless it is a plain refusal. */
+const failedAs = (action: ChromeAction) => (err: unknown) => {
+  if (!isRefusal(err)) reportChromeActionFailed(action, err);
+  return errorText(err);
+};
+
 const usage = (n: number) => (n === 0 ? 'No agents' : `${n} agent${n === 1 ? '' : 's'}`);
 
 function TemplateRow({ t, children }: { t: ListedTemplate; children: React.ReactNode }) {
@@ -83,8 +90,7 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
   const [draft, setDraft] = useState<TemplateDraft>(initial);
   const [tab, setTab] = useState<EditorTab>('instructions');
   const tabsId = useId();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useBusy();
   const [push, setPush] = useState<{ changes: ManagedTemplateChange[]; targets: ManagedTemplatePushTarget[] } | null>(null);
   const orch = draft.settings.orchestration ?? {};
   const orchestrate = orch.orchestrate === true;
@@ -143,18 +149,7 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
   const input = () => ({ name: draft.name, description: draft.description, setup: draft.setup, settings: draft.settings });
   const next = () => ({ setup: draft.setup, settings: draft.settings });
 
-  /** Runs one save, busy until it leaves the page, fails or says otherwise. */
-  const attempt = async (action: 'managed_template_save' | 'managed_template_push', work: () => Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await work();
-    } catch (err) {
-      if (!isRefusal(err)) reportChromeActionFailed(action, err);
-      setError(errorText(err));
-      setBusy(false);
-    }
-  };
+  const attempt = (action: 'managed_template_save' | 'managed_template_push', work: () => Promise<void>) => run(work, failedAs(action));
 
   const saveOnly = () => attempt('managed_template_save', async () => {
     await unwrap(managed().saveTemplate({ ...input(), ...(draft.id && { id: draft.id }) }));
@@ -168,7 +163,6 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
       const preview = await unwrap(managed().previewTemplatePush(id, next()));
       if (preview.changes.length === 0 || preview.targets.length === 0) { await saveOnly(); return; }
       setPush(preview);
-      setBusy(false);
     });
   };
 
@@ -393,7 +387,7 @@ export function TemplatesSettingsView() {
   const [menu, setMenu] = useState<{ t: ListedTemplate; at: { x: number; y: number } } | null>(null);
   const [deleting, setDeleting] = useState<ListedTemplate | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const { error: actionError, setError: setActionError, run } = useBusy();
 
   if (editing) {
     return <TemplateEditor key={editing.id ?? 'new'} initial={editing} onDone={(n) => { setEditing(null); setNotice(n ?? null); }} />;
@@ -406,25 +400,15 @@ export function TemplatesSettingsView() {
 
   const edit = (t: ListedTemplate) => setEditing({ id: t.id, name: t.name, description: t.description, setup: t.setup, settings: t.settings });
   const copy = async (t: ListedTemplate) => {
-    setActionError(null);
     setNotice(null);
-    try {
+    await run(async () => {
       const made = await unwrap(managed().saveTemplate({ name: copyName(t.name, all.map((x) => x.name)), description: t.description, setup: t.setup, settings: t.settings }));
       setNotice(`Made ${made.name}.`);
-    } catch (err) {
-      if (!isRefusal(err)) reportChromeActionFailed('managed_template_copy', err);
-      setActionError(errorText(err));
-    }
+    }, failedAs('managed_template_copy'));
   };
   const remove = async (t: ListedTemplate) => {
     setDeleting(null);
-    setActionError(null);
-    try {
-      await unwrap(managed().deleteTemplate(t.id));
-    } catch (err) {
-      if (!isRefusal(err)) reportChromeActionFailed('managed_template_delete', err);
-      setActionError(errorText(err));
-    }
+    await run(() => unwrap(managed().deleteTemplate(t.id)), failedAs('managed_template_delete'));
   };
 
   return (

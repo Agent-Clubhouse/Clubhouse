@@ -58,6 +58,9 @@ function getShortcut(shortcuts: Record<string, { currentBinding: string }>, id: 
 
 const CANVAS_TAB = 'plugin:canvas';
 
+type Command = Omit<CommandItem, 'category'>;
+const asCommands = (items: Command[]) => items.map((item): CommandItem => ({ ...item, category: CATEGORY.commands }));
+
 /** Other projects' stored canvases as last read, so the palette opens with its rows in place while it reads them again. */
 let lastStoredCanvases: CrossProjectCanvas[] = [];
 
@@ -285,7 +288,7 @@ export function useCommandSource(): CommandItem[] {
   ]);
 
   const navigationItems = useMemo((): CommandItem[] => {
-    const items: CommandItem[] = [];
+    const items: Command[] = [];
 
     if (activeProjectId) {
       const enabledPluginIds = projectEnabled[activeProjectId] || [];
@@ -296,7 +299,6 @@ export function useCommandSource(): CommandItem[] {
           items.push({
             id: `nav:plugin:${pluginId}`,
             label: `Go to ${tabLabel}`,
-            category: CATEGORY.commands,
             keywords: [pluginId],
             execute: () => setExplorerTab(`plugin:${pluginId}`, activeProjectId),
           });
@@ -307,13 +309,11 @@ export function useCommandSource(): CommandItem[] {
     items.push({
       id: 'nav:agents',
       label: 'Go to Agents',
-      category: CATEGORY.commands,
       execute: () => { if (activeProjectId) setExplorerTab('agents', activeProjectId); },
     });
     items.push({
       id: 'nav:help',
       label: 'Open help',
-      category: CATEGORY.commands,
       shortcut: getShortcut(shortcuts, 'toggle-help'),
       icon: 'help',
       execute: () => toggleHelp(),
@@ -321,11 +321,10 @@ export function useCommandSource(): CommandItem[] {
     items.push({
       id: 'nav:about',
       label: 'About Clubhouse',
-      category: CATEGORY.commands,
       execute: () => openAbout(),
     });
 
-    return items;
+    return asCommands(items);
   }, [activeProjectId, pluginsMap, projectEnabled, shortcuts, setExplorerTab, setActiveProject, toggleHelp, openAbout]);
 
   // Every page the sidebar's settings navigator lists, app and per project, so
@@ -375,12 +374,11 @@ export function useCommandSource(): CommandItem[] {
   }, [settingsCategories, projects, shortcuts, toggleSettings, setSettingsSubPage, openProjectSettings]);
 
   const actionItems = useMemo((): CommandItem[] => {
-    const items: CommandItem[] = [];
+    const items: Command[] = [];
 
     items.push({
       id: 'action:toggle-sidebar',
       label: 'Toggle sidebar',
-      category: CATEGORY.commands,
       shortcut: getShortcut(shortcuts, 'toggle-sidebar'),
       execute: () => useChromeStore.getState().toggleSidebar(),
     });
@@ -388,7 +386,6 @@ export function useCommandSource(): CommandItem[] {
     items.push({
       id: 'action:new-agent',
       label: 'New agent',
-      category: CATEGORY.commands,
       shortcut: getShortcut(shortcuts, 'new-quick-agent'),
       keywords: ['agent', 'durable', 'create'],
       execute: () => openNewAgentOrDialog('durable'),
@@ -396,7 +393,6 @@ export function useCommandSource(): CommandItem[] {
     items.push({
       id: 'action:new-quick-agent',
       label: 'New quick agent',
-      category: CATEGORY.commands,
       shortcut: getShortcut(shortcuts, 'open-quick-agent'),
       keywords: ['agent', 'mission', 'quick'],
       // The same as its shortcut: ⌘N's one-line prompt in the new layout (#2812).
@@ -405,7 +401,6 @@ export function useCommandSource(): CommandItem[] {
     items.push({
       id: 'action:add-project',
       label: 'Add project',
-      category: CATEGORY.commands,
       shortcut: getShortcut(shortcuts, 'add-project'),
       keywords: ['new', 'open', 'folder'],
       execute: () => { useProjectStore.getState().pickAndAddProject(); },
@@ -415,7 +410,6 @@ export function useCommandSource(): CommandItem[] {
       items.push({
         id: 'action:close-project',
         label: 'Close project',
-        category: CATEGORY.commands,
         shortcut: getShortcut(shortcuts, 'close-project'),
         keywords: ['remove', 'delete', 'close', 'project'],
         execute: () => closeProjectFromUi(activeProjectId),
@@ -428,7 +422,6 @@ export function useCommandSource(): CommandItem[] {
     items.push({
       id: 'action:toggle-annex-network',
       label: annexOn ? 'Turn Annex Network off' : 'Turn Annex Network on',
-      category: CATEGORY.commands,
       keywords: ['annex', 'network', 'server', 'client', 'phone', 'ios', 'remote', 'control', 'connect', 'discover'],
       execute: () => {
         useAnnexStore.getState().saveSettings({
@@ -442,7 +435,6 @@ export function useCommandSource(): CommandItem[] {
     items.push({
       id: 'action:annex-show-pin',
       label: 'Show one-time code',
-      category: CATEGORY.commands,
       keywords: ['annex', 'network', 'pairing', 'pin', 'code', 'phone'],
       detail: annexSettings.enableServer && annexStatus.pin ? `One-time code: ${annexStatus.pin}` : undefined,
       execute: () => openSettingsPage('annex'),
@@ -451,12 +443,11 @@ export function useCommandSource(): CommandItem[] {
     items.push({
       id: 'action:agent-config',
       label: 'Agent config',
-      category: CATEGORY.commands,
       keywords: ['durable', 'agents', 'orchestrator', 'config'],
       execute: () => openSettingsPage('orchestrators'),
     });
 
-    return items;
+    return asCommands(items);
   }, [shortcuts, activeProjectId, annexSettings, annexStatus]);
 
   // Group Projects (#3544): the hub, and each group by its stable id, never by name alone.

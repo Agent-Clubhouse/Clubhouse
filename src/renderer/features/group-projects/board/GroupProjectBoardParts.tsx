@@ -235,31 +235,24 @@ export function RetentionSettings({ groupProjectId, disabledReason = null, remot
 
   if (!loaded) return null;
 
+  const limit = (value: number, setValue: (value: number) => void, unit: string) => (
+    <label className="flex items-center gap-1.5 text-xs text-ctp-subtext1">
+      <input
+        type="number"
+        min={1}
+        value={value}
+        disabled={!!disabledReason}
+        onChange={(e) => { setValue(Math.max(1, parseInt(e.target.value) || 1)); setConfirmTrim(false); }}
+        className={`${FIELD} h-7 w-20`}
+      />
+      {unit}
+    </label>
+  );
   return (
     <div className="flex items-center gap-3 px-3 py-1.5 border-b border-surface-0 flex-wrap" data-testid="group-project-retention">
       <span className="text-xs text-ctp-overlay1">Keep</span>
-      <label className="flex items-center gap-1.5 text-xs text-ctp-subtext1">
-        <input
-          type="number"
-          min={1}
-          value={maxPerTopic}
-          disabled={!!disabledReason}
-          onChange={(e) => { setMaxPerTopic(Math.max(1, parseInt(e.target.value) || 1)); setConfirmTrim(false); }}
-          className={`${FIELD} h-7 w-20`}
-        />
-        per topic
-      </label>
-      <label className="flex items-center gap-1.5 text-xs text-ctp-subtext1">
-        <input
-          type="number"
-          min={1}
-          value={maxTotal}
-          disabled={!!disabledReason}
-          onChange={(e) => { setMaxTotal(Math.max(1, parseInt(e.target.value) || 1)); setConfirmTrim(false); }}
-          className={`${FIELD} h-7 w-20`}
-        />
-        in total
-      </label>
+      {limit(maxPerTopic, setMaxPerTopic, 'per topic')}
+      {limit(maxTotal, setMaxTotal, 'in total')}
       <span className="text-xs text-ctp-overlay1">Protected topics do not count toward these limits.</span>
       {trimEstimate != null && trimEstimate > 0 && (
         <span className="text-xs text-ctp-error">

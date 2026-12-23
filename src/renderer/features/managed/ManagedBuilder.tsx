@@ -275,6 +275,21 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
       }}
     />
   );
+  const toggleList = (kind: 'skill' | 'mcp', parts: typeof skills, note: string) => (
+    <PartToggleList
+      kind={kind}
+      parts={parts.value}
+      error={parts.error}
+      onRetry={parts.reload}
+      selected={setup[listKey(kind)]}
+      agent={agent}
+      note={note}
+      onToggle={(id, on) => toggle(kind, id, on)}
+      onFork={(id) => void fork(kind, id)}
+      onEdit={(id) => setDialog({ kind, editId: id })}
+      onNew={() => setDialog({ kind })}
+    />
+  );
   const onCreated = (part: ManagedPartSummary) => {
     const list = setup[listKey(part.kind)];
     if (!list.includes(part.id)) update(part.kind, [...list, part.id]);
@@ -326,36 +341,8 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
         </div>
       )}
       {tab === 'skills' && skillWarning && <p role="alert" className="text-xs text-ctp-warning" data-testid="managed-skill-clash">{skillWarning}</p>}
-      {tab === 'skills' && (
-        <PartToggleList
-          kind="skill"
-          parts={skills.value}
-          error={skills.error}
-          onRetry={skills.reload}
-          selected={setup.skills}
-          agent={agent}
-          note={`${setup.skills.length} on · copied into ${agentName ?? 'the agent'}'s folder at its next start`}
-          onToggle={(id, on) => toggle('skill', id, on)}
-          onFork={(id) => void fork('skill', id)}
-          onEdit={(id) => setDialog({ kind: 'skill', editId: id })}
-          onNew={() => setDialog({ kind: 'skill' })}
-        />
-      )}
-      {tab === 'mcp' && (
-        <PartToggleList
-          kind="mcp"
-          parts={mcps.value}
-          error={mcps.error}
-          onRetry={mcps.reload}
-          selected={setup.mcps}
-          agent={agent}
-          note="Sign-in comes from your environment. Clubhouse stores no secrets."
-          onToggle={(id, on) => toggle('mcp', id, on)}
-          onFork={(id) => void fork('mcp', id)}
-          onEdit={(id) => setDialog({ kind: 'mcp', editId: id })}
-          onNew={() => setDialog({ kind: 'mcp' })}
-        />
-      )}
+      {tab === 'skills' && toggleList('skill', skills, `${setup.skills.length} on · copied into ${agentName ?? 'the agent'}'s folder at its next start`)}
+      {tab === 'mcp' && toggleList('mcp', mcps, 'Sign-in comes from your environment. Clubhouse stores no secrets.')}
       {tab === 'plugins' && (
         <PluginSelectionSection
           selections={activePlugins}

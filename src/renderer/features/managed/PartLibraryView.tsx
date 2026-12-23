@@ -4,6 +4,7 @@ import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { tabPanelProps } from '../../components/TabList';
 import { Toggle } from '../../components/Toggle';
+import { readThen } from '../../hooks/useRead';
 import { SettingsPage, settingsError, settingsHelp, settingsInput } from '../settings/SettingsLayout';
 import { PartDialog } from './PartDialog';
 import { LIBRARY_GRID, LibraryColumns, PartLibraryTabs, PluginLibrarySection, updatedAgo } from './PluginLibrarySection';
@@ -50,13 +51,11 @@ function UsedBy({ part }: { part: ManagedPartSummary }) {
 function PartContent({ id, revision }: { id: string; revision: number }) {
   const [part, setPart] = useState<ManagedPart | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    void unwrap(managed().getPart(id))
-      .then((p) => { if (!cancelled) { setPart(p); setError(null); } })
-      .catch((err) => { /* telemetry-exempt: shown in the detail panel */ if (!cancelled) setError(errorText(err)); });
-    return () => { cancelled = true; };
-  }, [id, revision]);
+  useEffect(() => readThen(
+    () => unwrap(managed().getPart(id)),
+    (p) => { setPart(p); setError(null); },
+    (err) => setError(errorText(err)),
+  ), [id, revision]);
   if (error) return <p role="alert" className={settingsError}>{error}</p>;
   if (!part) return <p className={settingsHelp}>Loading…</p>;
   const c = part.content;
