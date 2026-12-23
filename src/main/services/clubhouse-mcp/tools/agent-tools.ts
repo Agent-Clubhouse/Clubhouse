@@ -208,7 +208,7 @@ async function inRemoteTurn<T>(targetId: string, delivery: 'queued' | 'prompt', 
 }
 
 /** Hand a running agent the input. Undefined when it is not running; a stopping agent throws. */
-function sendToRunning({ targetId, taskId }: SendCall, runtime: AgentRuntime, text: string, delivery: 'queued' | 'prompt', options: AgentDeliveryPolicy['options'], beforeInput?: () => void): Promise<RuntimeSendResult | undefined> {
+function sendToRunning({ targetId, taskId }: SendCall, runtime: AgentRuntime, text: string, delivery: 'queued' | 'prompt', options: Omit<AgentDeliveryPolicy['options'], 'source' | 'taskId'>, beforeInput?: () => void): Promise<RuntimeSendResult | undefined> {
   return inRemoteTurn(targetId, delivery, async (turn) => {
     const outcome = await deliverToAgent(runtime, text, {
       asleep: 'refuse', busy: 'send',
