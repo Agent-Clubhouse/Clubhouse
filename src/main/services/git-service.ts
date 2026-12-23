@@ -604,19 +604,12 @@ export async function checkout(dirPath: string, branchName: string): Promise<Git
 
 // Stage, unstage and discard take a file's name as a literal pathspec: a name
 // with `*`, `?`, `[` or a leading `:` means that one file, never a pattern or magic.
-export async function stage(dirPath: string, filePath: string): Promise<GitOpResult> {
-  return gitOp('stage', () => {
-    validateFilePath(filePath);
-    return runResultDetailed(['add', '--', filePath], dirPath, undefined, 'stage', false, undefined, true);
-  });
-}
-
-export async function unstage(dirPath: string, filePath: string): Promise<GitOpResult> {
-  return gitOp('unstage', () => {
-    validateFilePath(filePath);
-    return runResultDetailed(['reset', 'HEAD', '--', filePath], dirPath, undefined, 'unstage', false, undefined, true);
-  });
-}
+const fileOp = (op: GitOp, ...command: string[]) => (dirPath: string, filePath: string): Promise<GitOpResult> => gitOp(op, () => {
+  validateFilePath(filePath);
+  return runResultDetailed([...command, '--', filePath], dirPath, undefined, op, false, undefined, true);
+});
+export const stage = fileOp('stage', 'add');
+export const unstage = fileOp('unstage', 'reset', 'HEAD');
 
 export async function commit(dirPath: string, message: string): Promise<GitOpResult> {
   return opRun('commit', ['commit', '-m', message], dirPath);
@@ -809,13 +802,11 @@ async function readFileDiff(
   return { original, modified };
 }
 
-export async function stageAll(dirPath: string): Promise<GitOpResult> {
-  return opRun('stage_all', ['add', '-A'], dirPath);
-}
-
-export async function unstageAll(dirPath: string): Promise<GitOpResult> {
-  return opRun('unstage_all', ['reset', 'HEAD'], dirPath);
-}
+const plainOp = (op: GitOp, ...args: string[]) => (dirPath: string): Promise<GitOpResult> => opRun(op, args, dirPath);
+export const stageAll = plainOp('stage_all', 'add', '-A');
+export const unstageAll = plainOp('unstage_all', 'reset', 'HEAD');
+export const stash = plainOp('stash', 'stash');
+export const stashPop = plainOp('stash_pop', 'stash', 'pop');
 
 export async function discardFile(dirPath: string, filePath: string, isUntracked: boolean): Promise<GitOpResult> {
   return gitOp('discard', async () => {
@@ -835,14 +826,6 @@ export async function discardFile(dirPath: string, filePath: string, isUntracked
     }
     return runResultDetailed(['restore', '--', filePath], dirPath, undefined, 'discard', false, undefined, true);
   });
-}
-
-export async function stash(dirPath: string): Promise<GitOpResult> {
-  return opRun('stash', ['stash'], dirPath);
-}
-
-export async function stashPop(dirPath: string): Promise<GitOpResult> {
-  return opRun('stash_pop', ['stash', 'pop'], dirPath);
 }
 
 /** Validate that a string looks like a hex commit hash (short or full). */
