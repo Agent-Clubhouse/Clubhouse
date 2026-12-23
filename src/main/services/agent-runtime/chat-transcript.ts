@@ -4,6 +4,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { replaceFile } from '../../util/atomic-file';
 import { orIfMissing } from '../../util/missing-file';
+import { readAt, withOpenFile, writeDurable } from '../../util/open-file';
 import { randomUUID } from 'crypto';
 import { app } from 'electron';
 import { appLog } from '../log-service';
@@ -135,32 +136,18 @@ function parseEvents(raw: string): ChatEvent[] {
 }
 const readText = (file: string): Promise<string> => orIfMissing(fsp.readFile(file, 'utf-8'), '');
 const readBytes = (file: string): Promise<Buffer> => orIfMissing<Buffer>(fsp.readFile(file), Buffer.alloc(0));
-async function readRange(file: string, start: number, end: number): Promise<Buffer> {
-  const handle = await fsp.open(file, 'r');
-  try { return await readAt(handle, start, end); } finally { await handle.close(); }
-}
+/** `work` on an open session file, or `missing` when there is none. */
+const readingFile = <T>(file: string, missing: T, work: (handle: fsp.FileHandle) => Promise<T>): Promise<T> =>
+  orIfMissing(withOpenFile(file, 'r', work), missing);
 async function saveIndex(dir: string, index: SessionIndex): Promise<void> {
   await fsp.mkdir(dir, { recursive: true });
   await replaceFile(path.join(dir, 'index.json'), JSON.stringify(index), undefined);
-}
-/**
- * Writes a file and flushes it to disk before returning. On macOS,
- * FileHandle.sync() already issues F_FULLFSYNC: libuv's fsync falls back to
- * F_BARRIERFSYNC, then fsync(), only when the filesystem rejects it.
- */
-async function writeDurable(file: string, content: string): Promise<void> {
-  const handle = await fsp.open(file, 'w');
-  try {
-    await handle.writeFile(content, 'utf-8');
-    await handle.sync();
-  } finally { await handle.close(); }
 }
 /** Flushes a directory's entries to disk. POSIX only: Windows can't open a directory to sync it. */
 export async function syncDirectory(dir: string): Promise<void> {
   if (process.platform === 'win32') return;
   try {
-    const handle = await fsp.open(dir, 'r');
-    try { await handle.sync(); } finally { await handle.close(); }
+    await withOpenFile(dir, 'r', (handle) => handle.sync());
   } catch (error) {
     // telemetry-exempt: some filesystems reject directory sync; the file contents are already synced.
     appLog('core:chat', 'debug', 'Could not sync chat transcript folder', { meta: { dir, error: String(error) } });
@@ -169,14 +156,13 @@ export async function syncDirectory(dir: string): Promise<void> {
 /** Size of a file and the separator needed before appending, so a crash-torn last line stays separate. */
 async function lineEnd(file: string): Promise<{ size: number | undefined; prefix: string }> {
   try {
-    const handle = await fsp.open(file, 'r');
-    try {
+    return await withOpenFile(file, 'r', async (handle) => {
       const { size } = await handle.stat();
       if (!size) return { size, prefix: '' };
       const last = Buffer.alloc(1);
       await handle.read(last, 0, 1, size - 1);
       return { size, prefix: last[0] === 10 ? '' : '\n' };
-    } finally { await handle.close(); }
+    });
   } catch (error) {
     // telemetry-exempt: writing can still succeed when reading is denied.
     // Separate a possibly torn line without requiring access to read it.
@@ -299,7 +285,7 @@ async function importLegacyGrowth(state: AgentState): Promise<void> {
     // Unknown (split by a build that didn't record it) or shrunk (replaced):
     // compare the whole log. Duplicates are skipped below.
     const start = recorded !== undefined && recorded < size ? recorded : 0;
-    const events = parseEvents((await readRange(legacyFile, start, size)).toString('utf-8'));
+    const events = parseEvents((await withOpenFile(legacyFile, 'r', (handle) => readAt(handle, start, size))).toString('utf-8'));
     let imported = 0;
     let skipped = 0;
     for (const [id, list] of groupBySession(events)) {
@@ -372,9 +358,7 @@ async function loadState(agentId: string): Promise<AgentState> {
     const size = (await fsp.stat(file)).size;
     const entry = index.sessions.find((s) => `${segment(s.sessionId)}.jsonl` === name);
     if (entry?.bytes === size) continue;
-    const handle = await openTranscript(file);
-    if (!handle) continue;
-    try {
+    await readingFile<void>(file, undefined, async (handle) => {
       // Replay in file order without retaining the transcript. As before, a
       // valid final event counts even if the process died before writing LF.
       let first: SessionEntry | undefined;
@@ -385,9 +369,7 @@ async function loadState(agentId: string): Promise<AgentState> {
         first ??= recorded;
       }, 'repair');
       if (first) first.bytes = size;
-    } finally {
-      await handle.close();
-    }
+    });
   }
   selectCurrent(index);
   await saveIndex(dir, index);
@@ -586,9 +568,8 @@ const TAIL_CHUNK_BYTES = 64 * 1024;
  * Read only enough of the end of the file for `tail` lines, so frequent
  * pollers (MCP read_output) don't parse the whole transcript each time.
  */
-async function readTailText(file: string, tail: number): Promise<string> {
-  const handle = await fsp.open(file, 'r');
-  try {
+function readTailText(file: string, tail: number): Promise<string> {
+  return readingFile(file, '', async (handle) => {
     const { size } = await handle.stat();
     let position = size;
     const chunks: Buffer[] = [];
@@ -609,9 +590,7 @@ async function readTailText(file: string, tail: number): Promise<string> {
     // Drop a partial first line when we stopped mid-file (it may also split a UTF-8 sequence).
     if (position > 0) text = text.slice(text.indexOf('\n') + 1);
     return text;
-  } finally {
-    await handle.close();
-  }
+  });
 }
 
 // Apply the same session and sequence filters before counting a row. Reading
@@ -636,7 +615,7 @@ export function readChatTranscript(agentId: string, opts: ReadTranscriptOptions 
     const id = opts.sessionId ?? index.currentSessionId;
     if (!id) return [];
     const file = transcriptPath(agentId, id);
-    const raw = await (opts.tail ? orIfMissing(readTailText(file, opts.tail), '') : readText(file));
+    const raw = await (opts.tail ? readTailText(file, opts.tail) : readText(file));
     if (opts.tail > 0 && Number.isSafeInteger(opts.tail)) return tailEvents(raw, id, opts.tail, opts.afterSeq);
     let events = parseEvents(raw).filter((e) => e.sessionId === id);
     if (opts.afterSeq !== undefined) events = events.filter((e) => e.seq > opts.afterSeq!);
@@ -734,12 +713,6 @@ function scanLine(scan: TranscriptScan, text: string, start: number, end: number
   if (event.type === 'user_message' && event.data.delivery === 'queued') scan.queued.push({ start, end });
 }
 
-async function readAt(handle: fsp.FileHandle, start: number, end: number): Promise<Buffer> {
-  const buf = Buffer.alloc(Math.max(0, end - start));
-  const { bytesRead } = await handle.read(buf, 0, buf.length, start);
-  return buf.subarray(0, bytesRead);
-}
-
 /** Calls `onLine` for each whole line in [from, to), without its line break. Returns where the last one ended. */
 async function scanLines(
   handle: fsp.FileHandle, from: number, to: number,
@@ -826,8 +799,6 @@ async function foldThrough(handle: fsp.FileHandle, scan: TranscriptScan, size: n
   return fold;
 }
 
-const openTranscript = (file: string): Promise<fsp.FileHandle | undefined> => orIfMissing(fsp.open(file, 'r'), undefined);
-
 /**
  * Part of a session, for a chat page: what `readChatTranscript` would return,
  * filtered by `shown` and `beforeSeq`, cut to what a page of `limit` can use.
@@ -840,13 +811,12 @@ export function readChatTranscriptPage(agentId: string, opts: RuntimeTranscriptP
     const id = opts.sessionId ?? index.currentSessionId;
     const page: RuntimeTranscriptPage = { sessionId: id ?? null, lastSeq: undefined, events: [], ...(opts.whole && { fold: chatSessionFold() }) };
     if (!id) return page;
-    const handle = await openTranscript(transcriptPath(agentId, id));
-    if (!handle) return page;
-    try {
+    const file = transcriptPath(agentId, id);
+    return readingFile(file, page, async (handle) => {
       const stat = await handle.stat({ bigint: true });
       const size = Number(stat.size);
       const before = opts.beforeSeq;
-      const scan = opts.whole || before !== undefined ? await currentScan(handle, transcriptPath(agentId, id), id, stat) : undefined;
+      const scan = opts.whole || before !== undefined ? await currentScan(handle, file, id, stat) : undefined;
       // Newest first. Without a scan, the file from its end.
       const all: Array<[number, number]> = scan
         ? [[scan.scanned, size], ...scan.blocks.map((b): [number, number] => [b.start, b.end]).reverse()] : [[0, size]];
@@ -888,9 +858,7 @@ export function readChatTranscriptPage(agentId: string, opts: RuntimeTranscriptP
       page.events = older.length ? [...older, ...tail] : tail;
       if (scan && opts.whole) page.fold = await foldThrough(handle, scan, size);
       return page;
-    } finally {
-      await handle.close();
-    }
+    });
   });
 }
 
@@ -898,15 +866,12 @@ export function readChatTranscriptPage(agentId: string, opts: RuntimeTranscriptP
 export function readChatSessionFold(agentId: string, sessionId?: string): Promise<ChatSessionFold> {
   return serialized(sessionDir(agentId), async () => {
     const id = sessionId ?? (await readIndex(agentId)).currentSessionId;
-    const file = id && transcriptPath(agentId, id);
-    const handle = file ? await openTranscript(file) : undefined;
-    if (!id || !file || !handle) return chatSessionFold();
-    try {
+    if (!id) return chatSessionFold();
+    const file = transcriptPath(agentId, id);
+    return readingFile(file, chatSessionFold(), async (handle) => {
       const stat = await handle.stat({ bigint: true });
-      return await foldThrough(handle, await currentScan(handle, file, id, stat), Number(stat.size));
-    } finally {
-      await handle.close();
-    }
+      return foldThrough(handle, await currentScan(handle, file, id, stat), Number(stat.size));
+    });
   });
 }
 
@@ -921,9 +886,7 @@ export function readChatTranscriptEvent(agentId: string, opts: { sessionId?: str
     const id = opts.sessionId ?? index.currentSessionId;
     if (!id || id !== opts.eventSessionId) return undefined;
     const file = transcriptPath(agentId, id);
-    const handle = await openTranscript(file);
-    if (!handle) return undefined;
-    try {
+    return readingFile<ChatEvent | undefined>(file, undefined, async (handle) => {
       const stat = await handle.stat({ bigint: true });
       const size = Number(stat.size);
       const scan = await currentScan(handle, file, id, stat);
@@ -936,9 +899,7 @@ export function readChatTranscriptEvent(agentId: string, opts: { sessionId?: str
         }
       }
       return undefined;
-    } finally {
-      await handle.close();
-    }
+    });
   });
 }
 export function listChatSessions(agentId: string): Promise<ChatSessionSummary[]> {

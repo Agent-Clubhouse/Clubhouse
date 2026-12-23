@@ -21,6 +21,7 @@ import { randomUUID } from 'crypto';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import type { ChatCapabilities, ContentBlock, StagedChatAttachment } from '../../../shared/chat';
+import { readAt, withOpenFile } from '../../util/open-file';
 import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, safeStagedAttachmentExtension, sentFileName } from '../../../shared/chat';
 
 export const SAVED_ATTACHMENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -67,17 +68,6 @@ export function sniffImage(head: Uint8Array): string | undefined {
   return undefined;
 }
 
-async function readHead(file: string): Promise<Uint8Array> {
-  const handle = await fsp.open(file, 'r');
-  try {
-    const buf = Buffer.alloc(16);
-    const { bytesRead } = await handle.read(buf, 0, 16, 0);
-    return buf.subarray(0, bytesRead);
-  } finally {
-    await handle.close();
-  }
-}
-
 function prune(now = Date.now()): void {
   for (const [id, s] of staged) if (now - s.at > STAGED_TTL_MS) staged.delete(id);
   while (staged.size >= STAGED_MAX) staged.delete(staged.keys().next().value as string);
@@ -95,7 +85,7 @@ function remember(entry: Omit<Staged, 'id' | 'at'>): StagedChatAttachment {
 async function inspect(real: string): Promise<{ kind: 'image' | 'file'; mimeType?: string; size: number }> {
   const st = await fsp.stat(real);
   if (!st.isFile()) throw new Error(`Can't attach ${path.basename(real)}: only files can be attached`);
-  const mimeType = st.size <= CHAT_IMAGE_MAX_BYTES ? sniffImage(await readHead(real)) : undefined;
+  const mimeType = st.size <= CHAT_IMAGE_MAX_BYTES ? sniffImage(await withOpenFile(real, 'r', (handle) => readAt(handle, 0, 16))) : undefined;
   if (mimeType) return { kind: 'image', mimeType, size: st.size };
   if (st.size > CHAT_FILE_MAX_BYTES) throw new Error(`Can't attach ${path.basename(real)}: files must be 20 MB or smaller`);
   return { kind: 'file', size: st.size };

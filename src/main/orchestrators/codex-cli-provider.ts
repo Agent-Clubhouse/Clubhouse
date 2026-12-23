@@ -27,10 +27,12 @@ import type { ListModelsOptions } from './types';
 import { BaseProvider, runForStdout } from './base-provider';
 import { codexContextWindowOptions, parseCodexContextCatalog, type ContextWindowOptions } from '../../shared/context-window';
 import { probeCodexModels, type ModelProbeContext } from './model-probes';
+import { joinedPrompt, modelArgs, openAiEnv } from './cli-args';
 import { cwdKey } from './copilot-session-store';
 import { createCodexHeadlessNormalizer } from './codex-headless-events';
 import { isInjectedClubhouseBridge } from '../services/clubhouse-mcp/injection';
 import { cliStateDir, homePath, testModelProbesDisabled, validateHookUrl, buildHookCurlCommand } from './shared';
+import { readAt, withOpenFile } from '../util/open-file';
 import { getShellEnvironment, refreshShellEnvironment } from '../util/shell';
 import { appLog } from '../services/log-service';
 import { logFailure } from '../services/log-failure';
@@ -367,16 +369,8 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     // doesn't block main, and checks running together share it (#5511). The binary lookup below
     // then reads the cache rather than running the login shell itself.
     const shellEnv = await refreshShellEnvironment();
-    let binary: string;
-    try {
-      binary = await this.findBinaryAsync();
-    } catch (err: unknown) {
-      // telemetry-exempt: Binary availability is returned to the caller with the lookup error.
-      return {
-        available: false,
-        error: err instanceof Error ? err.message : `Could not find ${this.displayName}`,
-      };
-    }
+    const binary = await this.lookUpBinary();
+    if (typeof binary !== 'string') return binary;
 
     // Binary found — verify it actually runs (catches broken installs / wrong arch)
     try {
@@ -487,9 +481,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       args.push(...codexAutonomyArgs(opts.permissionMode));
     }
 
-    if (opts.model && opts.model !== 'default') {
-      args.push('--model', opts.model);
-    }
+    args.push(...modelArgs(opts.model));
     if (opts.contextWindow) args.push('-c', `model_context_window=${opts.contextWindow}`);
     if (opts.effort) args.push('-c', `model_reasoning_effort=${opts.effort}`);
     if (opts.noDesktopControl) args.push(...this.desktopControlOffArgs());
@@ -500,19 +492,9 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     // output is injected — otherwise Codex's arg parser misreads the
     // trailing -c flags as extra positionals and exits with a usage error.
     // See trailingArgs on SpawnCommandResult.
-    const trailingArgs: string[] = [];
-    if (opts.mission || opts.systemPrompt) {
-      trailingArgs.push([opts.systemPrompt, opts.mission].filter(Boolean).join('\n\n'));
-    }
+    const trailingArgs = opts.mission || opts.systemPrompt ? [joinedPrompt(opts)] : [];
 
-    // Explicitly pass through API keys so they reach the spawned process even
-    // when Electron's own process.env doesn't have them (Dock launch, stale cache).
-    const shellEnv = getShellEnvironment();
-    const env: Record<string, string> = {};
-    if (shellEnv.OPENAI_API_KEY) env.OPENAI_API_KEY = shellEnv.OPENAI_API_KEY;
-    if (shellEnv.OPENAI_BASE_URL) env.OPENAI_BASE_URL = shellEnv.OPENAI_BASE_URL;
-
-    return { binary, args, env, trailingArgs };
+    return { binary, args, env: openAiEnv(), trailingArgs };
   }
 
   // ── MCP args ───────────────────────────────────────────────────────────
@@ -713,14 +695,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     try {
       // The meta record is the first line; read a bounded prefix rather than
       // the whole transcript, which can be megabytes.
-      const handle = await fsp.open(filePath, 'r');
-      try {
-        const buf = Buffer.alloc(ROLLOUT_META_READ_BYTES);
-        const { bytesRead } = await handle.read(buf, 0, ROLLOUT_META_READ_BYTES, 0);
-        raw = buf.subarray(0, bytesRead).toString('utf-8');
-      } finally {
-        await handle.close();
-      }
+      raw = (await withOpenFile(filePath, 'r', (handle) => readAt(handle, 0, ROLLOUT_META_READ_BYTES))).toString('utf-8');
     } catch (err) {
       if ((err as NodeJS.ErrnoException | null | undefined)?.code !== 'ENOENT') {
         tel.exception(Object.assign(new Error('codex_session_metadata_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
@@ -921,10 +896,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     if (!opts.mission) return null;
 
     const binary = this.findBinary();
-    const parts: string[] = [];
-    if (opts.systemPrompt) parts.push(opts.systemPrompt);
-    parts.push(opts.mission);
-    const prompt = parts.join('\n\n');
+    const prompt = joinedPrompt(opts);
 
     // Continuing an existing thread uses the `exec resume` subcommand, which
     // takes [SESSION_ID] [PROMPT] positionals.  Note it accepts NEITHER
@@ -947,19 +919,12 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       args.push('--sandbox', 'workspace-write');
     }
 
-    if (opts.model && opts.model !== 'default') {
-      args.push('--model', opts.model);
-    }
-
-    const shellEnv = getShellEnvironment();
-    const env: Record<string, string> = {};
-    if (shellEnv.OPENAI_API_KEY) env.OPENAI_API_KEY = shellEnv.OPENAI_API_KEY;
-    if (shellEnv.OPENAI_BASE_URL) env.OPENAI_BASE_URL = shellEnv.OPENAI_BASE_URL;
+    args.push(...modelArgs(opts.model));
 
     return {
       binary,
       args,
-      env,
+      env: openAiEnv(),
       outputKind: 'stream-json',
       // `codex exec --json` emits Codex's own event vocabulary, not Claude
       // Code's stream-json — see codex-headless-events.

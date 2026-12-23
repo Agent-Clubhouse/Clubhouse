@@ -2636,20 +2636,22 @@ export class ChatAgentRuntime implements AgentRuntime {
         ...(reason && { reason }),
       },
     });
-    if (status === 'queued' || status === 'dropped') {
-      emitLocalQueueTransition({
-        agentId: this.agentId,
-        messageId: item.messageId,
-        status,
-        source: item.source,
-        queuedAt: item.queuedAt,
-        at: now,
-        waitedMs,
-        queueDepth: this.queued.length,
-        messageCount: item.parts.length,
-        ...(reason && { reason }),
-      });
-    }
+    if (status !== 'dispatched') this.recordQueueTransition(status, item, now, reason);
+  }
+
+  private recordQueueTransition(status: 'queued' | 'dropped' | 'delivered', item: QueuedMessage, at: number, reason?: QueueDropReason): void {
+    emitLocalQueueTransition({
+      agentId: this.agentId,
+      messageId: item.messageId,
+      status,
+      source: item.source,
+      queuedAt: item.queuedAt,
+      at,
+      waitedMs: Math.max(0, at - item.queuedAt),
+      queueDepth: this.queued.length,
+      messageCount: item.parts.length,
+      ...(reason && { reason }),
+    });
   }
 
   private heldQueueSummary(items: readonly QueuedMessage[] = this.queued) {
@@ -2931,18 +2933,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         for (const context of federation) context?.accepted(delivered);
         this.recordAcceptedInput(session, next.messageId, next.taskIds ?? [], delivered, pending);
         this.settleQueued(next, 'delivered');
-        const deliveredAt = this.now();
-        emitLocalQueueTransition({
-          agentId: this.agentId,
-          messageId: next.messageId,
-          status: 'delivered',
-          source: next.source,
-          queuedAt: next.queuedAt,
-          at: deliveredAt,
-          waitedMs: Math.max(0, deliveredAt - next.queuedAt),
-          queueDepth: this.queued.length,
-          messageCount: next.parts.length,
-        });
+        this.recordQueueTransition('delivered', next, this.now());
         accepted = true;
         if (this.session === session) await this.emitQueueState([next.messageId], 'delivered');
       }
