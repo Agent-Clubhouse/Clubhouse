@@ -13,7 +13,6 @@ const mockProject = {
   checkGit: vi.fn<(dir: string) => Promise<boolean>>().mockResolvedValue(false),
   gitInit: vi.fn<(dir: string) => Promise<boolean>>().mockResolvedValue(true),
   update: vi.fn<(id: string, updates: Partial<Project>) => Promise<Project[]>>(),
-  pickIcon: vi.fn<(id: string) => Promise<string | null>>().mockResolvedValue(null),
   reorder: vi.fn<(ids: string[]) => Promise<Project[]>>(),
   readIcon: vi.fn<(filename: string) => Promise<string | null>>().mockResolvedValue(null),
   pickImage: vi.fn<() => Promise<string | null>>().mockResolvedValue(null),
@@ -293,10 +292,9 @@ describe('projectStore', () => {
 
       await getState().removeProject('proj_1');
 
-      // proj_1 badges should be gone
-      expect(useBadgeStore.getState().getProjectBadge('proj_1')).toBeNull();
-      // proj_2 badge should remain
-      expect(useBadgeStore.getState().getProjectBadge('proj_2')).not.toBeNull();
+      // proj_1 badges should be gone; proj_2's should remain
+      expect(Object.values(useBadgeStore.getState().badges).map((badge) => badge.target))
+        .toEqual([{ kind: 'explorer-tab', projectId: 'proj_2', tabId: 'agents' }]);
     });
   });
 
@@ -393,29 +391,6 @@ describe('projectStore', () => {
       await getState().updateProject('proj_1', { name: 'new-name' });
 
       expect(getState().projectIcons).toEqual({ proj_1: 'data:image/png;base64,abc' });
-    });
-  });
-
-  // ---- pickProjectIcon ----
-  describe('pickProjectIcon', () => {
-    it('does nothing when pick is cancelled', async () => {
-      mockProject.pickIcon.mockResolvedValueOnce(null);
-
-      await getState().pickProjectIcon('proj_1');
-
-      expect(mockProject.list).not.toHaveBeenCalled();
-    });
-
-    it('reloads projects and icon on success', async () => {
-      const p = makeProject({ icon: 'new-icon.png' });
-      mockProject.pickIcon.mockResolvedValueOnce('new-icon.png');
-      mockProject.list.mockResolvedValueOnce([p]);
-      mockProject.readIcon.mockResolvedValueOnce('data:image/png;base64,newicon');
-
-      await getState().pickProjectIcon('proj_1');
-
-      expect(getState().projects).toEqual([p]);
-      expect(mockProject.readIcon).toHaveBeenCalledWith('new-icon.png');
     });
   });
 

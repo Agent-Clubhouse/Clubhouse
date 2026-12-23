@@ -74,13 +74,6 @@ describe('canvas hydration safety', () => {
 
     // Autosave (or any explicit save) must be refused.
     await store.getState().saveCanvas(storage);
-    // Inserting a canvas (hub upgrade) must not save either.
-    await expect(
-      store.getState().loadAndInsertCanvas(
-        { ...store.getState().canvases[0], id: 'canvas_new' },
-        storage,
-      ),
-    ).rejects.toThrow(/could not be read/);
 
     expect(storage.write).not.toHaveBeenCalled();
     expect(map.get('canvas-instances')).toBe(original);

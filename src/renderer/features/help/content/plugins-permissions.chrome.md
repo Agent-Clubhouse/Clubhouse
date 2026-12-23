@@ -21,7 +21,7 @@ Plugins declare the permissions they need in their manifest, and Clubhouse uses 
 | **widgets** | Use shared UI components (AgentView, AgentTerminal, AgentAvatar, etc.) |
 | **logging** | Write diagnostic lines to the local record, under the plugin's `plugin:<id>` namespace |
 | **process** | Execute allowed CLI commands (requires `allowedCommands` list) |
-| **badges** | Set and clear badges on its tabs and sidebar items |
+| **badges** | Add counts to the Dock icon and clear them |
 
 ## Permission violations
 

@@ -210,7 +210,7 @@ export const PERMISSION_DESCRIPTIONS: Record<PluginPermission, string> = {
   widgets: 'Use shared UI widget components',
   logging: 'Write to the application log',
   process: 'Execute allowed CLI commands',
-  badges: 'Display badge indicators on tabs and rail items',
+  badges: 'Add counts to the Dock icon',
   'agent-config': 'Inject skills, agent templates, and instruction content into project agents',
   'agent-config.cross-project': 'Inject agent configuration into other projects where the plugin is also enabled (elevated)',
   'agent-config.permissions': 'Modify agent permission allow/deny rules (elevated)',

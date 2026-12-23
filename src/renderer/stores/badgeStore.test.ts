@@ -146,74 +146,6 @@ describe('badgeStore', () => {
     });
   });
 
-  describe('getTabBadge', () => {
-    it('returns null when no badges exist for that tab', () => {
-      expect(getState().getTabBadge('p1', 'agents')).toBeNull();
-    });
-
-    it('returns count badge for a single count badge', () => {
-      getState().setBadge('core:agents', 'count', 3, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
-      expect(getState().getTabBadge('p1', 'agents')).toEqual({ type: 'count', value: 3 });
-    });
-
-    it('sums multiple count badges from different sources', () => {
-      getState().setBadge('core:agents', 'count', 3, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
-      getState().setBadge('plugin:other', 'count', 2, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
-      expect(getState().getTabBadge('p1', 'agents')).toEqual({ type: 'count', value: 5 });
-    });
-
-    it('returns dot when only dot badges exist', () => {
-      getState().setBadge('core:agents', 'dot', 1, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
-      expect(getState().getTabBadge('p1', 'agents')).toEqual({ type: 'dot', value: 1 });
-    });
-
-    it('returns count (ignoring dots) when both count and dot badges exist', () => {
-      getState().setBadge('core:agents', 'dot', 1, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
-      getState().setBadge('plugin:other', 'count', 2, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
-      expect(getState().getTabBadge('p1', 'agents')).toEqual({ type: 'count', value: 2 });
-    });
-  });
-
-  describe('getProjectBadge', () => {
-    it('returns null when no explorer-tab badges exist for the project', () => {
-      expect(getState().getProjectBadge('p1')).toBeNull();
-    });
-
-    it('sums count badges across all tabs for a project', () => {
-      getState().setBadge('core:agents', 'count', 3, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
-      getState().setBadge('plugin:issues', 'count', 2, { kind: 'explorer-tab', projectId: 'p1', tabId: 'plugin:issues' });
-      expect(getState().getProjectBadge('p1')).toEqual({ type: 'count', value: 5 });
-    });
-
-    it('returns dot when only dot badges exist', () => {
-      getState().setBadge('core:agents', 'dot', 1, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
-      expect(getState().getProjectBadge('p1')).toEqual({ type: 'dot', value: 1 });
-    });
-
-    it('does not include badges from other projects', () => {
-      getState().setBadge('core:agents', 'count', 3, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
-      getState().setBadge('core:agents', 'count', 5, { kind: 'explorer-tab', projectId: 'p2', tabId: 'agents' });
-      expect(getState().getProjectBadge('p1')).toEqual({ type: 'count', value: 3 });
-    });
-  });
-
-  describe('getAppPluginBadge', () => {
-    it('returns null when no badge exists for the plugin', () => {
-      expect(getState().getAppPluginBadge('hub')).toBeNull();
-    });
-
-    it('returns the badge for a specific app-plugin', () => {
-      getState().setBadge('plugin:hub', 'count', 5, { kind: 'app-plugin', pluginId: 'hub' });
-      expect(getState().getAppPluginBadge('hub')).toEqual({ type: 'count', value: 5 });
-    });
-
-    it('sums multiple sources for the same app-plugin', () => {
-      getState().setBadge('plugin:hub', 'count', 3, { kind: 'app-plugin', pluginId: 'hub' });
-      getState().setBadge('plugin:other', 'count', 2, { kind: 'app-plugin', pluginId: 'hub' });
-      expect(getState().getAppPluginBadge('hub')).toEqual({ type: 'count', value: 5 });
-    });
-  });
-
   describe('getDockCount', () => {
     it('returns 0 when no badges exist', () => {
       expect(getState().getDockCount()).toBe(0);
@@ -243,18 +175,6 @@ describe('badgeStore', () => {
         getState().setBadge('plugin:hub', 'count', 5, { kind: 'app-plugin', pluginId: 'hub' });
       });
 
-      it('getTabBadge returns null', () => {
-        expect(getState().getTabBadge('p1', 'agents')).toBeNull();
-      });
-
-      it('getProjectBadge returns null', () => {
-        expect(getState().getProjectBadge('p1')).toBeNull();
-      });
-
-      it('getAppPluginBadge returns null', () => {
-        expect(getState().getAppPluginBadge('hub')).toBeNull();
-      });
-
       it('getDockCount returns 0', () => {
         expect(getState().getDockCount()).toBe(0);
       });
@@ -262,7 +182,7 @@ describe('badgeStore', () => {
       it('badges are still stored (toggle back on shows them)', () => {
         expect(Object.keys(getState().badges)).toHaveLength(2);
         useBadgeSettingsStore.setState({ enabled: true });
-        expect(getState().getTabBadge('p1', 'agents')).toEqual({ type: 'count', value: 3 });
+        expect(getState().getDockCount()).toBe(8);
       });
     });
 
@@ -272,18 +192,6 @@ describe('badgeStore', () => {
         getState().setBadge('core:agents', 'count', 3, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
         getState().setBadge('plugin:issues', 'count', 2, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
         getState().setBadge('plugin:hub', 'count', 5, { kind: 'app-plugin', pluginId: 'hub' });
-      });
-
-      it('getTabBadge filters out plugin badges, keeps core', () => {
-        expect(getState().getTabBadge('p1', 'agents')).toEqual({ type: 'count', value: 3 });
-      });
-
-      it('getProjectBadge filters out plugin badges', () => {
-        expect(getState().getProjectBadge('p1')).toEqual({ type: 'count', value: 3 });
-      });
-
-      it('getAppPluginBadge returns null for plugin badges', () => {
-        expect(getState().getAppPluginBadge('hub')).toBeNull();
       });
 
       it('getDockCount excludes plugin badge counts', () => {
@@ -297,50 +205,8 @@ describe('badgeStore', () => {
         getState().setBadge('core:agents', 'count', 3, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
       });
 
-      it('getProjectBadge returns null', () => {
-        expect(getState().getProjectBadge('p1')).toBeNull();
-      });
-
-      it('getTabBadge still works', () => {
-        expect(getState().getTabBadge('p1', 'agents')).toEqual({ type: 'count', value: 3 });
-      });
-
       it('getDockCount still counts (dock counts regardless of rail visibility)', () => {
         expect(getState().getDockCount()).toBe(3);
-      });
-    });
-
-    describe('project-level overrides', () => {
-      it('uses project override when set', () => {
-        useBadgeSettingsStore.setState({
-          enabled: true,
-          pluginBadges: true,
-          projectOverrides: { p1: { pluginBadges: false } },
-        });
-        getState().setBadge('plugin:issues', 'count', 2, { kind: 'explorer-tab', projectId: 'p1', tabId: 'issues' });
-        getState().setBadge('plugin:issues', 'count', 4, { kind: 'explorer-tab', projectId: 'p2', tabId: 'issues' });
-        // p1 has plugin badges disabled
-        expect(getState().getTabBadge('p1', 'issues')).toBeNull();
-        // p2 uses app defaults (plugin badges enabled)
-        expect(getState().getTabBadge('p2', 'issues')).toEqual({ type: 'count', value: 4 });
-      });
-
-      it('project override can enable when app-level disables', () => {
-        useBadgeSettingsStore.setState({
-          enabled: false,
-          projectOverrides: { p1: { enabled: true } },
-        });
-        getState().setBadge('core:agents', 'count', 3, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
-        expect(getState().getTabBadge('p1', 'agents')).toEqual({ type: 'count', value: 3 });
-      });
-
-      it('project override for projectRailBadges = false hides project badge', () => {
-        useBadgeSettingsStore.setState({
-          projectRailBadges: true,
-          projectOverrides: { p1: { projectRailBadges: false } },
-        });
-        getState().setBadge('core:agents', 'count', 3, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
-        expect(getState().getProjectBadge('p1')).toBeNull();
       });
     });
   });

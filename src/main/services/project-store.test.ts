@@ -54,7 +54,7 @@ vi.mock('./log-service', () => ({
 import * as fsp from 'fs/promises';
 import { appLog } from './log-service';
 import { pathExists } from './fs-utils';
-import { list, add, peekProjectsChecked, remove, update, reorder, readIconData, setIcon, saveCroppedIcon, writeIconFile, onProjectsChanged, projectRegistryMutationState } from './project-store';
+import { list, add, peekProjectsChecked, remove, update, reorder, readIconData, saveCroppedIcon, writeIconFile, onProjectsChanged, projectRegistryMutationState } from './project-store';
 import { getSettings as getBadgeSettings, saveSettings as saveBadgeSettings } from './badge-settings';
 import { getSettings as getSoundSettings, saveSettings as saveSoundSettings } from './sound-service';
 import { moveFinishedQuickAgents } from './finished-quick-agents-store';
@@ -1209,18 +1209,6 @@ describe('filesystem error handling', () => {
     await expect(update('proj_1', { name: 'New' })).rejects.toThrow('EACCES');
   });
 
-  it('copyFile failure in setIcon propagates error', async () => {
-    const store = {
-      version: 1,
-      projects: [{ id: 'proj_icon', name: 'Test', path: '/test' }],
-    };
-    mockStoreFile(store);
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-    vi.mocked(fsp.copyFile).mockRejectedValue(new Error('ENOENT: source file not found'));
-
-    await expect(setIcon('proj_icon', '/missing/image.png')).rejects.toThrow('ENOENT');
-  });
-
   it('copy failure during icon preservation is silently caught', async () => {
     const store = {
       version: 1,
@@ -1272,76 +1260,6 @@ describe('filesystem error handling', () => {
   });
 });
 
-// ── setIcon edge cases ─────────────────────────────────────────────────
-
-describe('setIcon', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
-    vi.mocked(fsp.readdir).mockResolvedValue([]);
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-    vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
-  });
-
-  it('copies file and updates project icon field', async () => {
-    const store = {
-      version: 1,
-      projects: [{ id: 'proj_si', name: 'Test', path: '/test' }],
-    };
-    mockStoreFile(store);
-
-    let writtenData = '';
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      // Capture JSON string writes (projects.json writes)
-      if (typeof data === 'string' && data.includes('version')) writtenData = String(data);
-    });
-    vi.mocked(fsp.rename).mockResolvedValue(undefined);
-    vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
-
-    const filename = await setIcon('proj_si', '/tmp/icon.png');
-    expect(filename).toMatch(/^proj_si\.[0-9a-f.-]+\.png$/);
-    expect(vi.mocked(fsp.copyFile)).toHaveBeenCalled();
-
-    const result = JSON.parse(writtenData);
-    expect(result.projects[0].icon).toBe(filename);
-  });
-
-  it('keeps the old image while staging the new one', async () => {
-    const store = {
-      version: 1,
-      projects: [{ id: 'proj_replace', name: 'Test', path: '/test', icon: 'proj_replace.jpg' }],
-    };
-    mockStoreFile(store);
-    vi.mocked(fsp.readdir).mockResolvedValue(['proj_replace.jpg'] as any);
-
-    await setIcon('proj_replace', '/tmp/new-icon.png');
-    expect(vi.mocked(fsp.unlink)).not.toHaveBeenCalled();
-    expect(vi.mocked(fsp.copyFile)).toHaveBeenCalled();
-  });
-
-  it('uses source file extension', async () => {
-    const store = {
-      version: 1,
-      projects: [{ id: 'proj_ext', name: 'Test', path: '/test' }],
-    };
-    mockStoreFile(store);
-
-    const filename = await setIcon('proj_ext', '/tmp/icon.webp');
-    expect(filename).toMatch(/^proj_ext\.[0-9a-f.-]+\.webp$/);
-  });
-
-  it('defaults to .png when source has no extension', async () => {
-    const store = {
-      version: 1,
-      projects: [{ id: 'proj_noext', name: 'Test', path: '/test' }],
-    };
-    mockStoreFile(store);
-
-    const filename = await setIcon('proj_noext', '/tmp/icon');
-    expect(filename).toMatch(/^proj_noext\.[0-9a-f.-]+\.png$/);
-  });
-});
-
 describe('atomic image and emoji selection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1351,10 +1269,9 @@ describe('atomic image and emoji selection', () => {
     vi.mocked(fsp.rename).mockResolvedValue(undefined);
     vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
   });
-  it.each(['file', 'crop'] as const)('atomically replaces a project emoji with a %s image', async kind => {
+  it('atomically replaces a project emoji with a cropped image', async () => {
     mockStoreFile({ version: 1, projects: [{ id: 'proj_pair', name: 'Pair', path: '/pair', emoji: '🛰️' }] });
-    const filename = kind === 'file' ? await setIcon('proj_pair', '/tmp/image.png')
-      : await saveCroppedIcon('proj_pair', 'data:image/png;base64,aW1hZ2U=');
+    const filename = await saveCroppedIcon('proj_pair', 'data:image/png;base64,aW1hZ2U=');
     const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => path.basename(String(call[0])).startsWith('.projects.json.tmp-')
       && typeof call[1] === 'string' && call[1].includes('"version"'));
     expect(writes.length).toBeGreaterThan(0);
@@ -1420,6 +1337,18 @@ describe('saveCroppedIcon', () => {
 
     // Always saves as .png regardless of source format
     expect(filename).toMatch(/^proj_webp\.[0-9a-f.-]+\.png$/);
+  });
+
+  it('keeps the old image while staging the new one', async () => {
+    const store = {
+      version: 1,
+      projects: [{ id: 'proj_replace', name: 'Test', path: '/test', icon: 'proj_replace.jpg' }],
+    };
+    mockStoreFile(store);
+    vi.mocked(fsp.readdir).mockResolvedValue(['proj_replace.jpg'] as any);
+
+    await saveCroppedIcon('proj_replace', 'data:image/png;base64,aW1hZ2U=');
+    expect(vi.mocked(fsp.unlink)).not.toHaveBeenCalled();
   });
 
   it('updates project icon field in store', async () => {

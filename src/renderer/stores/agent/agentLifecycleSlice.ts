@@ -353,15 +353,6 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
       });
     },
 
-    deleteDurableAgent: async (id, projectPath) => {
-      const agent = get().agents[id];
-      if (agent?.status === 'running') {
-        await window.clubhouse.agent.killAgent(id, projectPath);
-      }
-      await window.clubhouse.agent.deleteDurable(projectPath, id);
-      get().removeAgent(id);
-    },
-
     registerCreatingAgent: (projectId, name, color, orchestrator, access) => {
       const tempId = creatingPlaceholderId();
       const agent: Agent = {

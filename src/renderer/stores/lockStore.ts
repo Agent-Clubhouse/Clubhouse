@@ -16,7 +16,6 @@ export interface LockState {
 }
 
 interface LockStoreState extends LockState {
-  setLockState: (state: Partial<LockState>) => void;
   lock: (controller: Omit<LockState, 'locked' | 'paused'>) => void;
   unlock: () => void;
   togglePause: () => void;
@@ -33,8 +32,6 @@ const DEFAULT_LOCK_STATE: LockState = {
 
 export const useLockStore = create<LockStoreState>((set) => ({
   ...DEFAULT_LOCK_STATE,
-
-  setLockState: (state) => set(state),
 
   lock: (controller) => set({
     locked: true,

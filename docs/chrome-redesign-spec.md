@@ -80,7 +80,6 @@ Status as of 2026-10-16:
 |---|---|
 | `ChromeBody.tsx` | The grid: sidebar, resize divider, pane. Applies `sidebarWidth` and `sidebarCollapsed`. |
 | `ChromeTitleBar.tsx` | Drag region, sidebar toggle, title-bar tabs, More menu, breadcrumb, and padding for the platform window controls. Replaces the classic `TitleBar` in the new layout. |
-| `titlebar/overflow.ts` | Pure function `(tabs, widths, budget, activeId, mru) => { shown, overflow }`. Fills from the left. The active tab is always shown. The overflow list is ordered by most recent use. |
 | `titlebar/platform.ts`, `titlebar/PopoutTitleBar.tsx` | Platform window-control padding and bare title bar for popout windows. |
 | `ChromeSidebar.tsx` | Composes the sidebar sections. Switches the body between the agent tree, a plugin list, Help, and Settings. |
 | `sidebar/ShowMenu.tsx` | The Annex Network host filter pill and its menu (All computers, This computer, or one computer). |
@@ -210,7 +209,7 @@ v1 needs no plugin changes. The mapping:
 | `tab.title` / `railItem.title` | Window title | Breadcrumb text |
 | `railItem` (`position: 'top'`) | Rail button | Canvas and Review get the two inline app-row buttons. Every other top item goes in the app-row overflow menu. Today that is any external plugin with a top rail item. |
 | `railItem` (`position: 'bottom'`) | Rail bottom | Footer icon with a tooltip |
-| Badges (`badgeStore`) | Rail and tab badges | Tab label count, project header roll-up, app row count |
+| Badges (`badgeStore`) | Rail and tab badges | The Dock count only |
 | Annex gating (`annexEnabled`) | Dimmed rail and tab items | Same rule, applied to the title-bar tab and the app row |
 
 Canvas and Review declare both a `railItem` and a `tab`, so they appear twice, at two scopes. That is intended. The `railItem` is the app-level view, which the app row opens: the cross-project canvas, and Review across all projects. The `tab` is the project-level view, a title-bar tab for the current project. The Review tab follows today's per-project plugin enablement, so it only shows in projects where Review is enabled.

@@ -53,9 +53,9 @@ function TriStateToggle({ value, onChange, disabled, 'aria-label': ariaLabel }: 
 }
 
 const BADGE_TOGGLES = [
-  { key: 'pluginBadges', label: 'Plugin badges', description: 'Counts that plugins add to their tabs.' },
+  { key: 'pluginBadges', label: 'Plugin badges', description: 'Counts that plugins add to the Dock icon.' },
 ] satisfies { key: keyof ResolvedBadgeSettings; label: string; description: string }[];
-const BADGES_HELP = 'Counts on title-bar tabs and the Dock icon.';
+const BADGES_HELP = 'Counts on the Dock icon.';
 
 function BadgeSettingsSection({ projectId }: { projectId?: string }) {
   const { enabled, pluginBadges, projectRailBadges, projectOverrides,
@@ -123,7 +123,7 @@ function BadgeSettingsSection({ projectId }: { projectId?: string }) {
           />
         </SettingsField>
       ))}
-      <SettingsField label="Clear all badges" help="Remove every count from tabs, projects and the Dock.">
+      <SettingsField label="Clear all badges" help="Remove every count from the Dock.">
         <Button onClick={() => useBadgeStore.getState().clearAll()} kind="ghost">
           Clear
         </Button>

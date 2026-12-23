@@ -14,7 +14,7 @@ import { useAgentStore } from '../stores/agentStore';
 describe('chromeStore', () => {
   beforeEach(() => {
     localStorage.clear();
-    useChromeStore.setState({ sidebarWidth: SIDEBAR_DEFAULT, sidebarCollapsed: false, lastProjectId: null, localDispatcherOpen: false, pinnedProjectIds: [], collapsedProjectIds: [], expandedFolds: [], pinnedSleepingFolds: [], tabMru: {}, projectActivity: {}, idleDays: 7, idleOpen: false, projectSort: 'manual', agentSort: 'manual', inactiveProjectIds: [], agentActivity: {}, collapsedAgentIds: [] });
+    useChromeStore.setState({ sidebarWidth: SIDEBAR_DEFAULT, sidebarCollapsed: false, lastProjectId: null, localDispatcherOpen: false, pinnedProjectIds: [], collapsedProjectIds: [], expandedFolds: [], pinnedSleepingFolds: [], projectActivity: {}, idleDays: 7, idleOpen: false, projectSort: 'manual', agentSort: 'manual', inactiveProjectIds: [], agentActivity: {}, collapsedAgentIds: [] });
   });
 
   afterEach(() => {
@@ -30,7 +30,7 @@ describe('chromeStore', () => {
 
   describe('loadChromeState', () => {
     it('defaults to a 264px expanded sidebar when nothing is stored', () => {
-      expect(loadChromeState()).toEqual({ sidebarWidth: 264, sidebarCollapsed: false, lastProjectId: null, localDispatcherOpen: false, pinnedProjectIds: [], collapsedProjectIds: [], expandedFolds: [], pinnedSleepingFolds: [], tabMru: {}, projectActivity: {}, idleDays: 7, idleOpen: false, projectSort: 'manual', agentSort: 'manual', inactiveProjectIds: [], agentActivity: {}, collapsedAgentIds: [] });
+      expect(loadChromeState()).toEqual({ sidebarWidth: 264, sidebarCollapsed: false, lastProjectId: null, localDispatcherOpen: false, pinnedProjectIds: [], collapsedProjectIds: [], expandedFolds: [], pinnedSleepingFolds: [], projectActivity: {}, idleDays: 7, idleOpen: false, projectSort: 'manual', agentSort: 'manual', inactiveProjectIds: [], agentActivity: {}, collapsedAgentIds: [] });
     });
 
     it('reads persisted width and collapsed state', () => {
@@ -45,7 +45,7 @@ describe('chromeStore', () => {
 
     it('falls back to defaults on corrupt JSON', () => {
       localStorage.setItem(CHROME_STORAGE_KEY, '{not json');
-      expect(loadChromeState()).toEqual({ sidebarWidth: SIDEBAR_DEFAULT, sidebarCollapsed: false, lastProjectId: null, localDispatcherOpen: false, pinnedProjectIds: [], collapsedProjectIds: [], expandedFolds: [], pinnedSleepingFolds: [], tabMru: {}, projectActivity: {}, idleDays: 7, idleOpen: false, projectSort: 'manual', agentSort: 'manual', inactiveProjectIds: [], agentActivity: {}, collapsedAgentIds: [] });
+      expect(loadChromeState()).toEqual({ sidebarWidth: SIDEBAR_DEFAULT, sidebarCollapsed: false, lastProjectId: null, localDispatcherOpen: false, pinnedProjectIds: [], collapsedProjectIds: [], expandedFolds: [], pinnedSleepingFolds: [], projectActivity: {}, idleDays: 7, idleOpen: false, projectSort: 'manual', agentSort: 'manual', inactiveProjectIds: [], agentActivity: {}, collapsedAgentIds: [] });
     });
 
     it('reads the last selected project', () => {
@@ -55,7 +55,7 @@ describe('chromeStore', () => {
 
     it('never reads the legacy panel sizes key', () => {
       localStorage.setItem('clubhouse_panel_sizes', JSON.stringify({ explorerWidth: 390, explorerCollapsed: true }));
-      expect(loadChromeState()).toEqual({ sidebarWidth: SIDEBAR_DEFAULT, sidebarCollapsed: false, lastProjectId: null, localDispatcherOpen: false, pinnedProjectIds: [], collapsedProjectIds: [], expandedFolds: [], pinnedSleepingFolds: [], tabMru: {}, projectActivity: {}, idleDays: 7, idleOpen: false, projectSort: 'manual', agentSort: 'manual', inactiveProjectIds: [], agentActivity: {}, collapsedAgentIds: [] });
+      expect(loadChromeState()).toEqual({ sidebarWidth: SIDEBAR_DEFAULT, sidebarCollapsed: false, lastProjectId: null, localDispatcherOpen: false, pinnedProjectIds: [], collapsedProjectIds: [], expandedFolds: [], pinnedSleepingFolds: [], projectActivity: {}, idleDays: 7, idleOpen: false, projectSort: 'manual', agentSort: 'manual', inactiveProjectIds: [], agentActivity: {}, collapsedAgentIds: [] });
     });
   });
 
@@ -67,7 +67,7 @@ describe('chromeStore', () => {
 
     it('reads a version 1 payload without tree state', () => {
       localStorage.setItem(CHROME_STORAGE_KEY, JSON.stringify({ version: 1, sidebarWidth: 280, sidebarCollapsed: false }));
-      expect(loadChromeState()).toEqual({ sidebarWidth: 280, sidebarCollapsed: false, lastProjectId: null, localDispatcherOpen: false, pinnedProjectIds: [], collapsedProjectIds: [], expandedFolds: [], pinnedSleepingFolds: [], tabMru: {}, projectActivity: {}, idleDays: 7, idleOpen: false, projectSort: 'manual', agentSort: 'manual', inactiveProjectIds: [], agentActivity: {}, collapsedAgentIds: [] });
+      expect(loadChromeState()).toEqual({ sidebarWidth: 280, sidebarCollapsed: false, lastProjectId: null, localDispatcherOpen: false, pinnedProjectIds: [], collapsedProjectIds: [], expandedFolds: [], pinnedSleepingFolds: [], projectActivity: {}, idleDays: 7, idleOpen: false, projectSort: 'manual', agentSort: 'manual', inactiveProjectIds: [], agentActivity: {}, collapsedAgentIds: [] });
     });
 
     it('togglePinned adds and removes a project', () => {
@@ -178,11 +178,11 @@ describe('chromeStore', () => {
     it('persists to clubhouse_chrome_v2 after the debounce, leaving the legacy key alone', () => {
       vi.useFakeTimers();
       localStorage.setItem('clubhouse_panel_sizes', '{"explorerWidth":200}');
-      useChromeStore.getState().setSidebarWidth(310);
+      useChromeStore.getState().resizeSidebar(310 - SIDEBAR_DEFAULT);
       useChromeStore.getState().toggleSidebar();
       expect(localStorage.getItem(CHROME_STORAGE_KEY)).toBeNull();
       vi.advanceTimersByTime(400);
-      expect(JSON.parse(localStorage.getItem(CHROME_STORAGE_KEY)!)).toEqual({ version: 2, sidebarWidth: 310, sidebarCollapsed: true, lastProjectId: null, localDispatcherOpen: false, pinnedProjectIds: [], collapsedProjectIds: [], expandedFolds: [], pinnedSleepingFolds: [], tabMru: {}, projectActivity: {}, idleDays: 7, idleOpen: false, projectSort: 'manual', agentSort: 'manual', inactiveProjectIds: [], agentActivity: {}, collapsedAgentIds: [] });
+      expect(JSON.parse(localStorage.getItem(CHROME_STORAGE_KEY)!)).toEqual({ version: 2, sidebarWidth: 310, sidebarCollapsed: true, lastProjectId: null, localDispatcherOpen: false, pinnedProjectIds: [], collapsedProjectIds: [], expandedFolds: [], pinnedSleepingFolds: [], projectActivity: {}, idleDays: 7, idleOpen: false, projectSort: 'manual', agentSort: 'manual', inactiveProjectIds: [], agentActivity: {}, collapsedAgentIds: [] });
       expect(localStorage.getItem('clubhouse_panel_sizes')).toBe('{"explorerWidth":200}');
     });
   });
@@ -206,7 +206,6 @@ describe('chromeStore', () => {
       collapsedProjectIds: ['remote||s1||b', 'remote||s2||c'],
       expandedFolds: ['remote||s1||a:sleeping', 'p1:finished'],
       lastProjectId: 'p1',
-      tabMru: { p1: ['agents'], 'remote||s1||a': ['plugin:files'] },
     });
     useChromeStore.getState().forgetProjectsWithPrefix('remote||s1||');
     expect(useChromeStore.getState()).toMatchObject({
@@ -214,31 +213,6 @@ describe('chromeStore', () => {
       collapsedProjectIds: ['remote||s2||c'],
       expandedFolds: ['p1:finished'],
       lastProjectId: 'p1',
-      tabMru: { p1: ['agents'] },
-    });
-  });
-
-  describe('tab MRU', () => {
-    it('records tab opens per project, persists them, and forgets removed projects', () => {
-      vi.useFakeTimers();
-      try {
-        useChromeStore.setState({ tabMru: {} });
-        useChromeStore.getState().touchTab('p1', 'plugin:git');
-        useChromeStore.getState().touchTab('p1', 'agents');
-        useChromeStore.getState().touchTab('p2', 'plugin:files');
-        expect(useChromeStore.getState().tabMru).toEqual({ p1: ['agents', 'plugin:git'], p2: ['plugin:files'] });
-        vi.advanceTimersByTime(400);
-        expect(loadChromeState().tabMru).toEqual({ p1: ['agents', 'plugin:git'], p2: ['plugin:files'] });
-        useChromeStore.getState().forgetProjects(['p2']);
-        expect(useChromeStore.getState().tabMru).toEqual({ p1: ['agents', 'plugin:git'] });
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it('ignores a malformed stored MRU', () => {
-      localStorage.setItem(CHROME_STORAGE_KEY, JSON.stringify({ version: 2, sidebarWidth: 300, tabMru: ['x'] }));
-      expect(loadChromeState().tabMru).toEqual({});
     });
   });
 
@@ -246,7 +220,7 @@ describe('chromeStore', () => {
     vi.useFakeTimers();
     try {
       localStorage.setItem(CHROME_STORAGE_KEY, JSON.stringify({ version: 2, shortcuts: { version: 1, overrides: { 'tab-2': 'Meta+Shift+2' } } }));
-      useChromeStore.getState().setSidebarWidth(300);
+      useChromeStore.getState().resizeSidebar(300 - SIDEBAR_DEFAULT);
       vi.advanceTimersByTime(400);
       const saved = JSON.parse(localStorage.getItem(CHROME_STORAGE_KEY)!);
       expect(saved.sidebarWidth).toBe(300);
@@ -267,12 +241,6 @@ describe('chromeStore', () => {
       expect(useChromeStore.getState().projectActivity).toEqual({ p1: 70_000, p2: 90_000 });
       useChromeStore.getState().forgetProjects(['p2']);
       expect(useChromeStore.getState().projectActivity).toEqual({ p1: 70_000 });
-    });
-
-    it('opening a tab is activity', () => {
-      useChromeStore.setState({ projectActivity: {}, tabMru: {} });
-      useChromeStore.getState().touchTab('p3', 'plugin:files');
-      expect(useChromeStore.getState().projectActivity.p3).toBeGreaterThan(0);
     });
 
     it('agent spawns are activity, through the agent subscription', () => {
@@ -314,12 +282,10 @@ describe('chromeStore', () => {
       expect(loadChromeState().collapsedAgentIds).toEqual([]);
     });
 
-    it('unfolds given agents and forgets removed ones, leaving the rest', () => {
+    it('forgets removed agents, leaving the rest', () => {
       vi.useFakeTimers();
-      useChromeStore.setState({ collapsedAgentIds: ['lead', 'other', 'gone'], agentActivity: { gone: 1, lead: 2 } });
-      const s = useChromeStore.getState();
-      s.expandAgents(['other']);
-      s.forgetAgents(['gone']);
+      useChromeStore.setState({ collapsedAgentIds: ['lead', 'gone'], agentActivity: { gone: 1, lead: 2 } });
+      useChromeStore.getState().forgetAgents(['gone']);
       expect(useChromeStore.getState().collapsedAgentIds).toEqual(['lead']);
       expect(useChromeStore.getState().agentActivity).toEqual({ lead: 2 });
       vi.advanceTimersByTime(400);

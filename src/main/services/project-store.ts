@@ -1255,16 +1255,6 @@ export async function update(id: string, updates: Partial<Pick<Project, 'color' 
   return updated;
 }
 
-export async function setIcon(projectId: string, sourcePath: string): Promise<string> {
-  const ext = path.extname(sourcePath).toLowerCase() || '.png';
-  const filename = `${projectId}.${randomUUID()}${ext}`;
-  const dest = path.join(await getIconsDir(), filename);
-  assertRemoteManagementAuthority();
-  await fsp.copyFile(sourcePath, dest, fsConstants.COPYFILE_EXCL);
-  await update(projectId, { icon: filename, emoji: '' });
-  return filename;
-}
-
 /** Where a project icon file is, or null for a name outside the icons folder. */
 export async function iconFilePath(filename: string): Promise<string | null> {
   const iconsDir = await getIconsDir();

@@ -133,7 +133,7 @@ describe('NotificationSettingsView', () => {
     resetStores();
     render(<NotificationSettingsView />);
     expect(screen.queryByText('Project rail badges')).not.toBeInTheDocument();
-    expect(screen.getByText('Counts on title-bar tabs and the Dock icon.')).toBeInTheDocument();
+    expect(screen.getByText('Counts on the Dock icon.')).toBeInTheDocument();
   });
 
   it('renders badge settings in project context', () => {

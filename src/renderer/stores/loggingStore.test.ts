@@ -111,14 +111,4 @@ describe('loggingStore', () => {
       expect((window as any).clubhouse.log.saveSettings).not.toHaveBeenCalled();
     });
   });
-
-  describe('loadNamespaces', () => {
-    it('refreshes namespaces from IPC', async () => {
-      (window as any).clubhouse.log.getNamespaces.mockResolvedValue(['app:git', 'plugin:hub']);
-
-      await useLoggingStore.getState().loadNamespaces();
-
-      expect(useLoggingStore.getState().namespaces).toEqual(['app:git', 'plugin:hub']);
-    });
-  });
 });

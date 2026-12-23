@@ -29,8 +29,6 @@ export const project = {
   gitInit: (dirPath: string) => ipcRenderer.invoke(IPC.PROJECT.GIT_INIT, dirPath),
   update: (id: string, updates: Record<string, unknown>) =>
     ipcRenderer.invoke(IPC.PROJECT.UPDATE, id, updates),
-  pickIcon: (projectId: string) =>
-    ipcRenderer.invoke(IPC.PROJECT.PICK_ICON, projectId),
   reorder: (orderedIds: string[]) =>
     ipcRenderer.invoke(IPC.PROJECT.REORDER, orderedIds),
   readIcon: (filename: string) =>

@@ -128,7 +128,6 @@ export const IPC = {
     REPO_KEYS: 'project:repo-keys',
     GIT_INIT: 'project:git-init',
     UPDATE: 'project:update',
-    PICK_ICON: 'project:pick-icon',
     REORDER: 'project:reorder',
     READ_ICON: 'project:read-icon',
     PICK_IMAGE: 'project:pick-image',

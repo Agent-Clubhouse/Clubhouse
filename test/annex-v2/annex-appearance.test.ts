@@ -352,12 +352,6 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       }
     }, 30_000);
 
-    it('image from a picked file', async () => {
-      const bytes = png(12);
-      const file = imageFile('picked.png', bytes);
-      await expectSnapshotAfter(() => projectStore.setIcon(projectId, file), (p) => p.projectIcons[projectId] === dataUrl(bytes));
-    }, 30_000);
-
     it('icon removed', async () => {
       await expectSnapshotAfter(() => ipc(IPC.PROJECT.UPDATE, projectId, { icon: '' }), (p) => p.projectIcons[projectId] === undefined);
     }, 30_000);

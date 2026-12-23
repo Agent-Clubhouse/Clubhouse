@@ -36,7 +36,6 @@ vi.mock('../services/project-store', () => ({
   remove: vi.fn(),
   update: vi.fn(() => []),
   reorder: vi.fn(() => []),
-  setIcon: vi.fn(() => 'icon_proj_1.png'),
   readIconData: vi.fn(() => 'data:image/png;base64,abc123'),
   saveCroppedIcon: vi.fn(() => 'icon_proj_1.png'),
   onProjectsChanged: vi.fn(),
@@ -156,7 +155,6 @@ describe('project-handlers', () => {
       IPC.PROJECT.CHECK_GIT,
       IPC.PROJECT.GIT_INIT,
       IPC.PROJECT.UPDATE,
-      IPC.PROJECT.PICK_ICON,
       IPC.PROJECT.REORDER,
       IPC.PROJECT.READ_ICON,
       IPC.PROJECT.PICK_IMAGE,
@@ -337,65 +335,6 @@ describe('project-handlers', () => {
 
     expect(projectStore.update).toHaveBeenCalledWith('proj_1', { displayName: 'Renamed' });
     expect(result).toEqual(mockUpdated);
-  });
-
-  // --- PICK_ICON ---
-
-  it('PICK_ICON returns null when no focused window', async () => {
-    vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValueOnce(null);
-
-    const handler = handlers.get(IPC.PROJECT.PICK_ICON)!;
-    const result = await handler({}, 'proj_1');
-
-    expect(result).toBeNull();
-  });
-
-  it('PICK_ICON returns null when dialog is canceled', async () => {
-    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({
-      canceled: true,
-      filePaths: [],
-    });
-
-    const handler = handlers.get(IPC.PROJECT.PICK_ICON)!;
-    const result = await handler({}, 'proj_1');
-
-    expect(result).toBeNull();
-  });
-
-  it('PICK_ICON calls setIcon and returns filename on success', async () => {
-    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({
-      canceled: false,
-      filePaths: ['/Users/me/icon.png'],
-    });
-
-    const handler = handlers.get(IPC.PROJECT.PICK_ICON)!;
-    const result = await handler({}, 'proj_1');
-
-    expect(projectStore.setIcon).toHaveBeenCalledWith('proj_1', '/Users/me/icon.png');
-    expect(result).toBe('icon_proj_1.png');
-  });
-
-  it('PICK_ICON shows dialog with image file filters', async () => {
-    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({
-      canceled: true,
-      filePaths: [],
-    });
-
-    const handler = handlers.get(IPC.PROJECT.PICK_ICON)!;
-    await handler({}, 'proj_1');
-
-    expect(dialog.showOpenDialog).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        properties: ['openFile'],
-        filters: [
-          {
-            name: 'Images',
-            extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico'],
-          },
-        ],
-      }),
-    );
   });
 
   // --- REORDER ---

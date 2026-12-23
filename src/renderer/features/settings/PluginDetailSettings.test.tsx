@@ -31,14 +31,11 @@ vi.mock('../../panels/PluginContentView', () => ({
   PluginErrorBoundary: ({ children }: any) => <div>{children}</div>,
 }));
 
-const mockClosePluginSettings = vi.fn();
-
 function resetStores() {
   useUIStore.setState({
     pluginSettingsId: null,
     settingsContext: 'app',
     setSettingsSubPage: vi.fn(),
-    closePluginSettings: mockClosePluginSettings,
   });
 
   usePluginStore.setState({
@@ -145,7 +142,6 @@ describe('PluginDetailSettings', () => {
 
     render(<PluginDetailSettings />);
     expect(screen.queryByText('Back to Plugins')).not.toBeInTheDocument();
-    expect(mockClosePluginSettings).not.toHaveBeenCalled();
   });
 
   it('shows the enabled state in the header and toggles it', async () => {

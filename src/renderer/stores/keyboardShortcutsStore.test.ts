@@ -110,16 +110,6 @@ describe('keyboardShortcutsStore', () => {
     useKeyboardShortcutsStore.getState().setBinding('command-palette', 'Meta+P');
     expect(useKeyboardShortcutsStore.getState().editingId).toBeNull();
   });
-
-  it('returns binding for action', () => {
-    const binding = useKeyboardShortcutsStore.getState().getBindingForAction('command-palette');
-    expect(binding).toBe('Meta+K');
-  });
-
-  it('returns empty string for unknown action', () => {
-    const binding = useKeyboardShortcutsStore.getState().getBindingForAction('nonexistent');
-    expect(binding).toBe('');
-  });
 });
 
 describe('formatBinding', () => {

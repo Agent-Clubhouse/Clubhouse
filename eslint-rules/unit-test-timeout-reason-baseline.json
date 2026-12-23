@@ -72,7 +72,7 @@
     "src/renderer/features/agents/chat/ChatStream.perf.test.tsx": 1,
     "src/renderer/features/agents/chat/ChatStream.readability.perf.test.tsx": 1,
     "src/renderer/features/agents/helpers/ConnectionsCard.test.tsx": 1,
-    "test/annex-v2/annex-appearance.test.ts": 27,
+    "test/annex-v2/annex-appearance.test.ts": 26,
     "test/annex-v2/annex-client-against-server.test.ts": 7,
     "test/annex-v2/annex-forward.test.ts": 3,
     "test/annex-v2/annex-harness.test.ts": 23,

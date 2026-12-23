@@ -107,7 +107,6 @@ interface PanelStore {
   setActiveScope: (scope: AgentPanelScope | null) => void;
   update: (scope: AgentPanelScope, patch: Partial<AgentPanelState>) => void;
   toggle: (scope: AgentPanelScope, surface?: PanelSurface) => void;
-  markChanged: (scope: AgentPanelScope, surface: PanelSurface) => void;
   addTab: (scope: AgentPanelScope, surface: PanelTabSurface) => void;
   openFile: (scope: AgentPanelScope, path: string, location?: PanelFileLocation) => void;
   setFileFollow: (scope: AgentPanelScope, follow: boolean) => void;
@@ -148,11 +147,6 @@ export const useAgentPanelStore = create<PanelStore>((set, get) => ({
     if (surface === 'browser' && scope.hostId !== 'local') return;
     const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
     get().update(scope, { innerTabs: appendPanelTab(current.innerTabs, surface) });
-  },
-  markChanged: (scope, surface) => {
-    const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
-    if (current.open && current.surface === surface) return;
-    get().update(scope, { changed: { ...current.changed, [surface]: true } });
   },
   openFile: (scope, path, location) => {
     const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;

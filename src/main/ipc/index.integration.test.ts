@@ -212,7 +212,6 @@ vi.mock('../services/project-store', () => ({
   remove: vi.fn(),
   update: vi.fn(),
   reorder: vi.fn(),
-  setIcon: vi.fn(),
   readIconData: vi.fn(),
   saveCroppedIcon: vi.fn(),
   onProjectsChanged: vi.fn(() => () => {}),
