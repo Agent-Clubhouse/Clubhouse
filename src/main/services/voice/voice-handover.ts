@@ -7,6 +7,7 @@
 import type { VoiceTranscriptTurn } from '../../../shared/voice';
 import type { GroupCallEndReason } from '../../../shared/voice-group';
 import type { VoiceBackendSession } from './backend';
+import { listenerSet } from '../../util/listener-set';
 
 /** A live 1:1 call handed over: its session, its words so far (redacted), and the voice slot it held. */
 export interface VoiceSessionHandover {
@@ -75,21 +76,16 @@ export function handOverVoiceSession(sessionId: string): Promise<VoiceSessionHan
   return source ? source.handOver(sessionId) : Promise.resolve(null);
 }
 
-const handedOverListeners = new Set<(sessionId: string) => void>();
+const handedOverListeners = listenerSet<[sessionId: string]>();
 
 /**
  * Told when a 1:1 call was handed over to a group call: its window stops
  * treating it as its own 1:1 call (no ended event comes for it) and passes on
  * what the session still needs, such as its data port.
  */
-export function onVoiceSessionHandedOver(listener: (sessionId: string) => void): () => void {
-  handedOverListeners.add(listener);
-  return () => { handedOverListeners.delete(listener); };
-}
+export const onVoiceSessionHandedOver = handedOverListeners.on;
 
 /** The voice session service: this session was just handed over. */
 export function notifyVoiceSessionHandedOver(sessionId: string): void {
-  for (const listener of [...handedOverListeners]) {
-    try { listener(sessionId); } catch { /* telemetry-exempt: one listener failing must not stop the others; the group call owns the session now. */ }
-  }
+  handedOverListeners.emitToCurrent(sessionId);
 }

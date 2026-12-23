@@ -93,6 +93,7 @@ import { readProjectAgentDefaults, updateProjectAgentDefaults } from './agent-se
 import type { DurableAgentConfig } from '../../shared/types';
 import { decideControllerHelperAuto, decideHelperAuto, type ResolvedOrchestrationPolicy } from '../../shared/orchestration-policy';
 import { getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
+import { listenerSet } from '../util/listener-set';
 
 function errorType(err: unknown): string {
   return err instanceof Error ? err.name : 'unknown';
@@ -1390,13 +1391,11 @@ export function autoOffRefusal(auto: HelperAutoView | undefined): Extract<StartP
 let stateEpoch = 0;
 let lastStateSignature: string | null = null;
 
-type ChangeListener = (revision: string) => void;
-const listeners = new Set<ChangeListener>();
+const listeners = listenerSet<[revision: string]>((err) => {
+  appLog('core:mcp', 'warn', 'A helper routing listener failed', { meta: { error: errorType(err) } });
+});
 
-export function onHelperRoutingChanged(listener: ChangeListener): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+export const onHelperRoutingChanged = listeners.on;
 
 let lastEmitted: string | null = null;
 
@@ -1404,14 +1403,7 @@ function emitChanged(): void {
   const revision = helperRoutingRevision();
   if (revision === lastEmitted) return;
   lastEmitted = revision;
-  for (const listener of listeners) {
-    try {
-      listener(revision);
-    } catch (err) {
-      // telemetry-exempt: logged; one listener doesn't stop the others
-      appLog('core:mcp', 'warn', 'A helper routing listener failed', { meta: { error: errorType(err) } });
-    }
-  }
+  listeners.emit(revision);
 }
 
 /** For the snapshot: a saved value or a cell's state changed since a client last looked. Reads nothing from a CLI. */

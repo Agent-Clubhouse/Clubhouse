@@ -2,18 +2,15 @@ import { IPC } from '../../shared/ipc-channels';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import * as annexEventBus from './annex-event-bus';
 import type { QuickAgentRun } from './quick-agent-events';
+import { listenerSet } from '../util/listener-set';
 
-type ExitListener = (agentId: string, exitCode: number, quickRun?: QuickAgentRun) => void;
-const exitListeners = new Set<ExitListener>();
+const exitListeners = listenerSet<[agentId: string, exitCode: number, quickRun?: QuickAgentRun]>();
 
 /**
  * Register a listener that fires on every agent exit (always active, unlike annex bus).
  * Returns an unsubscribe function.
  */
-export function onAgentExit(fn: ExitListener): () => void {
-  exitListeners.add(fn);
-  return () => { exitListeners.delete(fn); };
-}
+export const onAgentExit = exitListeners.on;
 
 /**
  * Broadcast an agent exit event to both the renderer (via IPC) and the annex
@@ -32,10 +29,6 @@ export function broadcastAgentExit(agentId: string, exitCode: number, lastOutput
     broadcastToAllWindows(IPC.PTY.EXIT, agentId, exitCode);
   }
   annexEventBus.emitPtyExit(agentId, exitCode);
-  for (const fn of exitListeners) {
-    try {
-      if (quickRun) fn(agentId, exitCode, quickRun);
-      else fn(agentId, exitCode);
-    } catch { /* ignore */ }
-  }
+  if (quickRun) exitListeners.emit(agentId, exitCode, quickRun);
+  else exitListeners.emit(agentId, exitCode);
 }

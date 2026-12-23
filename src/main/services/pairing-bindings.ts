@@ -25,6 +25,7 @@ import * as fs from 'fs';
 import { createHash } from 'crypto';
 import { replaceFileSync } from './settings-store';
 import { appLog } from './log-service';
+import { listenerSet } from '../util/listener-set';
 
 /** Main-only refusal; preserve the legacy message and Error name for other callers. */
 export class PairingNotCurrentError extends Error {
@@ -72,7 +73,7 @@ export interface PairingBindingHost {
 
 let host: PairingBindingHost | undefined;
 let ledger: Ledger | 'unreadable' | undefined;
-const listeners = new Set<(ended: EndedPairing) => void>();
+const listeners = listenerSet<[ended: EndedPairing]>();
 
 const empty = (): Ledger => ({ version: 1, bindings: {}, retired: {} });
 const lower = (value: string) => value.toLowerCase();
@@ -364,10 +365,7 @@ export function retireEndedPairings(before: readonly AnnexPeer[], after: readonl
 
 /** After the peer file changed: tell listeners which pairings ended, so they cut what was admitted under them. */
 export function announceEndedPairings(ended: readonly EndedPairing[]): void {
-  for (const pairing of ended) for (const listener of [...listeners]) {
-    try { listener(pairing); }
-    catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-  }
+  for (const pairing of ended) listeners.emitToCurrent(pairing);
 }
 
 /**
@@ -396,10 +394,7 @@ export function retireAllPairings(): void {
 }
 
 /** Told after a saved pairing ended and the peer file changed, with the incarnation that ended. */
-export function onPairingRetired(listener: (ended: EndedPairing) => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+export const onPairingRetired = listeners.on;
 
 /** Production wiring: the saved peer file and this computer's identity. */
 export function defaultPairingBindingHost(deps: { listPeers(): AnnexPeer[]; approved(peer: AnnexPeer): boolean; self(): string | undefined; ephemeral(): boolean }): PairingBindingHost {

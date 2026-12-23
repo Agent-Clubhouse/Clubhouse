@@ -52,6 +52,7 @@ import { recordQuotaHistory } from './quota-history';
 import { exhaustedPoolText, mixedPoolSummary } from './provider-quota-summary';
 import { QuotaSampler, sessionModel, type QuotaSamplerSession } from './quota-sampler';
 import { quotaWindowKey, sameReset } from '../../shared/quota-pace';
+import { listenerSet } from '../util/listener-set';
 
 /** These are tunable starting proposals, not measured values. */
 export const QUOTA_CACHE_MS = 5 * 60_000;
@@ -113,22 +114,13 @@ export type ProviderQuotaSignal =
 export type ProviderQuotaSignalListener = (signal: ProviderQuotaSignal) => void;
 
 const entries = new Map<string, QuotaEntry>();
-const quotaSignalListeners = new Set<ProviderQuotaSignalListener>();
+const quotaSignalListeners = listenerSet<Parameters<ProviderQuotaSignalListener>>();
 
 /** Subscribe to token-free quota updates and observed runtime rate-limit signals. Never probes. */
-export function onProviderQuotaSignal(listener: ProviderQuotaSignalListener): () => void {
-  quotaSignalListeners.add(listener);
-  return () => { quotaSignalListeners.delete(listener); };
-}
+export const onProviderQuotaSignal = quotaSignalListeners.on;
 
 function emitQuotaSignal(signal: ProviderQuotaSignal): void {
-  for (const listener of [...quotaSignalListeners]) {
-    try {
-      listener(signal);
-    } catch {
-      // telemetry-exempt: one listener failing must not break quota recording or other listeners
-    }
-  }
+  quotaSignalListeners.emitToCurrent(signal);
 }
 
 function windowWireName(window: QuotaWindow): QuotaWindowName {

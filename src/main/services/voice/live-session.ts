@@ -27,6 +27,7 @@ import {
   LIVE_EVENT_MAX_BYTES, LiveEventDeduper, isLiveId, parseLiveServerEvent,
   type LiveClientEvent, type LiveCloseReason, type LiveServerEvent,
 } from './live-protocol';
+import { listenerSet } from '../../util/listener-set';
 
 const NS = 'voice:live';
 export const LIVE_MODEL = 'gpt-live-1.1';
@@ -228,7 +229,7 @@ export class LiveSession {
   private key: VoiceApiKey | null;
   private readonly deduper = new LiveEventDeduper();
   private readonly eventListeners = new Set<(event: LiveServerEvent) => void>();
-  private readonly closedListeners = new Set<(closed: LiveSessionClosed) => void>();
+  private readonly closedListeners = listenerSet<[closed: LiveSessionClosed]>();
   private closedWith: LiveSessionClosed | null = null;
   private eventCounter = 0;
   private closing: Promise<LiveSessionClosed> | null = null;
@@ -252,10 +253,7 @@ export class LiveSession {
     return () => { this.eventListeners.delete(listener); };
   }
 
-  onClosed(listener: (closed: LiveSessionClosed) => void): () => void {
-    this.closedListeners.add(listener);
-    return () => { this.closedListeners.delete(listener); };
-  }
+  readonly onClosed = this.closedListeners.on;
 
   /** Open the server-control socket. Resolves once it is open. */
   attach(): Promise<void> {
@@ -402,8 +400,6 @@ export class LiveSession {
     this.key = null;
     this.socket = null;
     this.log(NS, 'info', 'Live session closed', { meta: { reason: closed.reason, seconds: closed.seconds } });
-    for (const listener of this.closedListeners) {
-      try { listener(closed); } catch { /* telemetry-exempt: a closed listener's failure can't change the outcome. */ }
-    }
+    this.closedListeners.emit(closed);
   }
 }

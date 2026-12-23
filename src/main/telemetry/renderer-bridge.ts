@@ -30,6 +30,7 @@ import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { diagFromRenderer, isDiagActive, noteDiagDropped, onDiagSinkChange } from './diag';
 import { exportsWithoutLocalRecording, getLocalSink, getRuntime, isPending, onRuntimeChange, replaySpan, tel } from './facade';
 import { ForwardedError } from './types';
+import { listenerSet } from '../util/listener-set';
 
 export type WindowKind = 'main' | 'popout';
 
@@ -48,7 +49,7 @@ let deps: RendererBridgeDeps | null = null;
 let registered = false;
 let rendererReadyAt: number | null = null;
 let rendererReadyMarks: RendererReadyMarks = {};
-const readyListeners = new Set<(atMs: number, marks: RendererReadyMarks) => void>();
+const readyListeners = listenerSet<[atMs: number, marks: RendererReadyMarks]>();
 /** Per webContents id: the current rate window's start and the diag items taken in it. */
 const diagRates = new Map<number, { start: number; count: number }>();
 
@@ -157,8 +158,7 @@ export function dispatchRendererItems(items: RendererItem[], kind: WindowKind, s
 /** Called once the main window's renderer finished initApp(). */
 export function onRendererReady(listener: (atMs: number, marks: RendererReadyMarks) => void): () => void {
   if (rendererReadyAt !== null) listener(rendererReadyAt, rendererReadyMarks);
-  readyListeners.add(listener);
-  return () => readyListeners.delete(listener);
+  return readyListeners.on(listener);
 }
 
 /** Handle one `telemetry:emit` batch from a renderer. */
@@ -190,13 +190,7 @@ export function handleRendererReady(sender: Pick<WebContents, 'id'>, rawMarks?: 
   if (windowKindFor(sender) !== 'main' || rendererReadyAt !== null) return;
   rendererReadyAt = Date.now();
   rendererReadyMarks = parseRendererReadyMarks(rawMarks);
-  for (const l of readyListeners) {
-    try {
-      l(rendererReadyAt, rendererReadyMarks);
-    } catch {
-      // Listeners must not break the handler.
-    }
-  }
+  readyListeners.emit(rendererReadyAt, rendererReadyMarks);
 }
 
 /**

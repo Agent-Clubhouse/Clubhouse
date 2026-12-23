@@ -6,6 +6,7 @@
  * are fetched at export time.
  */
 import type { TelemetrySignal } from './types';
+import { listenerSet } from '../../util/listener-set';
 
 export interface FramebriarTelemetryExport {
   /** The Framebriar endpoint's host, for consent. */
@@ -34,7 +35,7 @@ export const FRAMEBRIAR_NOT_CONNECTED = 'Feedback is not connected';
 
 let source: FramebriarTelemetrySource | null = null;
 let boundSession: string | null = null;
-const listeners = new Set<() => void>();
+const listeners = listenerSet();
 
 /** The current export config, read at export time so a Disconnect or a new Feedback session applies at once. */
 export function currentFramebriarExport(): FramebriarTelemetryExport | null {
@@ -60,12 +61,7 @@ export function getFramebriarTelemetrySource(): FramebriarTelemetrySource | null
 
 /** Feedback's connection changed: telemetry re-checks the Framebriar destination. */
 export function notifyFramebriarConnectionChanged(): void {
-  for (const fn of listeners) {
-    try { fn(); } catch { /* telemetry-exempt: a listener can't affect Feedback */ }
-  }
+  listeners.emit();
 }
 
-export function onFramebriarConnectionChanged(fn: () => void): () => void {
-  listeners.add(fn);
-  return () => { listeners.delete(fn); };
-}
+export const onFramebriarConnectionChanged = listeners.on;

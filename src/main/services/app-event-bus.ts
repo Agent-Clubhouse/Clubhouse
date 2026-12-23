@@ -20,6 +20,7 @@ import {
   type PendingQuestionSummary,
 } from './agent-runtime/pending-interaction-summary';
 import { withoutGroupWriteScope } from './group-project-write-authority';
+import { listenerSet } from '../util/listener-set';
 
 export type { TurnOutcome } from '../../shared/types';
 
@@ -83,26 +84,17 @@ export type AppEventInput = Unstamped<AppEvent>;
 
 export type AppEventListener = (event: AppEvent) => void;
 
-const listeners = new Set<AppEventListener>();
+const listeners = listenerSet<Parameters<AppEventListener>>();
 
 /** Subscribe to every event. Returns the unsubscribe. */
-export function onAppEvent(listener: AppEventListener): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+export const onAppEvent = listeners.on;
 
 /** Publish an event. A failing listener never breaks the publisher or other listeners. */
 export function publishAppEvent(input: AppEventInput): void {
   const agentId = 'agentId' in input ? input.agentId : undefined;
   const chain = input.chain ?? (agentId ? currentAgentChain(agentId, input.at ?? Date.now()) : undefined);
   const event = { ...input, at: input.at ?? Date.now(), ...(chain?.length ? { chain } : {}) } as AppEvent;
-  for (const listener of listeners) {
-    try {
-      withoutGroupWriteScope(() => listener(event));
-    } catch {
-      // telemetry-exempt: a failing consumer must not break the publisher or the others.
-    }
-  }
+  withoutGroupWriteScope(() => listeners.emit(event));
 }
 
 // ── Chains ──────────────────────────────────────────────────────────────────
@@ -315,16 +307,10 @@ export function clearHookWait(agentId: string): void {
  * - tool failures are not "hits an error" (a failed grep is routine), and
  *   session start and notification hooks publish nothing.
  */
-const hookStateListeners = new Set<(agentId: string) => void>();
-export function onHookTurnChange(listener: (agentId: string) => void): () => void {
-  hookStateListeners.add(listener);
-  return () => { hookStateListeners.delete(listener); };
-}
+const hookStateListeners = listenerSet<[agentId: string]>(() => { appLog('core:annex', 'warn', 'Hook state subscriber failed'); });
+export const onHookTurnChange = hookStateListeners.on;
 const hookStateChanged = (agentId: string): void => {
-  for (const listener of hookStateListeners) {
-    try { listener(agentId); }
-    catch { appLog('core:annex', 'warn', 'Hook state subscriber failed'); }
-  }
+  hookStateListeners.emit(agentId);
 };
 
 export function publishFromHookEvent(agentId: string, facts: HookFacts, now = Date.now()): void {

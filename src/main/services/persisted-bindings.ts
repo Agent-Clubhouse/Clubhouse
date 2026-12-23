@@ -48,6 +48,7 @@ import { appLog } from './log-service';
 import { trackOperation } from './main-stall-monitor';
 import type { ConnectionGuidanceSource } from '../../shared/connection-guidance';
 import { errorText } from '../../shared/error-text';
+import { listenerSet } from '../util/listener-set';
 
 /** 'plugin' is left out (#2082): no source persists plugin wires, and one that does is skipped. */
 const VALID_TARGET_KINDS: ReadonlySet<string> = new Set<BindingTargetKind>([
@@ -387,15 +388,10 @@ export function consumeRestoredBinding(agentId: string, targetId: string): boole
   return restoredPairs.delete(pairKey(agentId, targetId));
 }
 
-function notifyUserChange(listeners: Set<BindingRemovedByUserListener>, failed: string, agentId: string, targetId: string): void {
-  for (const listener of [...listeners]) {
-    try {
-      listener(agentId, targetId);
-    } catch (err) {
-      // telemetry-exempt: logged; one listener failing must not stop the change or the others
-      appLog('core:mcp', 'warn', failed, { meta: { agentId, targetId, error: errorText(err) } });
-    }
-  }
+function userChangeListeners(failed: string) {
+  return listenerSet<[agentId: string, targetId: string]>((err, agentId, targetId) => {
+    appLog('core:mcp', 'warn', failed, { meta: { agentId, targetId, error: errorText(err) } });
+  });
 }
 
 /** The user removed this wire (renderer unbind): later rebuilds skip it. */
@@ -403,21 +399,17 @@ export function markBindingRemovedByUser(agentId: string, targetId: string): voi
   removedByUser.add(pairKey(agentId, targetId));
   restoredPairs.delete(pairKey(agentId, targetId));
   releaseOwnership(pairKey(agentId, targetId));
-  notifyUserChange(removedByUserListeners, 'User-removal listener failed', agentId, targetId);
+  removedByUserListeners.emitToCurrent(agentId, targetId);
 }
 
-export type BindingRemovedByUserListener = (agentId: string, targetId: string) => void;
-const removedByUserListeners = new Set<BindingRemovedByUserListener>();
+const removedByUserListeners = userChangeListeners('User-removal listener failed');
 
 /**
  * Listen for the user removing a pair through the renderer, so a source that
  * stores the pair itself can drop it and keep it removed across restarts
  * (orchestrator connections, #2230). Returns an unsubscribe function.
  */
-export function onBindingRemovedByUser(listener: BindingRemovedByUserListener): () => void {
-  removedByUserListeners.add(listener);
-  return () => { removedByUserListeners.delete(listener); };
-}
+export const onBindingRemovedByUser = removedByUserListeners.on;
 
 /**
  * The user removed one source of a pair this session (#2744) while another
@@ -445,20 +437,17 @@ export function clearBindingRemovedByUser(agentId: string, targetId: string): vo
   removedByUser.delete(pairKey(agentId, targetId));
   for (const entry of [...removedFromSource]) if (entry.endsWith(`\u0001${pairKey(agentId, targetId)}`)) removedFromSource.delete(entry);
   releaseOwnership(pairKey(agentId, targetId));
-  notifyUserChange(drawnByUserListeners, 'User-draw listener failed', agentId, targetId);
+  drawnByUserListeners.emitToCurrent(agentId, targetId);
 }
 
-const drawnByUserListeners = new Set<BindingRemovedByUserListener>();
+const drawnByUserListeners = userChangeListeners('User-draw listener failed');
 
 /**
  * Listen for the user drawing a pair through the renderer, so a source that
  * remembers a removal across restarts (Dispatcher connections, #2661) can
  * forget it. Returns an unsubscribe function.
  */
-export function onBindingDrawnByUser(listener: BindingRemovedByUserListener): () => void {
-  drawnByUserListeners.add(listener);
-  return () => { drawnByUserListeners.delete(listener); };
-}
+export const onBindingDrawnByUser = drawnByUserListeners.on;
 
 /**
  * Canvas cleanup wants to unbind this pair (a card or canvas tab closed, a

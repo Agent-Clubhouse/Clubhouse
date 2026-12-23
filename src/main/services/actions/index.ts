@@ -78,6 +78,7 @@ import { listDevices } from '../annex-devices';
 import { groupProjectRegistry } from '../group-project-registry';
 import { groupProjectHost } from '../group-project-host';
 import { groupProjectMay } from '../group-project-roles';
+import { listenerSet } from '../../util/listener-set';
 
 export { ActionError };
 
@@ -345,13 +346,10 @@ async function deliverActionToDispatcher(req: DispatcherStepDelivery): Promise<{
   }
 }
 
-const observers = new Set<(o: EngineObservation) => void>();
+const observers = listenerSet<[o: EngineObservation]>();
 
 /** For telemetry: every trigger, wait, overlap decision, limit hit and run outcome. */
-export function observeActions(fn: (o: EngineObservation) => void): () => void {
-  observers.add(fn);
-  return () => { observers.delete(fn); };
-}
+export const observeActions = observers.on;
 
 let engine: ActionsEngine | null = null;
 let starting: Promise<void> | null = null;
@@ -535,7 +533,7 @@ function createEngine(): ActionsEngine {
       turnedOff: (action, reason) => {
         postActionNotice({ actionId: action.id, name: action.name, message: `“${action.name}”: ${reason}`, exists: true });
       },
-      observe: (o) => { for (const fn of observers) { try { fn(o); } catch { /* telemetry-exempt: an observer can't break a run */ } } },
+      observe: observers.emit,
     },
   });
 }

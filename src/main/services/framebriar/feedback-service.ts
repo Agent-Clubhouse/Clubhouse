@@ -65,6 +65,7 @@ import {
   type FeedbackErrorClass,
 } from '../../telemetry/feedback-telemetry';
 import { FEEDBACK_MAX_PNG_BYTES, type FeedbackCaptureResult, type FeedbackConnectResult, type FeedbackCorrelationSummary, type FeedbackDiagnosticLine, type FeedbackDiagnostics, type FeedbackDiagnosticsOutcome, type FeedbackDisconnectResult, type FeedbackHeldClearResult, type FeedbackHeldReleaseResult, type FeedbackSendInput, type FeedbackSendResult, type FeedbackStatus } from '../../../shared/feedback-types';
+import { listenerSet } from '../../util/listener-set';
 
 export const FRAMEBRIAR_APP_ID = 'clubhouse';
 /** Reviewed drafts are dropped if the review isn't finished in time. */
@@ -307,7 +308,7 @@ export class FeedbackService {
   /** Each saved report's trace and span, for its telemetry event, keyed by send()'s result. */
   private readonly submittedTraces = new WeakMap<object, { traceId: string; spanId: string }>();
   private readonly excerpts = new Set<FramebriarTelemetry>();
-  private readonly listeners = new Set<(status: FeedbackStatus) => void>();
+  private readonly listeners = listenerSet<[status: FeedbackStatus]>();
   private readonly now: () => number;
   private readonly log: FeedbackLog;
   private lastAccess: FramebriarAccessView | null = null;
@@ -329,10 +330,7 @@ export class FeedbackService {
   }
 
   /** Subscribe to status changes (access, outbox, receipts). */
-  onChange(listener: (status: FeedbackStatus) => void): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
-  }
+  readonly onChange = this.listeners.on;
 
   /** Start once (idempotent). Restores enrollment silently and resumes the outbox. */
   start(): Promise<void> {
@@ -1016,11 +1014,7 @@ export class FeedbackService {
   }
 
   private emit(): void {
-    if (this.listeners.size === 0) return;
-    const status = this.status();
-    for (const fn of this.listeners) {
-      try { fn(status); } catch { /* telemetry-exempt: a status listener can't affect enrollment */ }
-    }
+    if (this.listeners.size() > 0) this.listeners.emit(this.status());
   }
 }
 

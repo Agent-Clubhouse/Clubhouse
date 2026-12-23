@@ -7,6 +7,7 @@ import type { McpBinding, BindingTargetKind } from './types';
 import { createHash } from 'crypto';
 import type { DisplayInput, DisplayReceipt, DisplayValue } from '../display-settings';
 import { initializeBindingToolKey } from './binding-tool-key';
+import { listenerSet } from '../../util/listener-set';
 
 export type BindingChangeListener = (agentId: string) => void;
 
@@ -86,7 +87,7 @@ function bindingDisplayReceipt(agentId: string, direction: BindingDisplayDirecti
 class BindingManager {
   /** agentId → array of bindings */
   private bindings = new Map<string, McpBinding[]>();
-  private listeners = new Set<BindingChangeListener>();
+  private listeners = listenerSet<Parameters<BindingChangeListener>>();
   private version = 0;
 
   /**
@@ -293,20 +294,11 @@ class BindingManager {
   }
 
   /** Register a listener for binding changes. Returns unsubscribe function. */
-  onChange(listener: BindingChangeListener): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
-  }
+  readonly onChange = this.listeners.on;
 
   private notifyChange(agentId: string): void {
     this.version++;
-    for (const listener of this.listeners) {
-      try {
-        listener(agentId);
-      } catch {
-        // Listener threw — ignore
-      }
-    }
+    this.listeners.emit(agentId);
   }
 
   /** For testing: clear all state. */

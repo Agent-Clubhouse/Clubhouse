@@ -14,13 +14,14 @@
 export type OrchestrationGateListener = (agentId: string) => void;
 
 import type { OrchestrationControl } from '../../../shared/orchestration-policy';
+import { listenerSet } from '../../util/listener-set';
 
 /**
  * Agents with orchestration open, whether their crossProject gate is open too,
  * and their approval setting, which the grant check reads (#2970).
  */
 const enabled = new Map<string, { crossProject: boolean; control?: OrchestrationControl }>();
-const listeners = new Set<OrchestrationGateListener>();
+const listeners = listenerSet<Parameters<OrchestrationGateListener>>();
 
 export function isOrchestrationEnabled(agentId: string): boolean {
   return enabled.has(agentId);
@@ -70,20 +71,11 @@ export function notifyToolGateChange(agentId: string): void {
 }
 
 function notify(agentId: string): void {
-  for (const listener of listeners) {
-    try {
-      listener(agentId);
-    } catch {
-      // telemetry-exempt: one listener failing must not stop the others
-    }
-  }
+  listeners.emit(agentId);
 }
 
 /** Subscribe to changes. Returns the unsubscribe function. */
-export function onOrchestrationGateChange(listener: OrchestrationGateListener): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+export const onOrchestrationGateChange = listeners.on;
 
 /** For testing: forget every agent. Listeners stay subscribed. */
 export function _resetOrchestrationGateForTesting(): void {

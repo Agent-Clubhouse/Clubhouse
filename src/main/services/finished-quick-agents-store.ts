@@ -24,6 +24,7 @@ import {
   type FinishedQuickAgents,
   type FinishedQuickAgentsChange,
 } from '../../shared/finished-quick-agents';
+import { listenerSet } from '../util/listener-set';
 
 interface StoredFinishedQuickAgents {
   version: 1;
@@ -58,7 +59,11 @@ const store = createSettingsStore<StoredFinishedQuickAgents>(
 /** Windows remembered for acks. A window reload is a new client; the oldest are dropped. */
 const MAX_CLIENTS = 32;
 const acked = new Map<string, number>();
-const listeners = new Set<(change: FinishedQuickAgentsChange) => void>();
+const listeners = listenerSet<[change: FinishedQuickAgentsChange]>((err) => {
+  appLog('core:finished-quick-agents', 'warn', 'Finished quick agents listener failed', {
+    meta: { error: err instanceof Error ? err.message : String(err) },
+  });
+});
 
 export function getFinishedQuickAgents(): FinishedQuickAgents {
   return Object.fromEntries(Object.entries(store.get().projects).map(([id, list]) => [id, [...list]]));
@@ -94,10 +99,7 @@ export async function wholeFinishedQuickAgentIds(): Promise<Set<string> | undefi
 }
 
 /** Called with every change, from any window or a phone. Returns the unsubscribe. */
-export function onFinishedQuickAgentsChange(listener: (change: FinishedQuickAgentsChange) => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+export const onFinishedQuickAgentsChange = listeners.on;
 
 /** The latest write, for tests to wait on. */
 let lastWrite: Promise<void> = Promise.resolve();
@@ -112,16 +114,7 @@ function save(next: StoredFinishedQuickAgents): void {
 
 function notify(): void {
   const change: FinishedQuickAgentsChange = { state: getFinishedQuickAgents(), acked: Object.fromEntries(acked) };
-  for (const listener of listeners) {
-    try {
-      listener(change);
-    } catch (err) {
-      // telemetry-exempt: logged; the change is saved, and the other listeners still run.
-      appLog('core:finished-quick-agents', 'warn', 'Finished quick agents listener failed', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
-    }
-  }
+  listeners.emit(change);
 }
 
 /**

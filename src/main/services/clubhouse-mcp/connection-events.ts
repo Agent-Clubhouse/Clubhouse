@@ -3,24 +3,16 @@
  * handshake here; consumers (group-project lifecycle) subscribe without
  * importing the server itself.
  */
+import { listenerSet } from '../../util/listener-set';
 
 export type AgentConnectedListener = (agentId: string) => void;
 
-const listeners = new Set<AgentConnectedListener>();
+const listeners = listenerSet<Parameters<AgentConnectedListener>>();
 
 /** Subscribe to completed agent MCP handshakes. Returns an unsubscribe function. */
-export function onAgentMcpConnected(listener: AgentConnectedListener): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+export const onAgentMcpConnected = listeners.on;
 
 /** Called by the bridge server when an agent finishes the MCP handshake. */
 export function emitAgentMcpConnected(agentId: string): void {
-  for (const listener of listeners) {
-    try {
-      listener(agentId);
-    } catch {
-      // telemetry-exempt: a failing listener must not break the bridge
-    }
-  }
+  listeners.emit(agentId);
 }

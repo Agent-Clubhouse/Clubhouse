@@ -42,6 +42,7 @@ export { THIRD_PERSON_WORDS, voiceInstructions } from './voice-instructions';
 export { isVoiceSessionBusy, setOtherVoiceBusy } from './voice-busy';
 import { voiceInstructions } from './voice-instructions';
 import { triggerCallGreeting } from './voice-greeting';
+import { listenerSet } from '../../util/listener-set';
 
 const NS = 'voice:bridge';
 
@@ -95,29 +96,22 @@ setDesktopVoiceBusy(() => active !== null || starting);
 /** Stop came while a session was starting: it ends as soon as it exists. */
 let cancelStart = false;
 let cancelContext: (() => void) | undefined;
-const endedListeners = new Set<(ended: VoiceSessionEnded) => void>();
+const endedListeners = listenerSet<[ended: VoiceSessionEnded]>((err) => {
+  appLog(NS, 'warn', 'Voice ended listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+});
 
 /** Told once per session when it ends, however it ends. */
-export function onVoiceSessionEnded(listener: (ended: VoiceSessionEnded) => void): () => void {
-  endedListeners.add(listener);
-  return () => { endedListeners.delete(listener); };
-}
+export const onVoiceSessionEnded = endedListeners.on;
 
-const modeListeners = new Set<(changed: VoiceModeChanged) => void>();
+const modeListeners = listenerSet<[changed: VoiceModeChanged]>();
 
 /** Told when the live session moves between active and standby, until it ends. Display only. */
-export function onVoiceSessionMode(listener: (changed: VoiceModeChanged) => void): () => void {
-  modeListeners.add(listener);
-  return () => { modeListeners.delete(listener); };
-}
+export const onVoiceSessionMode = modeListeners.on;
 
-const endingListeners = new Set<(ending: VoiceSessionEnding) => void>();
+const endingListeners = listenerSet<[ending: VoiceSessionEnding]>();
 
 /** Told when a voice-initiated hang-up begins its goodbye and awaits playback drain. */
-export function onVoiceSessionEnding(listener: (ending: VoiceSessionEnding) => void): () => void {
-  endingListeners.add(listener);
-  return () => { endingListeners.delete(listener); };
-}
+export const onVoiceSessionEnding = endingListeners.on;
 
 /** Called by the owning window once goodbye playback has drained on the live session. */
 export function notifyVoicePlaybackDrained(sessionId: string): void {
@@ -172,12 +166,7 @@ function ended(current: Active, reason: VoiceEndReason | 'group', options: { sil
 }
 
 function tellEnded(sessionId: string, reason: VoiceEndReason): void {
-  for (const listener of endedListeners) {
-    try { listener({ sessionId, reason }); } catch (err) {
-      // telemetry-exempt: a listener's failure is logged by kind; the others still hear of the end.
-      appLog(NS, 'warn', 'Voice ended listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
-    }
-  }
+  endedListeners.emit({ sessionId, reason });
 }
 
 export interface VoiceStarted {
@@ -305,9 +294,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       end: () => { void stopVoiceSession('stopped', session.id); },
       onGoodbyeStarted: () => {
         if (active?.session.id !== session.id || active.ended) return;
-        for (const listener of endingListeners) {
-          try { listener({ sessionId: session.id }); } catch { /* telemetry-exempt: drain notice only; safety cap still ends the call. */ }
-        }
+        endingListeners.emit({ sessionId: session.id });
       },
     });
     // Spoken approvals are fail-closed: an arbiter only when Spoken approvals is on and the backend supports them (never Azure).
@@ -328,9 +315,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       if (event.type !== 'mode') return;
       meter.setMode(event.mode);
       // The owner window hears the mode for its overlay; never once the session has ended.
-      if (!current.ended) for (const listener of modeListeners) {
-        try { listener({ sessionId: session.id, mode: event.mode }); } catch { /* telemetry-exempt: display only; the call goes on. */ }
-      }
+      if (!current.ended) modeListeners.emit({ sessionId: session.id, mode: event.mode });
     });
     session.onClosed((closed) => {
       appLog(NS, 'info', 'Voice session ended', { meta: { reason: closed.reason, seconds: closed.seconds } });

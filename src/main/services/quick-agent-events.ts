@@ -2,6 +2,7 @@ import { MAX_DELAY_MINUTES } from '../../shared/actions';
 import type { QuickAgentOwner, TurnOutcome, QuickTemplateChoice, SpawnAgentParams } from '../../shared/types';
 import { clearAgentChain, forgetHookTurn, publishAppEvent, setAgentChain } from './app-event-bus';
 import type { AgentRegistration } from './agent-registry';
+import { listenerSet } from '../util/listener-set';
 
 export interface QuickAgentRun {
   agentId: string;
@@ -40,19 +41,13 @@ interface ObservedQuickRuntime {
   isCurrent(): boolean;
 }
 let observedRuntimes = new WeakMap<QuickAgentRun, ObservedQuickRuntime>();
-const runtimeObservers = new Set<() => void>();
+const runtimeObservers = listenerSet();
 
 /** Passive catalog invalidation only. Observers cannot affect a launch or completion. */
-export function observeQuickAgentRuntimes(observer: () => void): () => void {
-  runtimeObservers.add(observer);
-  return () => { runtimeObservers.delete(observer); };
-}
+export const observeQuickAgentRuntimes = runtimeObservers.on;
 
 function runtimeChanged(): void {
-  for (const observer of runtimeObservers) {
-    try { observer(); }
-    catch { /* telemetry-exempt: catalog observers must never change runtime outcomes. */ }
-  }
+  runtimeObservers.emit();
 }
 
 /** Called only with a specific created runtime, never a post-await ID lookup. No execution authority. */
