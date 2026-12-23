@@ -1,5 +1,5 @@
 /**
- * Shared route builders, validation helpers, and bounds for remote connection
+ * Shared validation helpers and bounds for remote connection
  * inventory & canvas navigation parity routes (#4664).
  */
 import { isMachineFingerprint } from './agent-address';
@@ -82,36 +82,6 @@ export function isNavigableCanvasTargetKind(value: unknown): value is NavigableC
   return typeof value === 'string' && NAVIGABLE_KINDS.has(value);
 }
 
-export const remoteBindingsPath = (): string => '/api/v1/connections/bindings';
-export const remoteToolConnectionsPath = (): string => '/api/v1/connections/tool-connections';
-export const remoteDispatcherLinksPath = (): string => '/api/v1/connections/dispatcher-links';
-
-export function remoteConnectionSourcesPath(agentId: string): string {
-  return `/api/v1/connections/sources?${new URLSearchParams({ agentId }).toString()}`;
-}
-
-export function remoteCardTargetsPath(agentId: string): string {
-  return `/api/v1/connections/card-targets?${new URLSearchParams({ agentId }).toString()}`;
-}
-
-export function remoteCanvasTargetsPath(kind: NavigableCanvasTargetKind, targetId: string): string {
-  return `/api/v1/connections/canvas-targets?${new URLSearchParams({ kind, targetId }).toString()}`;
-}
-
-export function remoteCanvasNavigationPath(
-  kind: NavigableCanvasTargetKind,
-  targetId: string,
-  projectId?: string,
-): string {
-  const qs = new URLSearchParams({ kind, targetId });
-  if (projectId !== undefined) qs.set('projectId', projectId);
-  return `/api/v1/connections/canvas-navigation?${qs.toString()}`;
-}
-
-export function remoteAgentTargetPath(agentId: string): string {
-  return `/api/v1/connections/agent-target?${new URLSearchParams({ agentId }).toString()}`;
-}
-
 export function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(value).every((key) => allowed.includes(key));
 }
@@ -141,18 +111,6 @@ export function isValidSaveGuidanceRequest(
   return true;
 }
 
-export function remoteConnectionGuidancePath(agentId: string, targetId: string): string {
-  return `/api/v1/connections/guidance?${new URLSearchParams({ agentId, targetId }).toString()}`;
-}
-
-export function remoteConnectionToolCatalogPath(agentId: string, targetId: string): string {
-  return `/api/v1/connections/guidance/tool-catalog?${new URLSearchParams({ agentId, targetId }).toString()}`;
-}
-
-export const remotePreviewConnectionGuidancePath = (): string => '/api/v1/connections/guidance/preview';
-export const remoteSaveConnectionGuidancePath = (): string => '/api/v1/connections/guidance';
-export const remoteSetInstructionsPath = (): string => '/api/v1/connections/instructions';
-
 const CARD_TARGET_KINDS: ReadonlySet<string> = new Set(['agent', 'dispatcher', 'group-project']);
 const CONNECTION_SOURCE_KINDS: ReadonlySet<string> = new Set<ConnectionSourceKind>([
   'canvas', 'helper', 'dispatcher_auto', 'tool_link', 'dispatcher_link',
@@ -181,11 +139,7 @@ export function isValidAddCardConnection(value: unknown): value is AddCardConnec
   return true;
 }
 
-export const remoteAddCardConnectionPath = (): string => '/api/v1/connections/card';
-export const remoteMakeTwoWayPath = (): string => '/api/v1/connections/make-two-way';
-export const remoteSetDisabledToolsPath = (): string => '/api/v1/connections/disabled-tools';
-
-/** What that route answers. Only a member of a group project copy gets more than `ok`. */
+/** What `POST /api/v1/connections/disabled-tools` answers. Only a member of a group project copy gets more than `ok`. */
 export interface RemoteSetDisabledToolsReply {
   ok: true;
   /** What is off for the member now. */
@@ -269,8 +223,6 @@ export function readSetDisabledToolsReply(status: number, text: string): RemoteS
     ...(operationId && { operationId }),
   });
 }
-export const remoteSetLocalWakePath = (): string => '/api/v1/connections/local-wake';
-export const remoteRemoveConnectionSourcePath = (): string => '/api/v1/connections/sources/remove';
 
 export type RemoteSourceRemovalKind = 'user_link' | 'card_link' | 'tool_link';
 const REMOTE_SOURCE_KINDS: ReadonlySet<string> = new Set<RemoteSourceRemovalKind>(['user_link', 'card_link', 'tool_link']);
@@ -312,8 +264,3 @@ export function isValidBindTarget(value: unknown): value is RemoteBindTarget {
   }
   return isOptionalLabel(value.agentName) && isOptionalLabel(value.targetName) && isOptionalLabel(value.projectName);
 }
-
-export const remoteSetToolsAcrossMachinesPath = (): string => '/api/v1/connections/remote-tools';
-export const remoteRemoveRemoteSourcePath = (): string => '/api/v1/connections/remote-sources/remove';
-export const remoteBindWirePath = (): string => '/api/v1/connections/bind';
-export const remoteUnbindWirePath = (): string => '/api/v1/connections/unbind';

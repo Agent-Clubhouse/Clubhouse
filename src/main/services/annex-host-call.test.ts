@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { agentParityCalls } from './annex-agent-parity-client';
 import { appParityCalls } from './annex-app-parity-client';
-import { connectionCalls } from './annex-connections-client';
 import {
   absent, answer, bool, checked, count, either, hostCalls, listOf, nullable, num, oneOf, onlyTrue, optional, record, text,
   type HostSend, type Read,
@@ -132,33 +131,6 @@ describe('app settings', () => {
     send.mockClear();
     await expect(app.requestAppUsageSummary(HOST, 30 as never)).rejects.toThrow('days must be 1 or 7');
     expect(send).not.toHaveBeenCalled();
-  });
-});
-
-describe('what the other computer says about connections', () => {
-  const answering = (status: number, body: object) => connectionCalls(async () => ({ status, body: Buffer.from(JSON.stringify(body)) }));
-  const save = { instructions: {}, revision: 'rev-1' };
-
-  it.each([
-    ['its words for a conflict', 409, 'x'.repeat(500), 'x'.repeat(500)],
-    ['only the status for words too long to show', 409, 'x'.repeat(501), '(HTTP 409)'],
-    ['only the status for no words', 409, '', '(HTTP 409)'],
-    ['only the status for any other refusal', 500, 'Failed at /Users/someone', '(HTTP 500)'],
-    ['only the status when it says no', 403, 'Failed at /Users/someone', '(HTTP 403)'],
-  ])('shows %s', async (_what, status, message, shown) => {
-    const calls = answering(status, { error: 'refused', message });
-    const doing = { read: 'reading connection guidance', write: 'saving connection guidance' };
-    const expected = (what: string) => new Error(shown.startsWith('(') ? `The other computer refused ${what} ${shown}` : shown);
-    await expect(calls.getConnectionGuidance(HOST, 'a1', 'a2')).rejects.toThrow(expected(doing.read));
-    await expect(calls.saveConnectionGuidance(HOST, 'a1', 'a2', save)).rejects.toThrow(expected(doing.write));
-  });
-
-  it('calls switches unknown, not unchanged, when the request was lost on the way', async () => {
-    const request = vi.fn(async () => { throw new Error('socket hang up'); });
-    await expect(connectionCalls(request).setDisabledTools(HOST, 'a1', 'gp-1', ['post_bulletin'])).rejects.toMatchObject({
-      outcome: 'unknown', message: expect.stringContaining('Check them on the other computer'),
-    });
-    expect(request).toHaveBeenCalledOnce();
   });
 });
 

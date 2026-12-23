@@ -1,6 +1,6 @@
 import * as os from 'os';
 import { describe, expect, it, vi } from 'vitest';
-import { CONNECTIONS_PARITY_LIMITS } from '../../shared/remote-connections-parity';
+import { CONNECTIONS_PARITY_LIMITS, readSetDisabledToolsReply } from '../../shared/remote-connections-parity';
 import { ConnectionsAuthorizationRevokedError, isConnectionsAuthRevokedError } from './connection-auth-fence';
 import { MemberEnableUnavailableError } from './connection-grants';
 import type { ConnectionCommitPrecondition } from './connection-grants-store';
@@ -907,5 +907,42 @@ describe('annex-connections-parity access and changes', () => {
         }
       }
     });
+  });
+});
+
+describe('reading the answer to a tool change', () => {
+  const read = (status: number, body: object) => readSetDisabledToolsReply(status, JSON.stringify(body));
+  const failure = (status: number, body: object): unknown => {
+    try { return read(status, body); } catch (error) { return error; }
+  };
+
+  it('passes on a pending switch change as pending, and a refusal’s own words', () => {
+    const pending = { ok: true, disabledTools: ['post_bulletin'], waitingForHost: true };
+    expect(read(200, pending)).toEqual(pending);
+    expect(() => read(409, { error: 'set_disabled_tools_unconfirmed', message: 'The host may have applied this change.', disabledTools: ['post_bulletin'] })).toThrow('The host may have applied this change.');
+  });
+
+  it('doesn’t read a code it doesn’t know as a refusal, or pass on its words', () => {
+    expect(failure(409, { error: 'something_newer', message: 'Refused by /Users/someone', operationId: 'op-2', disabledTools: ['clear_topic'], keptOff: [] })).toMatchObject({
+      outcome: 'unknown', message: 'It isn’t known whether the switches changed. Check them on the other computer before making a new change.',
+      details: { code: 'something_newer', operationId: 'op-2', disabledTools: ['clear_topic'], keptOff: [] },
+    });
+  });
+
+  // The same 409 means three different things; a status alone says none of them.
+  it.each([
+    ['unknown', 409, { error: 'set_disabled_tools_unconfirmed', operationId: 'op-1' }, 'set_disabled_tools_unconfirmed'],
+    ['refused', 409, { error: 'set_disabled_tools_refused', keptOff: ['clear_topic'] }, 'set_disabled_tools_refused'],
+    ['unchanged', 409, { error: 'set_disabled_tools_enable_unavailable' }, 'set_disabled_tools_enable_unavailable'],
+    ['unchanged', 403, { error: 'authorization_revoked' }, 'authorization_revoked'],
+    ['unchanged', 401, { error: 'unauthorized' }, 'unauthorized'],
+    ['unchanged', 403, {}, undefined],
+    ['unknown', 409, { error: 'connections_committed_connection_changed', committed: true }, 'connections_committed_connection_changed'],
+    ['unknown', 500, { error: 'internal' }, 'internal'],
+    ['unknown', 409, {}, undefined],
+    ['unknown', 200, { ok: false }, undefined],
+    ['unknown', 200, { ok: true, disabledTools: 'all' }, undefined],
+  ])('reads a switch change as %s from a %i answering %o', (outcome, status, body, code) => {
+    expect(failure(status, body)).toMatchObject({ name: 'SetDisabledToolsError', outcome, details: code ? { code } : {} });
   });
 });

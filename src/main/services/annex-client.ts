@@ -9,7 +9,6 @@ import { groupParityCalls } from './annex-group-parity-client';
 import { boardCalls } from './annex-board-client';
 import { gitCalls } from './annex-git-client';
 import { answerIf, answerOfStatus, detailsAnswer, detailsParams } from './annex-details-answer';
-import { connectionCalls } from './annex-connections-client';
 import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER } from './backoff-constants';
 import { isRemoteHookRequest, isRemoteHookReply, HOOK_REMOTE_LIMITS, type RemoteHookRequest, type RemoteHookReply } from '../../shared/remote-managed-hooks';
 import { canvasesAfterChange, type CanvasChange } from '../../shared/canvas-change';
@@ -3477,9 +3476,6 @@ export const remotePluginAgentConfig = {
   writeSourceAgentTemplateContent: overAnnex(writeRemoteSourceAgentTemplate),
   deleteSourceAgentTemplate: overAnnex(deleteRemoteSourceAgentTemplate),
 };
-
-/** Connection inventory and canvas navigation remote operations over Annex (#4664). */
-export const remoteConnections = connectionCalls(requestSatelliteRaw);
 
 /** Where voice.* frames from a paired computer go (annex-voice-remote). Nothing else sees them. */
 let remoteVoiceFrameHandler: ((machine: string, type: string, payload: unknown) => void) | null = null;

@@ -13,7 +13,7 @@ export interface ParityRequest {
 }
 export type ParityTransport = (machine: string, input: ParityRequest) => Promise<{ status: number; body: Buffer }>;
 /** The parts of a refusal that may be looked at. */
-export interface ParityRefusal { status: number; error?: unknown; committed?: unknown; message?: unknown }
+interface ParityRefusal { status: number; error?: unknown; committed?: unknown; message?: unknown }
 
 export interface ParityCall<T> {
   method: ParityRequest['method'];
@@ -32,7 +32,7 @@ export interface ParityCall<T> {
   explain?(refusal: ParityRefusal): string | undefined;
 }
 
-export function needMachine(machine: string): void {
+function needMachine(machine: string): void {
   if (!machine || machine.length > 256 || /[\0\r\n]/.test(machine)) throw new Error('Invalid remote host');
 }
 
