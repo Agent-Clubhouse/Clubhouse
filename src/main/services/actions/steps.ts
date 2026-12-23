@@ -1,5 +1,4 @@
 import { deliverToAgent } from '../deliver-to-agent';
-import { toActionDelivery } from '../agent-delivery-receipt';
 import { isChatAgentBusy } from '../agent-runtime/chat-busy';
 /**
  * What each Actions step does (#2918). A step that couldn't do its job comes
@@ -113,7 +112,7 @@ async function deliver(targetId: string, text: string, routed: RoutedMessagePart
     options: { source: 'action', routed, taskId: `action_${Date.now().toString(36)}`, ...options },
   });
   if (outcome.receipt.boundary !== 'local') throw new Error('Expected local action delivery receipt');
-  return toActionDelivery(outcome.receipt);
+  return outcome.receipt.status;
 }
 
 /** Wait for a busy chat agent's turn to end, up to `ms`. Terminal agents' turn state is unknown: no wait. */
