@@ -140,9 +140,9 @@ async function compressChat(agentId: string, isUnlisted: IsUnlisted, now: number
 
     if (await isThere(archive)) {
       if (!await archiveSaysGone(agentId)) return false;
-      // A run stopped while it removed the originals. What is left must be in there.
+      // A run stopped while it removed the originals. What is left must be in there, but for the index: reading what is left makes a new one.
       for (const file of files) {
-        if (await isArchived(file, archive)) continue;
+        if (file.name === INDEX || await isArchived(file, archive)) continue;
         appLog('core:chat', 'warn', 'Kept a deleted helper’s chat: its archive doesn’t hold all of it', { meta: { agentId, file: file.name } });
         return false;
       }
@@ -207,8 +207,13 @@ export async function retainArchivedChats(
   for (const name of await namesIn(chatArchiveRoot())) {
     if (!UNFINISHED.test(name)) continue;
     const left = path.join(chatArchiveRoot(), name);
-    // Not one that another Clubhouse on this computer is writing.
-    if ((await fsp.lstat(left)).mtimeMs < now - DAY) await fsp.rm(left, { recursive: true, force: true });
+    try {
+      // Not one that another Clubhouse on this computer is writing.
+      if ((await fsp.lstat(left)).mtimeMs < now - DAY) await fsp.rm(left, { recursive: true, force: true });
+    } catch (err) {
+      // telemetry-exempt: logged; the next pass tries again.
+      appLog('core:chat', 'warn', 'Could not remove what an earlier run left of a deleted helper’s chat', { meta: { name, error: errorText(err) } });
+    }
   }
   for (const [agentId, deletedAt] of helpers) {
     // Not `>`, so that an unreadable time is never due.

@@ -244,10 +244,12 @@ export async function archiveOldDisposedHelpers(now = Date.now()): Promise<numbe
   return archived;
 }
 
-/** Every agent id any project or the Dispatcher lists, or undefined when one of them can't be read completely. */
-async function everyListedId(): Promise<{ ids: Set<string>; projectPaths: string[] } | undefined> {
+/** Every agent id any project or the Dispatcher lists, or what can't be read completely. */
+async function everyListedId(): Promise<{ ids: Set<string>; projectPaths: string[] } | { unreadable: string[] }> {
   const { rows, listFailed } = await readStores();
-  if (listFailed || !rows.every((row) => row.complete)) return undefined;
+  if (listFailed) return { unreadable: ['the project list'] };
+  const unreadable = rows.filter((row) => !row.complete).map((row) => row.projectPath);
+  if (unreadable.length) return { unreadable };
   return { ids: new Set(rows.flatMap((row) => row.agents.map((agent) => agent.id))), projectPaths: rows.map((row) => row.projectPath) };
 }
 
@@ -261,7 +263,7 @@ async function everyListedId(): Promise<{ ids: Set<string>; projectPaths: string
 export async function retainDisposedHelperChats(): Promise<void> {
   const skip = (reason: string, meta: Record<string, unknown> = {}) => appLog('core:agent-config', 'info', 'Left the chats of deleted helpers as they are for now', { meta: { reason, ...meta } });
   const listed = await everyListedId();
-  if (!listed) return skip('a project can’t be read');
+  if ('unreadable' in listed) return skip('a project can’t be read', { unreadable: listed.unreadable });
   const helpers = new Map<string, number>();
   for (const projectPath of listed.projectPaths) {
     const { entries, whole } = await readHelperArchive(projectPath);
@@ -269,7 +271,10 @@ export async function retainDisposedHelperChats(): Promise<void> {
     // Archived twice (again after a restored backup): the later deletion counts, and an unreadable one is never due.
     for (const { agent } of entries) if (!listed.ids.has(agent.id)) helpers.set(agent.id, Math.max(helpers.get(agent.id) ?? 0, Date.parse(agent.disposedAt ?? '')));
   }
-  await retainArchivedChats(helpers, async (agentId) => (await everyListedId())?.ids.has(agentId) === false);
+  await retainArchivedChats(helpers, async (agentId) => {
+    const now = await everyListedId();
+    return 'ids' in now && !now.ids.has(agentId);
+  });
 }
 
 /** Long enough for startup to settle and the connection store to be loaded. */

@@ -12,7 +12,16 @@ const m = vi.hoisted(() => ({
   unzip: undefined as 'error' | 'other bytes' | undefined,
   /** Runs once, while a chat is being compressed. */
   meanwhile: undefined as (() => void) | undefined,
+  /** A folder that can't be removed. */
+  locked: undefined as string | undefined,
 }));
+vi.mock('fs/promises', async (original) => {
+  const real = await original<typeof import('fs/promises')>();
+  return { ...real, rm: async (...args: Parameters<typeof real.rm>) => {
+    if (m.locked && String(args[0]).endsWith(m.locked)) throw new Error('EBUSY');
+    return real.rm(...args);
+  } };
+});
 vi.mock('electron', () => ({ app: { getPath: () => m.root } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../agent-config', () => ({ peekDurableConfigs: vi.fn() }));
@@ -71,6 +80,7 @@ beforeEach(() => {
   m.running.clear();
   m.unzip = undefined;
   m.meanwhile = undefined;
+  m.locked = undefined;
   isUnlisted.mockReset().mockResolvedValue(true);
   list(project(), ['durable_9_lead']);
   // Where the helpers' records went. Being in there doesn't make one listed.
@@ -160,6 +170,7 @@ describe('an archived chat', () => {
   it.each([
     ['the legacy log', () => { write(transcriptPath(HELPER), started(project())); }],
     ['an image', () => { write(path.join(folder(HELPER), 'media', 'a.png'), Buffer.from([0, 255, 1, 254])); }],
+    ['a session, which was read since,', () => { write(path.join(folder(HELPER), 's1.jsonl'), text(HELPER)); write(path.join(folder(HELPER), 'index.json'), '{"new":1}'); }],
   ])('stays whole when a run stopped with %s still to remove', async (_what, left) => {
     await archived();
     left();
@@ -206,6 +217,16 @@ describe('an archived chat', () => {
     expect(unpacked(HELPER, 's1.jsonl').toString()).toBe(text(HELPER));
     expect(fs.readdirSync(chatArchiveRoot()).sort()).toEqual([HELPER, `${OTHER}.partial-${id}`]);
   });
+});
+
+it('goes on when something an earlier run left can’t be removed', async () => {
+  seed(HELPER);
+  m.locked = `${OTHER}.removed-00000000-0000-4000-8000-000000000000`;
+  const left = path.join(chatArchiveRoot(), m.locked);
+  write(path.join(left, 's1.jsonl.gz'), 'half');
+  fs.utimesSync(left, new Date(NOW - 2 * DAY), new Date(NOW - 2 * DAY));
+  expect(await run({ [HELPER]: 40 * DAY })).toMatchObject({ compressed: 1, failed: 0 });
+  expect(fs.existsSync(left)).toBe(true);
 });
 
 describe('a chat of an agent that may not be gone', () => {

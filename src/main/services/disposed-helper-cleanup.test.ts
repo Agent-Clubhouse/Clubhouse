@@ -67,6 +67,7 @@ import {
   retainDisposedHelperChats,
   startDisposedHelperCleanup,
 } from './disposed-helper-cleanup';
+import { appLog } from './log-service';
 
 const A = path.join('/work', 'alpha');
 const B = path.join('/work', 'beta');
@@ -280,15 +281,16 @@ describe('retainDisposedHelperChats', () => {
   });
 
   it.each([
-    ['the project list can\'t be read', () => { W.listFails = true; }],
-    ['a project can\'t be read', () => { W.unreadable.add(A); }],
-    ['a project is read from its backup', () => { W.partial.add(A); }],
-    ['an archive is damaged', () => { W.damaged.add(A); }],
-  ])('does nothing at all while %s: it may hold the agent, not deleted there', async (_why, change) => {
+    ['the project list can\'t be read', () => { W.listFails = true; }, { unreadable: ['the project list'] }],
+    ['a project can\'t be read', () => { W.unreadable.add(A); }, { unreadable: [A] }],
+    ['a project is read from its backup', () => { W.partial.add(A); }, { unreadable: [A] }],
+    ['an archive is damaged', () => { W.damaged.add(A); }, { projectPath: A }],
+  ])('does nothing at all while %s, and logs which: it may hold the agent, not deleted there', async (_why, change, which) => {
     W.archives.set(B, [row('b', { disposedAt: DISPOSED })]);
     change();
     await retainDisposedHelperChats();
     expect(W.retained).toEqual([]);
+    expect(vi.mocked(appLog).mock.lastCall?.[3]).toEqual({ meta: expect.objectContaining(which) });
   });
 
   it('stops when an archive can\'t be read', async () => {
