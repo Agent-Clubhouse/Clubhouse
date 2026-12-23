@@ -445,7 +445,12 @@ function hasOtherSource(bySource: SourcesByPair['bySource'], pair: RemotePair): 
  * Whether set_connection_tools would change a direction with another computer
  * for the caller, without asking: the grant check on both ends, what
  * manageRemote refuses, and what updateAgentNetworkLinks refuses as it saves.
- * Whether a sending computer is online is only known when the change is made.
+ * What it leaves out:
+ * - Whether a sending computer is online is only known when the change is made.
+ * - Turning on clear_agent or compact_agent also needs agent.reset on the receiver.
+ * - A local Dispatcher counts as in the caller's project, as elsewhere in
+ *   CallerScope, not in its own folder. Only a grant limited to one project
+ *   can tell the difference.
  */
 async function mayChangeRemote(callerId: string, scope: CallerScope, d: ConnectionDirection, { bySource, failed }: SourcesByPair): Promise<boolean> {
   const [remote, local] = d.from.machineId ? [d.from, d.to] : [d.to, d.from];
