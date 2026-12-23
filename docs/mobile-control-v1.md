@@ -2443,8 +2443,9 @@ transfer old admissions or outcomes to a new phone lifetime.
 returns `{operation,target,state,applied,persistence,error?}`. `persistence` is
 `not_observed`, `observed`, `conflict` or `unknown`. An accepted cache change is
 not proof of a disk commit. Its errors are `agent_helper_template_*`, including
-409 `_stale`, 403 `_authorization_revoked`, 404 `_outcome_unknown` and
-`_target_unavailable`, 429 `_busy`, and 503 `_unavailable`.
+400 `_invalid`, 409 `_stale`, 403 `_authorization_revoked`, 404
+`_outcome_unknown` and `_target_unavailable`, 413 `_too_large`, 429 `_busy`,
+and 503 `_unavailable`.
 
 `helperSettings` uses `protocol: "helper-settings-v1"`. A person's selected-host
 Save obtains an admission by GET, then POSTs the exact change with its
