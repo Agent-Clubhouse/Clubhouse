@@ -789,6 +789,16 @@ describe('annex-connections-parity access and changes', () => {
     expect((await host.setDisabledToolsForRemote({ ...plugin, targetId: 'a2', disabledTools: [] }, yes)).status).toBe(200);
   });
 
+  it('says that instructions were changed when access ends with the change', async () => {
+    let still = true;
+    const deps = makeDeps({ restoreInstructions: vi.fn(() => { still = false; }) });
+    const host = createAnnexConnectionsParityHost(deps);
+    const body = { agentId: 'a1', targetId: 'a2', instructions: { '*': 'x' } };
+    expect(await host.setWireInstructionsForRemote(body, () => still)).toEqual(CHANGED);
+    expect(await host.setWireInstructionsForRemote(body, () => still)).toEqual(REVOKED);
+    expect(deps.restoreInstructions).toHaveBeenCalledTimes(1);
+  });
+
   it('looks for the exact card a caller means', async () => {
     const card = { agentId: 'a1', targetId: 'x', targetKind: 'agent', machineId: PEER, twoWay: false, allow: [], allowBack: [] };
     const target = { id: 'x', name: 'X', kind: 'agent' as const, machineId: PEER, controllerOf: 'd' };
