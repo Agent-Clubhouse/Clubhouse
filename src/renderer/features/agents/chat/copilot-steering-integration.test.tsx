@@ -99,7 +99,7 @@ describe('Copilot composer through renderer store, real IPC handlers and runtime
     expect(session.state.driver).toBe('copilot_sdk');
     expect(screen.getByTestId('chat-send-primary')).toHaveTextContent('Steer');
     render(<ExperimentalSettingsView />);
-    await screen.findByRole('switch', { name: 'Goobers' });
+    await screen.findByRole('switch', { name: 'Dispatcher debug view' });
     expect(screen.queryByRole('switch', { name: /Copilot ACP/ })).not.toBeInTheDocument();
     expect(preferences.saved).toEqual(legacy ? { 'copilot-cli': { mode: 'chat', driver: legacy } } : {});
   });

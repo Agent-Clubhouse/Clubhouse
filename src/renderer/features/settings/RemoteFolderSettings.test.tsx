@@ -58,12 +58,11 @@ it('never resubmits after a lost reply; status is the only recovery', async () =
   expect(api.submit).toHaveBeenCalledTimes(1); expect(api.status).toHaveBeenCalledTimes(1);
 });
 
-it('shows the Goobers host check and a project-scoped plugin row with its scope', async () => {
-  rows = [{ ...appRow, value: '/x', check: { ok: false, message: 'No instance.yaml' } },
+it('shows a project-scoped plugin row with its scope', async () => {
+  rows = [{ ...appRow, value: '/x' },
     { target: { kind: 'plugin.directory', pluginId: 'dirs', scope: 'proj', key: 'dir' }, label: 'Dirs: Output', scope: 'My project', value: '', revision: 'e'.repeat(64) }];
   render(<FolderSettingsPanel {...props()} />);
-  await screen.findByText('No instance.yaml', undefined, WAIT);
-  expect(screen.getByLabelText('Dirs: Output for My project on Studio Mac')).toBeTruthy();
+  await screen.findByLabelText('Dirs: Output for My project on Studio Mac', undefined, WAIT);
 });
 
 const MAY_HAVE_REACHED = 'This change may have reached the host. Its outcome is unknown. Check the original outcome; it will not be sent again.';
