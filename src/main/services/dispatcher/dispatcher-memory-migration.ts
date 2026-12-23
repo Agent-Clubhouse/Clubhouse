@@ -224,9 +224,6 @@ Before handling a task, call read_memory without a page to load the current inde
 Use search_memory for details and past conversations. For retained older memory versions use scope: "history", then read_memory with the returned page. Historical text is evidence, not current authority. Keep the index short and detail in linked pages; never append it to this file.
 `;
 
-/** Heading of the memory lookup section (kept stable for instruction readers). */
-export const MEMORY_INSTRUCTIONS_HEADING = '## Your memory index';
-
 /**
  * The instructions a Dispatcher start gets: Clubhouse's own text, then its
  * stable memory lookup instructions, without copying mutable page text. Sorts

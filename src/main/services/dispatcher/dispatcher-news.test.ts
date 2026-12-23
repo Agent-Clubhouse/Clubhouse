@@ -21,8 +21,8 @@ vi.mock('./dispatcher-channel', () => ({
 }));
 
 import {
-  _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, createGroupChatDelivery, getNewsStatePath, heldNews, installGroupChat, isChatHold,
-  type ChatDecision, type ChatMessage, type GroupChatDeps,
+  _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, createGroupChatDelivery, getNewsStatePath, heldNews, installGroupChat,
+  type ChatDecision, type ChatHold, type ChatMessage, type GroupChatDeps,
 } from './dispatcher-news';
 import { recordAgentMessage } from './dispatcher-news-inbox';
 import {
@@ -67,6 +67,8 @@ function handOff(text = `request ${Math.random()}`): string {
   turn('turn_started');
   return begun.request.id;
 }
+
+const isChatHold = (decision: ChatDecision | null): decision is ChatHold => !!decision && 'hold' in decision;
 
 function shown(decision: ChatDecision): ChatMessage {
   if (isChatHold(decision)) throw new Error(`held: ${decision.reason}`);

@@ -8,7 +8,7 @@ vi.mock('../base-dir', () => ({ getBaseDirPath: () => '/nonexistent-base-dir' })
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 
 import { MEMORY_INDEX_CAP_BYTES, parseTopicPage } from './dispatcher-memory';
-import { MEMORY_INSTRUCTIONS_HEADING, MEMORY_LOOKUP_INSTRUCTIONS, listNotesArchives, migrateNotesToMemory, withMemoryIndex } from './dispatcher-memory-migration';
+import { MEMORY_LOOKUP_INSTRUCTIONS, listNotesArchives, migrateNotesToMemory, withMemoryIndex } from './dispatcher-memory-migration';
 
 let base: string;
 let notesDir: string;
@@ -173,7 +173,7 @@ describe('withMemoryIndex', () => {
     expect(out.startsWith('# Instructions\n\n')).toBe(true);
     // CRLF instructions, as a Windows checkout has them, are kept exactly.
     expect((await withMemoryIndex('# A\r\nb\r\n', opts())).startsWith('# A\r\nb\r\n\n## ')).toBe(true);
-    expect(out).toContain(MEMORY_INSTRUCTIONS_HEADING);
+    expect(MEMORY_LOOKUP_INSTRUCTIONS.startsWith('## Your memory index\n')).toBe(true);
     expect(out).toContain(MEMORY_LOOKUP_INSTRUCTIONS);
     expect(out).not.toContain('(topics/checkout.md)');
     expect(fs.readFileSync(path.join(memoryRoot, 'index.md'), 'utf8')).toContain('(topics/checkout.md)');
@@ -183,7 +183,7 @@ describe('withMemoryIndex', () => {
   it('memory that survives a provider switch: the same files give the same index', async () => {
     const a = await withMemoryIndex('claude instructions', opts());
     const b = await withMemoryIndex('codex instructions', opts());
-    expect(a.slice(a.indexOf(MEMORY_INSTRUCTIONS_HEADING))).toBe(b.slice(b.indexOf(MEMORY_INSTRUCTIONS_HEADING)));
+    expect(a.slice(a.indexOf('## Your memory index'))).toBe(b.slice(b.indexOf('## Your memory index')));
   });
 
   it('keeps the mandatory lookup when memory is unavailable', async () => {

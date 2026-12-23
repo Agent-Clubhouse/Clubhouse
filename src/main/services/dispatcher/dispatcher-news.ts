@@ -98,11 +98,6 @@ export interface ChatHold {
 
 export type ChatDecision = ChatMessage | ChatHold;
 
-export function isChatHold(decision: ChatDecision | null): decision is ChatHold {
-  return !!decision && 'hold' in decision;
-}
-
-
 // ── Triage state ──────────────────────────────────────────────────────────
 
 let state: TriageState | null = null;
