@@ -76,7 +76,10 @@ const quickAccess = () => screen.getByLabelText('Quick agent access');
 const bar = () => screen.queryByTestId('agent-settings-save-bar');
 const writeCount = () => Object.values(writes).reduce((count, write) => count + write().mock.calls.length, 0);
 const saveSettled = () => waitFor(() => expect(screen.queryByRole('button', { name: 'Saving…' })).not.toBeInTheDocument());
+/** Ends the pass under way: a click in the same tick would share its read (useAgentConfigRead) and not count. */
+const passEnded = () => act(async () => {});
 const press = async (name: 'Save' | 'Discard' | 'Read defaults again', pending?: () => void) => {
+  await passEnded();
   const writtenBefore = writeCount();
   const readBefore = vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length;
   await act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
@@ -96,6 +99,7 @@ const press = async (name: 'Save' | 'Discard' | 'Read defaults again', pending?:
   }
 };
 const reload = async (ready: () => void) => {
+  await passEnded();
   const before = vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length;
   await act(async () => { fireEvent.click(screen.getByTestId('agent-settings-reload')); });
   await waitFor(() => {

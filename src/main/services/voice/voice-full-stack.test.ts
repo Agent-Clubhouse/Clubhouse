@@ -225,7 +225,7 @@ beforeEach(async () => {
   _resetVoiceDisclosureForTesting();
   _resetVoiceKeyForTesting();
   _resetDispatcherChannelForTesting();
-  _resetDispatcherRequestsForTesting();
+  await _resetDispatcherRequestsForTesting();
   _resetDispatcherDeliveryForTesting();
   registry.runtimes.clear();
   registry.chatRuntimes.length = 0;
@@ -263,7 +263,7 @@ afterEach(async () => {
   await runtime?.stop?.();
   agentRegistry.untrack('dispatcher');
   _resetDispatcherChannelForTesting();
-  _resetDispatcherRequestsForTesting();
+  await _resetDispatcherRequestsForTesting();
   _resetDispatcherDeliveryForTesting();
   removeAllChatEventListeners();
 });
