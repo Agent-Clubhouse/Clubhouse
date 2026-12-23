@@ -129,7 +129,78 @@ describe('Stage all', () => {
   });
 });
 
+describe('Stage all in less usual repositories', () => {
+  it.skipIf(process.platform === 'win32').each(['inside', 'outside'])('stages a config folder replaced by a link to a folder %s the repository', async (where) => {
+    write('.codex/config.toml', 'model = "o3"\n'); commit('Config');
+    const target = where === 'inside' ? 'shared' : '../shared';
+    fs.renameSync(path.join(repo, '.codex'), path.join(repo, target)); fs.symlinkSync(target, path.join(repo, '.codex'));
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(git('ls-files').split('\n')).toEqual(['.codex', 'README.md', ...(where === 'inside' ? ['shared/config.toml'] : [])]);
+    expect(git('diff', '--name-only')).toBe('');
+    expect(fs.readFileSync(path.join(repo, target, 'config.toml'), 'utf-8')).toBe('model = "o3"\n');
+  });
+
+  it('passes over tracked config outside a sparse checkout, as git add -A does, and says so for one file', async () => {
+    write('in/a.txt', 'a\n'); write('out/.mcp.json', ONLY_MINE); write('out/.github/mcp.json', ONLY_MINE); commit('Folders');
+    git('sparse-checkout', 'set', '--cone', 'in');
+    write('out/.mcp.json', json({ mine: MINE, second: MINE })); write('out/.github/mcp.json', json({ mine: MINE, second: MINE, clubhouse: GENERATED }));
+    write('in/a.txt', 'changed\n');
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(staged()).toEqual(['in/a.txt']);
+    expect(await stage(repo, 'out/.mcp.json')).toMatchObject({ ok: false, message: expect.stringContaining('sparse') });
+    expect(staged()).toEqual(['in/a.txt']);
+  });
+
+  it('stages past a file it can’t read when that file has nothing left to stage', async () => {
+    write('.mcp.json', '{ "mcpServers": '); git('add', '.mcp.json');
+    write('work.txt', 'work\n');
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(staged()).toEqual(['.mcp.json', 'work.txt']);
+    git('commit', '-q', '-m', 'Broken');
+    write('more.txt', 'more\n');
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(staged()).toEqual(['more.txt']);
+  });
+
+  it('stages a changed submodule', async () => {
+    const sub = path.join(repo, 'sub');
+    const inSub = (...args: string[]) => execFileSync('git', args, { cwd: sub, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    fs.mkdirSync(sub); inSub('init', '-q'); inSub('commit', '-q', '--allow-empty', '-m', 'One'); commit('Submodule');
+    inSub('commit', '-q', '--allow-empty', '-m', 'Two'); write('.mcp.json', ONLY_GENERATED);
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(staged()).toEqual(['sub']);
+    expect(git('rev-parse', ':sub')).toBe(inSub('rev-parse', 'HEAD'));
+  });
+
+  it('works in a repository with no commits', async () => {
+    fs.rmSync(path.join(repo, '.git'), { recursive: true }); git('init', '-q');
+    write('.mcp.json', ONLY_GENERATED); write('.github/mcp.json', BOTH);
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(git('ls-files')).toBe('.github/mcp.json\nREADME.md');
+    expect(servers(':.github/mcp.json')).toEqual({ mine: MINE });
+  });
+
+  it('stages no line-ending change when git converts them', async () => {
+    const own = 'model = "o3"\napproval_policy = "never"\n';
+    write('.codex/config.toml', own); commit('Config');
+    git('config', 'core.autocrlf', 'true');
+    const generated = ['[mcp_servers.clubhouse]', 'command = "node"', `args = ["${GENERATED.args[0]}"]`, ''].join('\n');
+    write('.codex/config.toml', `${own}\n${generated}`.replace(/\n/g, '\r\n'));
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(staged()).toEqual([]);
+    write('.codex/config.toml', `${own.replace('o3', 'o4')}\n${generated}`.replace(/\n/g, '\r\n'));
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(execFileSync('git', ['cat-file', 'blob', ':.codex/config.toml'], { cwd: repo, encoding: 'utf-8' })).toBe(own.replace('o3', 'o4'));
+  });
+});
+
 describe('Stage for one file', () => {
+  it('accepts a file whose deletion is already staged', async () => {
+    write('.mcp.json', ONLY_MINE); commit('Mine'); git('rm', '-q', '.mcp.json');
+    expect(await stage(repo, '.mcp.json')).toMatchObject({ ok: true });
+    expect(git('diff', '--cached', '--name-status')).toBe('D\t.mcp.json');
+  });
+
   it('stages only the user’s own entries of a mixed file', async () => {
     write('.mcp.json', BOTH); write('other.txt', 'other\n');
     expect(await stage(repo, '.mcp.json')).toMatchObject({ ok: true });
@@ -139,7 +210,7 @@ describe('Stage for one file', () => {
 
   it('says there is nothing to stage in a wholly generated file', async () => {
     write('.mcp.json', ONLY_GENERATED);
-    expect(await stage(repo, '.mcp.json')).toEqual({ ok: false, message: 'Nothing to stage in ".mcp.json": its only changes are session config that Clubhouse generated.' });
+    expect(await stage(repo, '.mcp.json')).toEqual({ ok: false, message: 'Nothing left to stage in ".mcp.json": what isn\'t staged is session config that Clubhouse generated.' });
     expect(staged()).toEqual([]);
   });
 

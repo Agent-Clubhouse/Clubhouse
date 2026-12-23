@@ -611,33 +611,61 @@ type SessionConfigStageStep =
   | { kind: 'head'; path: string }
   | { kind: 'content'; path: string; content: string };
 
+/** Whether `git add` passes over `rel` because it is outside the sparse checkout. A dry run is the only answer every git version gives. */
+async function isOutsideSparseCheckout(topRoot: string, rel: string, op: GitOp): Promise<boolean> {
+  try {
+    await gitExec(['add', '--dry-run', '--', rel], topRoot, undefined, op, undefined, true);
+    return false;
+  } catch (err) {
+    // telemetry-exempt: exit 1 is the answer; any other failure comes back when the file is staged.
+    return (err as { code?: unknown } | null)?.code === 1;
+  }
+}
+
 /**
  * What to stage for the session config files among `rows`, read before anything
- * changes. Throws `SessionConfigRefusalError` for one that can't be classified.
+ * changes. Throws `SessionConfigRefusalError` for one that has something left to
+ * stage and can't be classified.
  */
-async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[]): Promise<SessionConfigStageStep[]> {
+async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[], op: GitOp): Promise<SessionConfigStageStep[]> {
   const steps: SessionConfigStageStep[] = [];
+  const sparse = rows.length > 0 && await tryGitExec(['config', '--type=bool', '--get', 'core.sparseCheckout'], topRoot, op) === 'true';
   for (const { x, y, path: rel, origPath } of rows) {
     if (origPath && isSessionConfigPath(origPath)) {
-      if (!isSessionConfigPath(rel)) {
+      if (y !== ' ' && y !== 'D' && !isSessionConfigPath(rel)) {
         // Under another name the status shows the file as it is, so its generated entries must go first.
         const moved = filterSessionConfigSideOrThrow(origPath, await readSessionConfigWorkingBlob(topRoot, rel), rel);
         if (moved.kind === 'omit' || moved.kind === 'replace') throw new SessionConfigRefusalError('session_config_renamed', rel);
       }
-      if (await readSessionConfigWorkingBlob(topRoot, origPath) === null) steps.push({ kind: 'remove', path: origPath });
+      if (y === 'R') steps.push({ kind: 'remove', path: origPath });
     }
     if (!isSessionConfigPath(rel)) continue;
     // Already out of the index. A file still there is either ignored, or has an untracked row of its own.
     if (x === 'D' && y === ' ') continue;
-
-    const disk = await readSessionConfigWorkingBlob(topRoot, rel);
-    if (disk === null) {
+    const outside = sparse && await isOutsideSparseCheckout(topRoot, rel, op);
+    if (outside && (x === ' ' || x === '?')) continue;
+    // Git says it is gone. Reading the disk could follow a link that took its folder's place.
+    if (y === 'D' && !CONFLICT_CODES.has(`${x}${y}`)) {
       steps.push({ kind: 'remove', path: rel });
       continue;
     }
-    const own = filterSessionConfigSideOrThrow(rel, disk);
+
+    let disk: Buffer | null;
+    let own: ReturnType<typeof filterSessionConfigSideOrThrow>;
+    try {
+      disk = await readSessionConfigWorkingBlob(topRoot, rel);
+      own = filterSessionConfigSideOrThrow(rel, disk);
+    } catch (err) {
+      // The index already has just this file, so there is nothing left to stage.
+      if (y === ' ' && err instanceof SessionConfigRefusalError) continue;
+      throw err;
+    }
+    if (own.kind === 'absent') {
+      steps.push({ kind: 'remove', path: rel });
+      continue;
+    }
     if (own.kind === 'unchanged') {
-      steps.push({ kind: 'add', path: rel });
+      if (y !== ' ') steps.push(outside ? { kind: 'content', path: rel, content: own.content } : { kind: 'add', path: rel });
       continue;
     }
     const head = await readSessionConfigTreeBlob(topRoot, 'HEAD', rel);
@@ -689,10 +717,14 @@ async function stageOwnChanges(op: GitOp, dirPath: string, filePath?: string): P
 
   const commands: string[][] = [];
   try {
-    const steps = await planSessionConfigStaging(topRoot, rows);
+    const steps = await planSessionConfigStaging(topRoot, rows, op);
     if (oneConfig && steps.length === 0) {
+      if (rows.every((row) => row.y === ' ')) return { value: { ok: true, message: '' } };
+      // Outside a sparse checkout git refuses the file itself, and says how to stage it.
+      const own = await runResultDetailed(['add', '--dry-run', '--', filePath], dirPath, undefined, op, false, undefined, true);
+      if (!own.value.ok) return own;
       return {
-        value: { ok: false, message: `Nothing to stage in "${filePath}": its only changes are session config that Clubhouse generated.` },
+        value: { ok: false, message: `Nothing left to stage in "${filePath}": what isn't staged is session config that Clubhouse generated.` },
         failure: { errorType: 'validation', timedOut: false },
       };
     }
