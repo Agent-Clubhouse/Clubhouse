@@ -68,7 +68,6 @@
     "src/main/services/prepare-handoff-skill.git.test.ts": 4,
     "src/main/services/pty-headless-terminal.budget.test.ts": 5,
     "src/main/services/remote-handoff-policy.test.ts": 1,
-    "src/main/telemetry/replay.test.ts": 1,
     "src/main/telemetry/telemetry-egress.test.ts": 3,
     "src/main/util/process-launch.test.ts": 3,
     "src/renderer/features/agents/chat/ChatStream.perf.test.tsx": 1,

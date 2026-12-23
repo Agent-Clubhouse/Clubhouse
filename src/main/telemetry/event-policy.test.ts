@@ -92,7 +92,9 @@ describe('event export policy', () => {
           const allowed = level === 'errors' ? 0 : 1;
           expect(logs.getFinishedLogRecords().length).toBe(allowed);
           await h.rec.stop();
-          expect(h.lines().filter((text) => text.includes('"t":"event"')).length).toBe(eventNames.length + 3);
+          const saved = h.lines().map((text) => JSON.parse(text) as Record<string, unknown>).filter((record) => record.t === 'event');
+          expect(saved.filter((record) => record.exportPolicy === 'local-only').length).toBe(eventNames.length + 1);
+          expect(saved.filter((record) => record.exportPolicy === 'exportable').length).toBe(1);
         });
       }
     }

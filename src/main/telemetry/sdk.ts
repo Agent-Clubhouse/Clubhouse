@@ -618,7 +618,6 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
 
     async shutdown(timeoutMs) {
       if (shutDown) return;
-      // Close replay admission before the live providers begin their final flush.
       await this.forceFlush(timeoutMs);
       shutDown = true;
       await settleWithin(
