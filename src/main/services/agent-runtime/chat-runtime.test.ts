@@ -42,7 +42,7 @@ vi.mock('./delivery-unknown-ledger', () => ({
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: (...args: unknown[]) => { broadcasts.calls.push(args); } }));
 
 import { readChatTranscript } from './chat-transcript';
-import { ChatAgentRuntime, ChatInputOutcomeUnknownError, ChatStartCancelledError, MAX_CONTROL_EVENTS } from './chat-runtime';
+import { ChatAgentRuntime, ChatInputOutcomeUnknownError, ChatStartCancelledError } from './chat-runtime';
 import { appendChatEvent } from './chat-transcript';
 import { FakeChatDriver } from './fake-chat-driver';
 import { ClaudeChatDriver } from '../../chat/claude/driver';
@@ -4300,7 +4300,7 @@ describe('held message diagnostics (#3297)', () => {
         old.emit({ type: 'turn_ended', turnId: `synthetic-${i}`, data: { stopReason: 'end_turn' } });
         await flush();
       }
-      const submissions = (runtime as unknown as { nativeSubmissions: WeakMap<object, { observed: Map<string, unknown> }> }).nativeSubmissions.get(old);
+      const submissions = (runtime as unknown as { sessionRecords: WeakMap<object, { submissions: { observed: Map<string, unknown> } }> }).sessionRecords.get(old)?.submissions;
       expect(submissions?.observed.size).toBeGreaterThan(0);
       expect(submissions?.observed.size).toBeLessThanOrEqual(64);
       expect(submissions?.observed.has('native-79')).toBe(true);
@@ -6703,7 +6703,6 @@ describe('ChatAgentRuntime', () => {
     const events = runtime.getSessionControlEvents();
     // One start, one merged session_info, and the latest mode, model and commands at most.
     expect(events.length).toBeLessThanOrEqual(5);
-    expect(events.length).toBeLessThanOrEqual(MAX_CONTROL_EVENTS);
     expect(events[0].type).toBe('session_started');
     expect(events.filter((e) => e.type === 'mode_changed').map((e) => (e.data as { level: string }).level)).toEqual(['ask']);
     expect(events.some((e) => e.type === 'commands_available')).toBe(true);

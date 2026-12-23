@@ -64,6 +64,9 @@ type PermissionOutcome = 'allow' | 'deny' | 'cancelled';
 /** One option of a permission request, with the native reply and outcome behind it. */
 interface PermissionChoice { option: PermissionOption; reply: CodexPermissionReply; outcome: PermissionOutcome }
 
+/** A request Codex waits on, by its own id: a permission with its options, or else a question. */
+interface OpenRequest { native: RequestId; choices?: PermissionChoice[] }
+
 function decisionOutcome(decision: CommandExecutionApprovalDecision | FileChangeApprovalDecision): PermissionOutcome {
   return decision === 'decline' ? 'deny' : decision === 'cancel' ? 'cancelled' : 'allow';
 }
@@ -107,6 +110,13 @@ function markedWithheld(metadata: unknown): { itemId: string; mode: string; kind
   return { itemId: marker.item_id, mode: mode as string, ...(typeof kind === 'string' && { kind }) };
 }
 
+/** An open request nobody can answer any more. */
+function cancelledRequest([requestId, { choices }]: [string, OpenRequest]): ChatEventDraft {
+  return choices
+    ? { type: 'permission_resolved', data: { requestId, decision: 'cancelled', by: 'agent' } }
+    : { type: 'question_resolved', data: { requestId, answers: {}, cancelled: true } };
+}
+
 export class CodexChatEventMapper {
   /**
    * @param onUnhandled told once per name about a notification or item type with no chat mapping,
@@ -119,16 +129,13 @@ export class CodexChatEventMapper {
     private readonly onModerated?: (info: CodexModerationInfo) => void,
     private readonly requestTag: string = randomUUID(),
   ) {}
-  /** The chat's id for a Codex request. Replies to Codex carry its own `request.id`. */
   private requestCounter = 0;
-  private readonly nativeRequests = new Map<RequestId, string>();
-  private chatRequestId(id: RequestId): string {
+  /** By the chat's id for the request. Replies to Codex carry its own `request.id`. */
+  private readonly openRequests = new Map<string, OpenRequest>();
+  private open(request: OpenRequest): string {
     const requestId = `codex-${this.requestTag}-${++this.requestCounter}`;
-    this.nativeRequests.set(id, requestId);
+    this.openRequests.set(requestId, request);
     return requestId;
-  }
-  private forgetRequest(requestId: string): void {
-    for (const [native, chat] of this.nativeRequests) if (chat === requestId) this.nativeRequests.delete(native);
   }
   /** Commentary in progress: Codex never moderates it, so its deltas stream. */
   private readonly streamingItems = new Set<string>();
@@ -153,8 +160,6 @@ export class CodexChatEventMapper {
   }
 
   private readonly planText = new Map<string, string>();
-  private readonly openPermissions = new Map<string, PermissionChoice[]>();
-  private readonly openQuestions = new Map<string, RequestId>();
   /** Turns whose terminal error already went out via an `error` notification. */
   private readonly erroredTurns = new Set<string>();
   /** Each thread's cumulative token usage, as of its last update (subagent threads report their own). */
@@ -283,16 +288,9 @@ export class CodexChatEventMapper {
         return [{ type: 'notice', data: { level: 'warn', code, message: details ? `${summary}: ${details}` : summary } }];
       }
       case 'serverRequest/resolved': {
-        const requestId = this.nativeRequests.get(notification.params.requestId);
-        if (!requestId) return [];
-        this.nativeRequests.delete(notification.params.requestId);
-        if (this.openPermissions.delete(requestId)) {
-          return [{ type: 'permission_resolved', data: { requestId, decision: 'cancelled', by: 'agent' } }];
-        }
-        if (this.openQuestions.delete(requestId)) {
-          return [{ type: 'question_resolved', data: { requestId, answers: {}, cancelled: true } }];
-        }
-        return [];
+        const resolved = [...this.openRequests].filter(([, request]) => request.native === notification.params.requestId);
+        for (const [requestId] of resolved) this.openRequests.delete(requestId);
+        return resolved.map(cancelledRequest);
       }
       case 'mcpServer/startupStatus/updated': {
         const { name, status, error } = notification.params;
@@ -326,7 +324,7 @@ export class CodexChatEventMapper {
    */
   mapServerRequest(request: ServerRequest): ChatEventDraft[] | null {
     // One outstanding native id has one handler; a duplicate must not replace it.
-    if (this.nativeRequests.has(request.id)) return [];
+    if ([...this.openRequests.values()].some((open) => open.native === request.id)) return [];
     switch (request.method) {
       case 'item/commandExecution/requestApproval': {
         const { params } = request;
@@ -390,8 +388,7 @@ export class CodexChatEventMapper {
       }
       case 'item/tool/requestUserInput': {
         const { params } = request;
-        const requestId = this.chatRequestId(request.id);
-        this.openQuestions.set(requestId, request.id);
+        const requestId = this.open({ native: request.id });
         return [{
           type: 'question',
           data: {
@@ -417,12 +414,11 @@ export class CodexChatEventMapper {
 
   /** Remember what each option answers, and ask. */
   private askPermission(
-    { id, params }: { id: RequestId; params: { reason?: string | null; itemId: string } },
+    { id: native, params }: { id: RequestId; params: { reason?: string | null; itemId: string } },
     choices: PermissionChoice[],
     { title, ...rest }: Omit<DataOf<'permission_request'>, 'requestId' | 'description' | 'toolCallId' | 'options'>,
   ): ChatEventDraft[] {
-    const requestId = this.chatRequestId(id);
-    this.openPermissions.set(requestId, choices);
+    const requestId = this.open({ native, choices });
     return [{
       type: 'permission_request',
       data: { requestId, title, ...(params.reason && { description: params.reason }), toolCallId: params.itemId, ...rest, options: choices.map((c) => c.option) },
@@ -437,16 +433,15 @@ export class CodexChatEventMapper {
     requestId: string,
     answers: ChatQuestionAnswers,
   ): { reply: CodexQuestionReply; event: ChatEventDraft } | undefined {
-    const id = this.openQuestions.get(requestId);
-    if (id === undefined) return undefined;
-    this.openQuestions.delete(requestId);
-    this.forgetRequest(requestId);
+    const open = this.openRequests.get(requestId);
+    if (!open || open.choices) return undefined;
+    this.openRequests.delete(requestId);
     const result: CodexQuestionReply['result'] = { answers: {} };
     for (const [questionId, answer] of Object.entries(answers)) {
       result.answers[questionId] = { answers: Array.isArray(answer) ? answer : [answer] };
     }
     return {
-      reply: { id, method: 'item/tool/requestUserInput', result },
+      reply: { id: open.native, method: 'item/tool/requestUserInput', result },
       event: { type: 'question_resolved', data: { requestId, answers } },
     };
   }
@@ -461,10 +456,9 @@ export class CodexChatEventMapper {
     optionId: string,
     by: DataOf<'permission_resolved'>['by'] = 'user',
   ): { reply: CodexPermissionReply; event: ChatEventDraft } | undefined {
-    const choice = this.openPermissions.get(requestId)?.find((c) => c.option.optionId === optionId);
+    const choice = this.openRequests.get(requestId)?.choices?.find((c) => c.option.optionId === optionId);
     if (!choice) return undefined;
-    this.openPermissions.delete(requestId);
-    this.forgetRequest(requestId);
+    this.openRequests.delete(requestId);
     return {
       reply: choice.reply,
       event: { type: 'permission_resolved', data: { requestId, optionId, decision: choice.outcome, by } },
@@ -472,20 +466,13 @@ export class CodexChatEventMapper {
   }
 
   /**
-   * Resolve every open permission and question as cancelled by the agent, for
+   * Resolve every open permission, then question, as cancelled by the agent, for
    * when the process is gone and nothing can answer them any more.
    */
   cancelOpenRequests(): ChatEventDraft[] {
-    const events: ChatEventDraft[] = [
-      ...[...this.openPermissions.keys()].map((requestId): ChatEventDraft =>
-        ({ type: 'permission_resolved', data: { requestId, decision: 'cancelled', by: 'agent' } })),
-      ...[...this.openQuestions.keys()].map((requestId): ChatEventDraft =>
-        ({ type: 'question_resolved', data: { requestId, answers: {}, cancelled: true } })),
-    ];
-    this.nativeRequests.clear();
-    this.openPermissions.clear();
-    this.openQuestions.clear();
-    return events;
+    const open = [...this.openRequests];
+    this.openRequests.clear();
+    return [...open.filter(([, request]) => request.choices), ...open.filter(([, request]) => !request.choices)].map(cancelledRequest);
   }
 
   /** A message the vendored schema doesn't know, as the protocol-drift event. */
