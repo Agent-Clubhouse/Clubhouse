@@ -1,7 +1,7 @@
 /** Instruction-block slice. Skills/MCP use a later staged-transport extension, not a smaller content cap. */
 import { projectAgentFields, sameAgentFileTarget } from './remote-agent-file';
 import { isRevision, isHostOperationAdmission, isHostOperationReceipt, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
-import { closedRecord, isBoolean, isString, listOf, matching, nullable, oneOf, oneOfText, optional, text, whole, type Checked } from './shapes';
+import { closedRecord, isBoolean, isString, listOf, matching, nullable, oneOf, optional, text, whole, type Checked } from './shapes';
 export const MANAGED_PARTS_PREFIX = 'managed_parts';
 export const MANAGED_PARTS_LIMITS = { blockBytes: 1024 * 1024, encodedBytes: 8 * 1024 * 1024 - 64 * 1024 } as const;
 const isPartId = matching(/^[a-z0-9][a-z0-9_-]{0,63}$/);
@@ -50,8 +50,8 @@ export const isManagedPartAdmission = (v: unknown, change: ManagedPartChange): v
   isSummary(s) && s.action === change.action && s.shared === (change.action === 'update')
     && (!change.draft || JSON.stringify(s.draft) === JSON.stringify(cleanedManagedBlock(change.draft))) && fits(s));
 const isResult = closedRecord({
-  partId: optional(isPartId), complete: isBoolean, catalog: oneOfText('committed', 'not_changed', 'unknown'), metadata: oneOfText('saved', 'not_changed', 'unknown'),
-  selection: oneOfText('observed', 'not_requested', 'unknown', 'conflict'),
+  partId: optional(isPartId), complete: isBoolean, catalog: oneOf('committed', 'not_changed', 'unknown'), metadata: oneOf('saved', 'not_changed', 'unknown'),
+  selection: oneOf('observed', 'not_requested', 'unknown', 'conflict'),
 });
 export type ManagedPartResult = Checked<typeof isResult>;
 export type ManagedPartReceipt = HostOperationReceipt<ManagedPartTarget, ManagedPartResult>;

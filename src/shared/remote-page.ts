@@ -1,14 +1,14 @@
 /** What the pages of one selected agent's Details share: rows by offset, bound to the selection the first page came from. */
 import { isRecord, onlyKeys } from './records';
 import { isRevision } from './remote-host-operation';
-import { listOf, nullable, oneOf, oneOfText, optional, whole, type Check } from './shapes';
+import { listOf, nullable, oneOf, optional, whole, type Check } from './shapes';
 
 export const REMOTE_PAGE_SIZE = 25;
 export const REMOTE_PAGE_MAX_ITEMS = 4096;
 
 export const isPageOffset: Check<number> = (value): value is number => whole(0, REMOTE_PAGE_MAX_ITEMS - 1)(value) && value % REMOTE_PAGE_SIZE === 0;
 export const isPositive: Check<number> = (value): value is number => Number.isFinite(value) && (value as number) > 0;
-export const isPageReason = oneOfText('invalid', 'unreadable', 'limit', 'changed', 'unsupported');
+export const isPageReason = oneOf('invalid', 'unreadable', 'limit', 'changed', 'unsupported');
 
 /** What a page of recorded rows has beside the fields every page has. */
 export const pageOf = <Row>(isRow: Check<Row>) => ({ state: oneOf('recorded'), selection: isRevision, rows: listOf(isRow, REMOTE_PAGE_SIZE), next: nullable(isPageOffset) });

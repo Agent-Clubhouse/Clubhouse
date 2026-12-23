@@ -2,7 +2,7 @@ import { closedRecord, isBoolean, isString, listOf, matching, nullable, oneOf, o
 
 export const REMOTE_CHANGES_MAX_BYTES = 256 * 1024;
 export const REMOTE_CHANGES_PAGE_SIZE = 50;
-const isFileKey: Check<string> = (value): value is string => /^[a-f0-9]{64}$/.test(value as string);
+const isFileKey = matching(/^[a-f0-9]{64}$/);
 const isScope = oneOf('branch', 'session', 'turn');
 export type RemoteChangesScope = Checked<typeof isScope>;
 const display = text(2048);

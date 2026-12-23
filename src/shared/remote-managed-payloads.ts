@@ -1,7 +1,7 @@
 import { bringsContent, isActionOn, isViewOf, managedPartReceiptCheck, partChangeFields, partFields, partViewFields, partWords,
   type ManagedPartAction, type ManagedPartReceipt, type ManagedPartTarget } from './remote-managed-parts';
 import { isRevision, isOperationId, isHostOperationAdmission, type HostOperationAdmission } from './remote-host-operation';
-import { closedRecord, isBoolean, listOf, nullable, oneOf, oneOfText, optional, text, whole, type Checked } from './shapes';
+import { closedRecord, isBoolean, listOf, nullable, oneOf, optional, text, whole, type Checked } from './shapes';
 /** Private staged managed skills. Limits match the native catalog, including JSON escaping. */
 export const MANAGED_SKILLS_PREFIX = 'managed_skills';
 export const MANAGED_SKILL_CONTROL_BYTES = 512 * 1024;
@@ -14,11 +14,11 @@ export const MANAGED_PAYLOAD_LIMITS: Readonly<ManagedPayloadLimits> = Object.fre
   payloadBytes, reservedBytes: 4 * payloadBytes, chunkBytes: 256 * 1024,
   sessions: 8, perOwner: 2, records: 64, ttlMs: 5 * 60_000,
 });
-const isState = oneOfText('preparing', 'receiving', 'sealed', 'reviewed', 'applying', 'consumed', 'aborted');
+const isState = oneOf('preparing', 'receiving', 'sealed', 'reviewed', 'applying', 'consumed', 'aborted');
 export type ManagedPayloadState = Checked<typeof isState>;
 const isDescriptor = closedRecord({
   session: isOperationId, mode: oneOf('read', 'write'), state: isState, bytes: whole(0, payloadBytes), offset: whole(0),
-  digest: isRevision, expiresInMs: whole(0, MANAGED_PAYLOAD_LIMITS.ttlMs), operation: optional(isOperationId), reason: optional(oneOfText('expired', 'discarded', 'digest_mismatch')),
+  digest: isRevision, expiresInMs: whole(0, MANAGED_PAYLOAD_LIMITS.ttlMs), operation: optional(isOperationId), reason: optional(oneOf('expired', 'discarded', 'digest_mismatch')),
 });
 export type ManagedPayloadDescriptor = Checked<typeof isDescriptor>;
 export const isManagedPayloadDescriptor = (v: unknown): v is ManagedPayloadDescriptor => isDescriptor(v) && v.offset <= v.bytes;

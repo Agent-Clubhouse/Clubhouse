@@ -45,12 +45,6 @@ describe('single values', () => {
     expect(['b', '1', 'true', ['a'], undefined, null].some(choice)).toBe(false);
   });
 
-  it('takes a choice as its text, also from a list of just that text', () => {
-    const choice = oneOfText('a', 'b');
-    expect(['a', 'b', ['a']].every(choice)).toBe(true);
-    expect(['c', '', ['a', 'b'], [], { a: 1 }, undefined, null].some(choice)).toBe(false);
-  });
-
   it('tells a missing value from null', () => {
     expect(optional(isString)(undefined)).toBe(true);
     expect(optional(isString)(null)).toBe(false);

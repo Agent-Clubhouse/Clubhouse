@@ -44,10 +44,6 @@ export const whole = (min: number, max = Number.MAX_SAFE_INTEGER): Check<number>
 export const oneOf = <T extends string | number | boolean>(...choices: T[]): Check<T> =>
   (value: unknown): value is T => choices.includes(value as T);
 
-/** A choice as its text. A list of just that text also passes, as it always has where this is used. */
-export const oneOfText = <T extends string>(...choices: T[]): Check<T> =>
-  (value: unknown): value is T => oneOf(...choices)(String(value));
-
 /** Refuses null: the field is either left out (or undefined) or fits. */
 export const optional = <T>(check: Check<T>): OptionalCheck<T> =>
   ((value: unknown): value is T => value === undefined || check(value)) as OptionalCheck<T>;

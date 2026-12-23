@@ -1,7 +1,7 @@
 import { AGENT_COLORS } from './name-generator';
 import type { TelemetryAcknowledgements, TelemetryConfirmation } from './telemetry/settings-types';
 import { hasAsciiControl } from './ascii-control';
-import { allDifferent, either, isBoolean, isString, listOf, nullable, oneOf, openRecord, optional, text, type Check, type Checked } from './shapes';
+import { allDifferent, either, isBoolean, isString, listOf, matching, nullable, oneOf, openRecord, optional, text, type Checked } from './shapes';
 
 /** Explicit local controls only; never turn a submitted key into an arbitrary file write. */
 export const REMOTE_APP_SETTING_DEFINITIONS = [
@@ -38,8 +38,7 @@ export const REMOTE_APP_SETTING_DEFINITIONS = [
 ] as const;
 export type RemoteAppSettingKey = typeof REMOTE_APP_SETTING_DEFINITIONS[number]['key'];
 export type RemoteSettingValue = boolean | string;
-/** A list of just that text also passes, as it always has. */
-const isRevisionText: Check<string> = (value): value is string => /^[a-f0-9]{64}$/.test(value as string);
+const isRevisionText = matching(/^[a-f0-9]{64}$/);
 const isSource = oneOf('saved', 'default', 'unreadable');
 const isValue = either(isBoolean, isString);
 const isRow = openRecord({

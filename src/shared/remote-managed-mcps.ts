@@ -1,11 +1,11 @@
 import { isActionOn, isViewOf, managedPartReceiptCheck, partChangeFields, partFields, partViewFields, partWords, type ManagedPartReceipt, type ManagedPartTarget } from './remote-managed-parts';
 import { isRevision, isHostOperationAdmission, type HostOperationAdmission } from './remote-host-operation';
 import { MANAGED_SKILL_CONTROL_BYTES, isManagedSkillChange, isManagedSkillHeader, isSummaryOf, stagedSummaryFields, type ManagedSkillChange, type ManagedSkillHeader } from './remote-managed-payloads';
-import { closedRecord, isString, listOf, nullable, oneOfText, optional, type Checked } from './shapes';
+import { closedRecord, isString, listOf, nullable, oneOf, optional, type Checked } from './shapes';
 /** MCP content has native validation only; byte/session/expiry limits belong to staging admission. */
 export const MANAGED_MCPS_PREFIX = 'managed_mcps';
 export const MANAGED_MCP_CONTROL_BYTES = MANAGED_SKILL_CONTROL_BYTES;
-const isTransport = oneOfText('stdio', 'http', 'sse');
+const isTransport = oneOf('stdio', 'http', 'sse');
 /** Structural shape only, with no remote-only command/URL/argument/env count or byte cap. */
 const isMcpContent = closedRecord({
   serverKey: isString, transport: isTransport, command: optional(isString), url: optional(isString), args: optional(listOf(isString)), envVars: optional(listOf(isString)),

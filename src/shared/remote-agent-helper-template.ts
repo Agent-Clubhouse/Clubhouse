@@ -1,5 +1,5 @@
 import { isOperationId, isRevision } from './remote-host-operation';
-import { allDifferent, closedRecord, isBoolean, isString, listOf, matching, nullable, oneOf, oneOfText, openRecord, optional, text, type Checked } from './shapes';
+import { allDifferent, closedRecord, isBoolean, isString, listOf, matching, nullable, oneOf, openRecord, optional, text, type Checked } from './shapes';
 
 export const AGENT_HELPER_TEMPLATE_LIMITS = { bodyBytes: 4096, responseBytes: 256 * 1024, templates: 1000, records: 128, admissionMs: 300_000, receiptMs: 900_000 } as const;
 const agentId = matching(/^[a-zA-Z0-9_-]{1,200}$/);
@@ -16,10 +16,10 @@ export interface AgentHelperTemplateChange { target: AgentHelperTemplateTarget; 
 export const isAgentHelperTemplateAdmission = openRecord({ operation: isOperationId, admission: isRevision });
 export type AgentHelperTemplateAdmission = Checked<typeof isAgentHelperTemplateAdmission>;
 const isReceipt = openRecord({
-  operation: isString, target: isAgentHelperTemplateTarget, state: oneOfText('pending', 'settled'),
+  operation: isString, target: isAgentHelperTemplateTarget, state: oneOf('pending', 'settled'),
   /** True proves acceptance into the host's native cache, not an operation-owned disk commit. */
   applied: nullable(isBoolean),
-  persistence: oneOfText('not_observed', 'observed', 'conflict', 'unknown'),
+  persistence: oneOf('not_observed', 'observed', 'conflict', 'unknown'),
   error: optional(matching(/^agent_helper_template_[a-z_]{1,80}$/)),
 });
 export type AgentHelperTemplateReceipt = Checked<typeof isReceipt>;
