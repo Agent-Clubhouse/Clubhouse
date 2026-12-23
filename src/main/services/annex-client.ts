@@ -3118,24 +3118,18 @@ function negotiateAgentDelivery(machine: string): Promise<AgentDeliverySupport> 
   return answer;
 }
 
+const supports = (feature: keyof AgentDeliverySupport) => async (machine: string): Promise<boolean> => (await negotiateAgentDelivery(machine))[feature];
+
 /** The atomic claim/receipt protocol, version 1. */
-export async function supportsDurableDelivery(machine: string): Promise<boolean> {
-  return (await negotiateAgentDelivery(machine)).durable;
-}
+export const supportsDurableDelivery = supports('durable');
 
 /** Negotiate the distinct group-intent contract on this pinned selected machine. */
-export async function supportsGroupAgentCalls(machine: string): Promise<boolean> {
-  return (await negotiateAgentDelivery(machine)).groupCalls;
-}
+export const supportsGroupAgentCalls = supports('groupCalls');
 
 /** Ordinary wakes require the recipient's grant/Ask contract, not just input receipts. */
-export async function supportsAgentWakeGrants(machine: string): Promise<boolean> {
-  return (await negotiateAgentDelivery(machine)).wakeGrants;
-}
+export const supportsAgentWakeGrants = supports('wakeGrants');
 
-export async function supportsHeldAgentMessages(machine: string): Promise<boolean> {
-  return (await negotiateAgentDelivery(machine)).heldMessages;
-}
+export const supportsHeldAgentMessages = supports('heldMessages');
 
 export function postToMachine(machine: string, urlPath: string, body: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown }> {
   return satelliteJson(machine, 'POST', urlPath, body, options);
