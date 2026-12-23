@@ -51,7 +51,7 @@ import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { settingsError, settingsHelp, settingsInput, settingsLabel, settingsTextArea } from '../settings/SettingsLayout';
 import { draftCron, draftFrom, draftToInput, emptyStep, newDraft, type ActionDraft, type StepDraft } from './action-draft';
-import { ownerLabel, useActionNames, type AgentOption, type ProjectOption } from './useActions';
+import { ownerLabel, useActionChange, useActionNames, type AgentOption, type ProjectOption } from './useActions';
 import { useActionsApi, useActionsHost } from './ActionsSurface';
 
 const STEP_LABELS: Record<ActionStepKind, string> = {
@@ -250,8 +250,7 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
   const [reviewedAction, setReviewedAction] = useState(action);
   const [hostReview, setHostReview] = useState<{ lifetime: string; action?: ActionView }>();
   const latestHost = useRef(host); latestHost.current = host;
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, error, setError, change } = useActionChange();
   const [running, setRunning] = useState(false);
   const [runNote, setRunNote] = useState<string | null>(null);
   const [groupOwner, setGroupOwner] = useState('');
@@ -294,20 +293,13 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
     if (host && openedLifetime !== host.currentLifetime()) { setError('This draft was kept after the host connection changed. Review current host state before applying it.'); return; }
     const result = draftToInput(draft);
     if (!result.ok) { setError(result.error); return; }
-    setSaving(true);
-    setError(null);
-    try {
+    await change(action ? 'action_update' : 'action_create', async () => {
       const saved = action
         ? await api.update(action.id, result.input, reviewedAction)
         : await api.create(result.input, groupOwner || undefined, openedLifetime);
       onSaved?.(saved);
       onClose();
-    } catch (err) {
-      reportChromeActionFailed(action ? 'action_update' : 'action_create', err);
-      setError(ipcErrorMessage(err));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   const runNow = async () => {
@@ -330,24 +322,26 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
   const eventIsApp = APP_EVENT_KINDS.includes(draft.event);
   const projectEvent = draft.event === 'project.added' || draft.event === 'project.removed';
   const networkDevices = devices.filter((d) => d.role === 'member' && (!draft.deviceKind || (d.kind === 'phone' ? 'phone' : 'computer') === draft.deviceKind));
-  const sourceOptions = eventIsGroup ? (
+  const sourceSelect = (none: string, options: ReactNode) => (
     <select id={`${uid}-source`} className={`${selectClass} w-full`} value={draft.source} onChange={(e) => set({ source: e.target.value })}>
-      <option value="">Pick a group project</option>
-      {groupProjects.map((p) => <option key={p.id} value={`group_project:${p.id}`}>{p.name}</option>)}
+      <option value="">{none}</option>
+      {options}
     </select>
-  ) : eventIsDevice ? (
-    <select id={`${uid}-source`} className={`${selectClass} w-full`} value={draft.source} onChange={(e) => set({ source: e.target.value })}>
-      <option value="">Any device</option>
+  );
+  const sourceOptions = eventIsGroup ? sourceSelect(
+    'Pick a group project',
+    groupProjects.map((p) => <option key={p.id} value={`group_project:${p.id}`}>{p.name}</option>),
+  ) : eventIsDevice ? sourceSelect(
+    'Any device',
+    <>
       {draft.source.startsWith('device:') && !networkDevices.some((d) => `device:${d.fingerprint.toLowerCase()}` === draft.source) && (
         <option value={draft.source}>Previously selected device</option>
       )}
       {networkDevices.map((d) => <option key={d.fingerprint} value={`device:${d.fingerprint.toLowerCase()}`}>{d.alias || 'Unnamed device'}</option>)}
-    </select>
-  ) : projectEvent ? (
-    <select id={`${uid}-source`} className={`${selectClass} w-full`} value={draft.source} onChange={(e) => set({ source: e.target.value })}>
-      <option value="">Any project</option>
-      {projects.map((p) => <option key={p.id} value={`project:${p.id}`}>{p.name}</option>)}
-    </select>
+    </>,
+  ) : projectEvent ? sourceSelect(
+    'Any project',
+    projects.map((p) => <option key={p.id} value={`project:${p.id}`}>{p.name}</option>),
   ) : eventIsApp ? null : (
     <AgentSelect id={`${uid}-source`} value={draft.source} onChange={(source) => set({ source, ...(source === 'any' && { timing: 'coalesce' }) })} agents={agents.filter((a) => !a.remote)} projects={projects}
       includeProjects includeAny={ANY_AGENT_EVENT_KINDS.includes(draft.event)} placeholder="Pick an agent or project" />

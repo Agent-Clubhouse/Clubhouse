@@ -4,7 +4,6 @@
  */
 
 import { useEffect, useState } from 'react';
-import { reportChromeActionFailed, type ChromeAction } from '../../chrome/telemetry';
 import {
   MISSED_RUN_LABELS,
   OVERLAP_LABELS,
@@ -22,7 +21,7 @@ import { ipcErrorMessage } from '../../utils/ipc-error';
 import { describeRouting } from '../../../shared/helper-routing';
 import { openAgent } from '../agents/helpers/orchestration-hooks';
 import { settingsError, settingsHelp } from '../settings/SettingsLayout';
-import { ownerLabel, useActionNames } from './useActions';
+import { ownerLabel, useActionChange, useActionNames } from './useActions';
 import { useActionsApi, useActionsHost } from './ActionsSurface';
 import { OutcomeDot, outcomeWords, formatWhen } from './ActionOutcome';
 
@@ -87,7 +86,7 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
   const api = useActionsApi();
   const { names } = useActionNames();
   const [runs, setRuns] = useState<ActionRun[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { error, setError, change } = useActionChange();
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
@@ -105,19 +104,6 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
     return () => { live = false; off(); };
   }, [action.id, api]);
 
-  /** Resolves true when it worked; reports and shows the error on the card otherwise. */
-  const act = async (actionLabel: ChromeAction, fn: () => Promise<unknown>): Promise<boolean> => {
-    setError(null);
-    try {
-      await fn();
-      return true;
-    } catch (err) {
-      reportChromeActionFailed(actionLabel, err);
-      setError(ipcErrorMessage(err));
-      return false;
-    }
-  };
-
   const t = action.trigger;
   return (
     <Modal
@@ -129,7 +115,7 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
       footer={(
         <>
           <Button kind="danger" className="mr-auto" onClick={() => setConfirmDelete(true)}>Delete</Button>
-          <Button kind="ghost" onClick={() => { void act('action_run', () => api.runNow(action.id, action)); }}>Run now</Button>
+          <Button kind="ghost" onClick={() => { void change('action_run', () => api.runNow(action.id, action)); }}>Run now</Button>
           <Button kind="primary" onClick={onEdit}>Edit</Button>
         </>
       )}
@@ -137,7 +123,7 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
       <div className="max-h-[65vh] overflow-y-auto pr-1 text-[13px]">
         <div className="flex items-center gap-3">
           <Toggle checked={action.enabled} aria-label="Action on"
-            onChange={(on) => { void act('action_toggle', () => api.setEnabled(action.id, on, action)); }} />
+            onChange={(on) => { void change('action_toggle', () => api.setEnabled(action.id, on, action)); }} />
           <span className="text-ctp-text" data-testid="action-card-status">{statusLine(action)}</span>
         </div>
         {action.problem && (
@@ -192,7 +178,7 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
         description={`“${action.name}” will stop running. Its history goes too.`}
         confirmLabel="Delete"
         onCancel={() => setConfirmDelete(false)}
-        onConfirm={() => { setConfirmDelete(false); void act('action_delete', () => api.delete(action.id, action)).then((ok) => { if (ok) onClose(); }); }}
+        onConfirm={() => { setConfirmDelete(false); void change('action_delete', () => api.delete(action.id, action)).then((ok) => { if (ok) onClose(); }); }}
       />
     </Modal>
   );
