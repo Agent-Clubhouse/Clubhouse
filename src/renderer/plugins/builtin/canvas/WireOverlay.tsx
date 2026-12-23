@@ -91,6 +91,15 @@ const ZoneWireGroup = React.memo(function ZoneWireGroup({
   );
 });
 
+/** An arrowhead for a wire's end, or its start when `reversed`. */
+function ArrowMarker({ id, color, reversed }: { id: string; color: string; reversed?: boolean }) {
+  return (
+    <marker id={id} markerWidth="8" markerHeight="8" refX={reversed ? '1' : '7'} refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d={reversed ? 'M 7 1 L 1 4 L 7 7' : 'M 1 1 L 7 4 L 1 7'} fill="none" style={{ stroke: color }} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </marker>
+  );
+}
+
 /** Per-wire group component — allows calling useWireActivity hook per wire. */
 const WireGroup = React.memo(function WireGroup({
   wireKey,
@@ -301,20 +310,12 @@ export const WireOverlay = React.memo(function WireOverlay({
     >
       <defs>
         {/* Unidirectional arrowhead */}
-        <marker id="wire-arrow-fwd" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
-          <path d="M 1 1 L 7 4 L 1 7" fill="none" style={{ stroke: UNI_COLOR }} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        </marker>
+        <ArrowMarker id="wire-arrow-fwd" color={UNI_COLOR} />
         {/* Bidirectional arrowheads */}
-        <marker id="wire-arrow-fwd-bidir" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
-          <path d="M 1 1 L 7 4 L 1 7" fill="none" style={{ stroke: BIDIR_COLOR }} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        </marker>
-        <marker id="wire-arrow-rev-bidir" markerWidth="8" markerHeight="8" refX="1" refY="4" orient="auto" markerUnits="userSpaceOnUse">
-          <path d="M 7 1 L 1 4 L 7 7" fill="none" style={{ stroke: BIDIR_COLOR }} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        </marker>
+        <ArrowMarker id="wire-arrow-fwd-bidir" color={BIDIR_COLOR} />
+        <ArrowMarker id="wire-arrow-rev-bidir" color={BIDIR_COLOR} reversed />
         {/* Zone wire arrowhead (mauve) */}
-        <marker id="zone-wire-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
-          <path d="M 1 1 L 7 4 L 1 7" fill="none" style={{ stroke: ZONE_WIRE_COLOR }} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        </marker>
+        <ArrowMarker id="zone-wire-arrow" color={ZONE_WIRE_COLOR} />
         {/* Wire path definitions (referenced by flow dots via <mpath>) */}
         {wires.map(({ key }) => (
           <path key={`def-${key}`} id={`wire-path-${key}`} d={resolvedPaths.get(key)!} fill="none" />

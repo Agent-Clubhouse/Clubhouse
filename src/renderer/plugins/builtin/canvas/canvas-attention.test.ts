@@ -63,9 +63,8 @@ describe('viewToScreenRect', () => {
   it('maps canvas coordinates to screen space', () => {
     const view = makeAgentView({ position: { x: 100, y: 200 }, size: { width: 300, height: 400 } });
     const viewport = { panX: 50, panY: -100, zoom: 1 };
-    const containerSize = { width: 1000, height: 800 };
 
-    const rect = viewToScreenRect(view, viewport, containerSize);
+    const rect = viewToScreenRect(view, viewport);
     // left = (100 + 50) * 1 = 150
     // top = (200 + (-100)) * 1 = 100
     // right = 150 + 300 = 450
@@ -76,9 +75,8 @@ describe('viewToScreenRect', () => {
   it('accounts for zoom', () => {
     const view = makeAgentView({ position: { x: 100, y: 100 }, size: { width: 200, height: 200 } });
     const viewport = { panX: 0, panY: 0, zoom: 2 };
-    const containerSize = { width: 1000, height: 800 };
 
-    const rect = viewToScreenRect(view, viewport, containerSize);
+    const rect = viewToScreenRect(view, viewport);
     // left = (100 + 0) * 2 = 200
     // top = (100 + 0) * 2 = 200
     // right = 200 + 200*2 = 600
