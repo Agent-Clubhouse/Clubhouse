@@ -5,50 +5,15 @@ import type {
   WorkspaceReadonlyAPI,
   WorkspaceProjectAPI,
   DirectoryEntry,
-  Disposable,
 } from '../../shared/plugin-types';
 import type { FileNode } from '../../shared/types';
 import { hasPermission, requireEnabledInProject, requirePermission } from './plugin-api-shared';
-import { resolvePath, computeWorkspaceRoot, filesUnder } from './plugin-api-files';
-import { rendererLog } from './renderer-logger';
-import { pluginDiagNamespace } from '../../shared/telemetry/diag';
+import { resolvePath, computeWorkspaceRoot, filesUnder, startFileWatch } from './plugin-api-files';
 import { usePluginStore } from './plugin-store';
 import { useProjectStore } from '../stores/projectStore';
 
 /** Global counter for unique workspace watch subscription IDs. */
 let _workspaceWatchIdCounter = 0;
-
-/**
- * Creates a file watch for workspace directories.
- * Shared by WorkspaceAPI, WorkspaceReadonlyAPI, and WorkspaceProjectAPI.
- */
-function createWorkspaceWatch(
-  ctx: PluginContext,
-  basePath: string,
-  glob: string,
-  callback: (events: import('../../shared/plugin-types').FileEvent[]) => void,
-): Disposable {
-  const watchId = `workspace:${ctx.pluginId}:${++_workspaceWatchIdCounter}`;
-  const fullGlob = `${basePath}/${glob}`;
-
-  window.clubhouse.file.watchStart(watchId, fullGlob).catch((err: Error) => {
-    rendererLog(pluginDiagNamespace(ctx.pluginId), 'error', `Failed to start workspace watch: ${err.message}`);
-  });
-
-  const handler = (_event: unknown, data: { watchId: string; events: import('../../shared/plugin-types').FileEvent[] }) => {
-    if (data.watchId === watchId) {
-      callback(data.events);
-    }
-  };
-  window.clubhouse.file.onWatchEvent(handler);
-
-  return {
-    dispose() {
-      window.clubhouse.file.offWatchEvent(handler);
-      window.clubhouse.file.watchStop(watchId).catch(() => {});
-    },
-  };
-}
 
 /** The file operations on a workspace folder. Each API picks the ones it offers, so another plugin's workspace stays read-only. */
 function workspaceFiles(root: string) {
@@ -67,11 +32,7 @@ function workspaceFiles(root: string) {
 
     async listDir(relativePath = '.'): Promise<DirectoryEntry[]> {
       const nodes = await files.readTree(relativePath, { depth: 1 });
-      return nodes.map((n) => ({
-        name: n.name,
-        path: n.path,
-        isDirectory: n.isDirectory,
-      }));
+      return nodes.map(({ name, path, isDirectory }) => ({ name, path, isDirectory }));
     },
   };
 }
@@ -81,7 +42,7 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
   const files = workspaceFiles(workspaceRoot);
   const watchUnder = (root: string, apiName: string): WorkspaceAPI['watch'] => (glob, cb) => {
     requirePermission(ctx.pluginId, manifest, 'workspace.watch', ` to use ${apiName}`);
-    return createWorkspaceWatch(ctx, root, glob, cb);
+    return { dispose: startFileWatch(ctx.pluginId, `workspace:${ctx.pluginId}:${++_workspaceWatchIdCounter}`, `${root}/${glob}`, 'workspace', cb) };
   };
 
   return {
@@ -98,8 +59,7 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
     listDir: files.listDir,
 
     async readTree(relativePath = '.', opts?: { depth?: number }): Promise<FileNode[]> {
-      const fullPath = resolvePath(workspaceRoot, relativePath);
-      return window.clubhouse.file.readTree(fullPath, { depth: opts?.depth });
+      return window.clubhouse.file.readTree(resolvePath(workspaceRoot, relativePath), { depth: opts?.depth });
     },
 
     watch: watchUnder(workspaceRoot, 'api.workspace.watch()'),
