@@ -89,18 +89,30 @@ describe('session config the save can not vouch for', () => {
     await refuses('session_config_unsupported_type', '.mcp.json');
   });
 
-  it.skipIf(process.platform === 'win32')('refuses a link, whether new, committed, or a folder on its way', async () => {
+  it.skipIf(process.platform === 'win32')('refuses a link, whether new or committed', async () => {
     write('elsewhere.json', MINE); fs.symlinkSync('elsewhere.json', path.join(wt, '.mcp.json'));
     await refuses('session_config_symlink', '.mcp.json');
     commit('Link');
     await expect(assertTreeSessionConfigClassifiable(wt, 'HEAD')).rejects.toMatchObject({ reason: 'session_config_unsupported_mode', relPath: '.mcp.json' });
     fs.rmSync(path.join(wt, '.mcp.json')); write('.mcp.json', MINE);
     await refuses('session_config_unsupported_mode', '.mcp.json');
+  });
 
-    git('reset', '-q', '--hard', 'HEAD~1'); write('.claude/settings.local.json', '{"model":"opus"}'); commit('Settings');
-    const outside = fs.mkdtempSync(path.join(base, 'outside-'));
-    fs.renameSync(path.join(wt, '.claude'), path.join(outside, 'claude')); fs.symlinkSync(path.join(outside, 'claude'), path.join(wt, '.claude'));
-    await refuses('session_config_outside_worktree', '.claude/settings.local.json');
+  it.skipIf(process.platform === 'win32').each(['inside', 'outside'])('saves a config folder replaced by a link to a folder %s the worktree', async (where) => {
+    write('.claude/settings.local.json', '{"model":"opus"}'); commit('Settings');
+    const target = where === 'inside' ? path.join(wt, 'shared') : path.join(fs.mkdtempSync(path.join(base, 'outside-')), 'claude');
+    fs.renameSync(path.join(wt, '.claude'), target); fs.symlinkSync(where === 'inside' ? 'shared' : target, path.join(wt, '.claude'));
+    expect(await save()).toEqual({ committed: true, pushed: false });
+    expect(git('ls-tree', '-r', '--name-only', 'HEAD').split('\n')).toEqual(['.claude', 'README.md', ...(where === 'inside' ? ['shared/settings.local.json'] : [])]);
+    expect(git('status', '--porcelain')).toBe('');
+    expect(fs.readFileSync(path.join(target, 'settings.local.json'), 'utf-8')).toBe('{"model":"opus"}');
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses Clubhouse’s entries moved to another folder behind a link', async () => {
+    write('.github/mcp.json', MINE); commit('Mine');
+    fs.renameSync(path.join(wt, '.github'), path.join(wt, 'shared')); fs.symlinkSync('shared', path.join(wt, '.github'));
+    write('shared/mcp.json', BOTH);
+    await refuses('session_config_renamed', '.github/mcp.json');
   });
 });
 

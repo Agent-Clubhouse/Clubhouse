@@ -48,6 +48,15 @@ export function parseStatusZ(output: string): StatusZEntry[] {
   return entries;
 }
 
+/**
+ * Whether git says the file is gone from the worktree. Reading its path could
+ * then follow a link that took its folder's place. A conflict's "deleted by
+ * them" doesn't count, because the file can still be there.
+ */
+export function isGoneFromWorktree(x: string, y: string): boolean {
+  return y === 'D' && !CONFLICT_CODES.has(`${x}${y}`);
+}
+
 /** Separator-strict path containment check. */
 export function withinPath(root: string, target: string): boolean {
   return target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);

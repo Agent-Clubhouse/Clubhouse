@@ -25,6 +25,7 @@ import {
 import {
   CONFLICT_CODES,
   indexMarkOptions,
+  isGoneFromWorktree,
   parseStatusZ,
   readIndexEntries as readGitIndexEntries,
   readSessionConfigDiskFile,
@@ -228,15 +229,6 @@ async function readSessionConfigIndexBlob(gitCwd: string, repoRel: string): Prom
 
 async function readSessionConfigWorkingBlob(workRoot: string, repoRel: string): Promise<Buffer | null> {
   return (await readSessionConfigDiskFile(workRoot, repoRel))?.raw ?? null;
-}
-
-/**
- * Whether git says the file is gone from the worktree. Then the disk isn't read:
- * that could follow a link that took its folder's place. A conflict's "deleted
- * by them" doesn't count, because the file can still be there.
- */
-function isGoneFromWorktree(x: string, y: string): boolean {
-  return y === 'D' && !CONFLICT_CODES.has(`${x}${y}`);
 }
 
 /**

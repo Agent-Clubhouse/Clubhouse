@@ -16,6 +16,7 @@ import {
   CONFLICT_CODES,
   assertRegularTreeEntry,
   indexMarkOptions,
+  isGoneFromWorktree,
   parseStatusZ,
   parseTreeEntry,
   readSessionConfigDiskFile,
@@ -138,6 +139,23 @@ async function assertNoUnreportedEdit(wt: string, entry: { mode: string; oid: st
   if (!same) throw new SessionConfigRefusalError(mark === '--skip-worktree' ? 'session_config_skip_worktree_edit' : 'session_config_assume_unchanged_edit', rel);
 }
 
+/**
+ * Refuses when a file git reports deleted still shows generated entries through
+ * a linked folder in the worktree: `git add` would save them under the name they
+ * have there. Behind a link that leads outside, git adds only the link.
+ */
+async function assertNoGeneratedCopyBehindLink(wt: string, rel: string): Promise<void> {
+  let copy: { raw: Buffer } | null;
+  try {
+    copy = await readSessionConfigDiskFile(wt, rel);
+  } catch (err) {
+    if (err instanceof SessionConfigRefusalError && err.reason === 'session_config_outside_worktree') return;
+    throw err;
+  }
+  const { kind } = filterSessionConfigSideOrThrow(rel, copy?.raw ?? null);
+  if (kind === 'omit' || kind === 'replace') throw new SessionConfigRefusalError('session_config_renamed', rel);
+}
+
 type SaveSessionConfigOp =
   | { kind: 'remove'; path: string }
   | { kind: 'restore-head'; path: string; mode: string; oid: string }
@@ -170,7 +188,7 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
       if (entry.y === 'R') renamedAway.add(entry.origPath);
       if (!isSessionConfigPath(entry.path)) {
         // Guard against renaming a session config file to a non-session-config name.
-        let destDisk = await readSessionConfigDiskFile(wt, entry.path);
+        let destDisk = isGoneFromWorktree(entry.x, entry.y) ? null : await readSessionConfigDiskFile(wt, entry.path);
         if (destDisk === null && entry.y === ' ') {
           // Left out of the worktree, so what would be committed is what the index has.
           const [destStaged] = await readSessionConfigIndexEntries(git, entry.path);
@@ -219,14 +237,16 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     const mark = markByPath.get(rel);
     if (worktreeStatus === ' ' && mark && stagedEntries.length === 1) await assertNoUnreportedEdit(wt, stagedEntries[0], rel, mark);
     if (worktreeStatus === ' ' && !staged) continue;
-    let disk = worktreeStatus === ' ' ? null : await readSessionConfigDiskFile(wt, rel);
+    const gone = isGoneFromWorktree(statusRow?.x ?? ' ', worktreeStatus);
+    if (gone) await assertNoGeneratedCopyBehindLink(wt, rel);
+    let disk = gone || worktreeStatus === ' ' ? null : await readSessionConfigDiskFile(wt, rel);
     // Not on disk without a reported deletion: what would be committed is what the index has.
-    if (disk === null && worktreeStatus !== 'D') disk = staged;
+    if (disk === null && !gone) disk = staged;
     const reconciled = reconcileSessionConfigDiffOrThrow(rel, headEntry?.raw ?? null, disk?.raw ?? null);
 
     if (disk === null || (!reconciled.changed && headEntry === null)) {
       // Still null without a reported deletion: the file went after git looked, and what is staged is all the user's own.
-      if (stagedEntries.length > 0 && (disk !== null || worktreeStatus === 'D')) ops.push({ kind: 'remove', path: rel });
+      if (stagedEntries.length > 0 && (disk !== null || gone)) ops.push({ kind: 'remove', path: rel });
       continue;
     }
 
@@ -441,7 +461,7 @@ export async function saveWorktreeBeforeDelete(
         continue;
       }
       const newHead = await readSessionConfigTreeBlob(sessionGit(wt), 'HEAD', entry.path);
-      const newDisk = await readSessionConfigDiskFile(wt, entry.path);
+      const newDisk = isGoneFromWorktree(entry.x, entry.y) ? null : await readSessionConfigDiskFile(wt, entry.path);
       if (reconcileSessionConfigDiffOrThrow(entry.path, newHead?.raw ?? null, newDisk?.raw ?? null).changed) {
         uncommittedCount++;
       }
