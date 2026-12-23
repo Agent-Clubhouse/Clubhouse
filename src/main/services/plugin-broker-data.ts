@@ -34,6 +34,7 @@ import { app, shell } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { isValidPluginId } from '../../shared/manifest-validator';
 import { isReservedPluginNamespace } from '../../shared/plugin-broker-protocol';
+import { isRecord } from '../../shared/records';
 import type {
   DirectoryEntry,
   FileEvent,
@@ -57,6 +58,7 @@ import * as pluginManifestRegistry from './plugin-manifest-registry';
 import * as pluginStorage from './plugin-storage';
 import * as projectStore from './project-store';
 import { samePath } from '../util/same-path';
+import { keyedSerialQueue } from '../util/serial-queue';
 
 const MAX_KEY_LENGTH = 256;
 const MAX_PATH_LENGTH = 4096;
@@ -426,62 +428,66 @@ function computeSettingsScope(ctx: PluginBrokerCallContext): string {
   return 'app';
 }
 
-async function resolveBoundProjectPath(
-  ctx: PluginBrokerCallContext,
-  deps: ResolvedDataDeps,
-): Promise<string | undefined> {
-  if (ctx.projectId === undefined) return undefined;
-  if (!isSafeKeySegment(ctx.projectId)) {
+/** A registered project's folder. Throws when the id can't name one. */
+async function registeredProjectPath(projectId: string, deps: ResolvedDataDeps): Promise<string> {
+  if (!isSafeKeySegment(projectId)) {
     throw new PluginBrokerNamespaceError();
   }
   const projects = await deps.listProjects();
-  const project = projects.find((p) => p.id === ctx.projectId);
+  const project = projects.find((p) => p.id === projectId);
   if (!project || typeof project.path !== 'string' || project.path.length === 0) {
     throw new PluginBrokerError('invalid_request', 'invalid_params');
   }
   return path.resolve(project.path);
 }
 
-async function resolveStorageDirs(
+async function resolveBoundProjectPath(
+  ctx: PluginBrokerCallContext,
+  deps: ResolvedDataDeps,
+): Promise<string | undefined> {
+  return ctx.projectId === undefined ? undefined : registeredProjectPath(ctx.projectId, deps);
+}
+
+interface FilesRoot {
+  rootDir: string;
+  canonicalRoot?: CanonicalRootPin;
+}
+
+/** A root at fixed segments below a trusted anchor, which it must canonically be. */
+function pinnedRoot(anchor: string, segments: readonly string[]): Required<FilesRoot> {
+  return { rootDir: path.join(anchor, ...segments), canonicalRoot: { anchor, segments } };
+}
+
+async function resolveStorageRoot(
   ctx: PluginBrokerCallContext,
   storageScope: 'project' | 'project-local' | 'global',
   deps: ResolvedDataDeps,
-): Promise<{
-  pluginStorageDir: string;
-  kvDir: string;
-  kvCanonicalRoot: CanonicalRootPin;
-  projectPath?: string;
-}> {
+): Promise<Required<FilesRoot> & { projectPath?: string }> {
   ctx.assertOwnNamespace(ctx.pluginId);
   const projectPath = storageScope === 'global' ? undefined : await resolveBoundProjectPath(ctx, deps);
-  let anchor: string;
-  let pluginSegments: readonly string[];
-  if (storageScope === 'project' && projectPath) {
-    anchor = projectPath;
-    pluginSegments = ['.clubhouse', 'plugin-data', ctx.pluginId];
-  } else if (storageScope === 'project-local' && projectPath) {
-    anchor = projectPath;
-    pluginSegments = ['.clubhouse', 'plugin-data-local', ctx.pluginId];
-  } else {
-    anchor = deps.getGlobalPluginDataDir();
-    pluginSegments = [ctx.pluginId];
-  }
-  const kvSegments = [...pluginSegments, 'kv'] as const;
-  const pluginStorageDir = path.join(anchor, ...pluginSegments);
-  const kvDir = path.join(anchor, ...kvSegments);
+  const anchor = projectPath || deps.getGlobalPluginDataDir();
+  const pluginSegments = projectPath
+    ? ['.clubhouse', storageScope === 'project' ? 'plugin-data' : 'plugin-data-local', ctx.pluginId]
+    : [ctx.pluginId];
+  const kv = pinnedRoot(anchor, [...pluginSegments, 'kv']);
 
   // Pin both the plugin root and `kv` canonically against the trusted anchor so
   // symlinked plugin roots or sibling symlinks (e.g. `plugin-a -> _system` or
   // `plugin-a -> plugin-b`) cannot pass self-anchored containment.
   await assertCanonicalRoot({ anchor, segments: pluginSegments }, deps.resolveRealPath);
-  await assertCanonicalRoot({ anchor, segments: kvSegments }, deps.resolveRealPath);
+  await assertCanonicalRoot(kv.canonicalRoot, deps.resolveRealPath);
 
-  return {
-    pluginStorageDir,
-    kvDir,
-    kvCanonicalRoot: { anchor, segments: kvSegments },
-    projectPath,
-  };
+  return { ...kv, projectPath };
+}
+
+/** Where the settings a person chose for the plugin are kept. A plugin can't reach `_system` itself. */
+function settingsStore(scope: string, pluginId: string) {
+  return { pluginId: '_system', scope: 'global', key: `settings-${scope}-${pluginId}` } as const;
+}
+
+async function readSettings(store: ReturnType<typeof settingsStore>): Promise<Record<string, unknown>> {
+  const saved = await pluginStorage.readKey(store);
+  return isRecord(saved) ? saved : {};
 }
 
 async function resolveFilesRoot(
@@ -489,7 +495,7 @@ async function resolveFilesRoot(
   rootName: string | undefined,
   candidatePath: string | undefined,
   deps: ResolvedDataDeps,
-): Promise<{ rootDir: string; canonicalRoot?: CanonicalRootPin }> {
+): Promise<FilesRoot> {
   ctx.assertOwnNamespace(ctx.pluginId);
 
   if (rootName !== undefined) {
@@ -497,16 +503,8 @@ async function resolveFilesRoot(
     if (!entry) {
       throw new PluginBrokerError('permission_denied', 'permission_denied');
     }
-    const scope = computeSettingsScope(ctx);
-    const saved = await pluginStorage.readKey({
-      pluginId: '_system',
-      scope: 'global',
-      key: `settings-${scope}-${ctx.pluginId}`,
-    });
-    const settingsObj = saved && typeof saved === 'object' && !Array.isArray(saved)
-      ? (saved as Record<string, unknown>)
-      : {};
-    const rawBase = settingsObj[entry.settingKey];
+    const settings = await readSettings(settingsStore(computeSettingsScope(ctx), ctx.pluginId));
+    const rawBase = settings[entry.settingKey];
     if (typeof rawBase !== 'string' || rawBase.length === 0 || rawBase.includes('\0')) {
       throw new PluginBrokerError('invalid_request', 'invalid_params');
     }
@@ -528,15 +526,13 @@ async function resolveFilesRoot(
     return { rootDir: path.resolve(expanded) };
   }
 
-  const globalDataDir = deps.getGlobalPluginDataDir();
   if (ctx.projectId !== undefined && !isSafeKeySegment(ctx.projectId)) {
     throw new PluginBrokerNamespaceError();
   }
-  const dataSegments = ctx.projectId
-    ? [ctx.pluginId, 'files', ctx.projectId]
-    : [ctx.pluginId, 'files'];
-  const dataDir = path.join(globalDataDir, ...dataSegments);
-  const dataCanonicalRoot: CanonicalRootPin = { anchor: globalDataDir, segments: dataSegments };
+  const data = pinnedRoot(
+    deps.getGlobalPluginDataDir(),
+    ctx.projectId ? [ctx.pluginId, 'files', ctx.projectId] : [ctx.pluginId, 'files'],
+  );
 
   if (ctx.projectId !== undefined) {
     const projectPath = await resolveBoundProjectPath(ctx, deps);
@@ -548,34 +544,26 @@ async function resolveFilesRoot(
       && isAbsoluteInput(candidatePath)
       && !isWindowsDriveRelative(candidatePath)
       && !hasParentTraversalSegment(candidatePath)
-      && isPathContained(candidatePath, dataDir)
+      && isPathContained(candidatePath, data.rootDir)
     ) {
-      return { rootDir: dataDir, canonicalRoot: dataCanonicalRoot };
+      return data;
     }
     return { rootDir: projectPath };
   }
 
-  return { rootDir: dataDir, canonicalRoot: dataCanonicalRoot };
+  return data;
 }
 
-function resolveOwnWorkspaceRoot(
-  ctx: PluginBrokerCallContext,
-  deps: ResolvedDataDeps,
-): { rootDir: string; canonicalRoot: CanonicalRootPin } {
+function resolveOwnWorkspaceRoot(ctx: PluginBrokerCallContext, deps: ResolvedDataDeps): FilesRoot {
   ctx.assertOwnNamespace(ctx.pluginId);
-  const globalDataDir = deps.getGlobalPluginDataDir();
-  const segments = [ctx.pluginId, 'workspace'] as const;
-  return {
-    rootDir: path.join(globalDataDir, ...segments),
-    canonicalRoot: { anchor: globalDataDir, segments },
-  };
+  return pinnedRoot(deps.getGlobalPluginDataDir(), [ctx.pluginId, 'workspace']);
 }
 
 function resolveCrossPluginWorkspaceRoot(
   ctx: PluginBrokerCallContext,
   targetPluginId: string,
   deps: ResolvedDataDeps,
-): { rootDir: string; canonicalRoot: CanonicalRootPin } {
+): FilesRoot {
   ctx.assertOwnNamespace(ctx.pluginId);
   if (!isValidPluginId(targetPluginId) || isReservedPluginNamespace(targetPluginId)) {
     throw new PluginBrokerNamespaceError();
@@ -584,48 +572,26 @@ function resolveCrossPluginWorkspaceRoot(
   if (!targetManifest || !hasBrokerPermission(targetManifest, 'workspace.shared')) {
     throw new PluginBrokerError('permission_denied', 'permission_denied');
   }
-  const globalDataDir = deps.getGlobalPluginDataDir();
-  const segments = [targetPluginId, 'workspace'] as const;
-  return {
-    rootDir: path.join(globalDataDir, ...segments),
-    canonicalRoot: { anchor: globalDataDir, segments },
-  };
+  return pinnedRoot(deps.getGlobalPluginDataDir(), [targetPluginId, 'workspace']);
 }
 
 async function resolveCrossProjectWorkspaceRoot(
   ctx: PluginBrokerCallContext,
   targetProjectId: string,
   deps: ResolvedDataDeps,
-): Promise<{ rootDir: string; canonicalRoot: CanonicalRootPin }> {
+): Promise<FilesRoot> {
   ctx.assertOwnNamespace(ctx.pluginId);
-  if (!isSafeKeySegment(targetProjectId)) {
-    throw new PluginBrokerNamespaceError();
-  }
-  const projects = await deps.listProjects();
-  const project = projects.find((p) => p.id === targetProjectId);
-  if (!project || typeof project.path !== 'string' || project.path.length === 0) {
-    throw new PluginBrokerError('invalid_request', 'invalid_params');
-  }
+  const projectPath = await registeredProjectPath(targetProjectId, deps);
   if (ctx.manifest.scope !== 'app') {
     const enabledInTarget = await deps.isPluginEnabledInProject(ctx.pluginId, targetProjectId);
     if (!enabledInTarget) {
       throw new PluginBrokerError('permission_denied', 'permission_denied');
     }
   }
-  const projectAnchor = path.resolve(project.path);
-  const segments = ['.clubhouse', 'plugin-data', ctx.pluginId] as const;
-  return {
-    rootDir: path.join(projectAnchor, ...segments),
-    canonicalRoot: { anchor: projectAnchor, segments },
-  };
+  return pinnedRoot(projectPath, ['.clubhouse', 'plugin-data', ctx.pluginId]);
 }
 
 // ── What a plugin can do with files ──────────────────────────────────────
-
-interface FilesRoot {
-  rootDir: string;
-  canonicalRoot?: CanonicalRootPin;
-}
 
 /** One set of files a plugin can reach: how a call names it, what that needs, and where it is. */
 interface PluginFiles<TWhich> {
@@ -816,7 +782,7 @@ class BrokerWatchRegistry {
     ctx: PluginBrokerCallContext,
     channel: string,
     subscriptionId: string,
-    resolveRoot: () => Promise<{ rootDir: string; canonicalRoot?: CanonicalRootPin }>,
+    resolveRoot: () => Promise<FilesRoot>,
     glob: string,
     deps: ResolvedDataDeps,
   ): Promise<void> {
@@ -1030,7 +996,7 @@ export function registerPluginBrokerDataMethods(
 ): PluginBrokerDataHandle {
   const deps = resolveDeps(rawDeps);
   const watchRegistry = new BrokerWatchRegistry();
-  const settingsWriteQueues = new Map<string, Promise<void>>();
+  const enqueueSettingsWrite = keyedSerialQueue();
 
   const registerIfMissing = <TParams, TResult>(
     definition: PluginBrokerMethodDefinition<TParams, TResult>,
@@ -1061,10 +1027,10 @@ export function registerPluginBrokerDataMethods(
   for (const [methodScope, storageScope] of storageScopes) {
     /** The plugin's own store in this scope, once `key`'s files are known to be inside it. */
     const openStore = async (ctx: PluginBrokerCallContext, key?: string, opts: Pick<ScopedPathOptions, 'linkItself'> = {}) => {
-      const { kvDir, kvCanonicalRoot, projectPath } = await resolveStorageDirs(ctx, storageScope, deps);
+      const { rootDir, canonicalRoot, projectPath } = await resolveStorageRoot(ctx, storageScope, deps);
       if (key !== undefined) {
-        await resolveWithDeps(kvDir, `${key}.json`, { ...opts, canonicalRoot: kvCanonicalRoot });
-        await resolveWithDeps(kvDir, `${key}.json.bak`, { ...opts, canonicalRoot: kvCanonicalRoot });
+        await resolveWithDeps(rootDir, `${key}.json`, { ...opts, canonicalRoot });
+        await resolveWithDeps(rootDir, `${key}.json.bak`, { ...opts, canonicalRoot });
       }
       return { pluginId: ctx.pluginId, scope: storageScope, ...(projectPath ? { projectPath } : {}) };
     };
@@ -1120,38 +1086,12 @@ export function registerPluginBrokerDataMethods(
       }
 
       const scope = computeSettingsScope(ctx);
-      const settingsKvKey = `settings-${scope}-${ctx.pluginId}`;
-      const prev = settingsWriteQueues.get(settingsKvKey) ?? Promise.resolve();
-      const next = prev.then(async () => {
-        const existing = await pluginStorage.readKey({
-          pluginId: '_system',
-          scope: 'global',
-          key: settingsKvKey,
-        });
-        const baseObj = existing && typeof existing === 'object' && !Array.isArray(existing)
-          ? { ...(existing as Record<string, unknown>) }
-          : {};
-        baseObj[key] = value;
-        await pluginStorage.writeKey({
-          pluginId: '_system',
-          scope: 'global',
-          key: settingsKvKey,
-          value: baseObj,
-        });
-        deps.broadcastSettingSynced({
-          pluginId: ctx.pluginId,
-          scope,
-          key,
-          value,
-        });
+      const store = settingsStore(scope, ctx.pluginId);
+      await enqueueSettingsWrite(store.key, async () => {
+        const settings = { ...await readSettings(store), [key]: value };
+        await pluginStorage.writeKey({ ...store, value: settings });
+        deps.broadcastSettingSynced({ pluginId: ctx.pluginId, scope, key, value });
       });
-      const tail = next.catch(() => {}).finally(() => {
-        if (settingsWriteQueues.get(settingsKvKey) === tail) {
-          settingsWriteQueues.delete(settingsKvKey);
-        }
-      });
-      settingsWriteQueues.set(settingsKvKey, tail);
-      await next;
     },
   });
 
