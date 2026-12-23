@@ -193,9 +193,7 @@ finished ones, move to `project-import-provenance.json` beside it. A retired ent
 moves only once the import history's retirement completed. Live imports, stopped
 attempts that can still be retired, and retirements still being recorded stay in
 `projects.json`, so retirement still finds them. An older build doesn't read the
-provenance file: on it, adding a project at a moved import's destination counts it
-as ordinary; after upgrading again, the import provenance applies. Like
-`projects.json`, the provenance file is replaced by rename without an explicit
+provenance file. Like `projects.json`, the provenance file is replaced by rename without an explicit
 flush, and a copy left by a crash between the two writes still uses one of its 4096
 entries. The provenance file is written first and `projects.json` second;
 a crash between them leaves an entry in both, which reads as one. A missing or
@@ -330,8 +328,9 @@ The registry retains the exact retirement id. A failed store commit is reconcile
 by reviewing that same retirement again, including after restart. Recovery never
 replays checkout or registration. No Git process runs and no checkout content,
 settings, permissions, agents or connections are changed. A registered independent
-project keeps its real id and is deliberately marked ordinary. If registration
-has not happened, later Add project establishes that identity separately.
+project keeps its real id. If registration has not happened, later Add project
+establishes that identity separately. The `ordinaryProjectIds` older builds saved in
+`projects.json` stay there; nothing reads or adds to them.
 
 Retirement approval grants no registration, reuse, agent creation, connection or
 wake. The retired import id cannot authorize those operations; use the independent

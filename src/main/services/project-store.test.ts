@@ -307,8 +307,18 @@ describe('add', () => {
     vi.mocked(fsp.rename).mockImplementation(async (from: any, to: any) => {
       if (String(to) === STORE_PATH && pending.has(String(from))) content = pending.get(String(from))!;
     });
-    return { projects: () => (content ? JSON.parse(content).projects : []) };
+    return { projects: () => (content ? JSON.parse(content).projects : []), raw: () => JSON.parse(content!) };
   }
+
+  it('keeps the registry keys an older build saved, without reading or adding to them', async () => {
+    const saved = { ordinaryProjectIds: ['proj_old', 'proj_gone'], repositoryImports: [{ destination: path.resolve('/imports/done'), importId: '0'.repeat(36), agentId: 'dispatcher' }] };
+    const store = memoryStore({ version: 1, projects: [{ id: 'proj_old', name: 'old', path: '/Users/me/old' }], ...saved });
+    await add('/Users/me/new');
+    expect(store.projects()).toHaveLength(2);
+    expect(store.raw()).toMatchObject(saved);
+    await remove('proj_old');
+    expect(store.raw()).toMatchObject(saved);
+  });
 
   it('returns the existing project for a folder already registered, and writes nothing (#3236)', async () => {
     const store = memoryStore();

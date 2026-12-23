@@ -230,6 +230,10 @@ async function preview(branch?: string): Promise<ImportPlan> {
   return result.body.plan;
 }
 
+/** The import's entry in projects.json, which carries its retirement id. */
+const registryEntry = (importId: string) => (JSON.parse(fs.readFileSync(path.join(fixture.base, 'projects.json'), 'utf8')) as {
+  repositoryImports: Array<{ importId: string; retiredBy?: string }>;
+}).repositoryImports.find((entry) => entry.importId === importId);
 const startArgs = (plan: ImportPlan) => ({ planId: plan.id, destination: plan.destination });
 const start = (plan: ImportPlan) => call('import_repository', startArgs(plan));
 
@@ -695,7 +699,7 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     expect(retirement).toMatchObject({ phase: 'completed', importId: id });
     const project = independent ?? (await registerProjectFolder(destination)).project;
     expect((await registerProjectFolder(destination)).project.id).toBe(project.id);
-    expect(await projectStore.projectImportMembership(project)).toBe('ordinary');
+    expect(registryEntry(id)?.retiredBy).toBe(retirement!.id);
     expect((await call('create_managed_agent', { project: destination, importId: id, name: 'independent' })).body.reason).toBe('import_retired');
     const args = { project: destination, name: 'independent', connectToDispatcher: false, settings: { orchestrator: 'copilot-cli', access: 'ask' } };
     await setAgentGrant(fixture.dispatcher, 'dispatcher', { action: 'agent.create', target: { kind: 'project', project: 'any' }, mode: 'ask' });
@@ -708,7 +712,7 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     expect(wakeWiredAgent).not.toHaveBeenCalled();
     expect(bindingManager.getBindingsForAgent('dispatcher').some(b => b.targetId === created.body.id)).toBe(false);
     current.service = new ProjectImportService({ store, git: runner });
-    expect(await projectStore.projectImportMembership(project)).toBe('ordinary');
+    expect(registryEntry(id)?.retiredBy).toBe(retirement!.id);
   });
 
   const seedStoppedClaim = async () => {
@@ -718,12 +722,12 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     await store.update(state => { state.receipts.push(receipt); });
     await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
     fs.mkdirSync(destination);
-    const project = (await registerProjectFolder(destination)).project;
-    return { receipt, project };
+    await registerProjectFolder(destination);
+    return { receipt };
   };
 
   it.each(['journal', 'provenance', 'completion', 'provenance-after-commit'] as const)('reconciles the exact durable retirement after %s failure and restart', async fault => {
-    const { receipt, project } = await seedStoppedClaim();
+    const { receipt } = await seedStoppedClaim();
     const review = await current.service!.reviewRetirementForUser('dispatcher', receipt.id, destination);
     const write = (change: Parameters<ImportStore['update']>[0]) => ImportStore.prototype.update.call(store, change);
     vi.mocked(store.update).mockImplementation(change => write(state => {
@@ -745,19 +749,19 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     }
     const durable = (await store.get()).receipts[0];
     expect(durable.retirement?.phase).toBe(fault === 'journal' ? undefined : 'pending');
-    expect(await projectStore.projectImportMembership(project)).toEqual(['completion', 'provenance-after-commit'].includes(fault) ? 'ordinary' : expect.objectContaining({ importId: receipt.id }));
+    expect(registryEntry(receipt.id)?.retiredBy).toBe(['completion', 'provenance-after-commit'].includes(fault) ? review.id : undefined);
     current.service = new ProjectImportService({ store, git: runner });
     const retry = await current.service.reviewRetirementForUser('dispatcher', receipt.id, destination);
     if (fault !== 'journal') expect(retry.id).toBe(review.id);
     await current.service.retireForUser(retry.id);
-    expect(await projectStore.projectImportMembership(project)).toBe('ordinary');
+    expect(registryEntry(receipt.id)?.retiredBy).toBe(retry.id);
     expect((await store.get()).receipts[0]).toMatchObject({ ...receipt, retirement: { phase: 'completed' } });
     expect(current.gitCalls).toEqual([]);
     expect(await agentConfig.listDurable(destination)).toEqual([]);
   });
 
   it.each(['directory', 'registry', 'history', 'valid-history', 'staged-registry'] as const)('refuses a post-stage %s change at the native retirement pre-rename fence', async change => {
-    const { receipt, project } = await seedStoppedClaim();
+    const { receipt } = await seedStoppedClaim();
     const review = await current.service!.reviewRetirementForUser('dispatcher', receipt.id, destination);
     const registry = path.join(fixture.base, 'projects.json');
     const history = path.join(fixture.base, `import-${serial}.json`);
@@ -791,7 +795,6 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     expect(fs.readFileSync(registry, 'utf8')).toBe(preserved);
     const state = JSON.parse(preserved);
     expect(state.repositoryImports.every((entry: { retiredBy?: string }) => !entry.retiredBy)).toBe(true);
-    expect(state.ordinaryProjectIds ?? []).not.toContain(project.id);
     if (changedHistory) expect(fs.readFileSync(history, 'utf8')).toBe(changedHistory);
     else expect((await store.get()).receipts[0].retirement?.phase).toBe('pending');
     if (change === 'directory') expect(fs.readFileSync(path.join(destination, 'independent.txt'), 'utf8')).toBe('preserve replacement');
@@ -800,7 +803,7 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
   });
 
   it.each(['directory', 'registry', 'history'] as const)('rechecks %s after a Windows retirement rename retry wait', async change => {
-    const { receipt, project } = await seedStoppedClaim();
+    const { receipt } = await seedStoppedClaim();
     const review = await current.service!.reviewRetirementForUser('dispatcher', receipt.id, destination);
     const registry = path.join(fixture.base, 'projects.json');
     const history = path.join(fixture.base, `import-${serial}.json`);
@@ -848,13 +851,12 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     expect(fs.readFileSync(registry, 'utf8')).toBe(preserved);
     const raw = JSON.parse(preserved);
     expect(raw.repositoryImports[0].retiredBy).toBeUndefined();
-    expect(raw.ordinaryProjectIds ?? []).not.toContain(project.id);
     if (change === 'history') expect(fs.readFileSync(history, 'utf8')).toBe('changed during retry wait');
     expect(current.gitCalls).toEqual([]);
   });
 
   it.each(['project', 'directory', 'owner', 'history', 'provenance', 'outcome'] as const)('refuses changed %s after retirement review without downgrading provenance', async change => {
-    const { receipt, project } = await seedStoppedClaim();
+    const { receipt } = await seedStoppedClaim();
     const review = await current.service!.reviewRetirementForUser('dispatcher', receipt.id, destination);
     if (change === 'project') {
       const file = path.join(fixture.base, 'projects.json');
@@ -878,7 +880,6 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     await expect(current.service!.retireForUser(review.id)).rejects.toBeDefined();
     const raw = JSON.parse(fs.readFileSync(path.join(fixture.base, 'projects.json'), 'utf8'));
     expect(raw.repositoryImports.every((entry: { retiredBy?: string }) => !entry.retiredBy)).toBe(true);
-    expect(raw.ordinaryProjectIds ?? []).not.toContain(project.id);
     expect(current.gitCalls).toEqual([]);
   });
 
