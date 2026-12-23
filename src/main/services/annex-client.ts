@@ -5,7 +5,6 @@ import { agentParityCalls } from './annex-agent-parity-client';
 import { projectParityCalls } from './annex-project-parity-client';
 import { appParityCalls } from './annex-app-parity-client';
 import { telemetryParityCalls } from './annex-telemetry-parity-client';
-import { groupParityCalls } from './annex-group-parity-client';
 import { boardCalls } from './annex-board-client';
 import { gitCalls } from './annex-git-client';
 import { answerIf, answerOfStatus, detailsAnswer, detailsParams } from './annex-details-answer';
@@ -3765,10 +3764,6 @@ export const {
 export const {
   requestAppTelemetryStatus, requestAppTelemetrySaveAzure, requestAppTelemetryClearAzure, requestAppTelemetrySaveOtlp, requestAppTelemetryClearOtlp,
 } = telemetryParityCalls(satelliteHttpsRequest);
-export const {
-  requestGroupParityAddMember, requestGroupParityExcludeMember, requestGroupParityConfirmUnlinkedMembers, requestGroupParitySetAutomaticMembership,
-  requestGroupParityCreateHosts, requestGroupParityCreateOnHost,
-} = groupParityCalls(satelliteHttpsRequest);
 export type { RemoteLaunchWrapperWriteResult };
 
 export interface PairResultForUi { success: boolean; error?: string; alias?: string; fingerprint?: string }

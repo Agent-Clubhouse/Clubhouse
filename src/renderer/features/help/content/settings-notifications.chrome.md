@@ -23,15 +23,15 @@ The Dock icon can show badge counts. Agent panel rail icons show dots for activi
 
 | Setting | Controls |
 |---------|----------|
-| **Show badges** | All badges |
-| **Plugin badges** | Plugin badge counts |
+| **Show badges** | Every count on the Dock icon |
+| **Plugin badges** | The counts that plugins add |
 | **Clear all badges** | Its **Clear** button removes every badge now |
 
-Each project can override these. Open the project's settings and pick **Notifications & alerts**. Each badge setting there can be **Global**, which follows the app setting, or **On** or **Off** for that project.
+These settings cover every project. A project has none of its own.
 
 ## Dock badge
 
-On macOS, the Dock icon shows how many items are waiting, such as permission requests. It clears as you deal with them.
+On macOS, the Dock icon shows the total of the counts that plugins add. A count clears when you open the project or plugin it belongs to.
 
 ## Sound
 

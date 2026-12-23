@@ -47,7 +47,7 @@ const ledgerState = vi.hoisted(() => ({
     recipient: { machineId: string; agentId: string; kind: 'durable' | 'helper' | 'quick' };
     postIds: string[]; postSeqs?: Record<string, number>;
     state: 'reserved' | 'confirmed' | 'uncertain' | 'replaced_unsent';
-    runtimeGeneration?: number; queuedMessageId?: string; retryOfAttemptId?: string;
+    runtimeGeneration?: number; queuedMessageId?: string;
     createdAt: string; settledAt?: string; reason?: string;
   }>,
   seq: 0,
@@ -71,10 +71,10 @@ vi.mock('./group-project-delivery-ledger', () => {
       }
       return min;
     },
-    reserveDeliveryAttempt: async (i: { groupProjectId: string; boardIncarnation: string; recipient: { machineId: string; agentId: string; kind: 'durable' | 'helper' | 'quick' }; postIds: string[]; postSeqs?: Record<string, number>; runtimeGeneration?: number; supersedeAttemptId?: string; retryOfAttemptId?: string }) => {
-      const selected = [...new Set(i.postIds)].sort().filter((p) => i.retryOfAttemptId || !isFenced(i.boardIncarnation, i.recipient.machineId, i.recipient.agentId, p, i.supersedeAttemptId));
+    reserveDeliveryAttempt: async (i: { groupProjectId: string; boardIncarnation: string; recipient: { machineId: string; agentId: string; kind: 'durable' | 'helper' | 'quick' }; postIds: string[]; postSeqs?: Record<string, number>; runtimeGeneration?: number; supersedeAttemptId?: string }) => {
+      const selected = [...new Set(i.postIds)].sort().filter((p) => !isFenced(i.boardIncarnation, i.recipient.machineId, i.recipient.agentId, p, i.supersedeAttemptId));
       if (!selected.length) return null;
-      const rec = { version: 1 as const, attemptId: `dlv_${++ledgerState.seq}`, groupProjectId: i.groupProjectId, boardIncarnation: i.boardIncarnation, recipient: i.recipient, postIds: selected, ...(i.postSeqs ? { postSeqs: i.postSeqs } : {}), state: 'reserved' as const, ...(i.runtimeGeneration !== undefined ? { runtimeGeneration: i.runtimeGeneration } : {}), ...(i.retryOfAttemptId ? { retryOfAttemptId: i.retryOfAttemptId } : {}), createdAt: new Date().toISOString() };
+      const rec = { version: 1 as const, attemptId: `dlv_${++ledgerState.seq}`, groupProjectId: i.groupProjectId, boardIncarnation: i.boardIncarnation, recipient: i.recipient, postIds: selected, ...(i.postSeqs ? { postSeqs: i.postSeqs } : {}), state: 'reserved' as const, ...(i.runtimeGeneration !== undefined ? { runtimeGeneration: i.runtimeGeneration } : {}), createdAt: new Date().toISOString() };
       ledgerState.attempts.push(rec);
       return structuredClone(rec);
     },

@@ -5,7 +5,6 @@
  * Open builder goes to the agent's Instructions page; Restart applies what
  * is waiting. A helper says what start_helper changed from its
  * template (D91), and a setup or template the Dispatcher changed says so (D90).
- * A block that repeats a built-in persona is offered for cleanup (#3579).
  */
 import type { Agent } from '../../../../shared/types';
 import type { ManagedAgentSetup, ManagedPartSummary } from '../../../../shared/managed-agents-types';
@@ -13,7 +12,6 @@ import { Button } from '../../../components/Button';
 import { useManagedParts, useManagedStatus, useManagedTemplates } from '../../managed/managedApi';
 import { builtFromLine, changedLine } from '../../managed/attribution';
 import { PENDING_RESTART_NOTE, useManagedRestart } from '../../managed/restart';
-import { PersonaCopiesOffer } from '../../managed/PersonaCopiesOffer';
 import { openAgentSettingsOn } from '../agentSettingsPages';
 import { CardNote, CardRow, DetailsCard } from './DetailsCard';
 import { useAgentDetailsStore } from './detailsStore';
@@ -130,7 +128,6 @@ export function SetupCard({ agent, projectPath, setup, runsOn, context = null, a
       <span role="status" className="sr-only" data-testid="details-setup-live">{pending ? PENDING_RESTART_NOTE : waiting ? SETUP_WAITING_NOTE : ''}</span>
       {(waiting || pending) && <CardNote><span data-testid="details-setup-note">{pending ? PENDING_RESTART_NOTE : SETUP_WAITING_NOTE}</span></CardNote>}
       {error && <CardNote><span className="text-ctp-error" role="alert" data-testid="details-setup-error">{error}</span></CardNote>}
-      <PersonaCopiesOffer projectPath={projectPath} agentId={agent.id} />
       <div className="pr-3.5 pl-[33px] pt-1 flex items-center gap-1.5">
         <Button kind="ghost" onClick={() => openAgentSettingsOn(agent.id, 'instructions')} data-testid="details-setup-open-builder">Open builder</Button>
         {/* Model, effort and context are changed on the agent's Settings page. */}

@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NotificationSettingsView } from './NotificationSettingsView';
 import { useNotificationStore } from '../../stores/notificationStore';
@@ -17,8 +17,6 @@ const mockLoadSettings = vi.fn();
 const mockSaveSettings = vi.fn();
 const mockLoadBadgeSettings = vi.fn();
 const mockSaveAppSettings = vi.fn();
-const mockSetProjectOverride = vi.fn();
-const mockClearProjectOverride = vi.fn();
 const mockSaveSoundSettings = vi.fn();
 
 /** What a profile that used sound packs has saved. */
@@ -29,7 +27,7 @@ const SAVED_PACK_SETTINGS = {
   projectOverrides: { 'proj-1': { slotAssignments: { error: { packId: 'retro' } } } },
 } as any;
 
-function resetStores(opts: { projectOverrides?: Record<string, any> } = {}) {
+function resetStores() {
   useNotificationStore.setState({
     settings: {
       enabled: true,
@@ -47,11 +45,8 @@ function resetStores(opts: { projectOverrides?: Record<string, any> } = {}) {
     enabled: true,
     pluginBadges: true,
     projectRailBadges: true,
-    projectOverrides: opts.projectOverrides ?? {},
     loadSettings: mockLoadBadgeSettings,
     saveAppSettings: mockSaveAppSettings,
-    setProjectOverride: mockSetProjectOverride,
-    clearProjectOverride: mockClearProjectOverride,
   });
   useSoundStore.setState({
     settings: { eventSettings: {}, slotAssignments: {} } as any,
@@ -67,8 +62,6 @@ describe('NotificationSettingsView', () => {
     mockSaveSettings.mockResolvedValue(undefined);
     mockLoadBadgeSettings.mockResolvedValue(undefined);
     mockSaveAppSettings.mockResolvedValue(undefined);
-    mockSetProjectOverride.mockResolvedValue(undefined);
-    mockClearProjectOverride.mockResolvedValue(undefined);
   });
 
   it('renders loading state when settings are null', () => {
@@ -121,14 +114,6 @@ describe('NotificationSettingsView', () => {
     });
   });
 
-  it('offers no sound choice on a project that has a saved override', () => {
-    resetStores();
-    useSoundStore.setState({ settings: SAVED_PACK_SETTINGS });
-    render(<NotificationSettingsView projectId="proj-1" />);
-    expect(screen.getByText('Badges')).toBeInTheDocument();
-    expect(screen.queryByText(/sound/i)).toBeNull();
-  });
-
   it('describes the supported badge surfaces', () => {
     resetStores();
     render(<NotificationSettingsView />);
@@ -136,58 +121,12 @@ describe('NotificationSettingsView', () => {
     expect(screen.getByText('Counts on the Dock icon.')).toBeInTheDocument();
   });
 
-  it('renders badge settings in project context', () => {
+  it('switches badges for the whole app', () => {
     resetStores();
-    render(<NotificationSettingsView projectId="proj-1" />);
-    expect(screen.getByText('Badges')).toBeInTheDocument();
-    expect(screen.getByText('Show badges')).toBeInTheDocument();
-  });
-
-  describe('handleProjectToggle (badge override removal)', () => {
-    it('clears all overrides when removing the last key', async () => {
-      resetStores({
-        projectOverrides: { 'proj-1': { enabled: false } },
-      });
-      render(<NotificationSettingsView projectId="proj-1" />);
-
-      // Click "Global" on the Enable Badges tri-state toggle to reset to undefined
-      const globalButtons = screen.getAllByText('Global');
-      fireEvent.click(globalButtons[0]);
-
-      await waitFor(() => {
-        expect(mockClearProjectOverride).toHaveBeenCalledWith('proj-1');
-      });
-      // Should NOT call setProjectOverride since there are no remaining keys
-      expect(mockSetProjectOverride).not.toHaveBeenCalled();
-    });
-
-    it('clears then re-sets remaining overrides when removing one key', async () => {
-      resetStores({
-        projectOverrides: { 'proj-1': { enabled: false, pluginBadges: false } },
-      });
-      render(<NotificationSettingsView projectId="proj-1" />);
-
-      // Click "Global" on the Enable Badges toggle to clear the 'enabled' key
-      const globalButtons = screen.getAllByText('Global');
-      fireEvent.click(globalButtons[0]);
-
-      await waitFor(() => {
-        expect(mockClearProjectOverride).toHaveBeenCalledWith('proj-1');
-      });
-      await waitFor(() => {
-        expect(mockSetProjectOverride).toHaveBeenCalledWith('proj-1', { pluginBadges: false });
-      });
-    });
-
-    it('sets override directly when value is not undefined', () => {
-      resetStores();
-      render(<NotificationSettingsView projectId="proj-1" />);
-
-      // Click "Off" on the Enable Badges toggle
-      const offButtons = screen.getAllByText('Off');
-      fireEvent.click(offButtons[0]);
-
-      expect(mockSetProjectOverride).toHaveBeenCalledWith('proj-1', { enabled: false });
-    });
+    render(<NotificationSettingsView />);
+    fireEvent.click(screen.getByLabelText('Plugin badges'));
+    expect(mockSaveAppSettings).toHaveBeenCalledWith({ pluginBadges: false });
+    fireEvent.click(screen.getByLabelText('Show badges'));
+    expect(mockSaveAppSettings).toHaveBeenCalledWith({ enabled: false });
   });
 });

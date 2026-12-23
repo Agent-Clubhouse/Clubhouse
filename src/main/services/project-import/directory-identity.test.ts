@@ -17,7 +17,6 @@ vi.mock('fs', async (original) => ({ ...await original<typeof import('fs')>(), p
 vi.mock('fs/promises', async (original) => ({ ...await original<typeof import('fs/promises')>() }));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => temp.base }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../badge-settings', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('../sound-service', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 
 import { ProjectImportService } from './service';

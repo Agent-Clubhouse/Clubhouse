@@ -29,7 +29,6 @@ import { createRemovedMcpAPI } from './plugin-api-removed';
 // Re-export test helpers and utilities used by external consumers
 export { _resetEnforcedViolations } from './plugin-api-shared';
 export { computeDataDir, computeWorkspaceRoot } from './plugin-api-files';
-export { _resetBadgeStoreCache } from './plugin-api-badges';
 
 export function createPluginAPI(ctx: PluginContext, mode?: PluginRenderMode, manifest?: PluginManifest): PluginAPI {
   // Capture the activation context once. API methods use this ID even if the

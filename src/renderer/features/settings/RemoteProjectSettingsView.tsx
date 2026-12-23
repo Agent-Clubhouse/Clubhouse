@@ -69,13 +69,6 @@ export function RemoteProjectSettingsView({
     );
   }
 
-  if (subPage === 'notifications') {
-    return (
-      <RemoteReadOnlySettingsPage title="Notifications & alerts" description={`Project overrides for ${projectLabel}.`} testId="remote-project-notifications-settings"
-        fieldLabel="Project notification overrides" reason={remoteSurfaceReason('project.notifications', hostName)} />
-    );
-  }
-
   if (subPage === 'plugins') {
     return (
       <RemoteReadOnlySettingsPage title="Plugins" description={`Project plugins for ${projectLabel}.`} testId="remote-project-plugins-settings"

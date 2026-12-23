@@ -381,37 +381,6 @@ describe('choosing the host (#3547)', () => {
         expect(screen.getByRole('button', { name: 'Create on Studio' })).toBeDisabled();
       } finally { vi.useRealTimers(); }
     });
-
-    describe('through a paired desktop', () => {
-      const viaSatellite = async (failure: string) => {
-        vi.spyOn(window.clubhouse.annexClient, 'gpCreateHosts').mockResolvedValue(hosts);
-        const create = vi.spyOn(window.clubhouse.annexClient, 'gpCreateOnHost').mockRejectedValue(new Error(failure));
-        render(<CreateGroupProject satelliteId="sat-1" defaultScope={{ level: 'app', reach: 'network' }} />);
-        await screen.findByText('0 agents will join now.');
-        await waitFor(() => expect(hostRadio('Studio')).toBeEnabled());
-        fireEvent.click(hostRadio('Studio'));
-        fireEvent.change(screen.getByLabelText('New group project name'), { target: { value: 'Launch' } });
-        send();
-        return create;
-      };
-
-      it.each([
-        ['the host may have committed it', 'HTTP 409: {"error":"group_write_outcome_unknown","committed":true}'],
-        ['the connection dropped', 'socket hang up'],
-      ])('when %s, says the outcome is unknown and keeps Create off', async (_name, failure) => {
-        await viaSatellite(failure);
-        expect(await screen.findByTestId('create-outcome-unknown')).toHaveTextContent('This form can\'t check it.');
-        expect(screen.queryByText(/^Not created/)).not.toBeInTheDocument();
-        expect(within(unknownRegion()).queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Create on Studio' })).toBeDisabled();
-      });
-
-      it('says Not created. when the desktop refused it outright', async () => {
-        await viaSatellite('HTTP 400: {"error":"invalid_body"}');
-        expect(await screen.findByText('Not created. HTTP 400: {"error":"invalid_body"}')).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Create on Studio' })).toBeEnabled();
-      });
-    });
   });
 });
 
@@ -545,182 +514,17 @@ it('uses a plain project label throughout the form when a local project name is 
   expect(screen.queryByText(/proj_1771095672646_hidden/)).not.toBeInTheDocument();
 });
 
-it('routes createHosts and createOnHost through annexClient when satelliteId is provided (#4677)', async () => {
-  const REMOTE_FP = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
-  vi.mocked(window.clubhouse.groupProject.scopeOptions).mockResolvedValue({ network: { available: true } });
-  const gpCreateHosts = vi.spyOn(window.clubhouse.annexClient, 'gpCreateHosts').mockResolvedValue([
-    { machine: null, name: 'This computer', state: 'online' },
-    { machine: REMOTE_FP, name: 'Studio', state: 'online' },
-  ]);
-  const gpCreateOnHost = vi.spyOn(window.clubhouse.annexClient, 'gpCreateOnHost').mockResolvedValue({
-    requestId: 'rc_ui1',
-    host: REMOTE_FP,
-    hostName: 'Studio',
-    status: 'created',
-    groupProjectId: 'gp_remote_ui',
-    project: null,
-  });
-
-  render(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-fp" />);
-  await waitFor(() => expect(gpCreateHosts).toHaveBeenCalledWith('sat-fp'));
-  const hostRadio = await screen.findByLabelText(/Studio/);
-  fireEvent.click(hostRadio);
-  fireEvent.change(screen.getByLabelText('New group project name'), { target: { value: 'Remote Squad' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Create on Studio' }));
-  await waitFor(() => expect(gpCreateOnHost).toHaveBeenCalledWith(
-    'sat-fp',
-    REMOTE_FP,
-    'Remote Squad',
-    {
-      scope: { level: 'app', reach: 'network' },
-      membership: { autoJoin: false, includeLinkedComputers: false, excluded: [] },
-    },
-  ));
-});
-
-describe('satelliteId change and disconnect race guards (#4677)', () => {
-  const FP_A = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:01';
-  const FP_B = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:02';
-
-  it('discards stale loadHosts completions and errors after satelliteId changes', async () => {
-    let resolveA!: (hosts: { machine: string | null; name: string; state: 'online' }[]) => void;
-    let rejectA!: (err: Error) => void;
-    const gpCreateHosts = vi.spyOn(window.clubhouse.annexClient, 'gpCreateHosts')
-      .mockImplementationOnce(() => new Promise((res) => { resolveA = res; }))
-      .mockResolvedValueOnce([
-        { machine: null, name: 'This computer', state: 'online' },
-        { machine: FP_B, name: 'Harbor', state: 'online' },
-      ])
-      .mockImplementationOnce(() => new Promise((_, rej) => { rejectA = rej; }))
-      .mockResolvedValueOnce([
-        { machine: null, name: 'This computer', state: 'online' },
-        { machine: FP_B, name: 'Beacon', state: 'online' },
-      ]);
-
-    const { rerender } = render(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-a" />);
-    await waitFor(() => expect(gpCreateHosts).toHaveBeenCalledWith('sat-a'));
-
-    rerender(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-b" />);
-    expect(await screen.findByLabelText(/Harbor/)).toBeInTheDocument();
-
-    // Late resolution from sat-a must be discarded.
-    await act(async () => {
-      resolveA([
-        { machine: null, name: 'This computer', state: 'online' },
-        { machine: FP_A, name: 'Studio', state: 'online' },
-      ]);
-    });
-    expect(screen.getByLabelText(/Harbor/)).toBeInTheDocument();
-    expect(screen.queryByLabelText(/Studio/)).not.toBeInTheDocument();
-
-    // Switch back to sat-a (pending rejection) then to sat-c: late rejection from sat-a must not set hostsError.
-    rerender(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-a" />);
-    await waitFor(() => expect(gpCreateHosts).toHaveBeenCalledTimes(3));
-    rerender(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-c" />);
-    expect(await screen.findByLabelText(/Beacon/)).toBeInTheDocument();
-
-    await act(async () => { rejectA(new Error('sat-a disconnected')); });
-    expect(screen.getByLabelText(/Beacon/)).toBeInTheDocument();
-    expect(screen.queryByText(/sat-a disconnected/)).not.toBeInTheDocument();
-  });
-
-  it('discards stale sendRemote completions, never calls onCreated for wrong target, and unlocks new target', async () => {
-    let resolveCreateA!: (outcome: {
-      requestId: string; host: string; hostName: string; status: 'created'; groupProjectId: string; project: { id: string; name: string };
-    }) => void;
-    const onCreated = vi.fn();
-    vi.spyOn(window.clubhouse.annexClient, 'gpCreateHosts').mockImplementation(async (sat) => (
-      sat === 'sat-a'
-        ? [{ machine: null, name: 'This computer', state: 'online' }, { machine: FP_A, name: 'Studio', state: 'online' }]
-        : [{ machine: null, name: 'This computer', state: 'online' }, { machine: FP_B, name: 'Harbor', state: 'online' }]
-    ));
-    const gpCreateOnHost = vi.spyOn(window.clubhouse.annexClient, 'gpCreateOnHost')
-      .mockImplementationOnce(() => new Promise((res) => { resolveCreateA = res as never; }))
-      .mockResolvedValueOnce({
-        requestId: 'rc_b',
-        host: FP_B,
-        hostName: 'Harbor',
-        status: 'created',
-        groupProjectId: 'gp_b',
-        project: { id: 'gp_b', name: 'Squad B' } as never,
-      });
-
-    const { rerender } = render(
-      <CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-a" onCreated={onCreated} />,
-    );
-    fireEvent.click(await screen.findByLabelText(/Studio/));
-    fireEvent.change(screen.getByLabelText('New group project name'), { target: { value: 'Squad A' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Create on Studio' }));
-    await waitFor(() => expect(gpCreateOnHost).toHaveBeenCalledTimes(1));
-
-    // Switch satellite while sat-a create is still in flight.
-    rerender(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-b" onCreated={onCreated} />);
-    const harbor = await screen.findByLabelText(/Harbor/);
-    expect(screen.getByLabelText('New group project name')).toBeEnabled();
-
-    // Resolve stale sat-a create: must be ignored, must not call onCreated, must not show Studio created.
-    await act(async () => {
-      resolveCreateA({
-        requestId: 'rc_a',
-        host: FP_A,
-        hostName: 'Studio',
-        status: 'created',
-        groupProjectId: 'gp_a',
-        project: { id: 'gp_a', name: 'Squad A' },
-      });
-    });
-    expect(onCreated).not.toHaveBeenCalled();
-    expect(screen.queryByText(/Created on Studio/)).not.toBeInTheDocument();
-
-    // New target must be able to submit immediately without being stuck on pending/creating.
-    fireEvent.click(harbor);
-    fireEvent.change(screen.getByLabelText('New group project name'), { target: { value: 'Squad B' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Create on Harbor' }));
-    await waitFor(() => expect(onCreated).toHaveBeenCalledExactlyOnceWith({ id: 'gp_b', name: 'Squad B' }));
-    expect(gpCreateOnHost).toHaveBeenLastCalledWith(
-      'sat-b',
-      FP_B,
-      'Squad B',
-      {
-        scope: { level: 'app', reach: 'network' },
-        membership: { autoJoin: false, includeLinkedComputers: false, excluded: [] },
-      },
-    );
-  });
-
-  it('stops waitingId approval polling and resets remote state when satelliteId changes', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      vi.spyOn(window.clubhouse.annexClient, 'gpCreateHosts').mockImplementation(async (sat) => (
-        sat === 'sat-a'
-          ? [{ machine: null, name: 'This computer', state: 'online' }, { machine: FP_A, name: 'Studio', state: 'online' }]
-          : [{ machine: null, name: 'This computer', state: 'online' }, { machine: FP_B, name: 'Harbor', state: 'online' }]
-      ));
-      const gpCreateOnHost = vi.spyOn(window.clubhouse.annexClient, 'gpCreateOnHost').mockResolvedValue({
-        requestId: 'rc_wait_old',
-        host: FP_A,
-        hostName: 'Studio',
-        status: 'waiting',
-        expiresAt: '2026-11-16T12:00:00.000Z',
-      });
-
-      const { rerender } = render(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-a" />);
-      fireEvent.click(await screen.findByLabelText(/Studio/));
-      fireEvent.change(screen.getByLabelText('New group project name'), { target: { value: 'Waiting Squad' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Create on Studio' }));
-      expect(await screen.findByText(/Waiting for approval on Studio/)).toBeInTheDocument();
-      expect(gpCreateOnHost).toHaveBeenCalledTimes(1);
-
-      // Switch to sat-b while waiting for approval on sat-a.
-      rerender(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-b" />);
-      expect(await screen.findByLabelText(/Harbor/)).toBeInTheDocument();
-      expect(screen.queryByText(/Waiting for approval on Studio/)).not.toBeInTheDocument();
-
-      // Advance past multiple poll intervals: sat-b must never be polled with sat-a's waitingId/draft.
-      await act(async () => { await vi.advanceTimersByTimeAsync(35_000); });
-      expect(gpCreateOnHost).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+it('drops a slower list of computers once Check again asked for a new one', async () => {
+  const listed = (name: string) => [{ machine: null, name: 'This computer', state: 'online' as const }, { machine: 'bb:bb', name, state: 'online' as const }];
+  let answerFirst!: (hosts: ReturnType<typeof listed>) => void;
+  const createHosts = vi.spyOn(window.clubhouse.groupProject, 'createHosts')
+    .mockImplementationOnce(() => new Promise((resolve) => { answerFirst = resolve; }))
+    .mockResolvedValueOnce(listed('Harbor'));
+  render(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} />);
+  await waitFor(() => expect(createHosts).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+  expect(await screen.findByLabelText(/Harbor/)).toBeInTheDocument();
+  await act(async () => { answerFirst(listed('Studio')); });
+  expect(screen.getByLabelText(/Harbor/)).toBeInTheDocument();
+  expect(screen.queryByLabelText(/Studio/)).not.toBeInTheDocument();
 });

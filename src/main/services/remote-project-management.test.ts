@@ -10,7 +10,6 @@ const fx = vi.hoisted(() => {
 });
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => fx.base }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./badge-settings', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('./sound-service', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('./agent-config', () => ({ initializeDurableProjects: vi.fn(), ensureGitignore: async () => false, listDurable: async () => [], isSameProject: async (a: string, b: string) => a === b }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { getAllRegistrations: () => fx.running } }));

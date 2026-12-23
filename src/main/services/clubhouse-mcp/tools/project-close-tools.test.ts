@@ -15,7 +15,6 @@ vi.mock('../../base-dir', () => ({ getBaseDirPath: () => tmp.base }));
 vi.mock('../../agent-config', () => ({ initializeDurableProjects: vi.fn(), isSameProject: async (a: string, b: string) => require('node:fs').realpathSync(a) === require('node:fs').realpathSync(b), listDurable: async (projectPath: string) => JSON.parse(require('node:fs').readFileSync(require('node:path').join(projectPath, '.clubhouse', 'agents.json'), 'utf8')) }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { getAllRegistrations: () => state.running } }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../badge-settings', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('../../sound-service', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 import * as store from '../../project-store';
 import { closePolicy, closeRefusesAwake, closeRefusesRisk, previewCloseProject, registerProjectCloseTools } from './project-close-tools';

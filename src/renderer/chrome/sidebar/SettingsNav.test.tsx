@@ -28,7 +28,7 @@ describe('SettingsNav', () => {
   });
 
   it('follows persisted manual reorder and retains selected expanded project and focus', async () => {
-    useUIStore.setState({ settingsContext: 'p2', settingsSubPage: 'notifications' });
+    useUIStore.setState({ settingsContext: 'p2', settingsSubPage: 'plugins' });
     render(<SettingsNav />);
     const selected = screen.getByTestId('settings-nav-project-p2');
     act(() => selected.focus());
@@ -39,8 +39,8 @@ describe('SettingsNav', () => {
     expect(visibleProjectOrder()).toEqual(['p2', 'p1']);
     expect(document.activeElement).toBe(selected);
     expect(selected).toHaveAttribute('aria-expanded', 'true');
-    expect(useUIStore.getState()).toMatchObject({ settingsContext: 'p2', settingsSubPage: 'notifications' });
-    expect(screen.getByTestId('settings-nav-project-page-notifications')).toHaveAttribute('aria-current', 'page');
+    expect(useUIStore.getState()).toMatchObject({ settingsContext: 'p2', settingsSubPage: 'plugins' });
+    expect(screen.getByTestId('settings-nav-project-page-plugins')).toHaveAttribute('aria-current', 'page');
   });
   it('does not reshuffle for display-name edits, Recent mode, the idle group or running agents', () => {
     useUIStore.setState({ settingsContext: 'p2', settingsSubPage: 'project' });
@@ -59,14 +59,14 @@ describe('SettingsNav', () => {
   // #2853: the sidebar's manual order puts pinned projects first, and so does this list.
   it('lists pinned projects first, in saved order, as the sidebar does, keeping the selected scope', () => {
     useProjectStore.setState((state) => ({ projects: [...state.projects, { id: 'p3', name: 'Third', path: '/third' }] as never }));
-    useUIStore.setState({ settingsContext: 'p1', settingsSubPage: 'notifications' });
+    useUIStore.setState({ settingsContext: 'p1', settingsSubPage: 'plugins' });
     render(<SettingsNav />);
     expect(visibleProjectOrder()).toEqual(['p1', 'p2', 'p3']);
     act(() => useChromeStore.setState({ pinnedProjectIds: ['p3', 'p2'] }));
     // Pinned keep their saved order between themselves, as in the sidebar.
     expect(visibleProjectOrder()).toEqual(['p2', 'p3', 'p1']);
     expect(screen.getByTestId('settings-nav-project-p1')).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByTestId('settings-nav-project-page-notifications')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByTestId('settings-nav-project-page-plugins')).toHaveAttribute('aria-current', 'page');
     act(() => useChromeStore.setState({ pinnedProjectIds: [] }));
     expect(visibleProjectOrder()).toEqual(['p1', 'p2', 'p3']);
   });
@@ -126,7 +126,7 @@ describe('SettingsNav', () => {
     render(<SettingsNav />);
     fireEvent.click(screen.getByTestId('settings-nav-project-p2'));
     expect(useUIStore.getState()).toMatchObject({ settingsContext: 'p2', settingsSubPage: 'project' });
-    fireEvent.click(screen.getByTestId('settings-nav-project-page-notifications'));
-    expect(useUIStore.getState()).toMatchObject({ settingsContext: 'p2', settingsSubPage: 'notifications' });
+    fireEvent.click(screen.getByTestId('settings-nav-project-page-plugins'));
+    expect(useUIStore.getState()).toMatchObject({ settingsContext: 'p2', settingsSubPage: 'plugins' });
   });
 });

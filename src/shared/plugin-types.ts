@@ -308,7 +308,7 @@ export interface PluginManifest {
   permissions?: PluginPermission[];         // required for plugins (optional for packs)
   externalRoots?: PluginExternalRoot[];     // requires 'files.external' permission
   allowedCommands?: string[];              // requires 'process' permission
-  /** When true, this plugin requires MCP to be enabled and will be hidden from settings and canvas when MCP is off. */
+  /** Older manifests may set this. Nothing reads it: the Clubhouse MCP is always on. */
   requiresMcp?: boolean;
 }
 

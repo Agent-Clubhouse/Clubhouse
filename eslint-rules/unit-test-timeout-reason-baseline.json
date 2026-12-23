@@ -7,7 +7,6 @@
     "scripts/check-copilot-sdk-chunk.test.ts": 1,
     "scripts/check-telemetry-chunk-size.test.ts": 1,
     "scripts/ci/stable-candidate.test.ts": 2,
-    "scripts/persona-copy-fingerprints.test.ts": 1,
     "src/main/chat/acp/stdio-liveness.test.ts": 5,
     "src/main/chat/acp/stdio.test.ts": 4,
     "src/main/chat/context-window-smoke.test.ts": 5,

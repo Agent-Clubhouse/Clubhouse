@@ -102,7 +102,6 @@ vi.mock('fs/promises', async (original) => {
 
 vi.mock('../../base-dir', () => ({ getBaseDirPath: () => fixture.base }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../badge-settings', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('../../sound-service', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('../../agent-system', async (original) => ({
   ...await original<typeof import('../../agent-system')>(),
