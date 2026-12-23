@@ -11,8 +11,8 @@
  * orchestrator, and those rows stay for Settings' Remove and Clear all.
  *
  * A disposed helper keeps no connection either (#4598): its links end with the
- * disposal, and a pass after each start ends the ones an earlier version, a
- * crash or a failed write left on.
+ * disposal, as a deleted agent's do, and a pass after each start ends the ones
+ * an earlier version, a crash or a failed write left on.
  */
 
 import * as fsp from 'fs/promises';
@@ -189,7 +189,9 @@ export async function endDisposedHelperConnections(): Promise<number> {
   }
   if (!connected.size) return 0;
   const agents = (await readProjects()).rows.flatMap((row) => row.agents);
-  const ended = agents.filter((config) => isDisposedAgent(config) && connected.has(config.id)).map((config) => config.id);
+  // A copy of a project's folder can hold the same helper, not deleted there.
+  const live = new Set(agents.filter((config) => !isDisposedAgent(config)).map((config) => config.id));
+  const ended = agents.filter((config) => isDisposedAgent(config) && connected.has(config.id) && !live.has(config.id)).map((config) => config.id);
   if (!ended.length) return 0;
   await forgetConnectionAgents(ended);
   appLog('core:agent-config', 'info', 'Ended the connections of deleted helpers', { meta: { helpers: ended.length } });
@@ -201,7 +203,7 @@ const CONNECTION_PASS_DELAY_MS = 2 * 60_000;
 
 let stop: (() => void) | null = null;
 
-/** End a helper's connections when it is disposed, and remove a deleted orchestrator's disposed helpers, from here on. `agent.deleted` also fires for a helper being disposed; its row is still there, so nothing happens. */
+/** End an agent's connections when it is deleted or disposed, and remove a deleted orchestrator's disposed helpers, from here on. `agent.deleted` also fires for a helper being disposed; its row is still there, so nothing happens. */
 export function startDisposedHelperCleanup(): () => void {
   if (stop) return stop;
   // One at a time, so two deletions can't remove the same row twice.
@@ -210,7 +212,7 @@ export function startDisposedHelperCleanup(): () => void {
     if (event.type !== 'agent.deleted') return;
     chain = chain.then(() => removeDisposedHelpersOf(event.projectPath, event.agentId));
   });
-  const removeCleanup = agentConfig.setDisposalCleanup(forgetConnectionAgent);
+  const removeCleanup = agentConfig.setDeletionCleanup(forgetConnectionAgent);
   const timer = setTimeout(() => {
     void endDisposedHelperConnections().catch((err) => {
       // telemetry-exempt: logged; the next start tries again.

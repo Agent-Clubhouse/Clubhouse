@@ -3988,6 +3988,7 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   await removeAgentChatMedia(agentId);
   await removeAgentTranscripts(agentId);
   stillCurrent?.(); progress?.finished();
+  await afterDeletion(agentId);
   if (branch) report?.(branch);
 }
 
@@ -4529,6 +4530,7 @@ async function deleteUnregisterGuardedInner(projectPath: string, agentId: string
   if (filtered.length < agents.length) {
     await removeAgentChatMedia(agentId);
     await removeAgentTranscripts(agentId);
+    await afterDeletion(agentId);
   }
   const agent = agents.find((a) => a.id === agentId);
   return { ok: true, message: 'Removed from agents list (files left on disk)', ...(agent?.branch && { branch: { status: 'kept' as const, reason: 'worktree kept' } }) };
@@ -5068,20 +5070,20 @@ function helpersEnded(ids: readonly string[]): void {
   for (const id of ids) forgetAutoHelper(id);
 }
 
-let disposalCleanup: ((agentId: string) => Promise<void>) | undefined;
+let deletionCleanup: ((agentId: string) => Promise<void>) | undefined;
 
-/** What else ends with a disposed helper, before its disposal is reported as done. Returns the undo. */
-export function setDisposalCleanup(cleanup: (agentId: string) => Promise<void>): () => void {
-  disposalCleanup = cleanup;
-  return () => { if (disposalCleanup === cleanup) disposalCleanup = undefined; };
+/** What else ends with an agent that is deleted, or a helper that is disposed, before that is reported as done. Returns the undo. */
+export function setDeletionCleanup(cleanup: (agentId: string) => Promise<void>): () => void {
+  deletionCleanup = cleanup;
+  return () => { if (deletionCleanup === cleanup) deletionCleanup = undefined; };
 }
 
-async function afterDisposal(agentId: string): Promise<void> {
+async function afterDeletion(agentId: string): Promise<void> {
   try {
-    await disposalCleanup?.(agentId);
+    await deletionCleanup?.(agentId);
   } catch (err) {
-    // telemetry-exempt: logged; the helper is disposed either way, and disposed-helper-cleanup tries again after the next start.
-    appLog('core:agent-config', 'warn', 'Could not finish cleaning up after a deleted helper', { meta: { agentId, error: errorText(err) } });
+    // telemetry-exempt: logged; the agent is gone either way, and disposed-helper-cleanup tries again for a helper after the next start.
+    appLog('core:agent-config', 'warn', 'Could not finish cleaning up after a deleted agent', { meta: { agentId, error: errorText(err) } });
   }
 }
 
@@ -5856,7 +5858,7 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
   // A disposed helper never starts again, and the next one gets a new id: free what its sessions kept.
   forgetDelivery(agentId);
   progress?.finished();
-  await afterDisposal(agentId);
+  await afterDeletion(agentId);
 }
 
 /**

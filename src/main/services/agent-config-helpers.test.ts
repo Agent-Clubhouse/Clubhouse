@@ -227,7 +227,7 @@ import {
   deleteDurable,
   deleteUnregister,
   disposeHelper,
-  setDisposalCleanup,
+  setDeletionCleanup,
   flushAllAgentConfigs,
   getDisposeChecks,
   getDurableConfig,
@@ -1472,7 +1472,7 @@ describe('delete cascade', () => {
 
     it('a disposal ends the helper’s connections once it is saved, in a cascade too, and never for one that was refused (#4598)', async () => {
       const saved: unknown[] = [];
-      const undo = setDisposalCleanup(async (id) => { saved.push([id, (await getDurableConfig(PROJECT_PATH, id))?.disposedAt]); });
+      const undo = setDeletionCleanup(async (id) => { saved.push([id, (await getDurableConfig(PROJECT_PATH, id))?.disposedAt]); });
       try {
         seedFamily({ durable_2_h: {}, durable_3_a: {}, durable_4_b: {}, durable_5_dirty: { dirty: 1 } });
         expect(await disposeHelper(PROJECT_PATH, 'durable_5_dirty')).toMatchObject({ ok: false });
@@ -1485,7 +1485,7 @@ describe('delete cascade', () => {
     });
 
     it('a helper stays deleted when its connections could not be ended (#4598)', async () => {
-      const undo = setDisposalCleanup(async () => { throw new Error('ENOSPC'); });
+      const undo = setDeletionCleanup(async () => { throw new Error('ENOSPC'); });
       try {
         seedFamily({ durable_2_h: {} });
         expect(await disposeHelper(PROJECT_PATH, 'durable_2_h')).toMatchObject({ ok: true, message: 'Deleted' });
