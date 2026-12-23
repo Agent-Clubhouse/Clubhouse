@@ -48,8 +48,13 @@ vi.mock('../dispatcher/dispatcher-service', () => ({
 }));
 
 import { publishAppEvent } from '../app-event-bus';
+import { appLog } from '../log-service';
+import { deliverHelperUpdate } from '../clubhouse-mcp/tools/helper-delivery';
+import { deliverToDispatcher } from '../clubhouse-mcp/tools/dispatcher-delivery';
+import { SubmitUnconfirmedError } from '../agent-runtime/submit-unconfirmed';
+import { AgentWaitingError, TypedNotSubmittedError } from '../agent-runtime/terminal-input-guard';
 import {
-  OWNER_ASLEEP_REPORT_MS, deliverToOwner, resolveHelperOwner, startOwnerDelivery, stopOwnerDelivery,
+  MAX_UNCONFIRMED_SENDS, OWNER_ASLEEP_REPORT_MS, deliverToOwner, resolveHelperOwner, startOwnerDelivery, stopOwnerDelivery,
 } from './owner-delivery';
 import {
   flushOwnerInbox, listPending, wasReported, _reloadOwnerInboxForTesting, _setOwnerInboxDepsForTesting,
@@ -122,7 +127,7 @@ describe('deliverToOwner', () => {
     running.add('orch');
     publishAppEvent({ type: 'agent.awake', agentId: 'orch' });
     await vi.waitFor(() => expect(sent.updates).toHaveLength(1));
-    expect(sent.updates[0].text).toContain('While you were asleep, 2 things came in');
+    expect(sent.updates[0].text).toContain('These 2 things were kept until you could take them, about your helpers:');
     expect(sent.updates[0].text).toContain('tap!');
     expect(sent.updates[0].text).toContain('report');
     expect(listPending()).toEqual([]);
@@ -149,6 +154,116 @@ describe('deliverToOwner', () => {
     publishAppEvent({ type: 'agent.awake', agentId: 'orch' });
     await vi.waitFor(() => expect(sent.updates).toHaveLength(1));
     expect(listPending()).toEqual([]);
+  });
+});
+
+describe('an item its owner may already have', () => {
+  const REPEAT = 'This may repeat a message you already have.';
+  const report = (text = 'report') => deliverToOwner('orch', { kind: 'message', text, helperId: 'h1' });
+  const turnEnds = async () => {
+    publishAppEvent({ type: 'turn.ended', agentId: 'orch', via: 'hook', outcome: 'completed' });
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  /** Sends that end with `error` instead of 'delivered', while `failing.on`. */
+  const failing = { on: true, error: (): Error => new SubmitUnconfirmedError('orch'), sends: [] as string[] };
+  let restore = () => {};
+
+  beforeEach(() => {
+    Object.assign(failing, { on: true, error: () => new SubmitUnconfirmedError('orch'), sends: [] });
+    vi.mocked(appLog).mockClear();
+    const real = vi.mocked(deliverHelperUpdate).getMockImplementation()!;
+    restore = () => { vi.mocked(deliverHelperUpdate).mockImplementation(real); };
+    vi.mocked(deliverHelperUpdate).mockImplementation(async (...args) => {
+      failing.sends.push(args[1]);
+      if (failing.on) throw failing.error();
+      return real(...args);
+    });
+    running.add('orch');
+    startOwnerDelivery();
+  });
+  afterEach(() => restore());
+
+  it.each([
+    ['unconfirmed', () => new SubmitUnconfirmedError('orch')],
+    ['typed but not submitted', () => new TypedNotSubmittedError('orch')],
+  ] as const)('is sent again as a possible repeat after a send that was %s, even after a restart', async (_name, error) => {
+    failing.error = error;
+    expect(await report()).toBe('queued');
+    await flushOwnerInbox();
+    _reloadOwnerInboxForTesting();
+    failing.on = false;
+    await turnEnds();
+    expect(sent.updates).toEqual([{ to: 'orch', text: expect.stringContaining(`${REPEAT}\nreport`) }]);
+    expect(listPending()).toEqual([]);
+    await turnEnds();
+    expect(sent.updates).toHaveLength(1);
+  });
+
+  it('carries no such line, and no limit, when nothing was typed', async () => {
+    failing.error = () => new AgentWaitingError('orch');
+    await report();
+    for (let i = 0; i < MAX_UNCONFIRMED_SENDS + 2; i++) await turnEnds();
+    failing.on = false;
+    await turnEnds();
+    expect(sent.updates).toHaveLength(1);
+    expect(sent.updates[0].text).toContain('report');
+    expect(sent.updates[0].text).not.toContain(REPEAT);
+  });
+
+  it('marks every item of a combined send that ended unconfirmed, and not one added since', async () => {
+    failing.error = () => new AgentWaitingError('orch');
+    await report('one');
+    await report('two');
+    failing.error = () => new SubmitUnconfirmedError('orch');
+    await turnEnds();
+    failing.error = () => new AgentWaitingError('orch');
+    await report('three');
+    failing.on = false;
+    await turnEnds();
+    expect(sent.updates).toHaveLength(1);
+    expect(sent.updates[0].text).toContain(`${REPEAT}\none\n\n${REPEAT}\ntwo\n\nthree`);
+  });
+
+  it('stops after the limit, keeps the item and logs it, then tries once per wake', async () => {
+    await report();
+    for (let i = 0; i < 10; i++) await turnEnds();
+    expect(failing.sends).toHaveLength(MAX_UNCONFIRMED_SENDS);
+    expect(listPending()).toEqual([expect.objectContaining({ text: 'report', unconfirmed: MAX_UNCONFIRMED_SENDS })]);
+    expect(vi.mocked(appLog).mock.calls.filter((c) => c[2].includes('several times without confirmation'))).toHaveLength(1);
+
+    // A newer item still goes, without the held one.
+    failing.error = () => new AgentWaitingError('orch');
+    await report('newer');
+    failing.on = false;
+    await turnEnds();
+    expect(sent.updates).toHaveLength(1);
+    expect(sent.updates[0].text).toContain('newer');
+    expect(sent.updates[0].text).not.toContain('report');
+
+    publishAppEvent({ type: 'agent.awake', agentId: 'orch' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.updates).toHaveLength(2);
+    expect(sent.updates[1].text).toContain(`${REPEAT}\nreport`);
+    expect(listPending()).toEqual([]);
+  });
+
+  it('loads and sends an item saved without the count', async () => {
+    fs.writeFileSync(path.join(dir, 'inbox.json'), JSON.stringify({ version: 1, routed: [], reported: [],
+      pending: [{ id: 'oi_old', ownerId: 'orch', kind: 'message', text: 'saved before', at: Date.now() }] }));
+    _reloadOwnerInboxForTesting();
+    failing.on = false;
+    await turnEnds();
+    expect(sent.updates).toHaveLength(1);
+    expect(sent.updates[0].text).toContain('saved before');
+    expect(sent.updates[0].text).not.toContain(REPEAT);
+  });
+
+  it('is marked for the Dispatcher too', async () => {
+    vi.mocked(deliverToDispatcher).mockRejectedValueOnce(new SubmitUnconfirmedError('disp'));
+    expect(await deliverToOwner('disp', { kind: 'message', text: 'report', helperId: 'h1' })).toBe('queued');
+    publishAppEvent({ type: 'agent.awake', agentId: 'disp' });
+    await vi.waitFor(() => expect(sent.dispatcher).toHaveLength(1));
+    expect(sent.dispatcher[0]).toMatchObject({ text: expect.stringContaining(`${REPEAT}\nreport`), routed: [{ fromClubhouse: true, text: REPEAT }, { fromClubhouse: true, text: 'report' }] });
   });
 });
 

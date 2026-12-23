@@ -373,7 +373,7 @@ describe('routeHelperQuestion', () => {
     await drainOwner('orch');
     await flushHelperUpdates('orch');
     expect(woken.sent).toHaveLength(1);
-    expect(woken.sent[0]).toContain('While you were asleep');
+    expect(woken.sent[0]).toContain('This was kept until you could take it, about your helpers:');
     const id = /requestId "(hq_[a-z0-9]+)"/.exec(woken.sent[0])?.[1];
     expect(listPending()).toEqual([]);
     const result = await callTool('orch', 'answer_helper_question', { requestId: id, answer: 'dev' });
