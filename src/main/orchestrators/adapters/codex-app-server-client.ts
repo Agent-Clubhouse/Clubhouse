@@ -1,5 +1,6 @@
 import { tel } from '../../telemetry/facade';
 import { LogRedactor } from '../../../shared/log-redaction';
+import { errorText } from '../../../shared/error-text';
 import { spawn, type ChildProcess } from 'child_process';
 import { stopStructuredChild } from './stop-structured-child';
 import { cleanInheritedEnv, cleanSpawnEnv } from '../../util/shell';
@@ -535,7 +536,7 @@ export class CodexAppServerClient {
     } else if (returned && typeof (returned as Promise<void>).then === 'function') {
       (returned as Promise<void>).then(undefined, (err: unknown) => {
         this.log('error', 'Codex onCodexServerRequest handler rejected', {
-          error: err instanceof Error ? err.message : String(err),
+          error: errorText(err),
         });
         failIfOpen();
       });
@@ -559,7 +560,7 @@ export class CodexAppServerClient {
     } catch (err) {
       tel.exception(Object.assign(new Error('codex_consumer_handler_failed'), { stack: undefined }), { origin: 'main', handled: true });
       this.log('error', `Codex ${name} handler threw`, {
-        error: err instanceof Error ? err.message : String(err),
+        error: errorText(err),
       });
       return false;
     }

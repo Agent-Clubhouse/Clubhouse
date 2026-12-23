@@ -94,6 +94,8 @@ import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { IPC } from '../../../shared/ipc-channels';
 import { appLog } from '../log-service';
+import { errorText } from '../../../shared/error-text';
+import { logFailure } from '../log-failure';
 import { ChatMediaPolicy } from './chat-media';
 import { withSentFileAttachments } from './chat-sent-files';
 import { isConcealedTool } from './concealed-tools';
@@ -774,7 +776,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (this.session === session) {
         streamFailed = true;
         const owns = this.opts.installationOwnsOutput;
-        const message = owns ? INSTALLATION_STREAM_FAILURE : err instanceof Error ? err.message : String(err);
+        const message = owns ? INSTALLATION_STREAM_FAILURE : errorText(err);
         await this.emit({ type: 'error', data: { code: 'driver_stream_failed', message, fatal: true } },
           owns ? session : undefined);
         // Don't leave the CLI running behind a session we're about to end.
@@ -956,7 +958,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       try { await callback('uncertain', meta); }
       catch (err) {
         // telemetry-exempt: logged locally; the warning still goes out, but the receipt may not be durable.
-        appLog('core:chat', 'error', 'Could not record an uncertain Action queue receipt', { meta: { agentId: this.agentId, messageId: item.messageId, error: err instanceof Error ? err.message : String(err) } });
+        appLog('core:chat', 'error', 'Could not record an uncertain Action queue receipt', { meta: { agentId: this.agentId, messageId: item.messageId, error: errorText(err) } });
       }
     }
     const messageIds = [item.messageId];
@@ -1527,9 +1529,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       route = await this.opts.routeQuestion(question);
     } catch (err) {
       // telemetry-exempt: logged; the question falls back to the user
-      appLog('core:chat', 'warn', 'Question routing failed; asking the user', {
-        meta: { agentId: this.agentId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:chat', 'Question routing failed; asking the user', err, { agentId: this.agentId });
     }
     // Gone while routing (answered, or the session ended or was cleared).
     if (!this.questions.has(question.requestId)) return;
@@ -2530,7 +2530,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     try { callback(delivery); }
     catch (err) {
       // telemetry-exempt: receipt failures are logged locally and must not interrupt delivery
-      appLog('core:chat', 'error', 'Could not record an Action queue receipt', { meta: { agentId: this.agentId, messageId: item.messageId, error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:chat', 'error', 'Could not record an Action queue receipt', { meta: { agentId: this.agentId, messageId: item.messageId, error: errorText(err) } });
     }
   }
 
@@ -2583,7 +2583,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.queueExpiryTimer = setTimeout(() => {
       this.queueExpiryTimer = undefined;
       void this.dropQueued((item) => item.expiresAt !== undefined && item.expiresAt <= this.now(), 'expired', true).catch((err) => {
-        appLog('core:chat', 'error', 'Could not publish expired Action messages', { meta: { agentId: this.agentId, error: err instanceof Error ? err.message : String(err) } });
+        appLog('core:chat', 'error', 'Could not publish expired Action messages', { meta: { agentId: this.agentId, error: errorText(err) } });
       }).finally(() => this.armQueueExpiry());
     }, Math.max(0, due - this.now()));
     this.queueExpiryTimer.unref?.();
@@ -2744,7 +2744,7 @@ export class ChatAgentRuntime implements AgentRuntime {
    */
   private async failAfterHandOff(session: ChatDriverSession, error: unknown): Promise<void> {
     if (this.session !== session || this.ended) return;
-    const message = this.opts.installationOwnsOutput ? INSTALLATION_STREAM_FAILURE : error instanceof Error ? error.message : String(error);
+    const message = this.opts.installationOwnsOutput ? INSTALLATION_STREAM_FAILURE : errorText(error);
     this.session = undefined;
     this.failing = true;
     this.retireSession(session, 'session_close', 'error');
@@ -2988,7 +2988,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (next.voiceContext) this.voiceTranscript.restore(next.voiceContext);
       // telemetry-exempt: shown to the user as a notice below.
       await this.emitQueueState([next.messageId], 'failed');
-      const reason = this.opts.installationOwnsOutput ? 'delivery failed' : err instanceof Error ? err.message : String(err);
+      const reason = this.opts.installationOwnsOutput ? 'delivery failed' : errorText(err);
       await this.emit({ type: 'notice', data: { level: 'warn', code: 'queued_send_failed', message: `A queued message could not be sent: ${reason}` } });
       return 'next';
     } finally {
@@ -3535,7 +3535,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (!this.nativeSessionId) {
           await this.addNotice({ level: 'warn', code: 'context_clear_failed', message: 'Could not start a new session. Waking this agent may resume the previous conversation.' });
         }
-        await this.end('error', 1, this.opts.installationOwnsOutput ? undefined : err instanceof Error ? err.message : String(err));
+        await this.end('error', 1, this.opts.installationOwnsOutput ? undefined : errorText(err));
       }
       throw err;
     } finally {
@@ -3782,9 +3782,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     } catch (err) {
       // telemetry-exempt: logged; a request still open is asked as usual, a closed one needs no answer
       const failure = this.telemetryExportDisplay.permissionError(requestId, err);
-      appLog('core:chat', 'warn', 'Could not deny an unattended permission request', {
-        meta: { agentId: this.agentId, requestId, error: failure instanceof Error ? failure.message : String(failure) },
-      });
+      logFailure('core:chat', 'Could not deny an unattended permission request', failure, { agentId: this.agentId, requestId });
       return !this.permissionRequests.has(requestId);
     }
     // The session ended or was replaced meanwhile: nothing more to say in it.
@@ -4030,7 +4028,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       const sessionId = this.sessionId;
       const prepared = await this.media.apply(draft).catch((err: unknown) => {
         // Never lose the event: write it without its images instead.
-        appLog('core:chat', 'warn', 'Chat media step failed', { meta: { agentId: this.agentId, error: err instanceof Error ? err.message : String(err) } });
+        logFailure('core:chat', 'Chat media step failed', err, { agentId: this.agentId });
         return this.media.withoutMedia(draft);
       });
       if (!prepared) return;
@@ -4061,7 +4059,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         await appendChatEvent(event);
       } catch (err) { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */
         appLog('core:chat', 'error', 'Transcript append failed', {
-          meta: { agentId: this.agentId, error: err instanceof Error ? err.message : String(err) },
+          meta: { agentId: this.agentId, error: errorText(err) },
         });
       }
       if (stale?.()) return;
@@ -4241,9 +4239,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         }
         if (scoped) return;
         const failure = this.telemetryExportDisplay.permissionError(chatRequestId, err);
-        appLog('core:chat', 'warn', 'Applying queued permission decision failed', {
-          meta: { agentId: this.agentId, requestId: chatRequestId, error: failure instanceof Error ? failure.message : String(failure) },
-        });
+        logFailure('core:chat', 'Applying queued permission decision failed', failure, { agentId: this.agentId, requestId: chatRequestId });
       }
     });
   }

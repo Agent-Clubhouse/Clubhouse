@@ -17,6 +17,7 @@ import type { CheckpointTurn, ChangesResult, RevertResult } from '../../../share
 export type { CheckpointTurn, ChangesResult };
 import { agentRegistry } from '../agent-registry';
 import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { getAgentRuntime } from './index';
 import {
   inspectCheckpointTree,
@@ -78,10 +79,6 @@ async function neighbours(agentId: string, root: string): Promise<string[]> {
   return [...out];
 }
 
-function warn(message: string, meta: Record<string, unknown>, err: unknown): void {
-  appLog('core:chat', 'warn', message, { meta: { ...meta, error: err instanceof Error ? err.message : String(err) } });
-}
-
 /**
  * Snapshot the working tree right before a prompt goes to the CLI, so the
  * turn's start checkpoint can't include the agent's first edits. The chat
@@ -95,7 +92,7 @@ export async function captureBeforePrompt(agentId: string): Promise<void> {
   if (!root) return;
   const snapshot = createCheckpoint(root, pendingRef(agentId), 'Clubhouse checkpoint: before prompt')
     .catch((err): undefined => {
-      warn('Pre-prompt checkpoint failed', { agentId }, err);
+      logFailure('core:chat', 'Pre-prompt checkpoint failed', err, { agentId });
       return undefined;
     });
   pendingStart.set(agentId, snapshot);
@@ -132,7 +129,7 @@ async function startCheckpoint(agentId: string, turn: OpenTurn): Promise<string 
     await deleteRef(root, pendingRef(agentId));
     return prepared;
   } catch (err) { // telemetry-exempt: logged; a missing checkpoint only costs Changes-panel history
-    warn('Checkpoint failed', { agentId, turnId: turn.turnId, phase: 'start' }, err);
+    logFailure('core:chat', 'Checkpoint failed', err, { agentId, turnId: turn.turnId, phase: 'start' });
     return undefined;
   }
 }
@@ -158,7 +155,7 @@ export function handleChatEventForCheckpoints(event: ChatEvent): void {
       try {
         await markNeighbours(turn.root, agentId, turn);
       } catch (err) { // telemetry-exempt: logged; a missing shared mark only drops the revert warning
-        warn('Checkpoint failed', { agentId, turnId, phase: 'start' }, err);
+        logFailure('core:chat', 'Checkpoint failed', err, { agentId, turnId, phase: 'start' });
       }
     })());
     return;
@@ -177,7 +174,7 @@ export function handleChatEventForCheckpoints(event: ChatEvent): void {
       await createCheckpoint(root, checkpointRef(agentId, sessionId, turnId, 'end'), `Clubhouse checkpoint: end of turn ${turnId}`);
       await pruneCheckpoints(root, agentId, CHECKPOINT_TURNS_KEPT);
     } catch (err) { // telemetry-exempt: logged; a missing checkpoint only costs Changes-panel history
-      warn('Checkpoint failed', { agentId, turnId, phase: 'end' }, err);
+      logFailure('core:chat', 'Checkpoint failed', err, { agentId, turnId, phase: 'end' });
     }
   })());
 }

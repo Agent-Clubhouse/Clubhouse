@@ -27,6 +27,7 @@ import { probeCopilotModels, type ModelProbeContext } from './model-probes';
 import { cliStateDir, homePath, parseModelChoicesFromHelp, validateHookUrl, buildHookCurlCommand, mergeHookEntries, parseJsonlFile } from './shared';
 import { isCopilotClubhouseHookEntry } from './copilot-hooks-document';
 import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import { buildCliSpawnEnv, getShellEnvironment } from '../util/shell';
 import { copilotContextWindowOptions, type ContextWindowOptions } from '../../shared/context-window';
 import type { ListModelsOptions } from './types';
@@ -373,9 +374,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
       return await listCopilotSessions(this.sessionStateDir(), cwd, options);
     } catch (err) {
       tel.exception(Object.assign(new Error('copilot_session_store_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      appLog('core:orchestrator', 'warn', 'Failed to read GHCP session store', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:orchestrator', 'Failed to read GHCP session store', err);
       return [];
     }
   }

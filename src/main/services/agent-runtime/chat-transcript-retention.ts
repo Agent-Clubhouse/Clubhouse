@@ -20,10 +20,10 @@ import * as path from 'path';
 import { Writable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { createGunzip, createGzip } from 'zlib';
-import { errorText } from '../../../shared/error-text';
 import { orIfMissing } from '../../util/missing-file';
 import { agentRegistry } from '../agent-registry';
 import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { chatTranscriptRoot, moveAgentTranscripts, syncDirectory, transcriptPath } from './chat-transcript';
 import { confirmedGone, savedAgents } from './chat-transcript-orphans';
 
@@ -198,7 +198,7 @@ export async function retainArchivedChats(
       if ((await fsp.lstat(left)).mtimeMs < now - DAY) await fsp.rm(left, { recursive: true, force: true });
     } catch (err) {
       // telemetry-exempt: logged; the next pass tries again.
-      appLog('core:chat', 'warn', 'Could not remove what an earlier run left of a deleted helper’s chat', { meta: { name, error: errorText(err) } });
+      logFailure('core:chat', 'Could not remove what an earlier run left of a deleted helper’s chat', err, { name });
     }
   }
   for (const [agentId, deletedAt] of helpers) {
@@ -213,7 +213,7 @@ export async function retainArchivedChats(
     } catch (err) {
       // telemetry-exempt: logged; the chat stays, and the next pass tries again.
       totals.failed++;
-      appLog('core:chat', 'warn', 'Could not archive a deleted helper’s chat', { meta: { agentId, error: errorText(err) } });
+      logFailure('core:chat', 'Could not archive a deleted helper’s chat', err, { agentId });
     }
     await new Promise((resolve) => { setTimeout(resolve, pauseMs); });
   }

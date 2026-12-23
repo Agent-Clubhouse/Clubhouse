@@ -7,6 +7,7 @@ import { orIfMissing } from '../../util/missing-file';
 import { randomUUID } from 'crypto';
 import { app } from 'electron';
 import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { isChatEvent, messageDisplay, type ChatEvent, type ChatSessionSummary } from '../../../shared/chat';
 import type { RuntimeTranscriptPage, RuntimeTranscriptPageOptions } from '../../../shared/chat/runtime';
 import { SESSION_FOLD_TYPES, chatSessionFold, cloneChatSessionFold, foldChatSession, type ChatSessionFold } from '../../../shared/chat/session-folds';
@@ -542,7 +543,7 @@ export async function removeAgentTranscripts(agentId: string): Promise<void> {
     });
   } catch (error) {
     // telemetry-exempt: best-effort cleanup; the agent is deleted either way.
-    appLog('core:chat', 'warn', 'Could not remove a deleted agent\'s chat transcripts', { meta: { agentId, error: error instanceof Error ? error.message : String(error) } });
+    logFailure('core:chat', 'Could not remove a deleted agent\'s chat transcripts', error, { agentId });
   }
 }
 

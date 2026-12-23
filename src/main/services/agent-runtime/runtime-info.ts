@@ -8,12 +8,12 @@
 
 import { resolveLaunchPlan, type LaunchSettings } from '../../../shared/agent-launch-plan';
 import type { AvailableCommand, ChatAgentRuntimeInfo, ChatDriverId, ChatRuntimeSessionMeta } from '../../../shared/chat';
+import { logFailure } from '../log-failure';
 import * as ptyManager from '../pty-manager';
 import { getDurableConfig } from '../agent-config';
 import { readProjectOrchestrator } from '../agent-registry';
 import { getSettings as getChatRuntimeSettings, isChatEnabled } from '../chat-runtime-settings';
 import { getPermissionMode } from '../free-agent-settings';
-import { appLog } from '../log-service';
 import { hasChatStartInFlight } from './chat-spawn';
 import { resolveChatDriver } from './chat-drivers';
 import { getAgentRuntime, isChatAgent } from './index';
@@ -80,9 +80,7 @@ async function willStartInChat(agentId: string, projectPath: string): Promise<bo
     return resolveLaunchPlan(record, settings, { chatCandidates: driver ? [driver.id] : [] }).runtime.willUseChat;
   } catch (err) {
     // telemetry-exempt: a read-only view hint; the spawn reads the same config and reports its own failure.
-    appLog('core:chat', 'warn', 'Could not read the agent config to pick its runtime', {
-      meta: { agentId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:chat', 'Could not read the agent config to pick its runtime', err, { agentId });
     return false;
   }
 }

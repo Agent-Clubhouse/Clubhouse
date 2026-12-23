@@ -22,6 +22,7 @@ import {
   type ChatNonAdmissionCode,
   type ChatSendReceipt,
 } from '../../../shared/chat/runtime';
+import { errorText } from '../../../shared/error-text';
 import { AsyncQueue } from './async-queue';
 import { CodexAppServerClient, NoActiveCodexTurnError, ProcessExitedError, type RpcRequestOptions } from './codex-app-server-client';
 import { CodexChatEventMapper, toCodexInput, toCodexMcpServers } from './codex-chat-events';
@@ -220,7 +221,7 @@ export class CodexChatDriver implements ChatDriver {
       return { handshakeOk: true, cliVersion: parseCodexVersion(info?.userAgent), capabilities: CODEX_CHAT_CAPABILITIES };
     } catch (err) {
       // telemetry-exempt: probe failures are surfaced in the returned handshake result.
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorText(err);
       const missingNode = err instanceof ProcessExitedError && isMissingNodeExit(err.code, client.getStderr());
       const spawnError = err instanceof Error && 'code' in err
         && (err.code === 'ENOENT' || err.code === 'EACCES');
@@ -704,7 +705,7 @@ class CodexChatSession implements ChatDriverSession {
       return (res?.data ?? []).filter((m) => !m.hidden);
     } catch (err) {
       tel.exception(Object.assign(new Error('codex_model_list_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      this.log?.('warn', 'Codex model/list failed; no model menu', { error: err instanceof Error ? err.message : String(err) });
+      this.log?.('warn', 'Codex model/list failed; no model menu', { error: errorText(err) });
       return [];
     }
   }

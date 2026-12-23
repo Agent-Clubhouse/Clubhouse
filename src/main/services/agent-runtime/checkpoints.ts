@@ -36,6 +36,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import type { ChangeStatus, ChangedFile, RevertResult } from '../../../shared/chat-checkpoints';
+import { errorText } from '../../../shared/error-text';
 import { cleanInheritedEnv, cleanSpawnEnv } from '../../util/shell';
 import {
   MAX_SESSION_CONFIG_BYTES,
@@ -110,7 +111,7 @@ async function headFileEntry(root: string, rel: string): Promise<{ mode: string;
   try {
     raw = await git(root, ['ls-tree', '-z', '-l', 'HEAD', '--', rel], { env: LITERAL });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = errorText(err);
     if (MISSING_GIT_PATH_RE.test(message)) return null;
     throw err;
   }
@@ -388,7 +389,7 @@ async function addAll(root: string, env: Record<string, string>, excludedBase: s
       await addOnce(root, env, [...excludedBase, ...repos]);
       return repos;
     } catch (err) {
-      const found = reposWithoutCommits(err instanceof Error ? err.message : String(err)).filter((p) => !repos.includes(p));
+      const found = reposWithoutCommits(errorText(err)).filter((p) => !repos.includes(p));
       if (!found.length) throw err;
       repos.push(...found);
     }
@@ -779,11 +780,11 @@ export function revertChanges(root: string, start: string, end: string, opts: Re
       await restorePaths(root, cleanStart, apply, inStart, beforeEffect);
     } catch (err) {
       if (!admitted) throw err;
-      const reason = err instanceof Error ? err.message : String(err);
+      const reason = errorText(err);
       try {
         await restorePaths(root, before, apply, inBefore, rollbackEffect);
       } catch (rollbackErr) {
-        const rollback = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
+        const rollback = errorText(rollbackErr);
         throw new Error(`Revert failed (${reason}) and so did restoring the backup (${rollback}). Your files are saved in checkpoint ${before}.`);
       }
       throw new Error(`Revert failed and nothing was changed: ${reason}`);

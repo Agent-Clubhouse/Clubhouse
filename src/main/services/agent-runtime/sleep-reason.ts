@@ -13,6 +13,7 @@ import { updateDurableConfig } from '../agent-config';
 import { noteAgentSleepInfo } from '../scribe/event-collector';
 import { noteLastSleepReason } from './last-sleep-reason';
 import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 
 export interface KillRequest {
@@ -89,9 +90,7 @@ export async function recordSleep(projectPath: string, agentId: string, info: Ag
     await outsideRemoteManagementCall(() => updateDurableConfig(projectPath, agentId, { lastSleep: info }));
   } catch (err) {
     // telemetry-exempt: bookkeeping; the renderer already has the reason for this session.
-    appLog('core:agent', 'warn', 'Failed to save sleep reason', {
-      meta: { agentId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:agent', 'Failed to save sleep reason', err, { agentId });
   }
 }
 

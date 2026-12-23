@@ -31,6 +31,7 @@ import { probeClaudeModels, type ModelProbeContext } from './model-probes';
 import { cliStateDir, homePath, validateHookUrl, buildHookCurlCommand, writeTerminalHooksConfig, resolveEncodedPathDir, parseJsonlFile } from './shared';
 import { isClubhouseHookEntry, preserveUnchangedSnapshot } from '../services/config-pipeline';
 import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import { isClaudeModelAlias } from './claude-model-aliases';
 
 const TOOL_VERBS: Record<string, string> = {
@@ -402,16 +403,12 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
             });
           } catch (err) {
             tel.exception(Object.assign(new Error('claude_session_stat_failed'), { stack: undefined }), { origin: 'main', handled: true });
-            appLog('core:orchestrator', 'warn', 'Failed to stat session file', {
-              meta: { file: entry.name, error: err instanceof Error ? err.message : String(err) },
-            });
+            logFailure('core:orchestrator', 'Failed to stat session file', err, { file: entry.name });
           }
         }
       } catch (err) {
         tel.exception(Object.assign(new Error('claude_session_directory_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-        appLog('core:orchestrator', 'warn', 'Failed to read session directory', {
-          meta: { dir, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:orchestrator', 'Failed to read session directory', err, { dir });
       }
     }
 
@@ -492,9 +489,7 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
           }
         } catch (err) {
           tel.exception(Object.assign(new Error('claude_session_entries_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-          appLog('core:orchestrator', 'warn', 'Failed to read session directory entries', {
-            meta: { dirPath, error: err instanceof Error ? err.message : String(err) },
-          });
+          logFailure('core:orchestrator', 'Failed to read session directory entries', err, { dirPath });
         }
       }
     }

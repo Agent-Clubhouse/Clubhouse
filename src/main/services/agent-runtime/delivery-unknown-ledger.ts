@@ -36,6 +36,7 @@ import * as path from 'path';
 import { app } from 'electron';
 import { orIfMissing } from '../../util/missing-file';
 import type { DurableCommit, QueueStateData } from '../../../shared/chat';
+import { errorText } from '../../../shared/error-text';
 
 export interface DeliveryUnknownRecord {
   messageId: string;
@@ -65,7 +66,7 @@ export interface LedgerIo {
 /** The persist failed: nothing new is on disk, so nothing may be published as durable. */
 export class DeliveryUnknownPersistError extends Error {
   constructor(readonly step: 'bound' | 'read' | 'write' | 'rename' | 'flush', readonly error: unknown) {
-    super(`Delivery-unknown record could not be saved (${step}): ${error instanceof Error ? error.message : String(error)}`);
+    super(`Delivery-unknown record could not be saved (${step}): ${errorText(error)}`);
     this.name = 'DeliveryUnknownPersistError';
   }
 }

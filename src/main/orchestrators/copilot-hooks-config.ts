@@ -5,6 +5,7 @@ import { isCopilotHooksDocument, isCopilotClubhouseHookEntry, hasUnrecognizedCop
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { appLog } from '../services/log-service';
+import { errorText } from '../../shared/error-text';
 
 /** Where a moved legacy permissions file goes. Not `.json`, so Copilot doesn't read it. */
 export const LEGACY_PERMISSIONS_BACKUP_SUFFIX = '.clubhouse-permissions-backup';
@@ -51,7 +52,7 @@ async function readCopilotHooksConfigUnlocked(file: string): Promise<Record<stri
     contents = await fsp.readFile(file, 'utf-8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
-    throw new Error(`Cannot read Copilot hooks at ${file}: ${err instanceof Error ? err.message : String(err)}. Fix access and wake the agent again.`);
+    throw new Error(`Cannot read Copilot hooks at ${file}: ${errorText(err)}. Fix access and wake the agent again.`);
   }
   let value: unknown;
   try {
@@ -78,7 +79,7 @@ async function repairLegacyVersionOnlyDocument(file: string, contents: string): 
       check: assertRemoteManagementAuthority,
     });
   } catch (err) {
-    throw new Error(`Cannot repair legacy version-only Copilot hooks at ${file}: ${err instanceof Error ? err.message : String(err)}. Fix file access or replace it with {"version":1,"hooks":{}}, then wake the agent again.`);
+    throw new Error(`Cannot repair legacy version-only Copilot hooks at ${file}: ${errorText(err)}. Fix file access or replace it with {"version":1,"hooks":{}}, then wake the agent again.`);
   }
   appLog('core:orchestrator', 'warn', 'Repaired a version-only Copilot hook file left by pre-0.43 Clubhouse cleanup', { meta: { file } });
   return readCopilotHooksConfigUnlocked(file);
@@ -101,7 +102,7 @@ async function moveLegacyPermissionsAside(file: string, contents: string): Promi
     await fsp.rename(file, backup);
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return readCopilotHooksConfigUnlocked(file);
-    throw new Error(`Copilot hooks at ${file} hold only allow/deny rules written by an earlier Clubhouse, which Copilot rejects, and Clubhouse could not move them aside: ${err instanceof Error ? err.message : String(err)}. Move or delete the file, then wake the agent again.`);
+    throw new Error(`Copilot hooks at ${file} hold only allow/deny rules written by an earlier Clubhouse, which Copilot rejects, and Clubhouse could not move them aside: ${errorText(err)}. Move or delete the file, then wake the agent again.`);
   }
   appLog('core:orchestrator', 'warn', 'Moved an invalid Copilot hook file written by an earlier Clubhouse aside', { meta: { file, backup } });
   return null;

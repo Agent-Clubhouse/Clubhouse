@@ -33,6 +33,7 @@ import { isInjectedClubhouseBridge } from '../services/clubhouse-mcp/injection';
 import { cliStateDir, homePath, testModelProbesDisabled, validateHookUrl, buildHookCurlCommand, parseJsonlFile } from './shared';
 import { getShellEnvironment, refreshShellEnvironment } from '../util/shell';
 import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import { stripTerminalEscapes } from '../../shared/terminal-text';
 
 /** Format a string as a TOML value (double-quoted). */
@@ -824,9 +825,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       files = await this.collectRolloutFiles(sessionsDir);
     } catch (err) {
       tel.exception(Object.assign(new Error('codex_session_scan_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      appLog('core:orchestrator', 'warn', 'Failed to scan Codex session store', {
-        meta: { sessionsDir, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:orchestrator', 'Failed to scan Codex session store', err, { sessionsDir });
       return [];
     }
 

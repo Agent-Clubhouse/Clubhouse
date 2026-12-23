@@ -24,6 +24,7 @@ import type { ChatEventDraft, ChatImage, ContentBlock } from '../../../shared/ch
 import { CHAT_MEDIA_MAX_BYTES, CHAT_MEDIA_MAX_PIXELS, CHAT_MEDIA_TYPES, isMediaRef, mediaDimensions, sniffMediaType } from '../../../shared/chat';
 import { agentMediaDir } from './chat-transcript';
 import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { scheduleChatMediaPrune, touchChatMedia } from './chat-media-retention';
 
 /** More images than this on one event are dropped. */
@@ -297,7 +298,7 @@ export class ChatMediaPolicy {
         stored = bytes && await storeMedia(this.opts.agentId, bytes);
       } catch (err) {
         // telemetry-exempt: the echo only loses its thumbnail; logged locally.
-        appLog('core:chat', 'warn', 'Could not store a sent image', { meta: { agentId: this.opts.agentId, error: err instanceof Error ? err.message : String(err) } });
+        logFailure('core:chat', 'Could not store a sent image', err, { agentId: this.opts.agentId });
       }
       out.push(stored?.mediaRef ? { ...block, mediaRef: stored.mediaRef, ...(stored.width && stored.height && { width: stored.width, height: stored.height }) } : block);
     }
@@ -312,7 +313,7 @@ export class ChatMediaPolicy {
         if (stored) out.push(stored);
       } catch (err) {
         // telemetry-exempt: a missing image only loses its thumbnail; logged locally.
-        appLog('core:chat', 'warn', 'Could not store a chat image', { meta: { agentId: this.opts.agentId, error: err instanceof Error ? err.message : String(err) } });
+        logFailure('core:chat', 'Could not store a chat image', err, { agentId: this.opts.agentId });
       }
     }
     return out;

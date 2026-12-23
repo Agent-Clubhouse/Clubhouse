@@ -36,6 +36,8 @@ import { resolveAgentMcpServers } from '../agent-mcp-servers';
 import { touchSessionEntry } from '../agent-config';
 import { broadcastAgentExit } from '../agent-exit-broadcast';
 import { appLog } from '../log-service';
+import { errorText } from '../../../shared/error-text';
+import { logFailure } from '../log-failure';
 import { resolveLaunchRuntimePreference } from './launch-runtime-preference';
 import { isGraduatedFeatureOn } from '../experimental-settings';
 import { RICH_CHAT_CONTENT_FLAG } from '../../../shared/chat';
@@ -446,9 +448,7 @@ export async function tryStartChatAgent(
   try {
     binaryPath = provider.getBinaryPath();
   } catch (err) {
-    appLog('core:chat', 'warn', 'CLI binary not found for chat; using the terminal', {
-      meta: { agentId: params.agentId, provider: provider.id, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:chat', 'CLI binary not found for chat; using the terminal', err, { agentId: params.agentId, provider: provider.id });
     recordBreadcrumb('error', `chat.binary_missing.${codePart(provider.id)}`);
     facts.reason = 'binary_missing';
     if (params.installation || chatFailsExplicitly(provider.id)) {
@@ -715,9 +715,7 @@ async function runChatStart(
         if (injectFile) configPipeline.restoreForAgent(params.agentId);
         throw new MobileControlError('managed_mcp_unavailable');
       }
-      appLog('core:mcp', 'warn', 'MCP bridge injection skipped for chat agent', {
-        meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'MCP bridge injection skipped for chat agent', err, { agentId: params.agentId });
     }
     if (params.strictManagedMcp && mcpPort <= 0) {
       if (injectFile) configPipeline.restoreForAgent(params.agentId);
@@ -778,9 +776,7 @@ async function runChatStart(
       };
       // Tracked so quit and update wait for it before the final config flush (#2053).
       trackSessionCapture(params.agentId, outsideRemoteManagementCall(() => touchSessionEntry(params.projectPath, params.agentId, id, provider.id)).then(() => captured('captured'), (err) => {
-        appLog('core:chat', 'warn', 'Failed to persist native session id', {
-          meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:chat', 'Failed to persist native session id', err, { agentId: params.agentId });
         noteSessionCaptureFailure(params.agentId);
         captured('persist_failed');
       }));
@@ -971,7 +967,7 @@ async function runChatStart(
         await cleanupGuardFailure();
         throw err;
       }
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorText(err);
       appLog('core:chat', 'warn', 'Chat start failed', { meta: { agentId: params.agentId, driver: driver.id, error: new LogRedactor([], [params.mission ?? '', params.systemPrompt ?? '']).text(message), sessionStarted } });
       recordBreadcrumb('error', `chat.start_failed.${codePart(driver.id)}`);
       const code = errorCodeOf(err);
