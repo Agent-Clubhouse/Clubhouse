@@ -96,9 +96,9 @@ describe('pluginStore', () => {
     });
 
     it('refuses a reserved built-in id even while that built-in is not registered', () => {
-      expect(getState().registerPlugin({ ...testManifest, id: 'goobers' }, 'community', '/path')).toBe(false);
-      expect(getState().plugins.goobers).toBeUndefined();
-      expect(getState().registerPlugin({ ...testManifest, id: 'goobers' }, 'builtin', '')).toBe(true);
+      expect(getState().registerPlugin({ ...testManifest, id: 'browser' }, 'community', '/path')).toBe(false);
+      expect(getState().plugins.browser).toBeUndefined();
+      expect(getState().registerPlugin({ ...testManifest, id: 'browser' }, 'builtin', '')).toBe(true);
     });
   });
 

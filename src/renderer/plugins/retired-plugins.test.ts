@@ -71,20 +71,20 @@ describe('retired-plugins', () => {
     });
   });
 
-  describe('Review, removed with its saved data kept (#5495)', () => {
-    it('sends a Review view to agents', () => {
-      expect(migrateRetiredExplorerTab('plugin:review')).toBe('agents');
-      expect(migrateRetiredExplorerTab('plugin:app:review')).toBe('agents');
+  describe.each(['review', 'goobers'])('%s, removed with its saved data kept (#5495, #4720)', (removed) => {
+    it('sends its view to agents', () => {
+      expect(migrateRetiredExplorerTab(`plugin:${removed}`)).toBe('agents');
+      expect(migrateRetiredExplorerTab(`plugin:app:${removed}`)).toBe('agents');
     });
 
     it('leaves it in a saved enabled list, so nothing on disk is rewritten', () => {
-      expect(stripRetiredPluginIds(['review', 'terminal'])).toEqual({ ids: ['review', 'terminal'], changed: false });
+      expect(stripRetiredPluginIds([removed, 'terminal'])).toEqual({ ids: [removed, 'terminal'], changed: false });
     });
 
     it('keeps the view of a registered plugin that uses the id', () => {
-      expect(migrateRetiredExplorerTab('plugin:app:review', (id) => id === 'review')).toBe('plugin:app:review');
-      expect(isDroppedBuiltin('review', (id) => id === 'review')).toBe(false);
-      expect(isDroppedBuiltin('review', () => false)).toBe(true);
+      expect(migrateRetiredExplorerTab(`plugin:app:${removed}`, (id) => id === removed)).toBe(`plugin:app:${removed}`);
+      expect(isDroppedBuiltin(removed, (id) => id === removed)).toBe(false);
+      expect(isDroppedBuiltin(removed, () => false)).toBe(true);
     });
   });
 

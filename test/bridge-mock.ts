@@ -1123,18 +1123,6 @@ export function createBridgeMock() {
       add: async () => ({ ok: false as const, code: 'off' as const, message: 'Group voice calls are off.' }),
       legMediaLost: async () => ({ ok: false as const, code: 'not_owner' as const, message: '' }),
     },
-    goobers: {
-      getState: async () => null,
-      validateRoot: async () => ({ ok: false }),
-      connect: asyncNoop,
-      disconnect: asyncNoop,
-      listRuns: async () => null,
-      daemonStart: async () => null,
-      daemonStop: async () => null,
-      onStateChanged: () => noop,
-      onDataInvalidated: () => noop,
-      onSettingsChanged: () => noop,
-    },
     hookServer: {
       onAgentsNeedRestart: () => noop,
     },

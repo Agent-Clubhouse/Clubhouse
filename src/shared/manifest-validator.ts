@@ -22,7 +22,7 @@ export const RESERVED_APP_VIEW_IDS: readonly string[] = ['group-projects', 'canv
  * built-in registry; builtin-manifest-ids.test.ts keeps the two in step.
  */
 export const RESERVED_BUILTIN_PLUGIN_IDS: readonly string[] = [
-  'terminal', 'files', 'browser', 'git', 'canvas', 'group-project', 'sticky-note', 'goobers',
+  'terminal', 'files', 'browser', 'git', 'canvas', 'group-project', 'sticky-note',
 ];
 
 /**

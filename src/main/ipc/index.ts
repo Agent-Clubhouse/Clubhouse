@@ -27,7 +27,6 @@ import { registerGroupProjectHandlers } from './group-project-handlers';
 import { registerAnnexClientHandlers } from './annex-client-handlers';
 import { registerMarketplaceHandlers } from './marketplace-handlers';
 import { registerSettingsHandlers } from './settings-handlers';
-import { registerGoobersHandlers } from './goobers-handlers';
 import { registerVoiceHandlers } from './voice-handlers';
 import { registerVoiceRemoteHandlers } from './voice-remote-handlers';
 import { registerVoiceGroupHandlers } from './voice-group-handlers';
@@ -126,7 +125,6 @@ export function registerAllHandlers(): void {
   // After the group-project lifecycle listener is attached, so restored
   // group-project wires post their joins and start polling.
   restorePersistedBindings();
-  registerGoobersHandlers();
   registerVoiceHandlers();
   registerVoiceRemoteHandlers();
   registerVoiceGroupHandlers();

@@ -39,7 +39,6 @@ describe('eslint ignores configuration', () => {
   it.each([
     'src/main/orchestrators/adapters/codex-protocol/generated-meta.ts',
     'src/main/services/managed-agents/builtin-text/index.ts',
-    'src/shared/goobers-api-types.ts',
   ])('ignores the existing generated target %s through ESLint itself', async file => {
     expect(fs.existsSync(path.join(root, file))).toBe(true);
     expect(ignores).toContain(file);

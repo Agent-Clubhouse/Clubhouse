@@ -95,7 +95,6 @@ function FolderSettingEditor({ host, row, label, generation, connected, stale, a
   const id = `remote-folder-${key.length}-${row.revision.slice(0, 8)}`;
   return <SettingsField label={row.label} htmlFor={id}
     help={<span>{row.scope === 'App' ? row.description : `${row.scope}${row.description ? `. ${row.description}` : ''}`}
-      {row.check && <span className={row.check.ok ? 'text-ctp-success' : 'text-ctp-error'}> {row.check.ok ? 'The host found a Goobers instance root here.' : row.check.message ?? 'The host did not find a Goobers instance root here.'}</span>}
       {message && <span role="status"> {message}{stale && ' Reading the settings again failed.'}</span>}
       {error && <span role="alert" className="text-ctp-error"> {error}</span>}
       {held && !busy && <span> Check the original outcome before saving this setting again. If it cannot be checked, reload the app to save again.</span>}

@@ -24,7 +24,6 @@ import {
   isClipboardCompatPlatform,
   SECURITY_SETTINGS,
 } from '../../shared/settings-definitions';
-import { goobersService } from '../services/goobers-service';
 import { chatIdleSettings } from '../services/chat-idle-settings';
 
 export { CLIPBOARD_SETTINGS, EDITOR_SETTINGS, SECURITY_SETTINGS };
@@ -58,8 +57,4 @@ export function registerSettingsHandlers(): void {
   editorSettings.register();
   securitySettings.register();
   chatIdleSettings.register();
-  // Goobers settings must be readable/savable even before the panel ever
-  // subscribes to the service (spec §4.1) — a settings UI needs them
-  // immediately, independent of the idle-until-subscribed gate (§7.7).
-  goobersService.registerSettings();
 }

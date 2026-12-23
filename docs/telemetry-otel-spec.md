@@ -493,7 +493,7 @@ Failures here often come back as return values (`false`, `[]`) rather than excep
 
 ### 4.10 Plugins: built-in and community (`renderer/plugins/plugin-loader.ts`)
 
-**Plugin identity attribute.** `c.plugin.ref` is the raw plugin ID **only** when the plugin is built-in, or listed in the cached official registry with `official:true` and no `marketplaceId`. Otherwise it is `hmac(id)`. `c.plugin.origin ∈ {builtin, official_registry, custom_marketplace, preview, sideloaded}` always accompanies it. The built-ins are `terminal`, `files`, `browser`, `git`, `canvas`, `review`, `group-project`, `sticky-note`, `goobers`.
+**Plugin identity attribute.** `c.plugin.ref` is the raw plugin ID **only** when the plugin is built-in, or listed in the cached official registry with `official:true` and no `marketplaceId`. Otherwise it is `hmac(id)`. `c.plugin.origin ∈ {builtin, official_registry, custom_marketplace, preview, sideloaded}` always accompanies it. The built-ins are `terminal`, `files`, `browser`, `git`, `canvas`, `review`, `group-project`, `sticky-note`.
 
 **As implemented (Phase 5a).** `c.plugin.ref` is an enum: a built-in ID, or `other`. Any other plugin is identified by `c.plugin.id_hash` (salted HMAC, spans only), so hashes never share a key with raw IDs. `c.plugin.origin` is `builtin`, `marketplace` or `sideloaded` for now. The renderer knows the plugin source but not the registry flags, so the official-registry split, and raw IDs for official plugins, follow when the marketplace instrumentation lands (Phase 5b). `c.plugin.api_version` is the manifest's `engine.api` as a string (`0.9`); unsupported versions report `other`. `c.plugin.activate` is only emitted for real attempts: not for already-active contexts, blocked statuses, or an errored plugin whose retry is still backing off. `c.plugin.protocol.requests` carries `c.plugin.protocol.result`.
 
@@ -570,28 +570,9 @@ The 7 errors and 31 warnings in §2.1 (identity request errors, WS errors, heart
 - `c.annex.frames.over_limit` counts frames over the 8 MiB per-frame limit, by `c.annex.event.type` and `c.annex.frame.action`: `fallback`, which includes a `canvas:state` marker and a `frame:omitted`, or `sent_over_limit` for a type with no fallback.
 - `c.annex.snapshots` counts each snapshot by `c.annex.snapshot.result`: `ok`, `icons_left_out`, `canvas_omitted`, `icons_dropped`, `over_mobile_limit`, `build_failed` or `send_failed`. Histograms `c.annex.snapshot.bytes` and `c.annex.snapshot.icon_bytes` (split by `c.annex.snapshot.trigger`, `connect` or `refresh`), `c.annex.snapshot.icons`, `c.annex.snapshot.icons_left_out` and `c.annex.snapshot.items` give its sizes. No image data.
 
-### 4.13 Goobers (`goobers-*.ts`)
+### 4.13 Goobers (removed)
 
-| Instrument | Notes | Level |
-|---|---|---|
-| `c.goobers.activate` | `subscribe()` → first liveness result | S |
-| `c.goobers.liveness` state-change event | only **on transition**, not per poll. `c.goobers.state ∈ {not_running, starting, unknown, running, recovering}`; `error.type ∈ {non_loopback_address, unexpected_readyz_status, identity_check_failed, auth_required, recovery_stalled, degraded}` | S |
-| `c.goobers.polls` counter, `c.goobers.poll.skipped` counter, `c.goobers.poll.duration` histogram | the 5 s / 30 s poll loop. **No spans.** | D |
-| `c.goobers.daemon.start` / `.stop` | `goobers-daemon.ts:133`, `:197`. `c.outcome`; `error.type ∈ {lock_contention, exited_before_ready, ready_timeout, binary_not_found, binary_not_executable, invalid_root}` | S |
-| `c.goobers.sse.connect` | with `c.sse.terminal_reason ∈ {auth_required, no_read_model, schema_changed}`; reconnect counter | S |
-
-**As shipped in Phase 6b:**
-
-- **Codes keep the code's spelling.** Enum values use hyphens (`not-running`, `auth-required`, `recovery-stalled`). There is no `recovering` daemon state: recovery is `starting` with error code `recovering`. Only codes are exported, never messages, because those interpolate the instance root, the daemon address and instance ids.
-- **`c.goobers.liveness`** is an event on any change of (`c.goobers.state`, `c.goobers.connection`, `c.goobers.error`), measured around every liveness probe (`refreshConnectionOnce`).
-- **`c.goobers.activate`** runs from activation to the end of the first reconcile.
-- **`c.goobers.daemon.start` / `.stop`** are flows. A ready timeout is `timeout`; a failure is `error.type = goobers_daemon_failed`, with the service's code in `c.goobers.error` (free-text start errors become `daemon-start-failed`).
-- **The SSE stream** is metrics plus an event:
-  - `c.goobers.stream.mode` event on every stream-status change (`live`/`reconnecting`/`polling`/`unavailable`)
-  - `c.goobers.sse.reconnects` counter
-  - `c.goobers.sse.terminals` counter by `c.sse.terminal_reason` (`auth-required`/`no-read-model`/`schema-changed`)
-- **`c.goobers.data.age`** (gauge, s) is sampled per model (`instance`/`run`/`workflow`) at each poll tick, so only while the panel is watched. Freshness resets when the instance root changes. A model counts as fresh on a successful running probe (instance), a 200 from `listRuns` (run), or a stream invalidation naming it.
-- **The poll loop** (Detailed only) is `c.goobers.polls`, `c.goobers.poll.skipped` (the previous tick was still running) and `c.goobers.poll.duration`.
+The Goobers view and everything it recorded were removed in #4720. Rows about it below that carry a date or a phase are kept as history.
 
 ### 4.14 Settings and feature usage
 
@@ -599,7 +580,7 @@ These are low-volume **event records** (level S) and land in `customEvents`:
 
 | Event | Attributes |
 |---|---|
-| `c.settings.changed` | `c.settings.key` (the managed-settings key, e.g. `editor`, `mcp`, `goobers`, `logging`, `annex`, `theme`, …; a static list), `c.settings.field` (top-level field name from a per-key allowlist, otherwise omitted). Never the value, except for allowlisted enum/bool fields. |
+| `c.settings.changed` | `c.settings.key` (the managed-settings key, e.g. `editor`, `mcp`, `logging`, `annex`, `theme`, …; a static list), `c.settings.field` (top-level field name from a per-key allowlist, otherwise omitted). Never the value, except for allowlisted enum/bool fields. |
 | `c.settings.page_viewed` | `c.settings.page` (`SettingsSubPage` union, `shared/types.ts:570`) |
 | `c.command_palette.executed` | `c.command.prefix` (text before the first `:`, e.g. `toggle-settings`, `project`, `agent`, `plugin-cmd`), `c.command.category` |
 | `c.help.topic_viewed` | `c.help.topic` (static IDs from `help-content.ts`). **Search text is never sent.** |
@@ -804,7 +785,7 @@ Explicitly **not set**: `host.name`, `os.description`, `process.command_args`, `
 | Orchestrators | `c.orchestrators.used` (sorted CSV from the enum) |
 | Theme | `c.theme.kind`, `c.theme.builtin_id` |
 | Feature flags | `c.headless.enabled`, `c.annex.server`, `c.annex.client`, `c.annex.satellites.count` |
-| Experimental | `c.experimental.*` (known keys only: `goobers`, `themeGradients`, plus chat's flag once it exists) |
+| Experimental | `c.experimental.*` (known keys only: `themeGradients`, plus chat's flag once it exists) |
 | Plugins | `c.plugins.builtin_enabled` (CSV of built-in IDs), `c.plugins.community.count`, `c.marketplace.custom.count`, `c.plugins.external_enabled` |
 | Logging | `c.logging.enabled`, `c.logging.min_level` |
 | Notifications | notification booleans |
@@ -1204,7 +1185,7 @@ An **Azure Monitor Workbook** is an interactive report saved inside the user's A
 | **Data integrity** | persistence write failures, recoveries and guard-blocked autosaves by store; canvas load results; editor save conflicts; bulletin evictions | 4.10, 12 (H1, H11) |
 | **Plugins** | activation failures by plugin ref and `error.type`; module-load results by kind; Monaco load timeouts; marketplace install failure stages; plugin telemetry throttled or rejected | 4.10, 4.11, 6.9 |
 | **Workspace and performance** | project switch p95; git operation failures; search engine and timeouts; long frames by view; memory and CPU trend per process type | 4.7–4.9, 4.15 |
-| **Annex and Goobers** | pair results; connect failures by `error.type` and address family; reconnects; heartbeat RTT; identity regenerations; Goobers data age and stream mode | 4.12, 4.13 |
+| **Annex** | pair results; connect failures by `error.type` and address family; reconnects; heartbeat RTT; identity regenerations | 4.12 |
 
 **Example query** (Agents tab, spawn health by CLI version):
 
@@ -1261,7 +1242,7 @@ One destination failing never shortens another's flush or shutdown. Export resul
 | `all` | everything the level allows | everything the level allows | everything the level allows |
 | `user_activity` ("User activity and errors") | `c.agent.spawn`, `.kill`, `.create`, `.delete`, `c.agent.turn` (chat turn start to end), `c.agent.permission` (permission decisions), `c.agent.run` (normal runs too), `c.app.startup`, plus any span that ended in error. Never a Detailed span (`c.agent.tool_call`, `c.ipc.invoke`, `c.annex.rest`), whatever the level. | every Errors-level event (exceptions, `c.app.unclean_exit`, `c.renderer.gone`, `c.child_process.gone`, `c.ui.action_failed`, …), `c.telemetry.enabled` / `.disabled`, plus feature and navigation events: `c.ui.feature_used` (also carries view and surface changes; there is no separate navigation event), `c.popout.opened`, `c.settings.changed`, `c.theme.changed`, and the feedback lifecycle (`c.feedback.captured`, `.submitted`, `.delivered`, `.connected`, `.access`; #2524) | `c.app.sessions`, `c.telemetry.dropped` (so a gap can be told from silence) and `c.app.startup.duration` |
 
-The Goobers poll counters are Detailed metrics, so the preset never sends them. The test event (`c.telemetry.test`) passes every preset, but carries its target's id in `c.telemetry.destination` and reaches only that destination.
+The test event (`c.telemetry.test`) passes every preset, but carries its target's id in `c.telemetry.destination` and reaches only that destination.
 
 **Destination interface** (`destinations/types.ts`, `destinations/registry.ts`). An adapter per kind supplies:
 
@@ -1311,7 +1292,7 @@ The `tel.*` signals are also written to local files, so flow timings and classif
 
 **Behavior change for release notes.** Telemetry export used to run independently of local logging. Now it sends only what local recording produces. With **Record locally** or **Record telemetry signals** off, an enabled destination sends nothing, and a destination's level can no longer exceed the local **Telemetry detail** level. Installs already exporting at Detailed are migrated to local Detailed once, so they keep their data.
 
-- **Producer gates.** `isTelemetryActive()` is true exactly while local recording is on, and `telemetryLevel()` is local recording's level. Neither reads export state. Every producer (§4: health sampler and watchdog, workspace gauges, lifecycle trees, session marker, agent, chat, Annex, Goobers, update and git signals, and the renderer's long-frame and perf observers) gates on them. Renderers get a separate `producers` flag in the telemetry state for the same reason.
+- **Producer gates.** `isTelemetryActive()` is true exactly while local recording is on, and `telemetryLevel()` is local recording's level. Neither reads export state. Every producer (§4: health sampler and watchdog, workspace gauges, lifecycle trees, session marker, agent, chat, Annex, update and git signals, and the renderer's long-frame and perf observers) gates on them. Renderers get a separate `producers` flag in the telemetry state for the same reason.
 - **Policy switch.** `EXPORT_WITHOUT_LOCAL_RECORDING` in `facade.ts` is the one place that decides what a running exporter gets while local recording is off.
   - `false` (shipped): local recording is the sole gate for everything, and the exporter receives nothing.
   - `true` (kept for tests and a possible reversal): feature `tel.*` calls made directly by feature code still reach the exporter, but no producer runs.
@@ -1745,7 +1726,6 @@ These recur across hot spots. No single span catches them, so each gets a rule i
 | Projects / git / files | `c.project.switch`ᴿ, `c.project.add`ᴿ, `c.project.remove`ᴿ, `c.project.git_init`ᴿ, `c.git.<op>`ᴿ, `c.git.worktree_add`, `c.git.worktree_remove`, `c.file.open`ᴿ, `c.file.save`ᴿ, `c.file.tree.read`, `c.search.query`ᴿ, `c.editor.open_external` |
 | Plugins / canvas / marketplace | `c.plugin_system.init`, `c.plugin.activate`, `c.plugin.deactivate`, `c.canvas.load`ᴿ, `c.canvas.command`ᴿ, `c.marketplace.fetch_registry`ᴿ, `c.plugin.install`ᴿ, `c.plugin.update_check`ᴿ, `c.plugin.update`ᴿ, `c.plugin.uninstall`ᴿ |
 | Annex | `c.annex.server.start`ᴿ, `c.annex.discover`ᴿ, `c.annex.pair`ᴿ, `c.annex.connect`ᴿ, `c.annex.snapshot.build`, `c.annex.rest`ᴿ (D), `c.annex.remote_spawn`ᴿ, `c.annex.replay`ᴿ |
-| Goobers | `c.goobers.activate`ᴿ, `c.goobers.daemon.start`ᴿ, `c.goobers.daemon.stop`ᴿ, `c.goobers.sse.connect`ᴿ |
 | IPC | `c.ipc.<channel>` (D) |
 
 **Spans added in revision 2:** `c.shell.spawn`ᴿ, `c.provider.list_sessions`, `c.pty.inject`, `c.hooks.teardown`, `c.editor.monaco_load`, plugin spans `clubhouse.plugin.<name>`ᴿ.
@@ -1768,10 +1748,9 @@ These recur across hot spots. No single span catches them, so each gets a rule i
 | Projects / git / files | `c.projects.count`, `c.git.status.duration`, `c.git.status.polls`, `c.git.subprocess.duration`, `c.file.ops`, `c.file_watch.active`, `c.file_watch.errors` |
 | Plugins / canvas | `c.plugin.permission_violation`, `c.plugin.api_calls`, `c.plugin.protocol.requests`, `c.canvas.save.duration`, `c.canvas.saves`, `c.canvas.views` |
 | Annex | `c.annex.reconnects`, `c.annex.reconnect.delay`, `c.annex.disconnects`, `c.annex.heartbeat.rtt`, `c.annex.events`, `c.annex.events.bytes`, `c.annex.send_failures`, `c.annex.clients`, `c.annex.tool_input.requests`, `c.annex.chat_page.overflow`, `c.annex.frames.over_limit`, `c.annex.snapshots`, `c.annex.snapshot.bytes`, `c.annex.snapshot.icon_bytes`, `c.annex.snapshot.icons`, `c.annex.snapshot.icons_left_out`, `c.annex.snapshot.items` |
-| Goobers | `c.goobers.polls`, `c.goobers.poll.skipped`, `c.goobers.poll.duration` |
 | Telemetry | `c.telemetry.dropped`, `c.telemetry.export.failures`, `c.telemetry.offline.items` |
 | Process health (rev 2) | `c.process.eventloop.delay.p99`, `c.process.eventloop.delay.max`, `c.process.memory`, `c.process.cpu`, `c.renderer.long_frames`, `c.renderer.long_frame.duration` |
-| Regression signals (rev 2) | `c.persist.writes`, `c.persist.write.duration`, `c.persist.flush_barrier.wait`, `c.chat.protocol.unknown`, `c.agent.status_reconciled`, `c.agent.name_collision`, `c.pty.write.dropped`, `c.terminal.focus_recovered`, `c.plugin.module_load`, `c.plugin.activation.recovered`, `c.plugin.command.duplicate_registration`, `c.bulletin.post`, `c.annex.control.denied`, `c.goobers.data.age` |
+| Regression signals (rev 2) | `c.persist.writes`, `c.persist.write.duration`, `c.persist.flush_barrier.wait`, `c.chat.protocol.unknown`, `c.agent.status_reconciled`, `c.agent.name_collision`, `c.pty.write.dropped`, `c.terminal.focus_recovered`, `c.plugin.module_load`, `c.plugin.activation.recovered`, `c.plugin.command.duplicate_registration`, `c.bulletin.post`, `c.annex.control.denied` |
 | Plugin telemetry (rev 2) | `c.plugin.telemetry.rejected`, `c.plugin.telemetry.throttled`, plugin metrics `clubhouse.plugin.<name>` |
 
 ## Appendix B: App Insights table mapping

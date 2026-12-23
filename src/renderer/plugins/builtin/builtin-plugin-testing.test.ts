@@ -93,7 +93,7 @@ describe('getBuiltinPlugins catch-all', () => {
   });
 
   it('only terminal, files, git, canvas, and group-project declare the annex permission', () => {
-    const plugins = getBuiltinPlugins({ review: true, canvas: true });
+    const plugins = getBuiltinPlugins();
     const annexPlugins = plugins
       .filter((p) => p.manifest.permissions.includes('annex'))
       .map((p) => p.manifest.id)
@@ -101,89 +101,8 @@ describe('getBuiltinPlugins catch-all', () => {
     expect(annexPlugins).toEqual(['canvas', 'files', 'git', 'group-project', 'terminal']);
   });
 
-  it('never includes the removed sessions plugin, even with its old flag set', () => {
-    const plugins = getBuiltinPlugins({ sessions: true });
-    const ids = plugins.map((p) => p.manifest.id);
-    expect(ids).not.toContain('sessions');
-  });
-
-  it('never auto-enables the removed sessions plugin', () => {
-    const defaultIds = getDefaultEnabledIds({ sessions: true });
-    expect(defaultIds.has('sessions')).toBe(false);
-  });
-
-  it('does not include the goobers plugin without experimental flag', () => {
-    const plugins = getBuiltinPlugins();
-    const ids = plugins.map((p) => p.manifest.id);
-    expect(ids).not.toContain('goobers');
-  });
-
-  it('does not auto-enable the goobers plugin without experimental flag', () => {
-    const defaultIds = getDefaultEnabledIds();
-    expect(defaultIds.has('goobers')).toBe(false);
-  });
-
-  it('includes goobers plugin when experimental flag is set (non-Windows)', () => {
-    // Pin platform explicitly rather than relying on the ambient CI-runner
-    // platform (test/setup-renderer.ts mirrors process.platform, which is
-    // genuinely 'win32' on the Windows runner) — see the M1 lesson: a test
-    // asserting non-Windows behavior must not depend on which OS runs it.
-    const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
-    Object.defineProperty(globalThis, 'window', {
-      value: { clubhouse: { platform: 'darwin' } },
-      configurable: true,
-      writable: true,
-    });
-    try {
-      const plugins = getBuiltinPlugins({ goobers: true });
-      const ids = plugins.map((p) => p.manifest.id);
-      expect(ids).toContain('goobers');
-    } finally {
-      if (original) Object.defineProperty(globalThis, 'window', original);
-    }
-  });
-
-  it('does not include goobers on win32 even with the experimental flag set', () => {
-    const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
-    Object.defineProperty(globalThis, 'window', {
-      value: { clubhouse: { platform: 'win32' } },
-      configurable: true,
-      writable: true,
-    });
-    try {
-      const plugins = getBuiltinPlugins({ goobers: true });
-      const ids = plugins.map((p) => p.manifest.id);
-      expect(ids).not.toContain('goobers');
-    } finally {
-      if (original) Object.defineProperty(globalThis, 'window', original);
-    }
-  });
-
-  it('auto-enables the goobers plugin when the experimental flag is set', () => {
-    const defaultIds = getDefaultEnabledIds({ goobers: true });
-    expect(defaultIds.has('goobers')).toBe(true);
-  });
-
-  it('never enables goobers on win32 even though it is a default id when the flag is set', () => {
-    const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
-    Object.defineProperty(globalThis, 'window', {
-      value: { clubhouse: { platform: 'win32' } },
-      configurable: true,
-      writable: true,
-    });
-    try {
-      const plugins = getBuiltinPlugins({ goobers: true });
-      const defaultIds = getDefaultEnabledIds({ goobers: true });
-      const builtinIds = new Set(plugins.map((p) => p.manifest.id));
-      const enabledOnStartup = [...defaultIds].filter((id) => builtinIds.has(id));
-      expect(enabledOnStartup).not.toContain('goobers');
-    } finally {
-      if (original) Object.defineProperty(globalThis, 'window', original);
-    }
-  });
-
-  it('no longer ships or enables the removed Review plugin (#5495)', () => {
-    expect(getBuiltinPlugins({ goobers: true }).map((p) => p.manifest.id)).not.toContain('review');
-    expect(getDefaultEnabledIds({ goobers: true }).has('review')).toBe(false);
+  it.each(['sessions', 'review', 'goobers'])('no longer ships or enables the removed %s plugin', (id) => {
+    expect(getBuiltinPlugins().map((p) => p.manifest.id)).not.toContain(id);
+    expect(getDefaultEnabledIds().has(id)).toBe(false);
   });
 });

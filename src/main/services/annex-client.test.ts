@@ -7283,77 +7283,6 @@ describe('annex-client', () => {
       });
     });
 
-    describe('remote Goobers parity client (#4685)', () => {
-      const validState = {
-        configured: true,
-        instanceRoot: '[redacted-path]',
-        rootIdentity: 'inst-1',
-        daemon: { state: 'running', draining: false },
-        connection: 'connected',
-        stream: 'live',
-        apiCompatible: true,
-        lastUpdatedAt: '2026-12-06T00:00:00.000Z',
-      };
-
-      it('round-trips all 7 Goobers parity endpoints over pinned HTTPS', async () => {
-        answers.push(
-          { status: 200, body: validState },
-          { status: 200, body: { ok: true, instanceId: 'inst-1' } },
-          { status: 200, body: { runs: [], nextCursor: 'c2' } },
-          { status: 200, body: validState },
-          { status: 200, body: { ok: true } },
-          { status: 200, body: { ok: true } },
-          { status: 200, body: { ok: true, alreadyStopped: true } },
-        );
-
-        expect(await annexClient.requestGoobersState(FP)).toEqual(validState);
-        expect(await annexClient.requestGoobersValidateRoot(FP, '/srv/goobers')).toEqual({ ok: true, instanceId: 'inst-1' });
-        expect(await annexClient.requestGoobersListRuns(FP, { limit: 25, phase: 'running', showNoWork: false })).toEqual({ runs: [], nextCursor: 'c2' });
-        expect(await annexClient.requestGoobersConnect(FP)).toEqual(validState);
-        expect(await annexClient.requestGoobersDisconnect(FP)).toEqual({ ok: true });
-        expect(await annexClient.requestGoobersDaemonStart(FP)).toEqual({ ok: true });
-        expect(await annexClient.requestGoobersDaemonStop(FP)).toEqual({ ok: true, alreadyStopped: true });
-
-        expect(requests.map((r) => [r.method, `${new URL(r.url).pathname}${new URL(r.url).search}`])).toEqual([
-          ['GET', '/api/v1/goobers/state'],
-          ['POST', '/api/v1/goobers/validate-root'],
-          ['GET', '/api/v1/goobers/runs?limit=25&phase=running&showNoWork=false'],
-          ['POST', '/api/v1/goobers/connect'],
-          ['POST', '/api/v1/goobers/disconnect'],
-          ['POST', '/api/v1/goobers/daemon/start'],
-          ['POST', '/api/v1/goobers/daemon/stop'],
-        ]);
-        expect(requests[1].body).toEqual({ path: '/srv/goobers' });
-      });
-
-      it('rejects invalid client inputs before sending any network request', async () => {
-        await expect(annexClient.requestGoobersValidateRoot(FP, 'relative/path')).rejects.toThrow('Invalid Goobers root path');
-        await expect(annexClient.requestGoobersListRuns(FP, { limit: 0 })).rejects.toThrow('Invalid Goobers run list query');
-        await expect(annexClient.requestGoobersListRuns(FP, { extra: 'x' } as never)).rejects.toThrow('Invalid Goobers run list query');
-        expect(requests).toHaveLength(0);
-      });
-
-      it('rejects malformed server response shapes on all 7 Goobers endpoints', async () => {
-        answers.push(
-          { status: 200, body: { bogus: true } },
-          { status: 200, body: { ok: 'yes' } },
-          { status: 200, body: { runs: 'not-array' } },
-          { status: 200, body: { configured: 'yes' } },
-          { status: 200, body: { ok: false } },
-          { status: 200, body: { ok: true, holderKind: 'bogus' } },
-          { status: 200, body: { ok: true, alreadyStopped: 'nope' } },
-        );
-
-        await expect(annexClient.requestGoobersState(FP)).rejects.toThrow('Invalid Goobers state response');
-        await expect(annexClient.requestGoobersValidateRoot(FP, '/srv/goobers')).rejects.toThrow('Invalid Goobers root validation response');
-        await expect(annexClient.requestGoobersListRuns(FP)).rejects.toThrow('Invalid Goobers run list response');
-        await expect(annexClient.requestGoobersConnect(FP)).rejects.toThrow('Invalid Goobers connect response');
-        await expect(annexClient.requestGoobersDisconnect(FP)).rejects.toThrow('Invalid Goobers disconnect response');
-        await expect(annexClient.requestGoobersDaemonStart(FP)).rejects.toThrow('Invalid Goobers daemon start response');
-        await expect(annexClient.requestGoobersDaemonStop(FP)).rejects.toThrow('Invalid Goobers daemon stop response');
-      });
-    });
-
     describe('group-project membership writes and create-on-host parity (#4677)', () => {
       const REMOTE_FP = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
       const validMembership = {
@@ -8792,7 +8721,7 @@ describe('annex-client', () => {
         await expect(annexClient.requestAgentIcon(FP, target)).rejects.toThrow('agent_icon_request_refused');
       });
       it('reads folder settings and reviews a typed host path through the same lease rules', async () => {
-        const row = { target: { kind: 'goobers.instanceRoot' }, label: 'Goobers instance root', scope: 'App', value: '', revision: 'b'.repeat(64) };
+        const row = { target: { kind: 'plugin.directory', pluginId: 'dirs', scope: 'app', key: 'dir' }, label: 'Dirs: Output', scope: 'App', value: '', revision: 'b'.repeat(64) };
         const change = { target: row.target, revision: row.revision, expected: '', value: '/host/path' } as const;
         const admission = ticket({ value: '/host/path' }), receipt = { operation: admission.operation, subject: row.target, state: 'settled', applied: true };
         answers.push({ status: 200, body: { version: 1, settings: [row], truncated: false } }, { status: 200, body: admission }, { status: 202, body: receipt });
@@ -8802,8 +8731,16 @@ describe('annex-client', () => {
         expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([['GET', '/api/v1/folder-settings'], ['POST', '/api/v1/folder-settings/reviews'], ['POST', '/api/v1/folder-settings/operations']]);
         expect(requests[1].body).toEqual(change);
       });
+      it('leaves out the Goobers folder an older host still lists, and shows the rest (#4720)', async () => {
+        const rest = { scope: 'App', value: '', revision: 'b'.repeat(64) };
+        const row = { target: { kind: 'plugin.directory', pluginId: 'dirs', scope: 'app', key: 'dir' }, label: 'Dirs: Output', ...rest };
+        answers.push({ status: 200, body: { version: 1, truncated: false, settings: [
+          { target: { kind: 'goobers.instanceRoot' }, label: 'Goobers instance root', ...rest, value: '/srv/instance', check: { ok: true } }, row,
+        ] } });
+        expect(await annexClient.requestFolderSettings(FP)).toEqual({ version: 1, truncated: false, settings: [row] });
+      });
       it('refuses a review whose path turned into a clear or the reverse', async () => {
-        const target2 = { kind: 'goobers.instanceRoot' } as const;
+        const target2 = { kind: 'plugin.directory', pluginId: 'dirs', scope: 'app', key: 'dir' } as const;
         answers.push({ status: 200, body: ticket({ value: '' }) });
         await expect(annexClient.reviewFolderSetting(FP, { target: target2, revision: 'b'.repeat(64), expected: '', value: '/x' })).rejects.toThrow('folder_setting_invalid_response');
       });

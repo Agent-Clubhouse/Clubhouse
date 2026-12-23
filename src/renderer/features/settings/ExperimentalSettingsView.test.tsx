@@ -33,7 +33,7 @@ beforeEach(() => {
 describe('ExperimentalSettingsView', () => {
   it('lists only preview-only flags, so a new one has to join the gate or say why not', () => {
     const offered = EXPERIMENTAL_FEATURES.map((f) => f.id);
-    expect([...offered].sort()).toEqual(PREVIEW_ONLY_EXPERIMENTAL_FLAGS.filter((id) => id !== 'copilotSdk').sort());
+    expect([...offered].sort()).toEqual(PREVIEW_ONLY_EXPERIMENTAL_FLAGS.filter((id) => id !== 'copilotSdk' && id !== 'goobers').sort());
   });
 
   it('no longer offers voice, Azure Voice Live, paired-device calls or Antigravity: they left Experimental', async () => {
@@ -104,11 +104,12 @@ describe('ExperimentalSettingsView', () => {
     expect(screen.queryByText('Sessions')).not.toBeInTheDocument();
   });
 
-  it('renders the Goobers feature toggle', async () => {
+  it('no longer offers Goobers, and saving another flag keeps its saved value (#4720)', async () => {
+    mockGetExperimentalSettings.mockResolvedValue({ goobers: true });
     render(<ExperimentalSettingsView />);
-    await waitFor(() => {
-      expect(screen.getByText('Goobers')).toBeInTheDocument();
-    });
+    fireEvent.click(await screen.findByRole('switch', { name: 'Dispatcher debug view' }));
+    expect(screen.queryByText('Goobers')).toBeNull();
+    await waitFor(() => expect(mockSaveExperimentalSettings).toHaveBeenCalledWith({ goobers: true, dispatcherDebug: true }));
   });
 
   it('no longer offers a Dispatcher flag: it has its own page', async () => {

@@ -7,7 +7,7 @@ import { bindingChord, bindingClaimsEditingKey, KEY_PLATFORMS } from '../../edit
 // plugin-hotkeys drops a plugin binding that collides with an app shortcut or
 // another plugin's, so a colliding default ships as a silently dead shortcut.
 describe('built-in plugin default shortcuts', () => {
-  const bindings = getBuiltinPlugins({ goobers: true }).flatMap(({ manifest }) =>
+  const bindings = getBuiltinPlugins().flatMap(({ manifest }) =>
     (manifest.contributes?.commands ?? [])
       .filter((c) => c.defaultBinding)
       .map((c) => ({ id: `${manifest.id}:${c.id}`, binding: c.defaultBinding! })));
@@ -38,7 +38,7 @@ describe('global default shortcuts and editing keys', () => {
     ...CHROME_SHORTCUTS
       .filter((s) => globalActionIds.has(s.id))
       .map((s) => ({ id: s.id, binding: s.defaultBinding })),
-    ...getBuiltinPlugins({ goobers: true }).flatMap(({ manifest }) =>
+    ...getBuiltinPlugins().flatMap(({ manifest }) =>
       (manifest.contributes?.commands ?? [])
         .filter((c) => c.global && c.defaultBinding)
         .map((c) => ({ id: `${manifest.id}:${c.id}`, binding: c.defaultBinding! }))),

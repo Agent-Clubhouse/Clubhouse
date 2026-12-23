@@ -7,6 +7,7 @@ export const REMOTE_APP_SETTING_DEFINITIONS = [
   { key: 'experimental.richChatContent', label: 'Rich chat content', group: 'Phone features', kind: 'boolean' },
   { key: 'experimental.themeGradients', label: 'Theme gradients', group: 'App', kind: 'boolean' },
   { key: 'experimental.newChrome', label: 'New layout', group: 'App', kind: 'boolean' },
+  // The Goobers view was removed (#4720). The row stays because phone clients expect the key; nothing reads it.
   { key: 'experimental.goobers', label: 'Goobers', group: 'Experimental', kind: 'boolean' },
   { key: 'experimental.dispatcherDebug', label: 'Dispatcher debug view', group: 'Experimental', kind: 'boolean' },
   { key: 'experimental.antigravityProvider', label: 'Antigravity CLI', group: 'Experimental', kind: 'boolean' },

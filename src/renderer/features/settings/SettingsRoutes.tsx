@@ -12,7 +12,6 @@ import { WhatsNewSettingsView } from './WhatsNewSettingsView';
 import { KeyboardShortcutsSettingsView } from './KeyboardShortcutsSettingsView';
 import { EditorSettingsView } from './EditorSettingsView';
 import { ExperimentalSettingsView } from './ExperimentalSettingsView';
-import { GoobersSettingsView } from './GoobersSettingsView';
 import { HelpersSettingsView } from './HelpersSettingsView';
 import { SmartSelectionSettingsView } from './SmartSelectionSettingsView';
 import { UsageSettingsView } from './UsageSettingsView';
@@ -35,7 +34,6 @@ import {
   RemoteEditorSettingsView,
   RemoteExperimentalSettingsView,
   RemoteFeedbackSettingsView,
-  RemoteGoobersSettingsView,
   RemoteHelpersPage,
   RemoteKeyboardShortcutsSettingsView,
   RemoteLoggingSettingsView,
@@ -118,7 +116,6 @@ function RemoteSettingsContent({
   if (settingsSubPage === 'keyboard-shortcuts') return <RemoteKeyboardShortcutsSettingsView key={key} {...props} />;
   if (settingsSubPage === 'notifications') return <RemoteNotificationsSettingsView key={key} {...props} />;
   if (settingsSubPage === 'plugins' || settingsSubPage === 'plugin-detail') return <RemotePluginsSettingsView key={key} {...props} />;
-  if (settingsSubPage === 'goobers') return <RemoteGoobersSettingsView key={key} {...props} />;
   if (settingsSubPage === 'logging') return <RemoteLoggingSettingsView key={key} {...props} />;
   if (settingsSubPage === 'experimental') return <RemoteExperimentalSettingsView key={key} {...props} />;
   if (settingsSubPage === 'feedback') return <RemoteFeedbackSettingsView key={key} {...props} />;
@@ -167,7 +164,6 @@ export function SettingsPage({ settingsContext, settingsSubPage, hostId, hostNam
   if (settingsSubPage === 'whats-new') return <WhatsNewSettingsView />;
   if (settingsSubPage === 'keyboard-shortcuts') return <KeyboardShortcutsSettingsView />;
   if (settingsSubPage === 'experimental') return <ExperimentalSettingsView />;
-  if (settingsSubPage === 'goobers') return <GoobersSettingsView />;
   // Orchestration was folded into Helpers (#3926); the old page id still opens it.
   if (settingsSubPage === 'helpers' || settingsSubPage === 'managed-orchestration') return <HelpersSettingsView hideComputerSelect={hideNestedHostSelect} />;
   if (settingsSubPage === 'smart-selection') return <SmartSelectionSettingsView />;

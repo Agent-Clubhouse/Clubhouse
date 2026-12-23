@@ -437,7 +437,7 @@ describe('annex-client-handlers', () => {
   });
 
   it('HOST-15 folder setting IPC needs a main-frame human window and typed fields only', async () => {
-    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame }, target = { kind: 'goobers.instanceRoot' };
+    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame }, target = { kind: 'plugin.directory', pluginId: 'dirs', scope: 'app', key: 'dir' };
     const handler = handlers.get(IPC.ANNEX_CLIENT.FOLDER_SETTINGS)!, change = { target, revision: 'a'.repeat(64), expected: '', value: '/host/path' };
     await handler(event, 'host', 'read'); expect(annexClient.requestFolderSettings).toHaveBeenCalledWith('host');
     await handler(event, 'host', 'review', change); expect(annexClient.reviewFolderSetting).toHaveBeenCalledWith('host', change);

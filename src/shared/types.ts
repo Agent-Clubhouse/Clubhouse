@@ -1144,7 +1144,7 @@ export interface SoundSettings {
   }>;
 }
 
-export type SettingsSubPage = 'project' | 'notifications' | 'logging' | 'display' | 'editor' | 'orchestrators' | 'plugins' | 'plugin-detail' | 'about' | 'updates' | 'whats-new' | 'keyboard-shortcuts' | 'annex' | 'annex-control' | 'repository-imports' | 'experimental' | 'goobers' | 'feedback' | 'helpers' | 'smart-selection' | 'usage' | 'dispatcher' | 'actions' | 'group-projects'
+export type SettingsSubPage = 'project' | 'notifications' | 'logging' | 'display' | 'editor' | 'orchestrators' | 'plugins' | 'plugin-detail' | 'about' | 'updates' | 'whats-new' | 'keyboard-shortcuts' | 'annex' | 'annex-control' | 'repository-imports' | 'experimental' | 'feedback' | 'helpers' | 'smart-selection' | 'usage' | 'dispatcher' | 'actions' | 'group-projects'
   // Clubhouse-managed agents (#2819).
   | 'managed-blocks' | 'managed-skills' | 'managed-mcp' | 'managed-templates' | 'managed-orchestration' | 'managed-switch';
 
@@ -1183,19 +1183,6 @@ export interface EditorSettings {
   editorName: string;
 }
 
-// --- Goobers settings ---
-
-export interface GoobersSettings {
-  /** Absolute path to the instance root; '' = unconfigured. */
-  instanceRoot: string;
-  /** Bare name resolved via login shell PATH, or an absolute path. */
-  binaryPath: string;
-  /** Connect on app start when a root is configured. */
-  autoConnect: boolean;
-  /** Allow Start/Stop from Clubhouse. */
-  manageDaemon: boolean;
-}
-
 // --- Experimental settings ---
 
 export interface ExperimentalSettings {
@@ -1228,7 +1215,7 @@ export const DISPATCHER_DEBUG_FLAG = 'dispatcherDebug';
  * `voiceAzureLive` and `antigravityProvider` switches aren't either: v1.0 ignores them.
  */
 export const PREVIEW_ONLY_EXPERIMENTAL_FLAGS: readonly string[] = [
-  'goobers',
+  'goobers', // The removed Goobers view (#4720). Read by nothing; older apps and the phone still list its row.
   DISPATCHER_DEBUG_FLAG,
   'copilotSdk', // Legacy preference retained for downgrade compatibility only.
   'voiceGroupCalls', // VOICE_GROUP_CALLS_FLAG (shared/voice-group): one call with two Dispatchers (#5189).

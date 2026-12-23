@@ -15,12 +15,12 @@ export const RETIRED_BUILTIN_PLUGIN_IDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Built-in plugins removed with everything they saved left in place (#5495):
+ * Built-in plugins removed with everything they saved left in place (#5495, #4720):
  * enabled lists, settings and shortcut overrides stay on disk, unread. Unlike
  * the retired ones above, nothing is stripped or deleted; a view or a paired
  * computer that still names one is ignored.
  */
-const DROPPED_BUILTIN_PLUGIN_IDS: ReadonlySet<string> = new Set(['review']);
+const DROPPED_BUILTIN_PLUGIN_IDS: ReadonlySet<string> = new Set(['review', 'goobers']);
 
 /** One of those, unless a registered plugin now uses the id. */
 export function isDroppedBuiltin(pluginId: string, isRegistered: (pluginId: string) => boolean): boolean {

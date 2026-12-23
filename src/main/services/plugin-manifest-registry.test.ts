@@ -229,7 +229,7 @@ describe('plugin-manifest-registry', () => {
     expect(getManifest('group-project')).toBeDefined();
     expect(getManifest('review')).toBeUndefined();
     expect(getManifest('sticky-note')).toBeDefined();
-    expect(getManifest('goobers')).toBeDefined();
+    expect(getManifest('goobers')).toBeUndefined();
   });
 
   it('group-project manifest declares annex permission for canvas-over-annex support', async () => {
@@ -278,7 +278,7 @@ describe('plugin-manifest-registry', () => {
       'core:plugins', 'warn', 'Skipping community plugin: its id is already in use', { meta },
     );
 
-    it.each(['terminal', 'files', 'goobers'])('keeps the built-in %s manifest when a plugin folder uses its id', async (id) => {
+    it.each(['terminal', 'files', 'canvas'])('keeps the built-in %s manifest when a plugin folder uses its id', async (id) => {
       const builtin = getManifest(id);
       discover(found(id, 'folder'));
 

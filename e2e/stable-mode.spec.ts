@@ -214,7 +214,7 @@ test('Preview off, fresh install: new layout, Preview toggle roundtrip, Chat def
   await expectSettingsPages(w, []);
 
   // The opt-in itself: the pages follow the switch at once, and it saves only that.
-  // With no saved flags, Preview on lists Experimental (not Goobers).
+  // With no saved flags, Preview on lists Experimental.
   await w.locator('[data-testid="nav-settings"]').click();
   await settingsNav(w, 'Updates').click();
   const preview = w.getByRole('switch', { name: 'Preview versions' });
@@ -224,7 +224,6 @@ test('Preview off, fresh install: new layout, Preview toggle roundtrip, Chat def
   await expect(settingsNav(w, 'Experimental')).toBeVisible({ timeout: 10_000 });
   await expect(settingsNav(w, 'Annex Network')).toBeVisible();
   await w.waitForTimeout(1_000);
-  await expect(settingsNav(w, 'Goobers')).toHaveCount(0);
   expect(await eligible(w)).toBe(true);
   expect(await flagsInForce(w)).toEqual({});
   await expectSavedPreview(profile, true);

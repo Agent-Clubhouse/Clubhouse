@@ -277,17 +277,17 @@ describe('plugin-loader', () => {
       expect(usePluginStore.getState().modules['lounge']).toBeUndefined();
     });
 
-    it('loads a profile saved with Review enabled without errors or rewriting it (#5495)', async () => {
+    it.each(['review', 'goobers'])('loads a profile saved with the removed %s plugin enabled without errors or rewriting it (#5495, #4720)', async (id) => {
       mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => {
-        if (req.key === 'app-enabled') return ['review'];
+        if (req.key === 'app-enabled') return [id];
         return undefined;
       });
 
       await initializePluginSystem();
 
       const store = usePluginStore.getState();
-      expect(store.plugins['review']).toBeUndefined();
-      expect(store.modules['review']).toBeUndefined();
+      expect(store.plugins[id]).toBeUndefined();
+      expect(store.modules[id]).toBeUndefined();
       expect(mockPlugin.storageWrite).not.toHaveBeenCalled();
       expect(mockPlugin.storageDelete).not.toHaveBeenCalled();
       expect(logLines().filter((l) => l.level === 'error' || l.level === 'warn')).toEqual([]);
@@ -2797,7 +2797,7 @@ describe('plugin-loader', () => {
       }) as string[] | undefined;
       // First load: seed with built-in defaults. Subsequent loads: use
       // saved as-is so user-disabled built-ins stay disabled (Mission 69).
-      const merged = Array.isArray(saved) ? saved : getBuiltinProjectPluginIds({});
+      const merged = Array.isArray(saved) ? saved : getBuiltinProjectPluginIds();
       usePluginStore.getState().loadProjectPluginConfig(newProjectId, merged);
       await handleProjectSwitch(prevProjectId, newProjectId, newProjectPath);
     }

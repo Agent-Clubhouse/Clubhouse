@@ -91,17 +91,6 @@ describe('useSettingsCategories', () => {
     expect(labels(result.current.app)).not.toContain('Clubhouse MCP');
   });
 
-  it('adds Goobers only when the goobers experimental flag is on', async () => {
-    const off = open();
-    await waitFor(() => expect(window.clubhouse.app.getExperimentalSettings).toHaveBeenCalled());
-    expect(labels(off.result.current.app)).not.toContain('Goobers');
-    off.unmount();
-
-    window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({ goobers: true });
-    const on = open();
-    await waitFor(() => expect(labels(on.result.current.app)).toContain('Goobers'));
-  });
-
   it('always lists Dispatcher, whatever its state: the page says why it is off', () => {
     window.clubhouse.dispatcher.get = vi.fn().mockRejectedValue(new Error('IPC down'));
     const { result } = open();

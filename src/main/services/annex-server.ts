@@ -370,8 +370,6 @@ import type { ManagedWritesReply } from './annex-managed-writes';
 import { MANAGED_WRITES_LIMITS } from '../../shared/remote-managed-writes';
 import type { GroupParityReply } from './annex-group-parity';
 import { GROUP_PARITY_INJECT_BODY_MAX_BYTES, GROUP_PARITY_MEMBERSHIP_BODY_MAX_BYTES } from '../../shared/remote-group-parity';
-import type { GoobersParityReply } from './annex-goobers-parity';
-import { GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES, GOOBERS_PARITY_VALIDATE_BODY_MAX_BYTES } from '../../shared/remote-goobers-parity';
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
@@ -5282,7 +5280,7 @@ const agentIcons = createAnnexAgentIcons((target) => {
 });
 const folderSettings = createAnnexFolderSettings((target, value) => {
   // A plugin setting lives in a window's memory. Windows catch up now; one opened later reads storage.
-  if (target.kind === 'plugin.directory') broadcastToAllWindows(IPC.PLUGIN.SETTING_SYNCED, { pluginId: target.pluginId, scope: target.scope, key: target.key, value });
+  broadcastToAllWindows(IPC.PLUGIN.SETTING_SYNCED, { pluginId: target.pluginId, scope: target.scope, key: target.key, value });
 });
 const agentInstructions = createAnnexAgentInstructions();
 const agentProviderSkills = createAnnexAgentProviderSkills();
@@ -7398,48 +7396,6 @@ const handleGroupParityRosterRoute = groupParityReadRoute(
 const handleGroupParityCreateHostsRoute = groupParityReadRoute(
   async (_ctx, _match, authorized) => (await getAnnexGroupParity()).listCreateHosts(authorized),
   'group_create_hosts_failed',
-);
-
-let annexGoobersParityHost: ReturnType<typeof import('./annex-goobers-parity').createDefaultAnnexGoobersParityHost> | null = null;
-async function getAnnexGoobersParity() {
-  if (!annexGoobersParityHost) {
-    const mod = await import('./annex-goobers-parity');
-    annexGoobersParityHost = mod.createDefaultAnnexGoobersParityHost();
-  }
-  return annexGoobersParityHost;
-}
-
-const goobersParityReadRoute = parityRoutes.reads<GoobersParityReply>({ name: 'Goobers parity read', asCaller: true });
-const goobersParityWriteRoute = parityRoutes.writes<GoobersParityReply>({ name: 'Goobers parity write', maxBytes: GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES, body: 'undefined-when-empty', afterCommit: 'goobers_write_outcome_unknown' });
-
-const handleGoobersStateRoute = goobersParityReadRoute(
-  async (_ctx, _match, authorized) => (await getAnnexGoobersParity()).getState(authorized),
-  'goobers_state_failed',
-);
-const handleGoobersValidateRootRoute = goobersParityWriteRoute(
-  async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).validateRoot(body, authorized),
-  'goobers_validate_root_failed',
-  GOOBERS_PARITY_VALIDATE_BODY_MAX_BYTES,
-);
-const handleGoobersListRunsRoute = goobersParityReadRoute(
-  async (ctx, _match, authorized) => (await getAnnexGoobersParity()).listRuns(new URL(ctx.url, 'http://localhost').searchParams, authorized),
-  'goobers_list_runs_failed',
-);
-const handleGoobersConnectRoute = goobersParityWriteRoute(
-  async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).connect(body, authorized),
-  'goobers_connect_failed',
-);
-const handleGoobersDisconnectRoute = goobersParityWriteRoute(
-  async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).disconnect(body, authorized),
-  'goobers_disconnect_failed',
-);
-const handleGoobersDaemonStartRoute = goobersParityWriteRoute(
-  async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).daemonStart(body, authorized),
-  'goobers_daemon_start_failed',
-);
-const handleGoobersDaemonStopRoute = goobersParityWriteRoute(
-  async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).daemonStop(body, authorized),
-  'goobers_daemon_stop_failed',
 );
 
 const groupParityWriteRoute = parityRoutes.writes<GroupParityReply>({ name: 'group parity write', maxBytes: GROUP_PARITY_BODY_MAX_BYTES, body: 'undefined-when-empty', afterCommit: 'group_write_outcome_unknown' });
@@ -10814,13 +10770,6 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/members\/confirm-unlinked$/, handler: handleGroupParityConfirmUnlinkedMembersRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/automatic-membership$/, handler: handleGroupParitySetAutomaticMembershipRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/own-grants$/, handler: handleGroupProjectOwnGrantRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/goobers\/state$/, handler: handleGoobersStateRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/goobers\/validate-root$/, handler: handleGoobersValidateRootRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/goobers\/runs(?:\?[^#]*)?$/, handler: handleGoobersListRunsRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/goobers\/connect$/, handler: handleGoobersConnectRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/goobers\/disconnect$/, handler: handleGoobersDisconnectRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/goobers\/daemon\/start$/, handler: handleGoobersDaemonStartRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/goobers\/daemon\/stop$/, handler: handleGoobersDaemonStopRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },

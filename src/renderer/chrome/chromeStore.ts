@@ -35,8 +35,8 @@ export const SIDEBAR_DEFAULT = 264;
  * that, down to SIDEBAR_MIN (220).
  *
  * At SIDEBAR_MIN (203px of row) an icon, the Canvas label and More fit. Group
- * Projects is the longer label: with no More it fits, and with More (Goobers, or
- * a plugin's top rail item) its label is cut off and shows in its tooltip. To
+ * Projects is the longer label: with no More it fits, and with More (a
+ * plugin's top rail item) its label is cut off and shows in its tooltip. To
  * change where the labels appear, change APP_ROW_LABELS_MIN_INNER only.
  */
 export const APP_ROW_SIDEBAR_INSET = 17;

@@ -38,7 +38,7 @@ export function settingsChannels(key: string) {
 // Concrete definitions — importable from both main and renderer
 // ---------------------------------------------------------------------------
 
-import type { ChatIdleSettings, ClipboardSettings, EditorSettings, GoobersSettings, SecuritySettings, SourceControlSettings } from './types';
+import type { ChatIdleSettings, ClipboardSettings, EditorSettings, SecuritySettings, SourceControlSettings } from './types';
 import type { TelemetrySettingsFile } from './telemetry/settings-types';
 
 export const CLIPBOARD_COMPAT_DEFAULT = false;
@@ -76,20 +76,6 @@ export const SOURCE_CONTROL_SETTINGS: SettingsDefinition<SourceControlSettings> 
   key: 'source_control',
   filename: 'source-control-settings.json',
   defaults: {},
-};
-
-// GOOBERS_SETTINGS is read by the main-process service at app startup —
-// before any renderer or plugin exists (spec §4.1). This must not become
-// plugin storage/settings, which only hydrates at plugin activation.
-export const GOOBERS_SETTINGS: SettingsDefinition<GoobersSettings> = {
-  key: 'goobers',
-  filename: 'goobers-settings.json',
-  defaults: {
-    instanceRoot: '',
-    binaryPath: 'goobers',
-    autoConnect: true,
-    manageDaemon: false,
-  },
 };
 
 // TELEMETRY_SETTINGS is main-process only: its generic get/save IPC is never

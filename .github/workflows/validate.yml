@@ -1015,7 +1015,6 @@ jobs:
           src/main/ipc/window-handlers
           src/main/ipc/app-handlers
           src/main/orchestrators/shared
-          src/main/services/goobers-service
           src/main/services/file-watch-service
           src/main/menu
           src/renderer/chrome

@@ -26,7 +26,6 @@ import { panelBrowser } from './panelBrowser';
 import { mcpBinding } from './mcpBinding';
 import { canvas } from './canvas';
 import { hookServer } from './hookServer';
-import { goobers } from './goobers';
 import { voice } from './voice';
 import { voiceRemote } from './voice-remote';
 import { voiceGroup } from './voice-group';
@@ -94,7 +93,6 @@ export const api = {
   ...agentPanel,
   ...canvas,
   ...hookServer,
-  ...goobers,
   ...voice,
   ...voiceRemote,
   ...voiceGroup,

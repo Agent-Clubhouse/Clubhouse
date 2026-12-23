@@ -15,7 +15,6 @@ import { manifest as browserManifest } from '../plugins/builtin/browser/manifest
 import { manifest as canvasManifest } from '../plugins/builtin/canvas/manifest';
 import { manifest as groupprojectManifest } from '../plugins/builtin/group-project/manifest';
 import { manifest as stickynoteManifest } from '../plugins/builtin/sticky-note/manifest';
-import { manifest as goobersManifest } from '../plugins/builtin/goobers/manifest';
 
 vi.mock('../panels/PluginContentView', () => ({ PluginContentView: ({ pluginId }: { pluginId: string }) => <div>MainPanel {pluginId}</div>, PluginErrorBoundary: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../plugins/plugin-loader', () => ({ getActiveContext: () => ({}) }));
@@ -75,7 +74,7 @@ describe('legacy tab adapter', () => {
   });
   it('assigns every shipped builtin tab to exactly one native destination', () => {
     const homes: Record<string, string> = { files: 'files', git: 'changes', terminal: 'terminal', browser: 'browser', canvas: 'left-nav' };
-    const tabs = [filesManifest, gitManifest, terminalManifest, browserManifest, canvasManifest, groupprojectManifest, stickynoteManifest, goobersManifest].map(manifest => ({ manifest })).filter(plugin => plugin.manifest.contributes?.tab);
+    const tabs = [filesManifest, gitManifest, terminalManifest, browserManifest, canvasManifest, groupprojectManifest, stickynoteManifest].map(manifest => ({ manifest })).filter(plugin => plugin.manifest.contributes?.tab);
     expect(tabs.map(plugin => plugin.manifest.id).sort()).toEqual(Object.keys(homes).sort());
     for (const plugin of tabs) {
       const entry = { manifest: plugin.manifest, source: 'builtin' as const, status: 'activated' as const, pluginPath: '' };
