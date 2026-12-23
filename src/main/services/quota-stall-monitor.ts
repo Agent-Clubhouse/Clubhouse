@@ -210,12 +210,13 @@ interface ResolvedQuotaStallMonitorOptions {
   unknownResetCooldownMs: number;
   coalesceMs: number;
 }
-let options: ResolvedQuotaStallMonitorOptions = {
+const DEFAULT_OPTIONS: ResolvedQuotaStallMonitorOptions = {
   nearLimitPercent: DEFAULT_QUOTA_ALERT_NEAR_LIMIT_PERCENT,
   hysteresisDropPercent: DEFAULT_QUOTA_ALERT_HYSTERESIS_DROP_PERCENT,
   unknownResetCooldownMs: DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS,
   coalesceMs: DEFAULT_QUOTA_ALERT_COALESCE_MS,
 };
+let options = DEFAULT_OPTIONS;
 
 interface UserQuotaAlertRecord {
   resetsAtMs: number | null;
@@ -230,6 +231,20 @@ let monitorGeneration = 0;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let deliveryChain: Promise<void> = Promise.resolve();
 let stopHandle: (() => void) | null = null;
+
+function cancelFlush(): void {
+  if (!flushTimer) return;
+  clearTimeout(flushTimer);
+  flushTimer = null;
+}
+
+/** Drop what is queued and shown as alerted, and fence batches already on their way. */
+function discardPending(): void {
+  cancelFlush();
+  pending.clear();
+  userAlertedWindows.clear();
+  monitorGeneration++;
+}
 
 function agentGenKey(machineId: string, agentId: string): string {
   return `${machineId.toLowerCase()}|${agentId}`;
@@ -246,10 +261,7 @@ function clearAgentState(machineId: string, agentId: string): void {
   for (const key of [...pending.keys()]) {
     if (key.startsWith(prefix)) pending.delete(key);
   }
-  if (pending.size === 0 && flushTimer) {
-    clearTimeout(flushTimer);
-    flushTimer = null;
-  }
+  if (pending.size === 0) cancelFlush();
   tracker.clearAgent(machineId, agentId);
 }
 
@@ -288,6 +300,22 @@ function enqueueAlert(alert: QuotaStallAlert, now: number): void {
     enqueuedAt: now,
   });
   scheduleFlush();
+}
+
+function enqueueLocalAlert(agent: LocalDurableAgentInfo, { machine, ...alert }: Omit<QuotaStallAlert, 'version' | 'scope' | 'agent'>, now: number): void {
+  enqueueAlert({
+    version: QUOTA_ALERT_VERSION,
+    scope: 'local',
+    machine,
+    agent: {
+      id: agent.id,
+      address: agent.id,
+      name: agent.name,
+      ...(agent.projectName && { projectName: agent.projectName }),
+      ...(agent.orchestrates && { orchestrates: true }),
+    },
+    ...alert,
+  }, now);
 }
 
 function scheduleFlush(): void {
@@ -329,17 +357,8 @@ function evaluateLocalAgentFromCache(
   if (result.kind === 'healthy') return;
 
   const resetsAt = sanitizeResetsAt(agent.provider, result.resetsAt, result.limitingWindow);
-  enqueueAlert({
-    version: QUOTA_ALERT_VERSION,
-    scope: 'local',
+  enqueueLocalAlert(agent, {
     machine,
-    agent: {
-      id: agent.id,
-      address: agent.id,
-      name: agent.name,
-      ...(agent.projectName && { projectName: agent.projectName }),
-      ...(agent.orchestrates && { orchestrates: true }),
-    },
     provider: agent.provider,
     state: result.state,
     trigger,
@@ -369,17 +388,8 @@ function handleRuntimeRateLimit(agentId: string, providerId: string, reportedRes
   const cachedReset = evaluated.kind === 'unknown' ? null : sanitizeResetsAt(provider, evaluated.resetsAt, limitingWindow);
   const resetsAt = explicitReset ?? cachedReset;
 
-  enqueueAlert({
-    version: QUOTA_ALERT_VERSION,
-    scope: 'local',
+  enqueueLocalAlert(agent, {
     machine,
-    agent: {
-      id: agent.id,
-      address: agent.id,
-      name: agent.name,
-      ...(agent.projectName && { projectName: agent.projectName }),
-      ...(agent.orchestrates && { orchestrates: true }),
-    },
     provider,
     state: 'exhausted',
     trigger: 'runtime_rate_limit',
@@ -802,10 +812,7 @@ async function deliverPendingBatch(entries: PendingAlertEntry[], batchMonitorGen
  * and schedules a follow-up flush automatically.
  */
 export function flushQuotaStallAlerts(): Promise<void> {
-  if (flushTimer) {
-    clearTimeout(flushTimer);
-    flushTimer = null;
-  }
+  cancelFlush();
   if (pending.size === 0) return deliveryChain;
   const slice = [...pending.entries()].slice(0, QUOTA_ALERT_MAX_BATCH);
   const batch: PendingAlertEntry[] = [];
@@ -831,11 +838,11 @@ export function flushQuotaStallAlerts(): Promise<void> {
 export function startQuotaStallMonitor(opts: QuotaStallMonitorOptions = {}): () => void {
   if (stopHandle) return stopHandle;
   options = {
-    nearLimitPercent: opts.nearLimitPercent ?? DEFAULT_QUOTA_ALERT_NEAR_LIMIT_PERCENT,
+    nearLimitPercent: opts.nearLimitPercent ?? DEFAULT_OPTIONS.nearLimitPercent,
     ...(opts.userNearLimitPercent !== undefined && { userNearLimitPercent: opts.userNearLimitPercent }),
-    hysteresisDropPercent: opts.hysteresisDropPercent ?? DEFAULT_QUOTA_ALERT_HYSTERESIS_DROP_PERCENT,
-    unknownResetCooldownMs: opts.unknownResetCooldownMs ?? DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS,
-    coalesceMs: opts.coalesceMs ?? DEFAULT_QUOTA_ALERT_COALESCE_MS,
+    hysteresisDropPercent: opts.hysteresisDropPercent ?? DEFAULT_OPTIONS.hysteresisDropPercent,
+    unknownResetCooldownMs: opts.unknownResetCooldownMs ?? DEFAULT_OPTIONS.unknownResetCooldownMs,
+    coalesceMs: opts.coalesceMs ?? DEFAULT_OPTIONS.coalesceMs,
   };
   tracker = new QuotaAlertTracker(options);
   userAlertedWindows.clear();
@@ -850,13 +857,7 @@ export function startQuotaStallMonitor(opts: QuotaStallMonitorOptions = {}): () 
 
   stopHandle = () => {
     for (const unsub of unsubs) unsub();
-    if (flushTimer) {
-      clearTimeout(flushTimer);
-      flushTimer = null;
-    }
-    pending.clear();
-    userAlertedWindows.clear();
-    monitorGeneration++;
+    discardPending();
     stopHandle = null;
   };
   return stopHandle;
@@ -870,23 +871,11 @@ export function _setQuotaStallMonitorDepsForTesting(next: Partial<QuotaStallMoni
 /** For tests: stop subscriptions, clear pending/tracked alerts, and restore default deps & options. */
 export async function _resetQuotaStallMonitorForTesting(): Promise<void> {
   stopHandle?.();
-  stopHandle = null;
-  if (flushTimer) {
-    clearTimeout(flushTimer);
-    flushTimer = null;
-  }
-  pending.clear();
-  userAlertedWindows.clear();
+  discardPending();
   agentGenerations.clear();
-  monitorGeneration++;
   await deliveryChain;
   deliveryChain = Promise.resolve();
   deps = defaultDeps;
-  options = {
-    nearLimitPercent: DEFAULT_QUOTA_ALERT_NEAR_LIMIT_PERCENT,
-    hysteresisDropPercent: DEFAULT_QUOTA_ALERT_HYSTERESIS_DROP_PERCENT,
-    unknownResetCooldownMs: DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS,
-    coalesceMs: DEFAULT_QUOTA_ALERT_COALESCE_MS,
-  };
+  options = DEFAULT_OPTIONS;
   tracker = new QuotaAlertTracker(options);
 }
