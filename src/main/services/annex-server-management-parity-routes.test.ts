@@ -1923,7 +1923,7 @@ describe('annex-server', () => {
         expect(postRevokeDisconnect.status).toBe(409);
         expect(JSON.parse(postRevokeDisconnect.body)).toMatchObject({ committed: true });
 
-        // Post-commit revocation returns 409 committed (never 403), both inside handler and at post-run recheck
+        // Post-commit revocation returns 409 committed (never 403)
         vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
         fakeFeedbackService.releaseHeldReports.mockImplementationOnce(async (_tok: string, assertAuthorized?: () => void) => {
           assertAuthorized?.();
@@ -1934,7 +1934,7 @@ describe('annex-server', () => {
         expect(postRevokeRelease.status).toBe(409);
         expect(JSON.parse(postRevokeRelease.body)).toMatchObject({ committed: true });
 
-        // Revoke right after release handler's own auth check so it returns 200 with committed: true and appParityWriteRoute post-run recheck returns 409
+        // The handler checks once more after building its answer, so ending access while it does is noticed too
         vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
         fakeFeedbackService.releaseHeldReports.mockImplementationOnce(async (_tok: string, assertAuthorized?: () => void) => {
           assertAuthorized?.();
@@ -1949,7 +1949,7 @@ describe('annex-server', () => {
         });
         const postRunRevokeRelease = await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) });
         expect(postRunRevokeRelease.status).toBe(409);
-        expect(JSON.parse(postRunRevokeRelease.body)).toEqual({ error: 'authorization_revoked_after_commit', committed: true });
+        expect(JSON.parse(postRunRevokeRelease.body)).toEqual({ error: 'feedback_committed_connection_changed', committed: true });
 
         // Restore pairing and test post-commit revocation on clear
         vi.mocked(annexPeers.getPeer).mockReset();

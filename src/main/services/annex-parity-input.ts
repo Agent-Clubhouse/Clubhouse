@@ -8,20 +8,14 @@ export const invalidId = (): never => answerWith(refuse(400, 'invalid_id'));
 export const invalidBody = (): never => answerWith(refuse(400, 'invalid_body'));
 export const invalidQuery = (): never => answerWith(refuse(400, 'invalid_query'));
 
-function decodeId(raw: string, isValid: (id: string) => boolean): string | null {
-  try {
-    const decoded = decodeURIComponent(raw);
-    return isValid(decoded) ? decoded : null;
-  } catch {
-    // telemetry-exempt: malformed percent-encoding is answered as invalid_id.
-    return null;
-  }
-}
-
-export const decodeParityId = (raw: string): string | null => decodeId(raw, isValidParityId);
-
 /** The id in one part of the path, or `invalid_id`. */
-export const idFrom = (raw: string, isValid: (id: string) => boolean = isValidParityId): string => decodeId(raw, isValid) ?? invalidId();
+export function idFrom(raw: string, isValid: (id: string) => boolean = isValidParityId): string {
+  try {
+    const id = decodeURIComponent(raw);
+    if (isValid(id)) return id;
+  } catch { /* telemetry-exempt: malformed percent-encoding is answered as invalid_id. */ }
+  return invalidId();
+}
 
 /** A body with no fields but these, or `invalid_body`. */
 export function bodyFields(raw: unknown, allowed: readonly string[]): Record<string, unknown> {

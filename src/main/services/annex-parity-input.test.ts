@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { whileAuthorized } from './annex-parity-access';
-import { bodyFields, cappedOk, countFrom, decodeParityId, emptyBody, idFrom, noLarger, okUnlessCut, pageFrom, pageOf, queryValues, roomIn } from './annex-parity-input';
+import { bodyFields, cappedOk, countFrom, emptyBody, idFrom, noLarger, okUnlessCut, pageFrom, pageOf, queryValues, roomIn } from './annex-parity-input';
 
 /** What a route answers that reads its input with `read`. */
 const answer = (read: () => unknown) => whileAuthorized(() => true, async () => ({ status: 200, body: read() }));
@@ -11,7 +11,6 @@ describe('annex-parity-input', () => {
     expect(await answer(() => idFrom('proj%5Fa'))).toEqual({ status: 200, body: 'proj_a' });
     for (const raw of ['%E0%A4%A', '..%2Fetc', 'a%252Fb', '']) {
       expect(await answer(() => idFrom(raw))).toEqual(refused('invalid_id'));
-      expect(decodeParityId(raw)).toBeNull();
     }
     expect(await answer(() => idFrom('b1', (id) => id === 'b2'))).toEqual(refused('invalid_id'));
   });
