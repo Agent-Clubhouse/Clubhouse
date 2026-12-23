@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useBusy } from '../../hooks/useSaving';
 import { errorText } from '../../../shared/error-text';
 import type { FeedbackStatus } from '../../../shared/feedback-types';
@@ -56,6 +56,84 @@ const STATE_TEXT: Record<string, string> = {
   stopped: 'Paused.',
 };
 
+/** What both Feedback pages work out from a status. */
+export function feedbackFacts(status: FeedbackStatus) {
+  return {
+    noticeText: status.notice ? FEEDBACK_NOTICE_TEXT[status.notice] : null,
+    // Held reports are in pending too, but don't wait for the network.
+    waiting: status.outbox.pending - status.outbox.heldForEnrollment,
+    needsSend: savedReportsNeedSend(status.notice),
+  };
+}
+
+/** The Connection section of this computer's Feedback page, or of a paired computer's: each brings its own words. */
+export function FeedbackConnection({ idPrefix, status, locked, words, onConnect, onDisconnect }: {
+  idPrefix: 'feedback' | 'remote-feedback';
+  status: FeedbackStatus;
+  locked: boolean;
+  words: { connected: ReactNode; connectedHelp?: string; previous: string; paste: string; rejected: string; saved: string };
+  onConnect: (invitation: string) => void;
+  onDisconnect: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const cannotConnect = locked || !status.storage.available;
+  const rejected = status.notice === 'enrollment-response-rejected';
+  const disconnectButton = <Button onClick={onDisconnect} disabled={locked} kind="ghost">Disconnect</Button>;
+
+  const connect = (e: React.FormEvent) => {
+    e.preventDefault();
+    const input = inputRef.current;
+    const invitation = input?.value.trim() ?? '';
+    // Clear the field at once: the invitation is single-use and never kept in the UI.
+    if (input) input.value = '';
+    if (invitation) onConnect(invitation);
+  };
+
+  return (
+    <SettingsSection title="Connection">
+      {status.connected ? (
+        <SettingsField testId={`${idPrefix}-connected`} label={words.connected} help={words.connectedHelp}>
+          {disconnectButton}
+        </SettingsField>
+      ) : (
+        <form onSubmit={connect} data-testid={`${idPrefix}-connect-form`}>
+          <SettingsField
+            testId={`${idPrefix}-disconnected`}
+            label="Invitation"
+            htmlFor={`${idPrefix}-invitation`}
+            help={status.enrolled && formatDate(status.expiresAt) ? words.previous : words.paste}
+          >
+            <input
+              id={`${idPrefix}-invitation`}
+              ref={inputRef}
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              disabled={cannotConnect}
+              placeholder="Paste the invitation you were sent"
+              className={`${settingsInput} w-[240px]`}
+            />
+            <Button type="submit" disabled={cannotConnect} kind="primary">
+              Connect
+            </Button>
+          </SettingsField>
+        </form>
+      )}
+
+      {/* Offline, expired or revoked access is still an enrollment: Disconnect clears it and its notice. */}
+      {!status.connected && (status.enrolled || status.notice) && (
+        <SettingsField
+          testId={`${idPrefix}-enrolled`}
+          label={rejected ? 'Failed connection' : 'Saved access'}
+          help={rejected ? words.rejected : words.saved}
+        >
+          {disconnectButton}
+        </SettingsField>
+      )}
+    </SettingsSection>
+  );
+}
+
 /**
  * Settings › Feedback: connect with an invitation (the only thing needed: no URL or key),
  * see the connection and its expiry, disconnect.
@@ -68,7 +146,6 @@ export function FeedbackSettingsView() {
   const { busy, error: message, setError: setMessage, run } = useBusy(); // One line says how it went, well or not.
   const [shareAsk, setShareAsk] = useState<TelemetryShareAsk | null>(null);
   const [telemetryRevision, setTelemetryRevision] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => { void init(); }, [init]);
 
@@ -84,23 +161,15 @@ export function FeedbackSettingsView() {
     );
   }
 
-  const connect = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const input = inputRef.current;
-    const invitation = input?.value.trim() ?? '';
-    // Clear the field at once: the invitation is single-use and never kept in the UI.
-    if (input) input.value = '';
-    if (!invitation) return;
-    await run(async () => {
-      const result = await window.clubhouse.feedback.connect(invitation);
-      setStatus(result.status);
-      setMessage(result.connected ? 'Connected.' : connectFailedMessage(result.status.notice));
-      if (result.connected) {
-        // telemetry-exempt: optional offer; without it Feedback still works and the panel stays off.
-        setShareAsk(await developerTelemetryAsk().catch((): null => null));
-      }
-    }, (err) => `Couldn't connect. ${errorText(err)}`);
-  };
+  const connect = (invitation: string) => run(async () => {
+    const result = await window.clubhouse.feedback.connect(invitation);
+    setStatus(result.status);
+    setMessage(result.connected ? 'Connected.' : connectFailedMessage(result.status.notice));
+    if (result.connected) {
+      // telemetry-exempt: optional offer; without it Feedback still works and the panel stays off.
+      setShareAsk(await developerTelemetryAsk().catch((): null => null));
+    }
+  }, (err) => `Couldn't connect. ${errorText(err)}`);
 
   const disconnect = () => run(async () => {
     const result = await window.clubhouse.feedback.disconnect();
@@ -128,13 +197,7 @@ export function FeedbackSettingsView() {
   const expires = formatDate(status.expiresAt);
   const storageUnavailable = !status.storage.available;
   const stateText = STATE_TEXT[status.state];
-  // Held reports are in pending too, but don't wait for the network.
-  const waiting = status.outbox.pending - status.outbox.heldForEnrollment;
-  const rejected = status.notice === 'enrollment-response-rejected';
-  const needsSend = savedReportsNeedSend(status.notice);
-  const noticeText = status.notice ? FEEDBACK_NOTICE_TEXT[status.notice] : null;
-
-  const disconnectButton = <Button onClick={() => void disconnect()} disabled={busy} kind="ghost">Disconnect</Button>;
+  const { noticeText, waiting, needsSend } = feedbackFacts(status);
 
   return (
     <SettingsPage
@@ -156,53 +219,20 @@ export function FeedbackSettingsView() {
         <p className="text-xs text-ctp-warning mt-3" role="status" data-testid="feedback-notice">{noticeText}</p>
       )}
 
-      <SettingsSection title="Connection">
-        {status.connected ? (
-          <SettingsField
-            testId="feedback-connected"
-            label={<>Connected{expires ? <span className="text-ctp-overlay1"> · access expires {expires}</span> : null}</>}
-          >
-            {disconnectButton}
-          </SettingsField>
-        ) : (
-          <form onSubmit={(e) => void connect(e)} data-testid="feedback-connect-form">
-            <SettingsField
-              label="Invitation"
-              htmlFor="feedback-invitation"
-              help={status.enrolled && expires ? `Previous access expires ${expires}.` : 'Paste the invitation you were sent. No URL or key needed.'}
-            >
-              <input
-                id="feedback-invitation"
-                ref={inputRef}
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                disabled={busy || storageUnavailable}
-                placeholder="Paste the invitation you were sent"
-                className={`${settingsInput} w-[240px]`}
-              />
-              <Button
-                type="submit"
-                disabled={busy || storageUnavailable}
-                kind="primary"
-              >
-                Connect
-              </Button>
-            </SettingsField>
-          </form>
-        )}
-
-        {/* Offline, expired or revoked access is still an enrollment: Disconnect clears it and its notice. */}
-        {!status.connected && (status.enrolled || status.notice) && (
-          <SettingsField
-            testId="feedback-enrolled"
-            label={rejected ? 'Failed connection' : 'Saved access'}
-            help={rejected ? 'Feedback isn\'t connected. Disconnect clears this message, and saved reports stay on this computer.' : 'Feedback access is saved on this computer.'}
-          >
-            {disconnectButton}
-          </SettingsField>
-        )}
-      </SettingsSection>
+      <FeedbackConnection
+        idPrefix="feedback"
+        status={status}
+        locked={busy}
+        words={{
+          connected: <>Connected{expires ? <span className="text-ctp-overlay1"> · access expires {expires}</span> : null}</>,
+          previous: `Previous access expires ${expires}.`,
+          paste: 'Paste the invitation you were sent. No URL or key needed.',
+          rejected: 'Feedback isn\'t connected. Disconnect clears this message, and saved reports stay on this computer.',
+          saved: 'Feedback access is saved on this computer.',
+        }}
+        onConnect={(invitation) => void connect(invitation)}
+        onDisconnect={() => void disconnect()}
+      />
 
       {stateText && <p className={`${settingsHelp} mt-2`} data-testid="feedback-state">{stateText}</p>}
       {/* The notice above already says it, in the same words. */}
