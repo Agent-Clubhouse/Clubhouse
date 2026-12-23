@@ -13,7 +13,6 @@
  *   recording audit + lossless undo history, and notifying the user.
  */
 
-import * as path from 'path';
 import { evaluateGrant, GRANT_ACTIONS, GRANT_REFUSAL_MESSAGES, widerOrSame, type GrantAction, type GrantTarget } from '../../../../shared/agent-grants';
 import { isQuestionStatus } from '../../../../shared/chat-agent-status';
 import {
@@ -50,6 +49,7 @@ import { callerGrants, checkGrantRequestCaller, connectionReadEvidence } from '.
 import { registerGlobalTool } from '../tool-registry';
 import { cachedComputers } from './remote-snapshots';
 import { textResult } from '../tool-result';
+import { samePath } from '../../../util/same-path';
 
 const MODE_RANK: Readonly<Record<GrantChangeMode, number>> = { off: 0, ask: 1, allow: 2 };
 const GROUP_PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -141,12 +141,6 @@ interface KnownAgentVisibility {
   targetProjectPath?: string;
   controllerHelper?: true;
   name?: string;
-}
-
-function samePath(a: string, b: string): boolean {
-  const ra = path.resolve(a);
-  const rb = path.resolve(b);
-  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
 }
 
 /** Matches Needs you visibility for an agent's CLI permission prompt. */

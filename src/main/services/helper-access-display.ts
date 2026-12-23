@@ -1,5 +1,4 @@
 /** Read-only recorded helper ceiling; no saved-provider/default inference or launch/control resolver. */
-import * as path from 'path';
 import { isAccessLevel as isFiveLevel } from '../../shared/agent-access';
 import { isAccessLevel, resolveHelperAccess, type OrchestrationAccess } from '../../shared/orchestration-policy';
 import { accessNote } from '../../shared/helper-policy-display';
@@ -7,9 +6,9 @@ import { agentRegistry } from './agent-registry';
 import { getAgentRuntime } from './agent-runtime';
 import { isAgentRunning } from './agent-system';
 import type { DisplayValue, DisplayReceipt } from './display-settings';
+import { samePath } from '../util/same-path';
 
 const text = (value: unknown): value is string => typeof value === 'string' && !!value && value.length <= 2048;
-const samePath = (a: string, b: string) => process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
 
 /** The note has the same policy calculation as the local card. It describes a
  * Clubhouse record observed now, not independent proof of provider enforcement. */

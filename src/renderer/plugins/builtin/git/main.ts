@@ -79,19 +79,26 @@ function useSelectedGitWorktree(projectId: string | undefined): string | null {
   return useSyncExternalStore(subscribe, get);
 }
 
-// ── Sidebar Panel ────────────────────────────────────────────────────
+interface ScopedPanelProps { api: PluginAPI; targetKey: string; selectedWorktreeId: string | null }
 
-export function SidebarPanel({ api }: { api: PluginAPI }) {
+/** Keyed by the repository shown, so a panel starts over when that changes. */
+function useScopedPanelProps(api: PluginAPI): ScopedPanelProps & { key: string } {
   const scope = useGitScope(api.context.projectId);
   const remote = !!(api.context.projectId && isRemoteProjectId(api.context.projectId));
   const selectedWorktreeId = useSelectedGitWorktree(remote ? api.context.projectId : undefined);
   const targetKey = selectedWorktreeId
     ? JSON.stringify([api.context.projectId, 'worktree', selectedWorktreeId])
     : JSON.stringify([api.context.projectId, scope?.agentId, scope?.cwd ?? api.context.projectPath, scope?.blocked]);
-  return h(ScopedSidebarPanel, { api, key: targetKey, targetKey, selectedWorktreeId });
+  return { api, key: targetKey, targetKey, selectedWorktreeId };
 }
 
-function ScopedSidebarPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAPI; targetKey: string; selectedWorktreeId: string | null }) {
+// ── Sidebar Panel ────────────────────────────────────────────────────
+
+export function SidebarPanel({ api }: { api: PluginAPI }) {
+  return h(ScopedSidebarPanel, useScopedPanelProps(api));
+}
+
+function ScopedSidebarPanel({ api, targetKey, selectedWorktreeId }: ScopedPanelProps) {
   const gitState = gitStateFor(targetKey);
   const { gitInfo, commitLog, commitMessage, expandedSections, selectedFile } = useGitState(gitState);
   const projectId = api.context.projectId;
@@ -354,16 +361,10 @@ function ScopedSidebarPanel({ api, targetKey, selectedWorktreeId }: { api: Plugi
 // ── Main Panel ───────────────────────────────────────────────────────
 
 export function MainPanel({ api }: { api: PluginAPI }) {
-  const scope = useGitScope(api.context.projectId);
-  const remote = !!(api.context.projectId && isRemoteProjectId(api.context.projectId));
-  const selectedWorktreeId = useSelectedGitWorktree(remote ? api.context.projectId : undefined);
-  const targetKey = selectedWorktreeId
-    ? JSON.stringify([api.context.projectId, 'worktree', selectedWorktreeId])
-    : JSON.stringify([api.context.projectId, scope?.agentId, scope?.cwd ?? api.context.projectPath, scope?.blocked]);
-  return h(ScopedMainPanel, { api, key: targetKey, targetKey, selectedWorktreeId });
+  return h(ScopedMainPanel, useScopedPanelProps(api));
 }
 
-function ScopedMainPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAPI; targetKey: string; selectedWorktreeId: string | null }) {
+function ScopedMainPanel({ api, targetKey, selectedWorktreeId }: ScopedPanelProps) {
   const gitState = gitStateFor(targetKey);
   const { gitInfo, selectedFile, selectedCommit, selectedCommitFiles, selectedCommitUnreadable } = useGitState(gitState);
   const projectId = api.context.projectId;

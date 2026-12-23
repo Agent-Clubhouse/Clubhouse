@@ -3039,12 +3039,9 @@ async function captureAgentObservation(agentId: string, supplied?: LiveAudience,
   };
   const audience = new Map<WebSocket, () => boolean>();
   for (const ws of server.clients) {
-    const fingerprint = wsPeerFingerprints.get(ws), incarnation = wsPeerIncarnations.get(ws), connection = statusConnections.get(ws);
-    if (!fingerprint || !incarnation || !canObserveAgentState(ws) || supplied && !supplied.has(ws)) continue;
-    const pairing = humanPairings.capture(fingerprint);
-    const allowed = (): boolean => current() && server.clients.has(ws) && ws.readyState === WebSocket.OPEN
-      && wsPeerFingerprints.get(ws) === fingerprint && wsPeerIncarnations.get(ws) === incarnation
-      && statusConnections.get(ws) === connection && pairing.current() && canObserveAgentState(ws) && (!supplied || supplied.get(ws)?.() === true);
+    const socket = canObserveAgentState(ws) && (!supplied || supplied.has(ws)) ? captureSocket(server, ws) : undefined;
+    if (!socket) continue;
+    const allowed = (): boolean => current() && socket.same() && canObserveAgentState(ws) && (!supplied || supplied.get(ws)?.() === true);
     if (allowed()) audience.set(ws, allowed);
   }
   if (!audience.size) return null;
@@ -3089,16 +3086,13 @@ async function prepareSnapshotObservations(built: BuiltSnapshot): Promise<void> 
     return agentId ? [agentId, await captureAgentObservation(agentId)] as const : null;
   }));
   built.observations = new Map();
-  for (const ws of wss?.clients ?? []) {
+  const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
+  for (const ws of server?.clients ?? []) {
     const states: Record<string, RemoteAgentState> = {}, checks: Array<() => boolean> = [];
-    const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
-    const fingerprint = wsPeerFingerprints.get(ws), incarnation = wsPeerIncarnations.get(ws), connection = statusConnections.get(ws);
-    if (!fingerprint || !incarnation || !canObserveAgentState(ws)) continue;
-    const pairing = humanPairings.capture(fingerprint);
+    const socket = server && canObserveAgentState(ws) ? captureSocket(server, ws) : undefined;
+    if (!socket) continue;
     checks.push(() => wss === server && serverGeneration === generation && mobileCommands.epoch === epoch
-      && !!tlsServer && !!server?.clients.has(ws) && ws.readyState === WebSocket.OPEN && pairing.current()
-      && wsPeerFingerprints.get(ws) === fingerprint && wsPeerIncarnations.get(ws) === incarnation
-      && statusConnections.get(ws) === connection && canObserveAgentState(ws));
+      && !!tlsServer && socket.same() && canObserveAgentState(ws));
     let complete = true;
     for (const entry of captures) {
       if (!entry || !entry[1]?.audience.has(ws)) { complete = false; break; }
@@ -3150,13 +3144,9 @@ function captureInstallationChat(origin: InstallationOutput): ChatEventListener 
   };
   const audience = new Map<WebSocket, () => boolean>();
   for (const ws of server.clients) {
-    const fingerprint = wsPeerFingerprints.get(ws), incarnation = wsPeerIncarnations.get(ws);
-    if (!fingerprint || !incarnation) continue;
-    const pairing = humanPairings.capture(fingerprint), connection = statusConnections.get(ws);
-    // Each reverse subscription owns a distinct virtual socket, just like a direct connection.
-    const current = () => server.clients.has(ws) && ws.readyState === WebSocket.OPEN && statusConnections.get(ws) === connection
-      && wsPeerFingerprints.get(ws) === fingerprint && wsPeerIncarnations.get(ws) === incarnation
-      && pairing.current() && controlStillAllowed(ws) && readable();
+    const socket = captureSocket(server, ws);
+    if (!socket) continue;
+    const current = () => socket.same() && controlStillAllowed(ws) && readable();
     if (current()) audience.set(ws, current);
   }
   if (!audience.size) return gap;
@@ -3165,6 +3155,18 @@ function captureInstallationChat(origin: InstallationOutput): ChatEventListener 
       publishAnnexChat(event, audience);
     } else gap();
   };
+}
+
+/**
+ * A check that this socket is still open with the connection, peer and pairing it has now; undefined without a known peer.
+ * Each reverse subscription owns a distinct virtual socket, just like a direct connection.
+ */
+function captureSocket(server: WebSocketServer, ws: WebSocket): { fingerprint: string; same: () => boolean } | undefined {
+  const fingerprint = wsPeerFingerprints.get(ws), incarnation = wsPeerIncarnations.get(ws);
+  if (!fingerprint || !incarnation) return undefined;
+  const pairing = humanPairings.capture(fingerprint), connection = statusConnections.get(ws);
+  return { fingerprint, same: () => server.clients.has(ws) && ws.readyState === WebSocket.OPEN && statusConnections.get(ws) === connection
+    && wsPeerFingerprints.get(ws) === fingerprint && wsPeerIncarnations.get(ws) === incarnation && pairing.current() };
 }
 
 function publishAnnexChat(event: ChatEvent, audience?: LiveAudience): void {
@@ -4498,6 +4500,24 @@ async function handlePermissionResponse(
   sendJson(res, 200, { ok: true, requestId, decision });
 }
 
+/** Set the CORS headers, for local origins only. True once an OPTIONS request has been answered. */
+function answeredPreflight(req: http.IncomingMessage, res: http.ServerResponse, allowHeaders: string): boolean {
+  const origin = req.headers.origin || '';
+  if (isAllowedCorsOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+  res.setHeader('Access-Control-Allow-Headers', allowHeaders);
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+
+  if (req.method !== 'OPTIONS') return false;
+  const auth = authenticatePeer(req.socket);
+  if (!isRefusal(auth)) { rememberClientHeader(req, auth.fingerprint, auth.principal.pin); serverClientHeader(res); }
+  res.writeHead(204);
+  res.end();
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Pairing-port request handler (plain HTTP, unauthenticated)
 // ---------------------------------------------------------------------------
@@ -4505,22 +4525,7 @@ async function handlePermissionResponse(
 async function handlePairingRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const url = req.url || '/';
   const method = req.method || 'GET';
-
-  const origin = req.headers.origin || '';
-  if (isAllowedCorsOrigin(origin)) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
-  }
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-
-  if (method === 'OPTIONS') {
-    const auth = authenticatePeer(req.socket);
-    if (!isRefusal(auth)) { rememberClientHeader(req, auth.fingerprint, auth.principal.pin); serverClientHeader(res); }
-    res.writeHead(204);
-    res.end();
-    return;
-  }
+  if (answeredPreflight(req, res, 'Content-Type')) return;
 
   // GET /api/v1/identity — public identity info
   if (method === 'GET' && url === '/api/v1/identity') {
@@ -6164,13 +6169,10 @@ function captureInstallationPermission(origin: permissionQueue.InstallationPermi
   if (!currentAgent()) return;
   const viewers = new Map<WebSocket, { fingerprint: string; current: () => boolean }>();
   for (const ws of server.clients) {
-    const fingerprint = wsPeerFingerprints.get(ws), incarnation = wsPeerIncarnations.get(ws);
-    if (!fingerprint || !incarnation) continue;
-    const pairing = humanPairings.capture(fingerprint), connection = statusConnections.get(ws);
-    const current = () => server.clients.has(ws) && ws.readyState === WebSocket.OPEN && statusConnections.get(ws) === connection
-      && wsPeerFingerprints.get(ws) === fingerprint && wsPeerIncarnations.get(ws) === incarnation
-      && pairing.current() && controlStillAllowed(ws) && currentAgent();
-    if (current()) viewers.set(ws, { fingerprint, current });
+    const socket = captureSocket(server, ws);
+    if (!socket) continue;
+    const current = () => socket.same() && controlStillAllowed(ws) && currentAgent();
+    if (current()) viewers.set(ws, { fingerprint: socket.fingerprint, current });
   }
   return {
     readable: (fingerprint: string) => [...viewers.values()].some(viewer => viewer.fingerprint === fingerprint && viewer.current()),
@@ -9754,6 +9756,19 @@ async function handleAgentRuntimeRoute(ctx: AnnexRouteContext, match: RegExpMatc
   }
 }
 
+/** Whether an upload's agent is still the exact one resolved before its body was read. */
+function uploadAgentCurrent(was: {
+  agentId: string; registration?: { project: { id: string }; createdAt: string }; projectGeneration: number;
+  lease: agentConfig.DurableRegistrationLease | null; quick: ReturnType<typeof trackedQuickAgents.get>;
+}): boolean {
+  if (!was.registration) return !!was.quick && trackedQuickAgents.get(was.agentId) === was.quick;
+  const projects = projectStore.projectRegistryMutationState();
+  if (projects.pending || projects.generation !== was.projectGeneration) return false;
+  if (!isDispatcherProjectId(was.registration.project.id)) return !!was.lease?.isCurrent();
+  const current = activeDispatcher(was.agentId)?.config;
+  return !!current && !isDisposedAgent(current) && current.createdAt === was.registration.createdAt;
+}
+
 /**
  * A phone uploads one image (raw bytes, image/* or application/octet-stream)
  * for a chat agent that takes images; chat.send then names it in
@@ -9804,14 +9819,7 @@ async function handleMobileAttachmentRoute(ctx: AnnexRouteContext, match: RegExp
       // before reading its body. Recheck synchronously inside staging's own awaits.
       if (getAgentRuntime(agentId) !== runtime || !runtime.isRunning()) throw new MobileUploadError('not_chat', 409);
       if (runtime.getCapabilities?.()?.images !== true) throw new MobileUploadError('images_not_supported', 409);
-      if (registration) {
-        const projects = projectStore.projectRegistryMutationState();
-        if (projects.pending || projects.generation !== projectGeneration) throw new MobileUploadError('agent_not_found', 404);
-        if (isDispatcherProjectId(registration.project.id)) {
-          const current = activeDispatcher(agentId)?.config;
-          if (!current || isDisposedAgent(current) || current.createdAt !== registration.createdAt) throw new MobileUploadError('agent_not_found', 404);
-        } else if (!registrationLease?.isCurrent()) throw new MobileUploadError('agent_not_found', 404);
-      } else if (!quick || trackedQuickAgents.get(agentId) !== quick) throw new MobileUploadError('agent_not_found', 404);
+      if (!uploadAgentCurrent({ agentId, registration, projectGeneration, lease: registrationLease, quick })) throw new MobileUploadError('agent_not_found', 404);
     };
     const result = await mobileAttachments.upload(principal, agentId, body, beforeWrite);
     try { beforeWrite(); } catch (error) { await mobileAttachments.discard(principal, agentId, result.attachmentId); throw error; }
@@ -9912,14 +9920,7 @@ async function handleMobileFileAttachmentRoute(ctx: AnnexRouteContext, match: Re
     const beforeCommit = () => {
       if (!authorized()) throw new MobileUploadError('authorization_revoked', 403);
       if (getAgentRuntime(agentId) !== runtime || !runtime.isRunning()) throw new MobileUploadError('not_chat', 409);
-      if (registration) {
-        const projects = projectStore.projectRegistryMutationState();
-        if (projects.pending || projects.generation !== projectGeneration) throw new MobileUploadError('agent_not_found', 404);
-        if (isDispatcherProjectId(registration.project.id)) {
-          const current = activeDispatcher(agentId)?.config;
-          if (!current || isDisposedAgent(current) || current.createdAt !== registration.createdAt) throw new MobileUploadError('agent_not_found', 404);
-        } else if (!registrationLease?.isCurrent()) throw new MobileUploadError('agent_not_found', 404);
-      } else if (!quick || trackedQuickAgents.get(agentId) !== quick) throw new MobileUploadError('agent_not_found', 404);
+      if (!uploadAgentCurrent({ agentId, registration, projectGeneration, lease: registrationLease, quick })) throw new MobileUploadError('agent_not_found', 404);
     };
     const onCommitted = () => { committed = true; };
     const uploadOpts = nameHeader.name !== undefined
@@ -10583,22 +10584,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
   const url = req.url || '/';
   const method = req.method || 'GET';
 
-  // CORS headers — restrict to local origins only
-  const origin = req.headers.origin || '';
-  if (isAllowedCorsOrigin(origin)) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
-  }
-  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-
-  if (method === 'OPTIONS') {
-    const auth = authenticatePeer(req.socket);
-    if (!isRefusal(auth)) { rememberClientHeader(req, auth.fingerprint, auth.principal.pin); serverClientHeader(res); }
-    res.writeHead(204);
-    res.end();
-    return;
-  }
+  if (answeredPreflight(req, res, 'Authorization, Content-Type')) return;
 
   // Mobile bootstrap: only PIN pairing, only over TLS. All control remains authenticated.
   if (method === 'POST' && url === '/pair' && (req.socket as tls.TLSSocket).encrypted) {

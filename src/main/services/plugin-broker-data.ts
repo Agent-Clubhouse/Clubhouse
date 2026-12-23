@@ -56,6 +56,7 @@ import {
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import * as pluginStorage from './plugin-storage';
 import * as projectStore from './project-store';
+import { samePath } from '../util/same-path';
 
 const MAX_KEY_LENGTH = 256;
 const MAX_PATH_LENGTH = 4096;
@@ -321,12 +322,6 @@ function isPathContained(targetPath: string, rootPath: string): boolean {
   return cmpTarget.startsWith(prefix);
 }
 
-function pathsEqual(a: string, b: string): boolean {
-  const normA = path.resolve(a);
-  const normB = path.resolve(b);
-  return process.platform === 'win32' ? normA.toLowerCase() === normB.toLowerCase() : normA === normB;
-}
-
 function isAbsoluteInput(p: string): boolean {
   return path.isAbsolute(p) || /^[A-Za-z]:/.test(p) || p.startsWith('\\\\');
 }
@@ -384,7 +379,7 @@ async function assertCanonicalRoot(
   }
   const expected = path.join(realAnchor, ...pin.segments);
   const actual = await resolveRealPathFn(path.join(normAnchor, ...pin.segments)).catch((): null => null);
-  if (actual === null || !pathsEqual(actual, expected)) {
+  if (actual === null || !samePath(actual, expected)) {
     throw new PluginBrokerNamespaceError();
   }
   return actual;
@@ -432,7 +427,7 @@ export async function resolveScopedPath(
 
   if (options.canonicalRoot !== undefined) {
     const pinnedRoot = await assertCanonicalRoot(options.canonicalRoot, resolveRealPathFn);
-    if (!pathsEqual(realRoot, pinnedRoot)) {
+    if (!samePath(realRoot, pinnedRoot)) {
       throw new PluginBrokerNamespaceError();
     }
   }
@@ -442,7 +437,7 @@ export async function resolveScopedPath(
     throw new PluginBrokerNamespaceError();
   }
 
-  if (options.forbidRoot && pathsEqual(realTarget, realRoot)) {
+  if (options.forbidRoot && samePath(realTarget, realRoot)) {
     throw new PluginBrokerNamespaceError();
   }
 

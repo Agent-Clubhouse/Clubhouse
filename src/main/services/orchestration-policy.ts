@@ -36,7 +36,6 @@
  * start and dispose helpers (#2227, #2229) enforce them.
  */
 
-import * as path from 'path';
 import * as agentConfig from './agent-config';
 import { noteDeleteReviewEffect } from './delete-review-guard';
 import { isAgentRunning, killAgent } from './agent-system';
@@ -87,16 +86,7 @@ import {
   type TurnOffOrchestrationResult,
 } from '../../shared/orchestration-policy';
 import { errorText } from '../../shared/error-text';
-
-/** A project path as a comparison key: resolved, and case-folded on Windows. */
-function pathKey(p: string): string {
-  const resolved = path.resolve(p);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-function samePath(a: string, b: string): boolean {
-  return pathKey(a) === pathKey(b);
-}
+import { pathKey, samePath } from '../util/same-path';
 
 /** Whether the agent is running (in the registry) for this project. */
 function isLiveIn(projectPath: string, agentId: string): boolean {
@@ -660,7 +650,7 @@ export async function checkHelperLimitFor(
 
   const paths = new Map<string, string>();
   for (const p of [projectPath, ...(options.projectPaths ?? (await projectStore.list()).map((proj) => proj.path))]) {
-    const key = process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+    const key = pathKey(p);
     if (!paths.has(key)) paths.set(key, p);
   }
   let totalHelperCount = 0;

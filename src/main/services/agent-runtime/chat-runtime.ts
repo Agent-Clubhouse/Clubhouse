@@ -3225,21 +3225,12 @@ export class ChatAgentRuntime implements AgentRuntime {
         unknownMessageIds.add(inFlight.item.messageId);
         for (const id of inFlight.item.taskIds ?? []) unknownTaskIds.add(id);
       }
-      let custody: ChatRestartCustody;
-      let entry: RestartQueueEntry;
-      const currentItems = () => restartQueues.get(custody)?.target?.restartHeldItems() ?? items;
-      custody = Object.freeze({
-        get hadOriginInput() { return restartHadOriginInput(entry); },
-        get restoredMessageIds() { return Object.freeze(currentItems().map(item => item.messageId)); },
-        get restoredTaskIds() { return Object.freeze([...new Set(currentItems().flatMap(item => item.taskIds ?? []))]); },
-        unknownMessageIds: Object.freeze([...unknownMessageIds]),
-        unknownTaskIds: Object.freeze([...unknownTaskIds]),
-        provenUnsentMessageIds: Object.freeze(unsent.map(preparation => preparation.messageId)),
-        provenUnsentTaskIds: Object.freeze([...new Set(unsent.flatMap(preparation => preparation.taskId ? [preparation.taskId] : []))]),
-        get withdrawnApprovalCount() { return restartWithdrawalCount(entry); },
+      const entry: RestartQueueEntry = { agentId: this.agentId, source: this, items, exitConfirmed: this.getRestartSourceFacts().exitProven, withdrawnApprovalCount: 0, markedForRestart, hadOriginInput: this.sessionHadOriginInput };
+      const custody = this.holdRestartQueue(entry, {
+        unknownMessageIds, unknownTaskIds,
+        provenUnsentMessageIds: unsent.map(preparation => preparation.messageId),
+        provenUnsentTaskIds: unsent.flatMap(preparation => preparation.taskId ? [preparation.taskId] : []),
       });
-      entry = { agentId: this.agentId, source: this, items, exitConfirmed: this.getRestartSourceFacts().exitProven, withdrawnApprovalCount: 0, markedForRestart, hadOriginInput: this.sessionHadOriginInput };
-      restartQueues.set(custody, entry);
       this.restartCustody = custody;
       // An already-entered preparation has no provider input; wait for its
       // rollback before a different runtime can activate the restored item.
@@ -3377,6 +3368,25 @@ export class ChatAgentRuntime implements AgentRuntime {
     for (const attempt of this.directDispatches.values()) if (custody.unknownMessageIds.includes(attempt.messageId)) attempt.restartUnknown();
   }
 
+  /** Register a held queue and return its receipt. The lists are kept as they are now; the rest reads the entry as it changes. */
+  private holdRestartQueue(entry: RestartQueueEntry, ids: Record<'unknownMessageIds' | 'unknownTaskIds' | 'provenUnsentMessageIds' | 'provenUnsentTaskIds', Iterable<string>>): ChatRestartCustody {
+    const once = (list: Iterable<string>) => Object.freeze([...new Set(list)]);
+    // Once the receipt is let go, the entry's own items speak for it, not the runtime that took them.
+    const currentItems = (): QueuedMessage[] => restartQueues.get(custody)?.target?.restartHeldItems() ?? entry.items;
+    const custody: ChatRestartCustody = Object.freeze({
+      get hadOriginInput() { return restartHadOriginInput(entry); },
+      get restoredMessageIds() { return Object.freeze(currentItems().map(item => item.messageId)); },
+      get restoredTaskIds() { return once(currentItems().flatMap(item => item.taskIds ?? [])); },
+      unknownMessageIds: once(ids.unknownMessageIds),
+      unknownTaskIds: once(ids.unknownTaskIds),
+      provenUnsentMessageIds: once(ids.provenUnsentMessageIds),
+      provenUnsentTaskIds: once(ids.provenUnsentTaskIds),
+      get withdrawnApprovalCount() { return restartWithdrawalCount(entry); },
+    });
+    restartQueues.set(custody, entry);
+    return custody;
+  }
+
   combineRestartQueues(custodies: readonly ChatRestartCustody[]): ChatRestartCustody {
     if (!custodies.length || new Set(custodies).size !== custodies.length) throw new Error('Choose distinct held restart queues.');
     const parts = custodies.map(custody => {
@@ -3386,21 +3396,12 @@ export class ChatAgentRuntime implements AgentRuntime {
     });
     const items = parts.flatMap(part => part.items);
     if (new Set(items.map(item => item.messageId)).size !== items.length) throw new Error('The restart queues contain the same message.');
-    let custody: ChatRestartCustody;
-    let entry: RestartQueueEntry;
-    const currentItems = () => restartQueues.get(custody)?.target?.restartHeldItems() ?? items;
-    custody = Object.freeze({
-      get hadOriginInput() { return restartHadOriginInput(entry); },
-      get restoredMessageIds() { return Object.freeze(currentItems().map(item => item.messageId)); },
-      get restoredTaskIds() { return Object.freeze([...new Set(currentItems().flatMap(item => item.taskIds ?? []))]); },
-      unknownMessageIds: Object.freeze([...new Set(custodies.flatMap(part => [...part.unknownMessageIds]))]),
-      unknownTaskIds: Object.freeze([...new Set(custodies.flatMap(part => [...part.unknownTaskIds]))]),
-      provenUnsentMessageIds: Object.freeze([...new Set(custodies.flatMap(part => [...(part.provenUnsentMessageIds ?? [])]))]),
-      provenUnsentTaskIds: Object.freeze([...new Set(custodies.flatMap(part => [...(part.provenUnsentTaskIds ?? [])]))]),
-      get withdrawnApprovalCount() { return restartWithdrawalCount(entry); },
+    const custody = this.holdRestartQueue({ agentId: this.agentId, source: this, items, exitConfirmed: false, withdrawnApprovalCount: 0, parts }, {
+      unknownMessageIds: custodies.flatMap(part => [...part.unknownMessageIds]),
+      unknownTaskIds: custodies.flatMap(part => [...part.unknownTaskIds]),
+      provenUnsentMessageIds: custodies.flatMap(part => [...(part.provenUnsentMessageIds ?? [])]),
+      provenUnsentTaskIds: custodies.flatMap(part => [...(part.provenUnsentTaskIds ?? [])]),
     });
-    entry = { agentId: this.agentId, source: this, items, exitConfirmed: false, withdrawnApprovalCount: 0, parts };
-    restartQueues.set(custody, entry);
     for (const part of parts) part.combined = true;
     return custody;
   }

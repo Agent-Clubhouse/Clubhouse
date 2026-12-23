@@ -133,6 +133,7 @@ import { getDispatcherHelpersPath, isDispatcherCoordinatorPath, isDispatcherHelp
 import { applyTemplateGrants } from '../../agent-grants-service';
 import { errorText } from '../../../../shared/error-text';
 import { jsonResult, textResult } from '../tool-result';
+import { samePath } from '../../../util/same-path';
 
 // ── Results ──────────────────────────────────────────────────────────────
 
@@ -403,14 +404,6 @@ async function resolveLaunchFor(
 ): Promise<HelperLaunch> {
   const resolved = await resolveHelperLaunchSettings(projectPath, orchestratorId, provider ? { helperProvider: provider } : {});
   return rankHelperLaunch(resolved, requested, provider);
-}
-
-function samePath(a: string, b: string): boolean {
-  const norm = (p: string) => {
-    const resolved = path.resolve(p);
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  };
-  return norm(a) === norm(b);
 }
 
 /**

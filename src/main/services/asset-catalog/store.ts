@@ -272,6 +272,17 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
     return entry;
   }
 
+  /** A live entry the caller may change: not built in, still at the revision they saw. A plugin needs the guarded path. */
+  function getEditableEntry(index: CatalogIndex, input: { assetId: string; expectedRevision: number }, guardedWrite: boolean): CatalogEntry {
+    const entry = getLiveEntry(index, input.assetId);
+    if (entry.kind === 'plugin' && !guardedWrite) throw new AssetCatalogError('invalid_payload');
+    if (entry.source.kind === 'builtin') throw new AssetCatalogError('builtin_read_only', { assetId: entry.id });
+    if (input.expectedRevision !== entry.headRevision) {
+      throw new AssetCatalogError('stale_revision', { assetId: entry.id, expected: input.expectedRevision, current: entry.headRevision });
+    }
+    return entry;
+  }
+
   function validated(kind: AssetKind, raw: unknown, source: AssetSource): { payload: AssetPayload; projection: AssetProjection } {
     const result = validatePayload(kind, raw, source.kind === 'builtin');
     if (result.ok === false) throw new AssetCatalogError('invalid_payload', { issues: result.issues });
@@ -559,12 +570,7 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
     saveRevision(input: { assetId: string; expectedRevision: number; payload: unknown }, precondition?: AssetCatalogWritePrecondition, beforeCommit?: () => Promise<void>): Promise<CatalogEntry> {
       return guarded({ scope: 'app', key: 'assetCatalog.revision', targetId: isAssetId(input.assetId) ? input.assetId : undefined }, () => serial(async () => {
         const index = await loadIndex();
-        const entry = getLiveEntry(index, input.assetId);
-        if (entry.kind === 'plugin' && (!beforeCommit || !precondition)) throw new AssetCatalogError('invalid_payload');
-        if (entry.source.kind === 'builtin') throw new AssetCatalogError('builtin_read_only', { assetId: entry.id });
-        if (input.expectedRevision !== entry.headRevision) {
-          throw new AssetCatalogError('stale_revision', { assetId: entry.id, expected: input.expectedRevision, current: entry.headRevision });
-        }
+        const entry = getEditableEntry(index, input, !!beforeCommit && !!precondition);
         const { payload, projection } = validated(entry.kind, input.payload, entry.source);
         await checkPinnedChildren(index, entry.kind, payload);
         const record: AssetRevisionRecord = { revision: entry.headRevision + 1, savedAt: now(), contentHash: canonicalHash(payload), projection };
@@ -598,12 +604,7 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
     deleteAsset(input: { assetId: string; expectedRevision: number }, precondition?: AssetCatalogWritePrecondition, beforeCommit?: () => Promise<void>): Promise<void> {
       return guarded({ scope: 'app', key: 'assetCatalog.delete', targetId: isAssetId(input.assetId) ? input.assetId : undefined }, () => serial(async () => {
         const index = await loadIndex();
-        const entry = getLiveEntry(index, input.assetId);
-        if (entry.kind === 'plugin' && (!beforeCommit || !precondition)) throw new AssetCatalogError('invalid_payload');
-        if (entry.source.kind === 'builtin') throw new AssetCatalogError('builtin_read_only', { assetId: entry.id });
-        if (input.expectedRevision !== entry.headRevision) {
-          throw new AssetCatalogError('stale_revision', { assetId: entry.id, expected: input.expectedRevision, current: entry.headRevision });
-        }
+        const entry = getEditableEntry(index, input, !!beforeCommit && !!precondition);
         // A copy going can free what its origin kept for it, so tombstones are looked at again.
         const next = pruneTombstones(tombstoned(index, entry, now()));
         await commitIndex(next, beforeCommit, precondition);

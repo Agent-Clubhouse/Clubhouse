@@ -28,16 +28,12 @@ import { bindingManager } from './binding-manager';
 import { isDispatcherAgent, isTrackedDispatcher, isDispatcherCoordinatorId } from './dispatcher-gate';
 import { mcpCallerKind, mcpCallerParent } from './mcp-call-gate';
 import { toolGrantDeclarations, type ToolGrant, type ToolGrantDeclaration } from './tool-grants';
+import { samePath } from '../../util/same-path';
 
 /** What each argument-target declaration of a call reaches. Null: not checked here (see the file comment). */
 export type ArgTargets = Map<ToolGrantDeclaration, GrantCallTarget[] | null>;
 
 interface Project { path: string; name: string; displayName?: string; id?: string }
-
-function samePath(a: string, b: string): boolean {
-  const norm = (p: string) => path.resolve(p).replace(/[\\/]+$/, '');
-  return process.platform === 'win32' ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
-}
 
 /** The strings an argument holds: one, or a list. */
 function refsOf(value: unknown): string[] {
