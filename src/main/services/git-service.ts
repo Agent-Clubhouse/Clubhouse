@@ -1059,9 +1059,8 @@ async function readFileDiff(
   if (isSessionConfigPath(target.repoRel)) {
     const before = await readSessionConfigTreeSide(target.gitCwd, ref, target.repoRel);
     const after = staged ? await readSessionConfigSide(target.gitCwd, target.repoRel, 'index')
-      : readWorking ? { link: null, raw: await readWorking() }
-        : await isBehindFolderLink(target.workRoot, target.repoRel) ? null
-          : { link: null, raw: await readSessionConfigWorkingBlob(target.workRoot, target.repoRel) };
+      : await isBehindFolderLink(target.workRoot, target.repoRel) ? null
+        : { link: null, raw: readWorking ? await readWorking() : await readSessionConfigWorkingBlob(target.workRoot, target.repoRel) };
     const { original, modified } = reconcileSessionConfigSides(target.repoRel, before, after);
     return { original, modified };
   }
