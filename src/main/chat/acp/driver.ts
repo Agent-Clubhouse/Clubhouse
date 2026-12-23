@@ -555,19 +555,13 @@ class AcpDriverSession implements ChatDriverSession {
   private async applyRequestedModel(opts: ChatDriverStartOptions): Promise<void> {
     // "default" (and blank) means no choice was made: leave the CLI on its own model, as the Claude and Copilot drivers do.
     const model = requestedModelId(opts.model);
-    if (this.facts.legacyModels) {
+    if (model && this.facts.legacyModels) {
       // setModel already throws AcpModelUnavailableError for an unoffered model: rethrow it as is, wrap only other failures.
-      if (model) await this.setModel(model).catch((err: Error) => { throw err instanceof AcpModelUnavailableError ? err : new AcpModelUnavailableError(model, err.message); });
-      if (opts.effort) await this.setConfig('thought_level', opts.effort).catch((err: Error) => this.notApplied('effort', opts.effort!, err));
-      return;
-    }
-    if (model && this.spec.unofferedModel === 'refuse' && selectOption(this.facts.configOptions, 'model')
-      && !configChoices(this.facts.configOptions).models.some((m) => m.id === model)) {
-      throw new AcpModelUnavailableError(model);
-    }
-    // Refusing needs a model option to judge by: a session with none (effort
-    // only) keeps the not-applied notice below and runs on its own model.
-    if (model && this.spec.unofferedModel === 'refuse' && selectOption(this.facts.configOptions, 'model')) {
+      await this.setModel(model).catch((err: Error) => { throw err instanceof AcpModelUnavailableError ? err : new AcpModelUnavailableError(model, err.message); });
+    } else if (model && this.spec.unofferedModel === 'refuse' && selectOption(this.facts.configOptions, 'model')) {
+      // Refusing needs a model option to judge by: a session with none (effort
+      // only) keeps the not-applied notice below and runs on its own model.
+      if (!configChoices(this.facts.configOptions).models.some((m) => m.id === model)) throw new AcpModelUnavailableError(model);
       // Under 'refuse' the requested model is applied or the start fails: never
       // a session quietly running on a model the person didn't choose.
       await this.setConfig('model', model).catch((err: Error) => {
