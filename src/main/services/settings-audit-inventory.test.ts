@@ -109,7 +109,7 @@ describe('settings audit inventory', () => {
     expect(read('services/orchestration-policy.ts')).toContain('auditPolicyChange(audit, storedBefore, stored)');
     expect(read('services/helper-routing.ts')).toContain('auditPresetChanges(before, result, surface)');
     // A saved revision is committed with its audit key, and every commit is audited as an app setting.
-    const catalog = read('services/asset-catalog/store.ts');
+    const catalog = read('services/asset-catalog/store.ts').replace(/\r\n/g, '\n');
     expect(catalog).toContain('commitEntry(index, updated, `assetCatalog.${entry.kind}.revision`, beforeCommit, precondition)');
     expect(catalog).toMatch(/async function commitEntry\((?:(?!\n {2}}\n)[\s\S])*\n {4}await auditCommitted\(auditKey, entry\.id\);\n/);
     expect(catalog).toMatch(/async function auditCommitted\(key: string, targetId: string\)(?:(?!\n {2}}\n)[\s\S])*await auditChanged\('app', key, targetId\);/);
