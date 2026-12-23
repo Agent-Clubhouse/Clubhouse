@@ -575,8 +575,6 @@ function startSession(state: ChatViewState, event: ChatEvent): ChatViewState {
     sessionStartedAt: event.ts,
     lastSeq: state.lastSeq,
     usage: { ...createChatViewState(event.agentId).usage, limits: state.usage.limits },
-    contextRequest: null,
-    contextLimits: null,
   };
 }
 
@@ -1539,30 +1537,17 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       let events: ChatEvent[] | null = null;
       // An agent on another desktop is read from there (#2390), never from this machine's chat runtime.
       const remote = remoteChatTarget(agentId);
-      const remoteRevision = remoteTranscriptRevisions.get(agentId) ?? 0;
+      const remoteRevision = remoteTranscriptRevision(agentId);
       const remoteSnapshot = remote ? useAnnexClientStore.getState().satellites.find((s) => s.id === remote.satelliteId)?.snapshot : undefined;
       if (remote) remoteTranscriptRevisions.set(agentId, remoteRevision);
-      let remoteLive: boolean | undefined;
-      let remoteState: string | null = null;
-      let remoteCut = false;
-      let displayRunId: string | null = null;
-      let nextBeforeSeq: number | null | undefined;
-      let historyBinding: import('../../shared/remote-session-history').RemoteSessionHistoryBinding | undefined;
-      let remoteMeta: RemoteChatMeta = {};
+      let read: Awaited<ReturnType<typeof readRemoteTranscript>> | undefined;
       // Whether a chat runtime runs this agent now; asked alongside the read.
       const live = remote ? Promise.resolve(undefined) : localRuntimeInfo(agentId);
       let remoteNotFound = false;
       try {
         if (remote) {
-          const read = await readRemoteTranscript(agentId, tail);
+          read = await readRemoteTranscript(agentId, tail);
           events = read.events;
-          remoteLive = read.live;
-          remoteState = read.state;
-          remoteCut = read.truncated;
-          displayRunId = read.displayRunId;
-          nextBeforeSeq = read.nextBeforeSeq;
-          historyBinding = read.historyBinding;
-          remoteMeta = read.meta;
         } else {
           events = (await window.clubhouse.chat.readTranscript(agentId, tail)) ?? [];
         }
@@ -1574,7 +1559,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         }
       }
       const localInfo = remote ? undefined : await live;
-      const runtimeLive = remote ? remoteLive : localInfo?.live;
+      const runtimeLive = remote ? read?.live : localInfo?.live;
       if (pendingLive.get(agentId) !== pending) return; // Reset/replaced while the read was in flight.
       const refreshPending = remote !== null && remoteTranscriptRevisions.get(agentId) !== remoteRevision;
       const buffered = pending;
@@ -1611,10 +1596,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       // crashed mid-turn): what it was waiting on can't be answered.
       if (runtimeLive === false) fromTranscript = settleDeadSession(fromTranscript);
       // What a cut page left out about the session (its start, its picker lists), from the page itself.
-      if (remote) fromTranscript = withRemoteMeta(fromTranscript, remoteMeta);
+      if (read) fromTranscript = withRemoteMeta(fromTranscript, read.meta);
       else if (runtimeLive) fromTranscript = withLocalSessionMeta(fromTranscript, localInfo?.session);
       // A tail that came back full may have cut earlier events off; a page from another desktop says so itself.
-      const transcriptCut = remote ? remoteCut : tail !== undefined && events.length >= tail;
+      const transcriptCut = read ? read.truncated : tail !== undefined && events.length >= tail;
       // ...including the model_changed that reported the effort: show what's known.
       if (transcriptCut) fromTranscript = { ...fromTranscript, effortReported: true };
       const next = foldChatEvents(fromTranscript, agentId, buffered);
@@ -1625,7 +1610,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         loading: omitRecordKey(s.loading, agentId),
         partial: { ...s.partial, [agentId]: cut },
         loaded: { ...s.loaded, [agentId]: true },
-        ...(remote && !refreshPending ? { remoteReadReceipts: { ...s.remoteReadReceipts, [agentId]: { revision: remoteRevision, snapshot: remoteSnapshot, sessionId: next.sessionId, live: remoteLive ?? null, state: remoteState, truncated: cut, displayRunId, nextBeforeSeq, historyBinding } } } : {}),
+        ...(read && !refreshPending ? { remoteReadReceipts: { ...s.remoteReadReceipts, [agentId]: {
+          revision: remoteRevision, snapshot: remoteSnapshot, sessionId: next.sessionId, live: read.live ?? null, state: read.state, truncated: cut,
+          displayRunId: read.displayRunId, nextBeforeSeq: read.nextBeforeSeq, historyBinding: read.historyBinding,
+        } } } : {}),
       }));
       // Read for an agent no view holds now (a reconnect re-reading it): don't keep it.
       releaseUnviewedChatItems();
@@ -1740,8 +1728,8 @@ export function useChatStatuses(): Record<string, { state: ChatSessionState | nu
 export function useLiveChatPendingPermissions(): Record<string, PendingPermission[]> {
   return useChatStore(useShallow((s) => {
     const out: Record<string, PendingPermission[]> = {};
-    for (const [id, a] of Object.entries(s.agents)) {
-      if (s.live[id] === true && a.pendingPermissions.length > 0) out[id] = a.pendingPermissions;
+    for (const [id, a] of Object.entries(liveAgents(s))) {
+      if (a.pendingPermissions.length > 0) out[id] = a.pendingPermissions;
     }
     return out;
   }));
@@ -1782,13 +1770,9 @@ export function initChatEventListener(): () => void {
   // so each requested chat is read again, including failed initial reads.
   // A read already in flight observes the revision and follows up once it settles.
   const offSnapshot = onSatelliteSnapshot((satelliteId) => {
-    const state = useChatStore.getState();
     const prefix = satellitePrefix(satelliteId);
-    for (const [id, revision] of remoteTranscriptRevisions) {
-      if (!id.startsWith(prefix)) continue;
-      remoteTranscriptRevisions.set(id, revision + 1);
-      useChatStore.setState((s) => ({ remoteReadReceipts: omitRecordKey(s.remoteReadReceipts, id) }));
-      void state.loadTranscript(id);
+    for (const id of remoteTranscriptRevisions.keys()) {
+      if (id.startsWith(prefix)) refreshRemoteTranscript(id);
     }
   });
   return () => { offLocal(); offRemote(); offSnapshot(); };
