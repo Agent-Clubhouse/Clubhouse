@@ -38,8 +38,8 @@ import { isDisposedAgent } from '../../shared/agent-helpers';
 import type { DurableAgentConfig } from '../../shared/types';
 import { AUTOMATIC_CONNECTION_SWITCHES } from '../../shared/connection-grants';
 import { logFailure } from './log-failure';
-import { appLog } from './log-service';
 import { readAgentCensus } from './dispatcher-connections';
+import { registeredProjects, watchWires, WireSignatures } from './wire-watch';
 
 export const DISPATCHER_WIRE_SOURCE_ID = 'dispatcher-wires';
 
@@ -92,10 +92,6 @@ interface ProjectWires {
   bindings: PersistedBinding[] | null;
 }
 
-async function registeredProjects(): Promise<Array<{ path: string; name?: string }>> {
-  return (await projectStore.list()).map((p) => ({ path: p.path, name: p.displayName || p.name }));
-}
-
 /** The wires of each project; one that can't be read is null, and logged. */
 async function readWires(
   dispatcherId: string,
@@ -112,9 +108,7 @@ async function readWires(
       out.push({ path: project.path, bindings: await dispatcherWiresForProject(dispatcherId, project.path, agents, project.name) });
     } catch (err) {
       // telemetry-exempt: logged; the caller treats the project's wires as unknown
-      appLog('core:mcp', 'warn', failure, {
-        meta: { projectPath: project.path, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', failure, err, { projectPath: project.path });
       out.push({ path: project.path, bindings: null });
     }
   }
@@ -132,16 +126,8 @@ function wireSignature(bindings: readonly PersistedBinding[]): string {
 
 /** Key in the signature maps for the Dispatcher itself: its id, or '' while off. */
 const DISPATCHER_KEY = '\u0000dispatcher';
-/** Never equal to a real signature: forces the next change check to rebuild. */
-const STALE = '\u0000stale';
 
-/**
- * projectPath → signature of the wires the bindings are known to reflect,
- * committed only after a rebuild in which every source collected.
- */
-const committed = new Map<string, string>();
-/** Signatures read by the current rebuild's collect, committed by afterRebuild. */
-const collected = new Map<string, string>();
+const signatures = new WireSignatures();
 /** projectPath → pairs from the last successful read, kept unverified when a read fails. */
 const lastPairs = new Map<string, Pair[]>();
 /** The Dispatcher id {@link lastPairs} was read for. */
@@ -160,7 +146,7 @@ export const dispatcherWireBindingSource: PersistedBindingSource = {
   },
   async collect(): Promise<CollectedBindings> {
     const dispatcherId = activeDispatcherId();
-    collected.set(DISPATCHER_KEY, dispatcherId ?? '');
+    signatures.collected.set(DISPATCHER_KEY, dispatcherId ?? '');
     if (dispatcherId !== lastPairsFor) {
       // Pairs read for another Dispatcher (or while it was off) hold nothing now.
       lastPairs.clear();
@@ -171,9 +157,9 @@ export const dispatcherWireBindingSource: PersistedBindingSource = {
     const listed = await registeredProjects();
     // A project that is no longer registered has no wires: pruned like any other change.
     const listedPaths = new Set(listed.map((p) => p.path));
-    for (const path of new Set([...committed.keys(), ...lastPairs.keys()])) {
+    for (const path of new Set([...signatures.committed.keys(), ...lastPairs.keys()])) {
       if (path === DISPATCHER_KEY || listedPaths.has(path)) continue;
-      collected.set(path, '');
+      signatures.collected.set(path, '');
       lastPairs.delete(path);
     }
     const projects = await readWires(
@@ -188,18 +174,13 @@ export const dispatcherWireBindingSource: PersistedBindingSource = {
         unverified.push(...(lastPairs.get(project.path) ?? []));
         continue;
       }
-      collected.set(project.path, wireSignature(project.bindings));
+      signatures.collected.set(project.path, wireSignature(project.bindings));
       lastPairs.set(project.path, project.bindings.map((b) => ({ agentId: b.agentId, targetId: b.targetId })));
       bindings.push(...project.bindings);
     }
     return { bindings, unverified };
   },
-  afterRebuild(complete) {
-    // An incomplete run skipped pruning, so the bindings may still hold wires
-    // these signatures no longer list: mark them stale so the next check rebuilds.
-    for (const [key, signature] of collected) committed.set(key, complete ? signature : STALE);
-    collected.clear();
-  },
+  afterRebuild: (complete) => signatures.afterRebuild(complete),
 };
 
 /** The user removed a Dispatcher wire: save Connect to Dispatcher off, so a restart doesn't bring it back. */
@@ -234,9 +215,6 @@ export async function saveWireRemoval(agentId: string, precondition?: SettingsCo
   return false;
 }
 
-/** Retry delays after a rebuild that did not bring the wires up to date. */
-const RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 60_000];
-
 /**
  * Call `onWiresChanged` when the Dispatcher wires change: the Dispatcher is
  * turned on or off, an agent's policy changes (its switch, its orchestration),
@@ -252,24 +230,15 @@ const RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 60_000];
  * registered project read every project. Returns an unsubscribe function.
  */
 export function watchDispatcherWires(onWiresChanged: () => unknown): () => void {
-  let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
-  let attempt = 0;
   /** Projects to read on the next check; ignored while `dirtyAll` is set. */
   const dirty = new Set<string>();
   let dirtyAll = false;
 
-  /** Returns false when nothing was scheduled (stopped, or a check is already pending). */
-  const schedule = (delayMs: number): boolean => {
-    if (stopped || timer) return false;
-    timer = setTimeout(() => { timer = null; void check(); }, delayMs);
-    return true;
-  };
-
   const wantedSignatures = async (all: boolean, paths: ReadonlySet<string>): Promise<Map<string, string>> => {
     const dispatcherId = activeDispatcherId();
     const wanted = new Map<string, string>();
-    if ((committed.get(DISPATCHER_KEY) ?? '') !== (dispatcherId ?? '')) wanted.set(DISPATCHER_KEY, dispatcherId ?? '');
+    if ((signatures.committed.get(DISPATCHER_KEY) ?? '') !== (dispatcherId ?? '')) wanted.set(DISPATCHER_KEY, dispatcherId ?? '');
     if (!dispatcherId) return wanted;
     let listed: Array<{ path: string; name?: string }>;
     try {
@@ -282,59 +251,34 @@ export function watchDispatcherWires(onWiresChanged: () => unknown): () => void 
     const listedPaths = new Set(listed.map((p) => p.path));
     // A path no project is registered under may still be one of them, spelled differently.
     const readAll = all || [...paths].some((p) => !listedPaths.has(p));
-    for (const [path, signature] of committed) {
+    for (const [path, signature] of signatures.committed) {
       if (path !== DISPATCHER_KEY && !listedPaths.has(path) && signature !== '') wanted.set(path, '');
     }
     const toRead = readAll ? listed : listed.filter((p) => paths.has(p.path));
     for (const project of await readWires(dispatcherId, toRead, 'Could not read agents after a config change')) {
       if (!project.bindings) continue;
       const signature = wireSignature(project.bindings);
-      if (signature !== (committed.get(project.path) ?? '')) wanted.set(project.path, signature);
+      if (signature !== (signatures.committed.get(project.path) ?? '')) wanted.set(project.path, signature);
     }
     return wanted;
   };
 
-  const check = async (): Promise<void> => {
-    const all = dirtyAll;
-    const paths = new Set(dirty);
-    dirtyAll = false;
-    dirty.clear();
-    const wanted = await wantedSignatures(all, paths);
-    if (wanted.size === 0 || stopped) {
-      attempt = 0;
-      return;
-    }
-    try {
-      await onWiresChanged();
-    } catch (err) {
-      // telemetry-exempt: logged; retried below
-      logFailure('core:mcp', 'Dispatcher wire rebuild failed', err);
-    }
-    const missed = [...wanted].filter(([key, signature]) => committed.get(key) !== signature);
-    if (missed.length === 0 || stopped) {
-      attempt = 0;
-      return;
-    }
-    if (attempt >= RETRY_DELAYS_MS.length) {
-      appLog('core:mcp', 'warn', 'Dispatcher wires still out of date after retries; the next change retries', {
-        meta: { keys: missed.map(([key]) => (key === DISPATCHER_KEY ? 'dispatcher' : key)) },
-      });
-      attempt = 0;
-      return;
-    }
-    // A check already pending covers these; only a scheduled retry uses up an attempt.
-    dirtyAll = true;
-    if (schedule(RETRY_DELAYS_MS[attempt])) attempt++;
-  };
-
-  const changed = (): void => {
-    attempt = 0;
-    // A new change supersedes a pending retry. Coalesce a burst of writes (and
-    // the watcher echo of our own flush), and stay out of the writer's call stack.
-    if (timer) clearTimeout(timer);
-    timer = null;
-    schedule(50);
-  };
+  const { changed, stop } = watchWires({
+    signatures,
+    outOfDate: async () => {
+      const all = dirtyAll;
+      const paths = new Set(dirty);
+      dirtyAll = false;
+      dirty.clear();
+      const wanted = await wantedSignatures(all, paths);
+      return stopped ? new Map() : wanted;
+    },
+    rebuild: onWiresChanged,
+    readAgain: () => { dirtyAll = true; },
+    rebuildFailed: 'Dispatcher wire rebuild failed',
+    gaveUp: 'Dispatcher wires still out of date after retries; the next change retries',
+    missedMeta: (missed) => ({ keys: missed.map((key) => (key === DISPATCHER_KEY ? 'dispatcher' : key)) }),
+  });
 
   const allChanged = (): void => {
     dirtyAll = true;
@@ -365,16 +309,14 @@ export function watchDispatcherWires(onWiresChanged: () => unknown): () => void 
   ];
   return () => {
     stopped = true;
+    stop();
     for (const unsubscribe of unsubscribers) unsubscribe();
-    if (timer) clearTimeout(timer);
-    timer = null;
   };
 }
 
 /** For testing: forget the signatures seen so far. */
 export function _resetDispatcherWireSourceForTesting(): void {
-  committed.clear();
-  collected.clear();
+  signatures.clear();
   lastPairs.clear();
   lastPairsFor = null;
 }
