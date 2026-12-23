@@ -135,6 +135,7 @@ export function PartDialog({ open, kind, editId, agentName, onClose, onCreated }
   // What the dialog shows now, so an answer for an earlier part or a closed dialog is dropped.
   const live = useRef({ open, editId });
   live.current = { open, editId };
+  const stillHere = () => live.current.open && live.current.editId === editId;
 
   useEffect(() => {
     madeCopy.current = null;
@@ -231,8 +232,6 @@ export function PartDialog({ open, kind, editId, agentName, onClose, onCreated }
       }
     } catch (err) {
       // telemetry-exempt: a newer version is shown beside this one; anything else in the dialog.
-      const target = editId;
-      const stillHere = () => live.current.open && live.current.editId === target;
       if (editId && isStale(err)) {
         try {
           const theirs = await unwrap(managed().getPart(editId));
@@ -264,14 +263,9 @@ export function PartDialog({ open, kind, editId, agentName, onClose, onCreated }
     if (editId && needsImpactDialog({ usedBy, templates })) setImpact(true);
     else void commit();
   };
-  /** Stale, and the person wants their version kept apart: a library copy with their edit, the shared part untouched. */
-  const saveAsCopy = async () => {
-    if (!editId) return;
-    setBusy(true);
-    setError(null);
-    const target = editId;
-    const stillHere = () => live.current.open && live.current.editId === target;
-    let copy = madeCopy.current?.source === editId ? madeCopy.current.copy : null;
+  /** Puts the edit in a library copy of `source`. Answers why it couldn't, or null. */
+  const copyEdit = async (source: string): Promise<string | null> => {
+    let copy = madeCopy.current?.source === source ? madeCopy.current.copy : null;
     if (copy) {
       // Already made by an earlier try: take its current version and finish it. No second fork.
       try {
@@ -279,35 +273,34 @@ export function PartDialog({ open, kind, editId, agentName, onClose, onCreated }
         copy = { ...copy, revision: fresh.revision, description: fresh.description };
       } catch (err) {
         // telemetry-exempt: shown in the dialog.
+        if (!(err instanceof ManagedUiError && err.code === 'not_found')) return partialCopyText(copy.name, err);
         // The copy is gone from the library, so the next click makes a fresh one.
-        if (err instanceof ManagedUiError && err.code === 'not_found') {
-          madeCopy.current = null;
-          if (stillHere()) setError(`The copy "${copy.name}" is no longer in the library. Save as a copy again to make a new one.`);
-        } else if (stillHere()) setError(partialCopyText(copy.name, err));
-        setBusy(false);
-        return;
+        madeCopy.current = null;
+        return `The copy "${copy.name}" is no longer in the library. Save as a copy again to make a new one.`;
       }
     } else {
       try {
-        copy = await unwrap(managed().forkPart(editId));
-        madeCopy.current = { source: editId, copy };
-      } catch (err) {
-        // telemetry-exempt: shown in the dialog.
-        if (stillHere()) setError(copyFailureText(err));
-        setBusy(false);
-        return;
-      }
+        copy = await unwrap(managed().forkPart(source));
+        madeCopy.current = { source, copy };
+      } catch (err) { /* telemetry-exempt: shown in the dialog. */ return copyFailureText(err); }
     }
     try {
       await unwrap(managed().updatePart({ id: copy.id, expectedRevision: copy.revision, expectedDescription: copy.description, description, content: toSave() }));
-    } catch (err) {
-      // telemetry-exempt: shown in the dialog.
-      if (stillHere()) setError(partialCopyText(copy.name, err));
-      setBusy(false);
+    } catch (err) { /* telemetry-exempt: shown in the dialog. */ return partialCopyText(copy.name, err); }
+    madeCopy.current = null;
+    return null;
+  };
+  /** Stale, and the person wants their version kept apart: a library copy with their edit, the shared part untouched. */
+  const saveAsCopy = async () => {
+    if (!editId) return;
+    setBusy(true);
+    setError(null);
+    const failed = await copyEdit(editId);
+    setBusy(false);
+    if (failed) {
+      if (stillHere()) setError(failed);
       return;
     }
-    madeCopy.current = null;
-    setBusy(false);
     setStale(null);
     onClose();
   };
