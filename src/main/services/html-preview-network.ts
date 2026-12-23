@@ -60,6 +60,20 @@ export function htmlPreviewNetworkUrl(value: string): boolean {
     return false;
   }
 }
+/** What a page's request may not carry out, and what an answer may not bring back. */
+const DROPPED_REQUEST_HEADERS: ReadonlySet<string> = new Set([
+  'cookie', 'authorization', 'proxy-authorization', 'proxy-connection', 'referer',
+  'host', 'connection', 'content-length', 'accept-encoding',
+]);
+const DROPPED_RESPONSE_HEADERS: ReadonlySet<string> = new Set([
+  'set-cookie', 'set-cookie2', 'www-authenticate', 'proxy-authenticate',
+  'connection', 'transfer-encoding', 'content-length', 'content-encoding',
+]);
+const DECODERS: ReadonlyMap<string, () => Transform> = new Map<string, () => Transform>([
+  ['gzip', () => createGunzip()],
+  ['deflate', () => createInflate()],
+  ['br', () => createBrotliDecompress()],
+]);
 interface ProxyOptions {
   allowed(): boolean;
   exceeded(): void;
@@ -155,20 +169,7 @@ export class HtmlPreviewProxy {
         }
       const headers: Record<string, string> = {};
       incoming.headers.forEach((value, key) => {
-        if (
-          ![
-            'cookie',
-            'authorization',
-            'proxy-authorization',
-            'proxy-connection',
-            'referer',
-            'host',
-            'connection',
-            'content-length',
-            'accept-encoding',
-          ].includes(key.toLowerCase())
-        )
-          headers[key] = value;
+        if (!DROPPED_REQUEST_HEADERS.has(key.toLowerCase())) headers[key] = value;
       });
       headers['accept-encoding'] = 'identity';
       return await this.resourceHop(
@@ -255,22 +256,10 @@ export class HtmlPreviewProxy {
           return;
         }
         const safe = new Headers();
-        for (const [key, value] of Object.entries(response.headers))
-          if (
-            ![
-              'set-cookie',
-              'set-cookie2',
-              'www-authenticate',
-              'proxy-authenticate',
-              'connection',
-              'transfer-encoding',
-              'content-length',
-              'content-encoding',
-            ].includes(key) &&
-            value !== undefined
-          ) {
-            for (const part of Array.isArray(value) ? value : [value]) safe.append(key, String(part));
-          }
+        for (const [key, value] of Object.entries(response.headers)) {
+          if (value === undefined || DROPPED_RESPONSE_HEADERS.has(key)) continue;
+          for (const part of Array.isArray(value) ? value : [value]) safe.append(key, String(part));
+        }
         let bytes = 0;
         const limited = new Transform({
           transform(chunk, _encoding, done) {
@@ -289,14 +278,7 @@ export class HtmlPreviewProxy {
         const encoding = String(response.headers['content-encoding'] || 'identity')
           .trim()
           .toLowerCase();
-        const decoder =
-          encoding === 'gzip'
-            ? createGunzip()
-            : encoding === 'deflate'
-              ? createInflate()
-              : encoding === 'br'
-                ? createBrotliDecompress()
-                : undefined;
+        const decoder = DECODERS.get(encoding)?.();
         if (encoding !== 'identity' && !decoder) {
           response.destroy();
           agent.destroy();
