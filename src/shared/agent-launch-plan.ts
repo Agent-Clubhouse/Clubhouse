@@ -23,6 +23,7 @@ import {
 import {
   effectiveHelperRequestedAccess, isLowerAccess, launchAccessFor, providerAccessLevel, rankHelperLaunch,
   type HelperAccessResolution, type HelperLaunch,
+  lowerFiveLevel,
 } from './orchestration-policy';
 import { providerDescriptor } from './providers/descriptors';
 import type {
@@ -286,10 +287,6 @@ export function resolveLaunchOrchestrator(
   return { value: APP_DEFAULT_ORCHESTRATOR, source: 'default' };
 }
 
-function lowerAccess(a: AccessLevel, b: AccessLevel): AccessLevel {
-  return ACCESS_LEVELS.indexOf(a) <= ACCESS_LEVELS.indexOf(b) ? a : b;
-}
-
 /** The rule `spawnAccess` applies. */
 function askedAccess(request: LaunchRequest, record: LaunchRecord | undefined, mode: FreeAgentPermissionMode): { level: AccessLevel; source: ValueSource } {
   if (isAccessLevel(request.access)) return { level: request.access, source: 'override' };
@@ -412,12 +409,12 @@ export function resolveLaunchPlan(
     const before = access;
     if (isLowerAccess(cap.level, providerAccessLevel(provider, launch))) {
       if (cap.freeAgentMode !== launch.freeAgentMode || cap.permissionMode !== launch.permissionMode) {
-        access = lowerAccess(access, accessFromLegacy(cap.freeAgentMode, cap.permissionMode));
+        access = lowerFiveLevel(access, accessFromLegacy(cap.freeAgentMode, cap.permissionMode));
         cappedByHelper = true;
       }
       launch = { freeAgentMode: cap.freeAgentMode, permissionMode: cap.permissionMode };
     }
-    access = lowerAccess(access, cap.access);
+    access = lowerFiveLevel(access, cap.access);
     if (access !== before) cappedByHelper = true;
     if (cappedByHelper) accessSource = 'helper_ceiling';
     try {

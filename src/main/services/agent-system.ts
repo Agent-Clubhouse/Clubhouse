@@ -47,7 +47,7 @@ import { waitReady as waitMcpBridgeReady, getCurrentAgentConnection } from './cl
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { ANTIGRAVITY_BRIDGE_AUTH_DEADLINE_MS, AntigravityMcpConfigError, awaitAuthenticatedBridge, checkClubhouseCollisions, FENCE_REASONS } from '../orchestrators/antigravity/mcp-config';
 import { providerDescriptor } from '../../shared/providers/descriptors';
-import { injectClubhouseMcp } from './clubhouse-mcp/injection';
+import { buildClubhouseMcpDef, injectClubhouseMcp } from './clubhouse-mcp/injection';
 import { isDispatcherAgent, isTrackedDispatcherChat, syncDispatcherGate } from './clubhouse-mcp/dispatcher-gate';
 import { setMcpCaller, setMcpCallerQuick } from './clubhouse-mcp/mcp-call-gate';
 import { isDispatcherChatPath, isDispatcherCoordinatorPath, isDispatcherPath } from './dispatcher/dispatcher-paths';
@@ -62,6 +62,7 @@ import {
   effectiveHelperRequestedAccess,
   isLowerAccess,
   launchAccessFor,
+  lowerFiveLevel,
   providerAccessLevel,
   rankHelperLaunch,
   type AgentAccessLevel,
@@ -71,11 +72,6 @@ import {
 import {
   ACCESS_LEVELS, accessForLegacyToggle, accessFromLegacy, accessLabel, isAccessLevel, legacyLaunchFor, quickToolsForAccess, savedAccess, startableAccess, type AccessLevel,
 } from '../../shared/agent-access';
-
-/** The lower of two levels. */
-function lowerAccess(a: AccessLevel, b: AccessLevel): AccessLevel {
-  return ACCESS_LEVELS.indexOf(a) <= ACCESS_LEVELS.indexOf(b) ? a : b;
-}
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { waitForShellEnvironment } from '../util/shell';
 import { publishAppEvent } from './app-event-bus';
@@ -529,38 +525,14 @@ export function withDispatcherStartModel(
 }
 
 /**
- * Apply an opt-in durable-agent Auto routing selection on a fresh wake (#4766).
- * Only switches when `selection.action === 'switch'`; leaves `params` untouched
- * on `stay`, and clears any previous provider's model/effort when switching.
+ * Apply an Auto choice made at a wake (#4766) to spawn params. The previous
+ * model and effort never carry over. Clears any previous CLI's resume session
+ * id when switching CLIs, while preserving the wake's mission so the task is
+ * delivered on the new CLI.
  */
-export function withDurableAutoWakeSelection(
+export function withAutoWakeReroute(
   params: SpawnAgentParams,
-  selection: DurableAgentAutoSelectionResult,
-): { params: SpawnAgentParams; autoSwitched: boolean } {
-  if (selection.action !== 'switch') return { params, autoSwitched: false };
-  const model = selection.model && selection.model !== 'default' ? selection.model : undefined;
-  const effort = selection.effort || undefined;
-  return {
-    params: {
-      ...params,
-      orchestrator: selection.provider,
-      model,
-      effort,
-      resume: false,
-      sessionId: undefined,
-    },
-    autoSwitched: true,
-  };
-}
-
-/**
- * Apply an Auto helper wake re-routing choice to spawn params.
- * Clears any previous CLI's resume session id when switching CLIs, while
- * preserving the wake's mission so the task is delivered on the new CLI.
- */
-export function withHelperAutoWakeReroute(
-  params: SpawnAgentParams,
-  reroute: { provider: OrchestratorId; model?: string; effort?: string; cliChanged?: boolean },
+  reroute: { provider: OrchestratorId; model?: string | null; effort?: string | null; cliChanged?: boolean },
 ): SpawnAgentParams {
   const model = reroute.model && reroute.model !== 'default' ? reroute.model : undefined;
   const effort = reroute.effort || undefined;
@@ -597,7 +569,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
   let params = inParams;
   // Why a requested resume became a new session, for the caller (#4619).
   let freshReason: FreshStartReason | undefined;
-  const reportOutcome = (runtime: SpawnOutcome['runtime'], extra: { resumed?: boolean; terminalFallback?: string; notStarted?: SpawnOutcome['notStarted']; failure?: string } = {}) => {
+  const reportOutcome = (runtime: SpawnOutcome['runtime'], extra: Partial<Pick<SpawnOutcome, 'resumed' | 'terminalFallback' | 'notStarted' | 'failure'>> = {}) => {
     start.notStarted = runtime === 'not_started';
     const launchAccess: LaunchAccess | undefined = runtime !== 'not_started' && params.freeAgentMode !== undefined
       ? {
@@ -608,12 +580,10 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       : undefined;
     try {
       inParams.onOutcome?.({
+        ...extra,
         runtime,
         resumed: runtime === 'not_started' ? false : extra.resumed ?? !!params.resume,
         ...(freshReason && { freshReason }),
-        ...(extra.terminalFallback && { terminalFallback: extra.terminalFallback }),
-        ...(extra.notStarted && { notStarted: extra.notStarted }),
-        ...(extra.failure && { failure: extra.failure }),
       });
     } catch { /* telemetry-exempt: a report callback never affects the started runtime. */ }
     if (launchAccess) {
@@ -761,9 +731,8 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       currentProvider: currentResolved,
     });
     if (autoDecision.action === 'switch') {
-      const applied = withDurableAutoWakeSelection(params, autoDecision);
-      params = applied.params;
-      durableAutoSwitched = applied.autoSwitched;
+      params = withAutoWakeReroute(params, { ...autoDecision, cliChanged: true });
+      durableAutoSwitched = true;
       freshAutoDecision = autoDecision;
       freshAutoFromProvider = currentResolved;
       if (currentResolved) {
@@ -844,12 +813,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
           parent: parent.config,
         });
         if (reroute.rerouted && reroute.provider) {
-          params = withHelperAutoWakeReroute(params, {
-            provider: reroute.provider,
-            model: reroute.model,
-            effort: reroute.effort,
-            cliChanged: reroute.cliChanged,
-          });
+          params = withAutoWakeReroute(params, { ...reroute, provider: reroute.provider });
           helperAutoSwitched = true;
           helperCliChanged = reroute.cliChanged === true;
           helperWakeDecisionId = reroute.decisionId;
@@ -1074,11 +1038,11 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       const capped = await capHelperLaunch(params.projectPath, params.agentId, { ...durableConfig, parentAgentId: durableConfig.parentAgentId }, provider.id, launch);
       if (capped.freeAgentMode !== launch.freeAgentMode || capped.permissionMode !== launch.permissionMode) {
         // Only ever lower: a level below the cap (Plan) stays.
-        access = lowerAccess(access, accessFromLegacy(capped.freeAgentMode, capped.permissionMode));
+        access = lowerFiveLevel(access, accessFromLegacy(capped.freeAgentMode, capped.permissionMode));
         launch = { freeAgentMode: capped.freeAgentMode, permissionMode: capped.permissionMode };
       }
       // Never above its orchestrator's five-level level, nor what start_helper asked (#3000).
-      access = lowerAccess(access, capped.ceilingAccess);
+      access = lowerFiveLevel(access, capped.ceilingAccess);
       const parentPolicy = isAgentRunning(durableConfig.parentAgentId) ? agentRegistry.get(durableConfig.parentAgentId)?.launchCap : undefined;
       try {
         params = { ...params, ...helperExecutionPolicy(params, parentPolicy, capped.ceilingAccess) };
@@ -1359,19 +1323,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
         // passes them. Only CLIs with launch flags have template servers here
         // (quickLaunchFor empties them otherwise), and their headless commands take
         // options after the prompt.
-        if (provider.buildMcpArgs) {
-          const { buildClubhouseMcpDef } = await import('./clubhouse-mcp/injection');
-          const servers = {
-            ...quickManaged?.servers,
-            // The bridge is last so a template server of the same name can't shadow it.
-            ...(mcpPort > 0 ? { clubhouse: buildClubhouseMcpDef(mcpPort, params.agentId) } : {}),
-          };
-          if (Object.keys(servers).length > 0) {
-            headlessArgs = [...headlessArgs, ...provider.buildMcpArgs(servers, (message) => {
-              broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, params.agentId, message);
-            })];
-          }
-        }
+        headlessArgs = [...headlessArgs, ...mcpLaunchArgs(provider, params.agentId, mcpPort, quickManaged?.servers)];
         const wrapped = wrapLaunch(wrapperConfig, provider, params.agentId, headlessBin, headlessArgs, resolvedMcpIds, resolvedMcpConfigs);
         ({ binary: headlessBin, args: headlessArgs } = wrapped);
         facts.wrapperApplied = wrapped.applied;
@@ -1535,6 +1487,22 @@ function wrapLaunch(
   return { binary: wrapped.binary, args: wrapped.args, env: wrapperConfig.env, applied: true };
 }
 
+/** The launch flags that hand a CLI its MCP servers, for one that takes them that way. With `strict`, a server that can't be passed refuses the start. */
+function mcpLaunchArgs(
+  provider: OrchestratorProvider, agentId: string, mcpPort: number, servers: QuickManagedLaunch['servers'] | undefined, strict = false,
+): string[] {
+  const all = {
+    ...servers,
+    // The bridge is last so a configured server of the same name can't shadow it.
+    ...(mcpPort > 0 ? { clubhouse: buildClubhouseMcpDef(mcpPort, agentId) } : {}),
+  };
+  if (!provider.buildMcpArgs || Object.keys(all).length === 0) return [];
+  return provider.buildMcpArgs(all, (message) => {
+    if (strict) throw new MobileControlError('managed_mcp_unavailable');
+    broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, agentId, message);
+  });
+}
+
 /** `base` with what hooks and the MCP bridge read. The nonce goes only here, never into the worktree's config files (#2222). */
 function agentSpawnEnv(base: Record<string, string>, agentId: string, nonce: string, mcpPort: number): Record<string, string> {
   const env: Record<string, string> = {
@@ -1672,11 +1640,9 @@ async function spawnPtyAgent(
   // Every agent gets the bridge (the Clubhouse MCP always runs) and its MCP
   // servers: the project's, a managed agent's setup (#2896), or a quick agent's
   // template servers in place of the project's (D25).
-  const bridgeOn = mcpPort > 0;
   const strictManagedMcp = !!(durableConfig?.providerTransition || (params.strictManagedDelivery && durableConfig?.managed));
-  if (strictManagedMcp && !bridgeOn) throw new MobileControlError('managed_mcp_unavailable');
+  if (strictManagedMcp && mcpPort <= 0) throw new MobileControlError('managed_mcp_unavailable');
   if (provider.buildMcpArgs) {
-    const { buildClubhouseMcpDef } = await import('./clubhouse-mcp/injection');
     const { resolveProjectMcpServers } = await import('./agent-mcp-servers');
 
     // Codex and Copilot read MCP only from their own user-level config, so the
@@ -1688,17 +1654,7 @@ async function spawnPtyAgent(
       : await resolveProjectMcpServers(params.projectPath, durableConfig ?? undefined, (message) => {
         broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, params.agentId, message);
       });
-    const servers = {
-      ...projectServers,
-      // The bridge is last so a project server of the same name can't shadow it.
-      ...(bridgeOn ? { clubhouse: buildClubhouseMcpDef(mcpPort, params.agentId) } : {}),
-    };
-    if (Object.keys(servers).length > 0) {
-      args = [...args, ...provider.buildMcpArgs(servers, (message) => {
-        if (strictManagedMcp) throw new MobileControlError('managed_mcp_unavailable');
-        broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, params.agentId, message);
-      })];
-    }
+    args = [...args, ...mcpLaunchArgs(provider, params.agentId, mcpPort, projectServers, strictManagedMcp)];
   }
   if (hookArgs.length > 0) args = [...args, ...hookArgs];
   // trailingArgs (e.g. Codex's bare mission prompt) must come after any

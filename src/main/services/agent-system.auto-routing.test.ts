@@ -180,7 +180,7 @@ vi.mock('./agent-registry', () => {
   };
 });
 
-import { spawnAgent, withDurableAutoWakeSelection, withHelperAutoWakeReroute } from './agent-system';
+import { spawnAgent, withAutoWakeReroute } from './agent-system';
 
 describe('durable agent fresh-session Auto wake integration (#4766)', () => {
   beforeEach(() => {
@@ -209,32 +209,19 @@ describe('durable agent fresh-session Auto wake integration (#4766)', () => {
     };
   });
 
-  it('withDurableAutoWakeSelection applies switch provider/model/effort and clears stale model/effort on default/null', () => {
+  it('withAutoWakeReroute applies the chosen provider/model/effort and clears stale model/effort on default/null', () => {
     const base = {
       agentId: 'agent-1', projectPath: '/proj', cwd: '/proj', kind: 'durable' as const,
       orchestrator: 'claude-code', model: 'opus', effort: 'high', resume: false,
     };
 
-    const stay = withDurableAutoWakeSelection(base, {
-      action: 'stay', provider: 'claude-code', reason: 'current_healthy', policyVersion: 1, evaluations: [],
-    });
-    expect(stay).toEqual({ params: base, autoSwitched: false });
-
-    const switched = withDurableAutoWakeSelection(base, {
-      action: 'switch', provider: 'codex-cli', model: 'gpt-6.1-sol', effort: 'high', level: 'hard',
-      presetSource: 'builtin_mapping', verified: true, reason: 'current_quota_exhausted', policyVersion: 1, evaluations: [],
-    });
-    expect(switched.autoSwitched).toBe(true);
-    expect(switched.params).toMatchObject({
+    expect(withAutoWakeReroute(base, { provider: 'codex-cli', model: 'gpt-6.1-sol', effort: 'high', cliChanged: true })).toMatchObject({
       orchestrator: 'codex-cli', model: 'gpt-6.1-sol', effort: 'high', resume: false, sessionId: undefined,
     });
 
-    const defaultModel = withDurableAutoWakeSelection(base, {
-      action: 'switch', provider: 'antigravity-cli', model: 'default', effort: null, level: 'medium',
-      presetSource: 'builtin_mapping', verified: true, reason: 'current_quota_exhausted', policyVersion: 1, evaluations: [],
-    });
-    expect(defaultModel.params.model).toBeUndefined();
-    expect(defaultModel.params.effort).toBeUndefined();
+    const defaultModel = withAutoWakeReroute(base, { provider: 'antigravity-cli', model: 'default', effort: null, cliChanged: true });
+    expect(defaultModel.model).toBeUndefined();
+    expect(defaultModel.effort).toBeUndefined();
   });
 
   it('uses Auto selection on fresh wake without bleeding old model/effort/contextWindow or mutating agents.json', async () => {
@@ -395,13 +382,13 @@ describe('Auto-routed helper wake re-routing in spawnAgent', () => {
     M.durableConfig = autoHelperConfig();
   });
 
-  it('withHelperAutoWakeReroute drops resume and sessionId on CLI change while keeping mission, and preserves resume on same CLI', () => {
+  it('withAutoWakeReroute drops resume and sessionId on CLI change while keeping mission, and preserves resume on same CLI', () => {
     const base = {
       agentId: 'helper-1', projectPath: '/proj', cwd: '/proj', kind: 'durable' as const,
       orchestrator: 'codex-cli' as const, model: 'gpt-6.1-sol', effort: 'high',
       resume: true, sessionId: 'codex-sess-old', mission: 'Finish task',
     };
-    const switched = withHelperAutoWakeReroute(base, {
+    const switched = withAutoWakeReroute(base, {
       provider: 'claude-code', model: 'opus', effort: 'high', cliChanged: true,
     });
     expect(switched).toMatchObject({
@@ -409,7 +396,7 @@ describe('Auto-routed helper wake re-routing in spawnAgent', () => {
     });
     expect(switched.sessionId).toBeUndefined();
 
-    const sameCli = withHelperAutoWakeReroute(base, {
+    const sameCli = withAutoWakeReroute(base, {
       provider: 'codex-cli', model: 'gpt-6.1-terra', effort: 'medium', cliChanged: false,
     });
     expect(sameCli).toMatchObject({
