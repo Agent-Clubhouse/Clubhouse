@@ -9,6 +9,7 @@ import { useAgentStore } from '../../stores/agentStore';
 import { AgentContextMenu, OverflowIcon, useAgentRowActions, type ActionDef } from '../../features/agents/useAgentRowActions';
 import { holdChromeSurface, reportChromeFeature, type ChromeSurface } from '../telemetry';
 import { AgentHoverCard } from './AgentHoverCard';
+import { FoldChevron } from './FoldChevron';
 import type { AgentDot } from './treeModel';
 import { StatusDot } from '../../features/agents/agent-status';
 import { Tooltip } from '../../components/Tooltip';
@@ -119,13 +120,6 @@ export function MachineLabel({ label, idTail, testId }: { label?: string; idTail
 export const MachineGlyph = () => (
   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-shrink-0">
     <rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" />
-  </svg>
-);
-
-const Caret = ({ open }: { open: boolean }) => (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-    style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 120ms' }}>
-    <path d="M9 6l6 6-6 6" />
   </svg>
 );
 
@@ -349,7 +343,7 @@ export const AgentRow = React.memo(function AgentRow({
               style={{ left: indent - CARET_OFFSET }}
               className="absolute top-0 h-full w-4 flex items-center justify-center text-ctp-overlay1 hover:text-ctp-text cursor-pointer"
             >
-              <Caret open={helpersExpanded} />
+              <FoldChevron open={helpersExpanded} />
             </button>
           )}
           <StatusDot dot={dot} />

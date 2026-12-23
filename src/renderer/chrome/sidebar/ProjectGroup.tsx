@@ -10,6 +10,7 @@ import type { ActionDef } from '../../features/agents/useAgentRowActions';
 import type { AgentDragHandlers } from './AgentRow';
 import { useRefocusAfterMove } from './useRefocusAfterMove';
 import { AutoClosingFold } from './AutoClosingFold';
+import { FoldChevron } from './FoldChevron';
 import { Tooltip } from '../../components/Tooltip';
 import { TruncatedLabel } from '../../components/TruncatedLabel';
 import { markdownToPlainText } from '../../utils/safe-markdown';
@@ -33,13 +34,6 @@ import { useAgentStore } from '../../stores/agentStore';
  * orchestrator is in another project (#2514) is a root here, with a muted line
  * naming the orchestrator and its project; it never nests across projects.
  */
-
-const Chevron = ({ open }: { open: boolean }) => (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-    style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 120ms' }}>
-    <path d="M9 6l6 6-6 6" />
-  </svg>
-);
 
 const PinIcon = (
   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -432,7 +426,7 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
           onClick={() => onToggleCollapsed(project.id)}
           className="w-5 h-5 flex-shrink-0 flex items-center justify-center text-ctp-overlay1 hover:text-ctp-text cursor-pointer"
         >
-          <Chevron open={expanded} />
+          <FoldChevron open={expanded} />
         </button>
         <button
           type="button"
@@ -517,7 +511,7 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
                   className="min-w-0 flex-1 h-full flex items-center gap-1.5 rounded-md text-xs text-ctp-overlay1 hover:text-ctp-text cursor-pointer"
                   style={{ paddingLeft: ROW_INDENT - 2 }}
                 >
-                  <Chevron open={sleepingOpen} />
+                  <FoldChevron open={sleepingOpen} />
                   <span>{sleepingCount} sleeping</span>
                 </button>
                 {/* Tab reaches it from the fold's row, which shows it on focus. */}
@@ -557,7 +551,7 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
                   onClick={() => onToggleFold(project.id, 'finished')}
                   className="flex items-center gap-1.5 hover:text-ctp-text cursor-pointer"
                 >
-                  <Chevron open={finishedOpen} />
+                  <FoldChevron open={finishedOpen} />
                   <span>{completed.length} finished quick agent{completed.length === 1 ? '' : 's'}</span>
                 </button>
                 {finishedOpen && (

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import type { Agent, AgentDetailedStatus, CompletedQuickAgent, Project } from '../../../shared/types';
 import { useChromeStore, foldKey, type ProjectFold } from '../chromeStore';
 import { ProjectGroup } from './ProjectGroup';
+import { FoldChevron } from './FoldChevron';
 import type { MachineInfo } from './AgentRow';
 import { buildProjectTree, holdOrder, isInSleepingFold, localParentId, moveProject } from './treeModel';
 import { sidebarProjectGroups } from './sidebarProjectOrder';
@@ -91,13 +92,6 @@ const showReorderHint = (kind: keyof typeof REORDER_HINT) => useToastStore.getSt
 const CollapseAllIcon = (
   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M7 15l5-5 5 5M7 9l5-5 5 5" />
-  </svg>
-);
-
-const Chevron = ({ open }: { open: boolean }) => (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-    style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 120ms' }}>
-    <path d="M9 6l6 6-6 6" />
   </svg>
 );
 
@@ -518,7 +512,7 @@ export function ProjectTree(props: ProjectTreeProps) {
               onClick={() => { toggleIdleOpen(); reportChromeFeature('idle_toggle'); }}
               className="h-7 mx-1.5 mt-1 px-1.5 rounded-md flex items-center gap-1.5 text-xs text-ctp-overlay1 hover:text-ctp-text hover:bg-surface-0/60 cursor-pointer focus-ring"
             >
-              <Chevron open={idleOpen} />
+              <FoldChevron open={idleOpen} />
               <span>{idle.length} idle project{idle.length === 1 ? '' : 's'}</span>
             </button>
             </Tooltip>

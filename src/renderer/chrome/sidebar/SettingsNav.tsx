@@ -4,6 +4,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useChromeStore } from '../chromeStore';
 import { orderProjects } from './treeModel';
+import { FoldChevron } from './FoldChevron';
 import { useSettingsCategories, isSettingsPageActive, type SettingsCategory } from '../../panels/AccessoryPanel';
 import { useSettingsHost } from '../../features/settings/settingsHostStore';
 import type { SettingsSubPage } from '../../../shared/types';
@@ -13,13 +14,6 @@ import type { SettingsSubPage } from '../../../shared/types';
  * then every project with its own pages, as in today's settings picker. The
  * selected page renders in the pane.
  */
-
-const Chevron = ({ open }: { open: boolean }) => (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-    style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 120ms' }}>
-    <path d="M9 6l6 6-6 6" />
-  </svg>
-);
 
 const rowClass = (active: boolean, indent: string) =>
   `w-full h-7 ${indent} pr-2 rounded-md flex items-center text-[13px] text-left cursor-pointer ${
@@ -104,7 +98,7 @@ export function SettingsNav() {
                   onClick={() => (expanded ? open('app', app[0]?.page ?? 'about') : open(p.id, 'project'))}
                   className={rowClass(false, 'pl-1.5')}
                 >
-                  <span className="text-ctp-overlay1 mr-1.5 flex-shrink-0"><Chevron open={expanded} /></span>
+                  <span className="text-ctp-overlay1 mr-1.5 flex-shrink-0"><FoldChevron open={expanded} /></span>
                   <span className="truncate font-medium">{p.displayName || p.name}</span>
                 </button>
                 {expanded && project.map((c) => pageButton(p.id, c, 'pl-8'))}
