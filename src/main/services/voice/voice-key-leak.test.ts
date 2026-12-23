@@ -41,7 +41,6 @@ vi.mock('./dispatcher-port', () => ({
     onDispatcherEvent: () => () => undefined,
     sendVoiceMessage: vi.fn(async () => ({ kind: 'sent', messageId: 'm1' })),
     sendCallContextRequest: vi.fn(() => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel: vi.fn() })),
-    addVoiceNote: vi.fn(async () => undefined),
     turnCarries: () => false,
     turnIsNews: () => false,
   }),

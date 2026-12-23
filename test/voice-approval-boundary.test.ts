@@ -91,12 +91,12 @@ const MODULE_BOUNDARIES: Record<string, { imports: string[]; forbiddenNames: str
   // cannot import the block: it continues to read microphone events alone.
   [`${VOICE_DIR}/voice-call-context.ts`]: {
     imports: ['crypto', './dispatcher-port', './voice-call-log'],
-    forbiddenNames: ['ConsentArbiter', 'onEvent', 'addVoiceNote'],
+    forbiddenNames: ['ConsentArbiter', 'onEvent'],
   },
   // A paired call's spoken notices: words from the port, and no ears or answers.
   [`${VOICE_DIR}/tap-notices.ts`]: {
     imports: ['./backend', './dispatcher-port'],
-    forbiddenNames: ['sendVoiceMessage', 'addVoiceNote', 'onEvent', 'classifyConsent'],
+    forbiddenNames: ['sendVoiceMessage', 'onEvent', 'classifyConsent'],
   },
   [VOICE_CONSENT_ARBITER]: {
     imports: ['../log-service', './backend', '../voice-approval-gate'],
@@ -107,7 +107,7 @@ const MODULE_BOUNDARIES: Record<string, { imports: string[]; forbiddenNames: str
     // './voice-delegation': re-exports END_CALL_INSTRUCTION, text only (#5375); it imports nothing
     // (scanned in azure-voice-backend-boundary.test.ts).
     imports: ['../log-service', './backend', './voice-delegation'],
-    forbiddenNames: ['sendVoiceMessage', 'addVoiceNote', 'getAgentRuntime'],
+    forbiddenNames: ['sendVoiceMessage', 'getAgentRuntime'],
   },
 };
 
@@ -210,7 +210,7 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
     'SPOKEN_CHARS_PER_SECOND', 'ConsentVerdict', 'PURE_NO_MAX_WORDS', 'isPureNo',
     'AFFIRMATIVE_PHRASES', 'NEGATION_OR_HEDGE', 'classifyConsent', 'ConsentGate', 'ConsentArbiterOptions', 'ConsentArbiter',
   ],
-  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonAsk', 'PersonWaiting', 'PersonWaitingItem', 'PersonWaitingSnapshot', 'VoiceChannelUpdate', 'VoiceSendOutcome', 'VoiceCallRef', 'VoiceDispatcherPort', 'createDispatcherPort'],
+  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonAsk', 'PersonWaiting', 'PersonWaitingItem', 'PersonWaitingSnapshot', 'VoiceChannelUpdate', 'VoiceSendOutcome', 'VoiceDispatcherPort', 'createDispatcherPort'],
   'src/main/services/person-asks.ts': ['CLAUDE_EDIT_TOOLS', 'PersonAsk', 'SPOKEN_DETAIL_MAX', 'agentLabel', 'agentRoots', 'listPersonAsks', 'onPersonAsksChanged', 'spokenDetail'],
   'src/main/services/person-waiting.ts': ['PersonWaitingCount', 'PersonWaitingItem', 'PersonWaitingOptions', 'PersonWaitingSnapshot', 'personWaitingCount'],
   // Start, renegotiate, hang up and the ends: no export answers anything.
@@ -236,7 +236,7 @@ const BROKER_MEMBERS = [
 ];
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */
-const PORT_MEMBERS = ['addVoiceNote', 'available', 'chatAgentId', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'registerVoiceCallSink', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson'];
+const PORT_MEMBERS = ['available', 'chatAgentId', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'registerVoiceCallSink', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson'];
 
 const portMembersRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },

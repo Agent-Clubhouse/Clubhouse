@@ -54,7 +54,7 @@ function start() {
   let dispatch: (event: ChatEvent) => void = () => {};
   const port: VoiceDispatcherPort = {
     available: () => true, displayName: () => 'Juniper', personality: () => ({ preset: 'default', text: '' }),
-    sendVoiceMessage: async () => ({ kind: 'sent', messageId: 'm1' }), addVoiceNote: async () => {},
+    sendVoiceMessage: async () => ({ kind: 'sent', messageId: 'm1' }),
     waitingOnPerson: () => listGrantRequests().length ? 'dispatcher' : null,
     waitingItems: () => ({ status: 'fresh', capturedAt: 0, items: [] }),
     listAsks: () => [], onAsksChanged: () => () => {},

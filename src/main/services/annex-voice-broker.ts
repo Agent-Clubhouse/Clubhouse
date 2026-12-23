@@ -734,8 +734,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
           log(NS, 'warn', 'Voice call cleanup failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
         },
       );
-    // The bridge stops first (it unsubscribes at once; only its last chat notes are awaited) and the
-    // backend closes at the same time, each bounded on its own: stalled notes never keep the backend
+    // The bridge stops first (it unsubscribes at once) and the
+    // backend closes at the same time, each bounded on its own: a stalled bridge never keeps the backend
     // open, and neither can hold up a resume waiting on this ending, nor dispose.
     const bridge = call.bridge;
     const session = call.session;
