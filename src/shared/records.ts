@@ -15,6 +15,11 @@ export function onlyKeys(value: object, allowed: readonly string[]): boolean {
   return Object.keys(value).every((key) => allowed.includes(key));
 }
 
+/** A copy of the named fields, whatever they hold. */
+export function pickFields<T extends object, K extends keyof T>(from: T, names: readonly K[]): Pick<T, K> {
+  return Object.fromEntries(names.map((name) => [name, from[name]])) as Pick<T, K>;
+}
+
 /** A copy of the named fields that hold a value: not the undefined, null, empty, zero or false ones. */
 export function pickTruthy<T extends object, K extends keyof T>(from: T, names: readonly K[]): { [P in K]?: NonNullable<T[P]> } {
   return Object.fromEntries(names.filter((name) => from[name]).map((name) => [name, from[name]])) as { [P in K]?: NonNullable<T[P]> };

@@ -9,6 +9,7 @@ import type {
   ModelOption,
   Disposable,
 } from '../../shared/plugin-types';
+import { pickFields } from '../../shared/records';
 import type { SessionSummary, SessionTranscriptPage } from '../../shared/session-types';
 import { ACCESS_LEVELS, isAccessLevel, type AccessLevel } from '../../shared/agent-access';
 import { hasPermission, requirePermission } from './plugin-api-shared';
@@ -76,25 +77,10 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
     list(): AgentInfo[] {
       return Object.values(allAgents())
         .filter((a) => !ctx.projectId || a.projectId === ctx.projectId)
-        .map((a) => ({
-          id: a.id,
-          name: a.name,
-          kind: a.kind,
-          status: a.status,
-          color: a.color,
-          icon: a.icon,
-          exitCode: a.exitCode,
-          mission: a.mission,
-          projectId: a.projectId,
-          branch: a.branch,
-          worktreePath: a.worktreePath,
-          model: a.model,
-          parentAgentId: a.parentAgentId,
-          orchestrator: a.orchestrator,
-          freeAgentMode: a.freeAgentMode,
-          pluginMetadata: a.pluginMetadata,
-          mcpIds: a.mcpIds,
-        }));
+        .map((a) => pickFields(a, [
+          'id', 'name', 'kind', 'status', 'color', 'icon', 'exitCode', 'mission', 'projectId', 'branch', 'worktreePath',
+          'model', 'parentAgentId', 'orchestrator', 'freeAgentMode', 'pluginMetadata', 'mcpIds',
+        ]));
     },
 
     async createDurable(options: {
@@ -199,18 +185,9 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
       const pid = projectId || ctx.projectId;
       if (!pid) return [];
       const records = useQuickAgentStore.getState().completedAgents[pid] || [];
-      return records.map((r) => ({
-        id: r.id,
-        projectId: r.projectId,
-        name: r.name,
-        mission: r.mission,
-        summary: r.summary,
-        filesModified: r.filesModified,
-        exitCode: r.exitCode,
-        completedAt: r.completedAt,
-        parentAgentId: r.parentAgentId,
-        pluginMetadata: r.pluginMetadata,
-      }));
+      return records.map((record) => pickFields(record, [
+        'id', 'projectId', 'name', 'mission', 'summary', 'filesModified', 'exitCode', 'completedAt', 'parentAgentId', 'pluginMetadata',
+      ]));
     },
 
     dismissCompleted(projectId: string, agentId: string): void {
@@ -221,12 +198,7 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
       // Chat agents report their chat session's state, as the chat header does (#2208).
       const status = getAgentStatus(agentId)
         || useRemoteProjectStore.getState().remoteAgentDetailedStatus[agentId];
-      if (!status) return null;
-      return {
-        state: status.state,
-        message: status.message,
-        toolName: status.toolName,
-      };
+      return status ? pickFields(status, ['state', 'message', 'toolName']) : null;
     },
 
     async getModelOptions(projectId?: string, orchestrator?: string): Promise<ModelOption[]> {
@@ -242,8 +214,7 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
       if (!project) return DEFAULT_OPTIONS;
       try {
         const result = await window.clubhouse.agent.getModelOptions(project.path, orchestrator);
-        if (Array.isArray(result) && result.length > 0) return result;
-        return DEFAULT_OPTIONS;
+        return Array.isArray(result) && result.length > 0 ? result : DEFAULT_OPTIONS;
       } catch {
         return DEFAULT_OPTIONS;
       }
@@ -252,16 +223,8 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
     listOrchestrators(): PluginOrchestratorInfo[] {
       const orchestrators = useOrchestratorStore.getState().allOrchestrators;
       return orchestrators.map((o) => ({
-        id: o.id,
-        displayName: o.displayName,
-        shortName: o.shortName,
-        badge: o.badge,
-        capabilities: {
-          headless: o.capabilities.headless,
-          hooks: o.capabilities.hooks,
-          sessionResume: o.capabilities.sessionResume,
-          permissions: o.capabilities.permissions,
-        },
+        ...pickFields(o, ['id', 'displayName', 'shortName', 'badge']),
+        capabilities: pickFields(o.capabilities, ['headless', 'hooks', 'sessionResume', 'permissions']),
       }));
     },
 

@@ -6,6 +6,7 @@ import type {
   WorkspaceProjectAPI,
   DirectoryEntry,
 } from '../../shared/plugin-types';
+import { pickFields } from '../../shared/records';
 import type { FileNode } from '../../shared/types';
 import { hasPermission, requireEnabledInProject, requirePermission } from './plugin-api-shared';
 import { resolvePath, computeWorkspaceRoot, filesUnder, startFileWatch } from './plugin-api-files';
@@ -50,13 +51,7 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
       return workspaceRoot;
     },
 
-    readFile: files.readFile,
-    writeFile: files.writeFile,
-    mkdir: files.mkdir,
-    delete: files.delete,
-    stat: files.stat,
-    exists: files.exists,
-    listDir: files.listDir,
+    ...pickFields(files, ['readFile', 'writeFile', 'mkdir', 'delete', 'stat', 'exists', 'listDir']),
 
     async readTree(relativePath = '.', opts?: { depth?: number }): Promise<FileNode[]> {
       return window.clubhouse.file.readTree(resolvePath(workspaceRoot, relativePath), { depth: opts?.depth });
@@ -80,15 +75,11 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
       }
 
       const targetRoot = computeWorkspaceRoot(targetPluginId);
-      const targetFiles = workspaceFiles(targetRoot);
       return {
         get root(): string {
           return targetRoot;
         },
-        readFile: targetFiles.readFile,
-        stat: targetFiles.stat,
-        exists: targetFiles.exists,
-        listDir: targetFiles.listDir,
+        ...pickFields(workspaceFiles(targetRoot), ['readFile', 'stat', 'exists', 'listDir']),
         watch: watchUnder(targetRoot, 'workspace.forPlugin().watch()'),
       };
     },
@@ -106,7 +97,6 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
       requireEnabledInProject(ctx.pluginId, project, 'workspace access');
 
       const projectRoot = `${project.path}/.clubhouse/plugin-data/${ctx.pluginId}`;
-      const projectFiles = workspaceFiles(projectRoot);
       return {
         get projectPath(): string {
           return project.path;
@@ -114,10 +104,7 @@ export function createWorkspaceAPI(ctx: PluginContext, manifest?: PluginManifest
         get projectId(): string {
           return projectId;
         },
-        readFile: projectFiles.readFile,
-        writeFile: projectFiles.writeFile,
-        exists: projectFiles.exists,
-        listDir: projectFiles.listDir,
+        ...pickFields(workspaceFiles(projectRoot), ['readFile', 'writeFile', 'exists', 'listDir']),
         watch: watchUnder(projectRoot, 'workspace.forProject().watch()'),
       };
     },
