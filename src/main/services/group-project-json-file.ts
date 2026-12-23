@@ -6,6 +6,7 @@
  */
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { orIfMissing } from '../util/missing-file';
 import { replaceFile } from './settings-store';
 import type { SettingsCommitPrecondition } from './settings-store';
 
@@ -50,13 +51,8 @@ export async function pathExists(p: string): Promise<boolean> {
 }
 
 export async function readJsonFile<T>(file: string, fallback: () => T, validate: (value: unknown) => T): Promise<T> {
-  let raw: string;
-  try {
-    raw = await fsp.readFile(file, 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return fallback();
-    throw err;
-  }
+  const raw = await orIfMissing(fsp.readFile(file, 'utf-8'), null);
+  if (raw === null) return fallback();
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);

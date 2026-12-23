@@ -1,5 +1,6 @@
 import { setAsideStateFile } from '../util/state-file-backup';
 import { replaceFile } from '../util/atomic-file';
+import { orIfMissing } from '../util/missing-file';
 /**
  * Direct agent-to-agent links the Dispatcher made (#2661), and their
  * provenance. Each entry is one direction of one pair. An end is any local,
@@ -149,13 +150,8 @@ async function quarantine(file: string, reason: string): Promise<void> {
 async function readStoreFile(options: { strict?: boolean } = {}): Promise<StoreState> {
   const empty: StoreState = { connections: [], removedByUser: [], writable: true };
   const file = dispatcherConnectionsPath();
-  let raw: string;
-  try {
-    raw = await fsp.readFile(file, 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return empty;
-    throw err;
-  }
+  const raw = await orIfMissing(fsp.readFile(file, 'utf-8'), null);
+  if (raw === null) return empty;
   let data: unknown;
   try {
     data = JSON.parse(raw);
@@ -256,13 +252,8 @@ function isPendingRemoval(value: unknown): value is PendingRemoval {
 
 /** Throws on a file it can't read: what it may hold is unknown, so nothing should restore past it. */
 async function readPendingFile(options: { strict?: boolean } = {}): Promise<PendingRemoval[]> {
-  let raw: string;
-  try {
-    raw = await fsp.readFile(dispatcherPendingRemovalsPath(), 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw err;
-  }
+  const raw = await orIfMissing(fsp.readFile(dispatcherPendingRemovalsPath(), 'utf-8'), null);
+  if (raw === null) return [];
   const data = JSON.parse(raw) as { version?: unknown; removals?: unknown } | null;
   const removals = data?.removals;
   if (!Array.isArray(removals) || !removals.every(isPendingRemoval)) {

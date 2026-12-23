@@ -28,6 +28,7 @@
  */
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { orIfMissing } from '../../util/missing-file';
 import { memoryPaths, memorySlug, memoryWrite, readIfExists, relativeMemoryPage, ensureMemoryLayout } from './dispatcher-memory';
 import { appendTimeline } from './dispatcher-memory-timeline';
 import { MAX_MEMORY_PAGE_CHARS } from './dispatcher-memory-reader';
@@ -315,13 +316,7 @@ export async function readCallTranscript(page: string, root?: string): Promise<{
 /** Call pages in memory (not archived), parts excluded. */
 export async function listCallLogPages(root?: string): Promise<string[]> {
   const dir = path.join(memoryPaths(root).root, CALLS_DIR);
-  let names: string[];
-  try {
-    names = await fsp.readdir(dir);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw err;
-  }
+  const names = await orIfMissing(fsp.readdir(dir), []);
   return names.filter((n) => n.endsWith('.md') && !/-part\d+\.md$/.test(n)).sort().map((n) => `${CALLS_DIR}/${n}`);
 }
 
@@ -390,13 +385,7 @@ export async function recordCallSummary(
 /** Replace a pending timeline line for the call with its summary, wherever the line has rolled to. */
 async function updateTimelineSummary(page: string, title: string, summary: string, root: string): Promise<void> {
   const dir = memoryPaths(root).timeline;
-  let names: string[];
-  try {
-    names = await fsp.readdir(dir);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-    throw err;
-  }
+  const names = await orIfMissing(fsp.readdir(dir), []);
   const link = `](../${page})`;
   const pending = timelineText(title, null);
   for (const name of names.filter((n) => n.endsWith('.md'))) {

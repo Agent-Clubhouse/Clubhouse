@@ -21,7 +21,7 @@
  */
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import type { Dirent } from 'fs';
+import { orIfMissing } from '../../util/missing-file';
 import { appLog } from '../log-service';
 import { getDispatcherMemoryPath, getDispatcherNotesArchivePath, getDispatcherNotesPath } from './dispatcher-paths';
 import {
@@ -163,13 +163,8 @@ export async function migrateNotesToMemory(options: NotesMigrationOptions = {}):
   const notesDir = options.notesDir ?? getDispatcherNotesPath();
   const root = options.memoryRoot ?? getDispatcherMemoryPath();
   const paths = await ensureMemoryLayout(root);
-  let entries: Dirent[];
-  try {
-    entries = await fsp.readdir(notesDir, { withFileTypes: true });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { migrated: false, pages: [], archive: null };
-    throw err;
-  }
+  const entries = await orIfMissing(fsp.readdir(notesDir, { withFileTypes: true }), null);
+  if (!entries) return { migrated: false, pages: [], archive: null };
   if (entries.length === 0) {
     await fsp.rmdir(notesDir);
     return { migrated: true, pages: [], archive: null };
