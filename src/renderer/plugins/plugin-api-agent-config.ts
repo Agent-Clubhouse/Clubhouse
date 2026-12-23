@@ -5,7 +5,7 @@ import type {
   AgentConfigTargetOptions,
   PluginPermission,
 } from '../../shared/plugin-types';
-import type { LaunchWrapperConfig, ProjectConfigBreakdown } from '../../shared/types';
+import type { LaunchWrapperConfig, McpCatalogEntry, ProjectConfigBreakdown } from '../../shared/types';
 import { hasPermission, handlePermissionViolation } from './plugin-api-shared';
 import { usePluginStore } from './plugin-store';
 import { useProjectStore } from '../stores/projectStore';
@@ -89,6 +89,31 @@ function serializeBookkeeping<T>(queueKey: string, fn: () => Promise<T>): Promis
   return next;
 }
 
+/** Writes a project's launch wrapper and MCP choices: here, or on its computer for a remote project id. */
+function wrapperSettings(target: string): {
+  writeWrapper(wrapper: LaunchWrapperConfig | null): Promise<unknown>;
+  writeCatalog(catalog: McpCatalogEntry[]): Promise<unknown>;
+  writeDefaults(ids: string[]): Promise<unknown>;
+} {
+  if (isRemoteProjectId(target)) {
+    const parsed = parseNamespacedId(target);
+    if (!parsed) throw new Error(`Invalid remote project: ${target}`);
+    const { satelliteId, agentId: projectId } = parsed;
+    const { annexClient } = window.clubhouse;
+    return {
+      writeWrapper: (wrapper) => annexClient.projectWriteLaunchWrapper(satelliteId, projectId, wrapper),
+      writeCatalog: (catalog) => annexClient.projectWriteMcpCatalog(satelliteId, projectId, catalog),
+      writeDefaults: (ids) => annexClient.projectWriteDefaultMcps(satelliteId, projectId, ids),
+    };
+  }
+  const { project } = window.clubhouse;
+  return {
+    writeWrapper: (wrapper) => project.writeLaunchWrapper(target, wrapper ?? undefined),
+    writeCatalog: (catalog) => project.writeMcpCatalog(target, catalog),
+    writeDefaults: (ids) => project.writeDefaultMcps(target, ids),
+  };
+}
+
 /** Shared rule extractor so local and remote getPermissionRules produce identical rule strings. */
 function extractPluginPermissionRules(rules: readonly string[], pluginId: string): string[] {
   const tag = `/* plugin:${pluginId} */`;
@@ -106,10 +131,6 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
   const resolveTarget = (opts?: AgentConfigTargetOptions) =>
     resolveAgentConfigTarget(opts, defaultProjectPath, pluginId, manifest, defaultProjectId);
 
-  const pluginSkillPrefix = `plugin-${pluginId}-`;
-  const pluginTemplatePrefix = `plugin-${pluginId}-`;
-  const storageScope = 'project' as const;
-
   /** Helper to create scoped storage for a given project path (or remote project id). */
   function storageFor(targetProjectPath: string) {
     if (isRemoteProjectId(targetProjectPath)) {
@@ -121,78 +142,87 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
         });
         return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...(raw as Record<string, unknown>) } : {};
       };
-      const withRemoteQueue = <T,>(key: string, fn: () => Promise<T>): Promise<T> =>
-        serializeBookkeeping(`${pluginId}:remote-${key}`, fn);
+      /** Saves what `edit` did to the map, unless it answers false. */
+      const change = (key: string, edit: (map: Record<string, unknown>) => void | false): Promise<void> =>
+        serializeBookkeeping(`${pluginId}:remote-${key}`, async () => {
+          const map = await readRemoteMap(key);
+          if (edit(map) === false) return;
+          await window.clubhouse.plugin.storageWrite({
+            pluginId: `_agentconfig:${pluginId}`,
+            scope: 'global',
+            key: `remote-${key}`,
+            value: map,
+          });
+        });
       return {
-        async read(key: string): Promise<unknown> {
-          return withRemoteQueue(key, async () => {
-            const map = await readRemoteMap(key);
-            return map[targetProjectPath] ?? null;
-          });
-        },
-        async write(key: string, value: unknown): Promise<void> {
-          await withRemoteQueue(key, async () => {
-            const map = await readRemoteMap(key);
-            map[targetProjectPath] = value;
-            await window.clubhouse.plugin.storageWrite({
-              pluginId: `_agentconfig:${pluginId}`,
-              scope: 'global',
-              key: `remote-${key}`,
-              value: map,
-            });
-          });
-        },
-        async update<T>(key: string, updater: (prev: T | null) => T): Promise<void> {
-          await withRemoteQueue(key, async () => {
-            const map = await readRemoteMap(key);
-            const prev = (map[targetProjectPath] as T | undefined) ?? null;
-            map[targetProjectPath] = updater(prev);
-            await window.clubhouse.plugin.storageWrite({
-              pluginId: `_agentconfig:${pluginId}`,
-              scope: 'global',
-              key: `remote-${key}`,
-              value: map,
-            });
-          });
-        },
-        async delete(key: string): Promise<void> {
-          await withRemoteQueue(key, async () => {
-            const map = await readRemoteMap(key);
-            if (!(targetProjectPath in map)) return;
-            delete map[targetProjectPath];
-            await window.clubhouse.plugin.storageWrite({
-              pluginId: `_agentconfig:${pluginId}`,
-              scope: 'global',
-              key: `remote-${key}`,
-              value: map,
-            });
-          });
-        },
+        read: (key: string): Promise<unknown> =>
+          serializeBookkeeping(`${pluginId}:remote-${key}`, async () => (await readRemoteMap(key))[targetProjectPath] ?? null),
+        write: (key: string, value: unknown) => change(key, (map) => { map[targetProjectPath] = value; }),
+        update: <T,>(key: string, updater: (prev: T | null) => T) => change(key, (map) => {
+          map[targetProjectPath] = updater((map[targetProjectPath] as T | undefined) ?? null);
+        }),
+        delete: (key: string) => change(key, (map) => {
+          if (!(targetProjectPath in map)) return false;
+          delete map[targetProjectPath];
+        }),
       };
     }
-    const withLocalQueue = <T,>(key: string, fn: () => Promise<T>): Promise<T> =>
+    const slot = (key: string) => ({ pluginId: `_agentconfig:${pluginId}`, scope: 'project' as const, key, projectPath: targetProjectPath });
+    const { storageRead, storageWrite, storageDelete } = window.clubhouse.plugin;
+    const queued = <T,>(key: string, fn: () => Promise<T>): Promise<T> =>
       serializeBookkeeping(`${pluginId}:local:${targetProjectPath}:${key}`, fn);
     return {
-      async read(key: string): Promise<unknown> {
-        return withLocalQueue(key, () =>
-          window.clubhouse.plugin.storageRead({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, projectPath: targetProjectPath }));
-      },
-      async write(key: string, value: unknown): Promise<void> {
-        await withLocalQueue(key, () =>
-          window.clubhouse.plugin.storageWrite({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, value, projectPath: targetProjectPath }));
-      },
-      async update<T>(key: string, updater: (prev: T | null) => T): Promise<void> {
-        await withLocalQueue(key, async () => {
-          const prev = (await window.clubhouse.plugin.storageRead({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, projectPath: targetProjectPath })) as T | null;
-          await window.clubhouse.plugin.storageWrite({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, value: updater(prev), projectPath: targetProjectPath });
+      read: (key: string): Promise<unknown> => queued(key, () => storageRead(slot(key))),
+      write: (key: string, value: unknown): Promise<void> => queued(key, () => storageWrite({ ...slot(key), value })),
+      update: <T,>(key: string, updater: (prev: T | null) => T): Promise<void> => queued(key, async () => {
+        const prev = (await storageRead(slot(key))) as T | null;
+        await storageWrite({ ...slot(key), value: updater(prev) });
+      }),
+      delete: (key: string): Promise<void> => queued(key, () => storageDelete(slot(key))),
+    };
+  }
+
+  /** Files this plugin adds to a project's source folder, named and remembered as its own. */
+  function injectedSources(
+    storageKey: string,
+    write: (projectPath: string, name: string, content: string) => Promise<unknown>,
+    remove: (projectPath: string, name: string) => Promise<unknown>,
+  ) {
+    const prefix = `plugin-${pluginId}-`;
+    return {
+      async inject(name: string, content: string, opts?: AgentConfigTargetOptions): Promise<void> {
+        const projectPath = resolveTarget(opts);
+        const safeName = `${prefix}${name}`;
+        await write(projectPath, safeName, content);
+        await storageFor(projectPath).update<string[]>(storageKey, (prev) => {
+          const names = prev ? [...prev] : [];
+          if (!names.includes(safeName)) names.push(safeName);
+          return names;
         });
       },
-      async delete(key: string): Promise<void> {
-        await withLocalQueue(key, () =>
-          window.clubhouse.plugin.storageDelete({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, projectPath: targetProjectPath }));
+      async remove(name: string, opts?: AgentConfigTargetOptions): Promise<void> {
+        const projectPath = resolveTarget(opts);
+        const safeName = `${prefix}${name}`;
+        await remove(projectPath, safeName);
+        await storageFor(projectPath).update<string[]>(storageKey, (prev) => (prev ?? []).filter((n) => n !== safeName));
+      },
+      async list(opts?: AgentConfigTargetOptions): Promise<string[]> {
+        const names = ((await storageFor(resolveTarget(opts)).read(storageKey)) as string[] | null) ?? [];
+        return names.map((n) => n.replace(prefix, ''));
       },
     };
   }
+
+  const skills = injectedSources(
+    'injected-skills',
+    (project, name, content) => window.clubhouse.agentSettings.writeSourceSkillContent(project, name, content),
+    (project, name) => window.clubhouse.agentSettings.deleteSourceSkill(project, name),
+  );
+  const templates = injectedSources(
+    'injected-templates',
+    (project, name, content) => window.clubhouse.agentSettings.writeSourceAgentTemplateContent(project, name, content),
+    (project, name) => window.clubhouse.agentSettings.deleteSourceAgentTemplate(project, name),
+  );
 
   /** Adding permission rules is deprecated (#3245): said once per method, never applied. */
   const warned = new Set<string>();
@@ -212,61 +242,12 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
   }
 
   return {
-    // ── Skills ──────────────────────────────────────────────────────
-    async injectSkill(name: string, content: string, opts?: AgentConfigTargetOptions): Promise<void> {
-      const projectPath = resolveTarget(opts);
-      const storage = storageFor(projectPath);
-      const safeName = `${pluginSkillPrefix}${name}`;
-      await window.clubhouse.agentSettings.writeSourceSkillContent(projectPath, safeName, content);
-      await storage.update<string[]>('injected-skills', (prev) => {
-        const skills = prev ? [...prev] : [];
-        if (!skills.includes(safeName)) skills.push(safeName);
-        return skills;
-      });
-    },
-
-    async removeSkill(name: string, opts?: AgentConfigTargetOptions): Promise<void> {
-      const projectPath = resolveTarget(opts);
-      const storage = storageFor(projectPath);
-      const safeName = `${pluginSkillPrefix}${name}`;
-      await window.clubhouse.agentSettings.deleteSourceSkill(projectPath, safeName);
-      await storage.update<string[]>('injected-skills', (prev) => (prev ?? []).filter((s) => s !== safeName));
-    },
-
-    async listInjectedSkills(opts?: AgentConfigTargetOptions): Promise<string[]> {
-      const projectPath = resolveTarget(opts);
-      const storage = storageFor(projectPath);
-      const skills = ((await storage.read('injected-skills')) as string[] | null) ?? [];
-      return skills.map((s) => s.replace(pluginSkillPrefix, ''));
-    },
-
-    // ── Agent Templates ──────────────────────────────────────────────
-    async injectAgentTemplate(name: string, content: string, opts?: AgentConfigTargetOptions): Promise<void> {
-      const projectPath = resolveTarget(opts);
-      const storage = storageFor(projectPath);
-      const safeName = `${pluginTemplatePrefix}${name}`;
-      await window.clubhouse.agentSettings.writeSourceAgentTemplateContent(projectPath, safeName, content);
-      await storage.update<string[]>('injected-templates', (prev) => {
-        const templates = prev ? [...prev] : [];
-        if (!templates.includes(safeName)) templates.push(safeName);
-        return templates;
-      });
-    },
-
-    async removeAgentTemplate(name: string, opts?: AgentConfigTargetOptions): Promise<void> {
-      const projectPath = resolveTarget(opts);
-      const storage = storageFor(projectPath);
-      const safeName = `${pluginTemplatePrefix}${name}`;
-      await window.clubhouse.agentSettings.deleteSourceAgentTemplate(projectPath, safeName);
-      await storage.update<string[]>('injected-templates', (prev) => (prev ?? []).filter((t) => t !== safeName));
-    },
-
-    async listInjectedAgentTemplates(opts?: AgentConfigTargetOptions): Promise<string[]> {
-      const projectPath = resolveTarget(opts);
-      const storage = storageFor(projectPath);
-      const templates = ((await storage.read('injected-templates')) as string[] | null) ?? [];
-      return templates.map((t) => t.replace(pluginTemplatePrefix, ''));
-    },
+    injectSkill: skills.inject,
+    removeSkill: skills.remove,
+    listInjectedSkills: skills.list,
+    injectAgentTemplate: templates.inject,
+    removeAgentTemplate: templates.remove,
+    listInjectedAgentTemplates: templates.list,
 
     // ── Instructions ──────────────────────────────────────────────────
     // A Managed Agent part attributed to this plugin (#3245), no longer the project's
@@ -386,58 +367,29 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
       refreshCommandId?: string;
       contributingPluginId?: string;
     }): Promise<void> {
-      const remoteProjectId = (defaultProjectId && isRemoteProjectId(defaultProjectId))
-        ? defaultProjectId
-        : (ctx.projectPath && isRemoteProjectId(ctx.projectPath))
-          ? ctx.projectPath
-          : null;
-      if (remoteProjectId) {
-        const parsed = parseNamespacedId(remoteProjectId);
-        if (!parsed) throw new Error(`Invalid remote project: ${remoteProjectId}`);
-        const wrapper: LaunchWrapperConfig = {
-          binary: preset.binary,
-          separator: preset.separator,
-          orchestratorMap: preset.orchestratorMap,
-          ...(preset.env !== undefined ? { env: preset.env } : {}),
-          ...(preset.refreshCommandId !== undefined ? { refreshCommandId: preset.refreshCommandId } : {}),
-          contributingPluginId: preset.contributingPluginId ?? pluginId,
-        };
-        await window.clubhouse.annexClient.projectWriteLaunchWrapper(parsed.satelliteId, parsed.agentId, wrapper);
-        await window.clubhouse.annexClient.projectWriteMcpCatalog(parsed.satelliteId, parsed.agentId, preset.mcpCatalog);
-        if (preset.defaultMcps) {
-          await window.clubhouse.annexClient.projectWriteDefaultMcps(parsed.satelliteId, parsed.agentId, preset.defaultMcps);
-        }
-        return;
-      }
-      const projectPath = ctx.projectPath;
-      if (!projectPath) throw new Error('contributeWrapperPreset requires a project context');
-      await window.clubhouse.project.writeLaunchWrapper(projectPath, {
+      const target = defaultProjectId && isRemoteProjectId(defaultProjectId) ? defaultProjectId : ctx.projectPath;
+      if (!target) throw new Error('contributeWrapperPreset requires a project context');
+      const settings = wrapperSettings(target);
+      await settings.writeWrapper({
         binary: preset.binary,
         separator: preset.separator,
         orchestratorMap: preset.orchestratorMap,
-        env: preset.env,
-        refreshCommandId: preset.refreshCommandId,
+        ...(preset.env !== undefined ? { env: preset.env } : {}),
+        ...(preset.refreshCommandId !== undefined ? { refreshCommandId: preset.refreshCommandId } : {}),
         contributingPluginId: preset.contributingPluginId ?? pluginId,
       });
-      await window.clubhouse.project.writeMcpCatalog(projectPath, preset.mcpCatalog);
-      if (preset.defaultMcps) {
-        await window.clubhouse.project.writeDefaultMcps(projectPath, preset.defaultMcps);
-      }
+      await settings.writeCatalog(preset.mcpCatalog);
+      if (preset.defaultMcps) await settings.writeDefaults(preset.defaultMcps);
     },
 
     async removeWrapperPreset(opts?: AgentConfigTargetOptions): Promise<void> {
       const projectPath = resolveTarget(opts);
-      if (isRemoteProjectId(projectPath)) {
-        const parsed = parseNamespacedId(projectPath);
-        if (!parsed) throw new Error(`Invalid remote project: ${projectPath}`);
-        await window.clubhouse.annexClient.projectWriteLaunchWrapper(parsed.satelliteId, parsed.agentId, null);
-        await window.clubhouse.annexClient.projectWriteMcpCatalog(parsed.satelliteId, parsed.agentId, []);
-        await window.clubhouse.annexClient.projectWriteDefaultMcps(parsed.satelliteId, parsed.agentId, []);
-        return;
-      }
-      await window.clubhouse.project.writeLaunchWrapper(projectPath, undefined);
-      await window.clubhouse.project.writeMcpCatalog(projectPath, []);
-      await window.clubhouse.project.writeDefaultMcps(projectPath, []);
+      const settings = wrapperSettings(projectPath);
+      await settings.writeWrapper(null);
+      await settings.writeCatalog([]);
+      await settings.writeDefaults([]);
+      // The other computer clears its own snapshot with the wrapper.
+      if (isRemoteProjectId(projectPath)) return;
       await window.clubhouse.project.writeWrapperCatalogSnapshot(projectPath, undefined);
     },
   };
