@@ -7,7 +7,6 @@
  * Every handler delegates to the exact same host service functions and checks
  * as the corresponding local IPC handler in src/main/ipc/agent-handlers.ts.
  */
-import * as path from 'path';
 import type {
   HelperCascadeResult,
   HelperDeleteChoice,
@@ -43,6 +42,7 @@ import * as orchestrationPolicy from './orchestration-policy';
 import * as projectStore from './project-store';
 import { redactDurableConfigForRemote } from './remote-durable-config-redaction';
 import { redactSecretValues } from '../telemetry/diag-redaction';
+import { pathKey } from '../util/same-path';
 import type { HelperInProjectWithOwnership } from '../../shared/helper-ownership';
 import { helperOwnershipStatus } from './helper-ownership/helper-tap-watcher';
 import { agentRegistry } from './agent-registry';
@@ -106,10 +106,6 @@ const MAX_REMOVE_DISPOSED_MANY = 5000;
 function optionalFlag(value: string | undefined): boolean | undefined {
   if (value === undefined || value === 'true' || value === 'false') return value === undefined ? undefined : value === 'true';
   return invalidQuery();
-}
-
-function normalizeProjectKey(p: string): string {
-  return process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
 }
 
 function sanitizeDisposeChecks(checks: HelperDisposeChecks): HelperDisposeChecks {
@@ -189,9 +185,9 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
     const entries = await step(() => deps.listHelpersEverywhere(projectPath, agentId, options));
     if (entries.length === 0) return [];
     const projects = await step(() => deps.listProjects().catch((): Project[] => []));
-    const ids = new Map(projects.map((p) => [normalizeProjectKey(p.path), p.id] as const));
+    const ids = new Map(projects.map((p) => [pathKey(p.path), p.id] as const));
     return entries.map((e) => ({
-      projectId: ids.get(normalizeProjectKey(e.projectPath)),
+      projectId: ids.get(pathKey(e.projectPath)),
       projectPath: e.projectPath,
       config: redactDurableConfigForRemote(e.config),
       ...(deps.helperOwnership && !isDisposedAgent(e.config) && { ownership: deps.helperOwnership(e.config.id) }),

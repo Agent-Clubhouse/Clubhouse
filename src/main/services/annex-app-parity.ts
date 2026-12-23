@@ -6,7 +6,6 @@
  * leaking local filesystem paths, raw host error text or secret-adjacent values.
  */
 import { createHash } from 'crypto';
-import * as path from 'path';
 import { app } from 'electron';
 import { isAccessLevel, type AccessLevel } from '../../shared/agent-access';
 import { APP_UPDATE_FAILURE_MESSAGES } from '../../shared/app-update';
@@ -81,6 +80,7 @@ import * as sessionSettings from './session-settings';
 import { peekStoredSettingsSync, type PeekedSettings, type SettingsCommitPrecondition } from './settings-store';
 import * as themeService from './theme-service';
 import { providerQuotaProjections, readUsageSummary } from './usage-summary';
+import { pathKey } from '../util/same-path';
 import { isPlainRecord } from '../../shared/records';
 import { answerWith, changing, refuse as refuseSaying, whileAuthorized, type ParityAccess } from './annex-parity-access';
 import { bodyFields, invalidBody, invalidId, invalidQuery, isSafeName, okUnlessCut, queryValues, roomIn } from './annex-parity-input';
@@ -251,15 +251,11 @@ function settingsFileRevision(raw: PeekedSettings): string | null {
   return hashValue(raw);
 }
 
-function normalizeProjectKey(p: string): string {
-  return process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
-}
-
 /** The saved overrides with these changed, whatever way the same folder was written before. */
 function withOverrides<Value>(saved: Record<string, Value> | undefined, changes: ReadonlyMap<string, Value | null>): Record<string, Value> {
-  const changed = new Set([...changes.keys()].map(normalizeProjectKey));
+  const changed = new Set([...changes.keys()].map(pathKey));
   return Object.fromEntries([
-    ...Object.entries(saved ?? {}).filter(([projectPath]) => !changed.has(normalizeProjectKey(projectPath))),
+    ...Object.entries(saved ?? {}).filter(([projectPath]) => !changed.has(pathKey(projectPath))),
     ...[...changes].filter((change): change is [string, Value] => change[1] !== null),
   ]);
 }
@@ -278,9 +274,9 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
 
   /** The settings overrides that belong to a project here, by its id: a caller never sees the folders. */
   async function overridesById<Value>(overrides: Record<string, Value> | undefined, isValue: (value: unknown) => value is Value): Promise<Record<string, Value>> {
-    const idByPath = new Map((await deps.listProjects()).map((p) => [normalizeProjectKey(p.path), p.id] as const));
+    const idByPath = new Map((await deps.listProjects()).map((p) => [pathKey(p.path), p.id] as const));
     return Object.fromEntries(Object.entries(overrides ?? {}).flatMap(([projectPath, value]) => {
-      const id = idByPath.get(normalizeProjectKey(projectPath));
+      const id = idByPath.get(pathKey(projectPath));
       return id && isValue(value) ? [[id, value]] : [];
     }));
   }
