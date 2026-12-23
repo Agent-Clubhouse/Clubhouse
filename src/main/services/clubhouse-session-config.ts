@@ -318,23 +318,15 @@ function isStrictClubhouseHookEntry(entry: unknown): boolean {
 
 function stringHasUnrecognizedCallback(text: string): boolean {
   if (LITERAL_HEADER_RE.test(text) || LITERAL_ENV_ASSIGN_RE.test(text)) return true;
-  if (LOOPBACK_HOOK_SUBSTRING_RE.test(text) && /X-Clubhouse-Nonce|CLUBHOUSE_HOOK_NONCE/i.test(text)) return true;
-  return false;
+  return LOOPBACK_HOOK_SUBSTRING_RE.test(text) && /X-Clubhouse-Nonce|CLUBHOUSE_HOOK_NONCE/i.test(text);
 }
 
 function hookHasUnrecognizedCallback(entry: unknown): boolean {
   if (!isRecord(entry)) return false;
   const texts: unknown[] = [entry.command, entry.bash, entry.powershell, entry.exec, ...(Array.isArray(entry.args) ? entry.args : [])];
   if (texts.some((text) => typeof text === 'string' && stringHasUnrecognizedCallback(text))) return true;
-  if (isRecord(entry.headers)) {
-    for (const [k, v] of Object.entries(entry.headers)) {
-      if (k.toLowerCase() === SESSION_HEADER_KEY && isLiteralEnvValue(v)) return true;
-    }
-  }
-  if (isRecord(entry.env) && CLUBHOUSE_NONCE_ENV in entry.env && isLiteralEnvValue(entry.env[CLUBHOUSE_NONCE_ENV])) {
-    return true;
-  }
-  return false;
+  if (isRecord(entry.headers) && Object.entries(entry.headers).some(([k, v]) => k.toLowerCase() === SESSION_HEADER_KEY && isLiteralEnvValue(v))) return true;
+  return isRecord(entry.env) && CLUBHOUSE_NONCE_ENV in entry.env && isLiteralEnvValue(entry.env[CLUBHOUSE_NONCE_ENV]);
 }
 
 type HookStripOutcome =
@@ -398,10 +390,7 @@ function hasAnyDuplicateKey(node: JsoncNode): boolean {
     }
     return false;
   }
-  if (node.kind === 'array') {
-    return node.items.some(hasAnyDuplicateKey);
-  }
-  return false;
+  return node.kind === 'array' && node.items.some(hasAnyDuplicateKey);
 }
 
 function hasJsoncComments(text: string): boolean {
@@ -759,11 +748,7 @@ function rewriteInlineTable(
 }
 
 function hasAnyRemainingSessionMaterialToml(doc: TomlTable): boolean {
-  if ('mcp_servers' in doc && isPlainTable(doc.mcp_servers)) {
-    for (const val of Object.values(doc.mcp_servers)) {
-      if (isAppManagedMcpEntry(val)) return true;
-    }
-  }
+  if (isPlainTable(doc.mcp_servers) && Object.values(doc.mcp_servers).some(isAppManagedMcpEntry)) return true;
   const walk = (obj: unknown, parentKey: string): boolean => {
     if (Array.isArray(obj)) return obj.some((item) => walk(item, parentKey));
     if (!isPlainTable(obj)) return false;
@@ -795,9 +780,7 @@ function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
   if ('mcp_servers' in nativeDoc) {
     if (!isPlainTable(nativeDoc.mcp_servers)) return { kind: 'refuse', reason: 'invalid_mcp_servers' };
     for (const [name, serverVal] of Object.entries(nativeDoc.mcp_servers)) {
-      if (isPlainTable(serverVal) && isAppManagedMcpEntry(serverVal)) {
-        bridgeNames.add(name);
-      }
+      if (isAppManagedMcpEntry(serverVal)) bridgeNames.add(name);
     }
   }
 
@@ -833,17 +816,9 @@ function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
         cutLines(entry.range);
         continue;
       }
-      let removedCount = 0;
-      for (const child of entry.body) {
-        if (handleKeyValue(child, entry.resolvedKey)) removedCount++;
-      }
+      const removed = entry.body.filter((child) => handleKeyValue(child, entry.resolvedKey));
       // If we emptied a `[mcp_servers]` container table by removing bridge keys, drop the empty header too.
-      if (
-        removedCount > 0
-        && removedCount === entry.body.length
-        && entry.resolvedKey.length === 1
-        && entry.resolvedKey[0] === 'mcp_servers'
-      ) {
+      if (removed.length > 0 && removed.length === entry.body.length && entry.resolvedKey.length === 1 && entry.resolvedKey[0] === 'mcp_servers') {
         // Replace individual child edits with removing the whole table range.
         while (edits.length && edits[edits.length - 1].start >= entry.range[0]) edits.pop();
         cutLines(entry.range);
