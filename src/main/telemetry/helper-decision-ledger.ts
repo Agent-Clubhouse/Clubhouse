@@ -288,20 +288,23 @@ export function setSpawn(helperId: string, spawn: HelperSpawnResult): LedgerEntr
   return entry;
 }
 
+function noteRan(helperId: string): void {
+  const entry = entries.get(helperId);
+  if (!entry) return;
+  // A session that began is evidence the start happened, unless routing already said what became of it.
+  if (entry.spawn === undefined || entry.spawn === 'orphaned') {
+    entry.spawn = 'started';
+    entry.spawnInferred = true;
+  }
+  entry.touchedMs = now();
+  persist();
+}
+
 /** A run began for this helper: a fresh run id, whether or not the ledger knows the helper. */
 export function beginRun(helperId: string, startedMs: number, nativeResumed: boolean): LedgerRun {
   const run: LedgerRun = { runId: randomUUID(), startedMs, nativeResumed };
   runs.set(helperId, run);
-  const entry = entries.get(helperId);
-  if (entry) {
-    // A session that began is evidence the start happened, unless routing already said what became of it.
-    if (entry.spawn === undefined || entry.spawn === 'orphaned') {
-      entry.spawn = 'started';
-      entry.spawnInferred = true;
-    }
-    entry.touchedMs = now();
-    persist();
-  }
+  noteRan(helperId);
   return run;
 }
 
@@ -314,16 +317,7 @@ export function endRun(helperId: string, endedMs: number): LedgerRun | undefined
   const run = runs.get(helperId);
   if (!run || run.endedMs !== undefined) return undefined;
   run.endedMs = endedMs;
-  const entry = entries.get(helperId);
-  if (entry) {
-    // A session that began is evidence the start happened, unless routing already said what became of it.
-    if (entry.spawn === undefined || entry.spawn === 'orphaned') {
-      entry.spawn = 'started';
-      entry.spawnInferred = true;
-    }
-    entry.touchedMs = now();
-    persist();
-  }
+  noteRan(helperId);
   return run;
 }
 

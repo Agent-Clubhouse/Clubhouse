@@ -2,7 +2,7 @@ import { app, Menu, BrowserWindow } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import { captureFromShortcut } from './ipc/feedback-handlers';
 import { FEEDBACK_CAPTURE_MENU_ID } from './services/framebriar';
-import { appLog } from './services/log-service';
+import { logFailure } from './services/log-failure';
 
 /**
  * Feedback capture shortcut (#2101). Not Cmd/Ctrl+Alt+F: that is Monaco's Replace on
@@ -67,7 +67,7 @@ export function buildMenu(): void {
           click: (_item, win) => {
             // Electron passes the window whose menu fired (a BaseWindow); only a BrowserWindow can be captured.
             captureFromShortcut(win && 'webContents' in win ? (win as BrowserWindow) : null).catch((err: unknown) => {
-              appLog('core:feedback', 'warn', 'Feedback shortcut capture failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+              logFailure('core:feedback', 'Feedback shortcut capture failed', err);
             });
           },
         },

@@ -20,6 +20,7 @@ import { listDurable, onAgentConfigChanged } from '../agent-config';
 import { resolveOrchestrationPolicies } from '../orchestration-policy';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
 import { onAppEvent } from '../app-event-bus';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import {
   dispatcherDisplayName,
@@ -123,7 +124,7 @@ export function _setAgentCardsForTesting(cards: AgentCards | null): void {
 function logFailure(what: string) {
   return (err: unknown): void => {
     // telemetry-exempt: logged; the next change tries again
-    appLog(NS, 'warn', `Agent cards: ${what} failed`, { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure(NS, `Agent cards: ${what} failed`, err);
   };
 }
 

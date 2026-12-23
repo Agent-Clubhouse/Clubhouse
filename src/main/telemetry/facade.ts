@@ -27,8 +27,7 @@ import {
 } from '../../shared/telemetry/attributes';
 import { isPromiseLike, observeFlow, outcomeOf } from '../../shared/telemetry/flow';
 import { AsyncLocalStorage } from 'async_hooks';
-import { scoped } from './trace-context';
-import { wireTraceparent } from './trace-context';
+import { scoped, wireTraceparent } from './trace-context';
 import { getDiagSink } from './diag-sink';
 import { eventExportPolicy, isExportableEventPolicy } from './event-policy';
 import {

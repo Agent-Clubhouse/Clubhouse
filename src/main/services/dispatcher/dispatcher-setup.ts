@@ -18,6 +18,7 @@
 import { resolveDispatcherModels } from './dispatcher-behavior';
 import { getSettings, updateSettings } from './dispatcher-settings';
 import { runHeadlessPrompt, type HeadlessPromptRequest, type HeadlessPromptResult } from '../headless-prompt';
+import { errorText } from '../../../shared/error-text';
 import { appLog } from '../log-service';
 import {
   normalizeDispatcherPersonality,
@@ -117,7 +118,7 @@ export async function tryDispatcherPersonality(req: TryItOutRequest, deps: TryIt
     effort,
     prompt: tryItOutPrompt(req.name, req.personality),
     timeoutMs: TRY_IT_OUT_TIMEOUT_MS,
-  }).catch((err: unknown): HeadlessPromptResult => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+  }).catch((err: unknown): HeadlessPromptResult => ({ ok: false, error: errorText(err) }));
   appLog(NS, 'info', 'Dispatcher setup tried a personality', {
     meta: { provider: req.provider, behavior: req.behavior, preset: req.personality.preset, ok: result.ok },
   });

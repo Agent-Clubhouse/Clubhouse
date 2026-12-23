@@ -321,33 +321,24 @@ export function createGroupChatDelivery(deps: GroupChatDeps = {}): (report: Chat
     const before = readState();
     const decision = triageNews(item, before, at);
     appLog(NS, 'info', 'Dispatcher news triage', { meta: { kind, show: decision.show, reason: 'reason' in decision ? decision.reason : undefined, fromAgent: !!sender, request: request?.id } });
-    const outcome = {
+    recordNewsTriage({
       kind,
       show: decision.show,
       ...('reason' in decision && { reason: decision.reason }),
       fromAgent: !!sender,
-    };
+      ...(decision.show === 'check_in' && { held: decision.held.length }),
+    });
 
     // News to show is remembered as shown now, so a repeat sent meanwhile is caught, and undone if it never reaches the chat.
     writeState(applyTriage(before, item, decision, at));
-    if (decision.show === 'never') {
-      recordNewsTriage(outcome);
-      return { hold: 'never', reason: NEVER_REASONS[decision.reason] };
-    }
-    if (decision.show === 'later') {
-      recordNewsTriage(outcome);
-      return { hold: 'later', reason: LATER_REASONS[decision.reason] };
-    }
+    if (decision.show === 'never') return { hold: 'never', reason: NEVER_REASONS[decision.reason] };
+    if (decision.show === 'later') return { hold: 'later', reason: LATER_REASONS[decision.reason] };
     const settled = request && decision.show === 'now' ? settleRequest(request.id, decision.reason, at) : null;
     const notDelivered = () => {
       writeState(revertShown(readState(), item, decision));
       if (settled) restoreRequest(settled, now());
     };
-    if (decision.show === 'check_in') {
-      recordNewsTriage({ ...outcome, held: decision.held.length });
-      return { ...checkInMessage(cleaned, decision.held), notDelivered };
-    }
-    recordNewsTriage(outcome);
+    if (decision.show === 'check_in') return { ...checkInMessage(cleaned, decision.held), notDelivered };
     return {
       ...(sender ? agentNews(sender, cleaned, decision.reason, request?.id) : ownWords(cleaned, decision.reason, request?.id)),
       notDelivered,
