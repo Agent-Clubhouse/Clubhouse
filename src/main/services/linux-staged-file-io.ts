@@ -3,7 +3,7 @@ import { posix as path } from 'path';
 import { RemoteFileError, fileVersion } from './annex-file-identity';
 import { loadNativeFileSaveBinding } from './native-file-save-binding';
 import { LinuxStagedSaveMetadata, type LinuxMetadataSyscalls, type LinuxOpenOptions, type LinuxSaveStat } from './linux-staged-save-metadata';
-import type { StagedAsyncFiles, StagedSyncFiles, StagedStat, StagedHandle } from './staged-file-io';
+import { closeOpened, type StagedAsyncFiles, type StagedSyncFiles, type StagedStat, type StagedHandle } from './staged-file-io';
 
 export interface NativeLinuxStat extends LinuxSaveStat {
   identity: string; witness: string; hasBirthtime: boolean; birthtimeMs: number; atimeMs: number;
@@ -78,16 +78,7 @@ class LinuxPath {
       if (this.sys.stat(entry.fd).identity !== entry.identity || entry.parent !== undefined && this.sys.statAt(entry.parent, entry.name, { noFollow: true }).identity !== entry.identity) fail('linux_file_path_changed');
     }
   }
-  close() {
-    let failure: unknown;
-    for (const entry of this.opened.splice(0).reverse()) {
-      try { this.sys.close(entry.fd); } catch (error) {
-        // telemetry-exempt: rethrow the first failure after attempting every owned descriptor.
-        failure ??= error;
-      }
-    }
-    if (failure) throw failure;
-  }
+  close() { closeOpened(this.opened, entry => this.sys.close(entry.fd)); }
 }
 
 /** Every journal, stage and destination operation walks from '/' using held no-follow descriptors.

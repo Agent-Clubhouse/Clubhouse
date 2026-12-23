@@ -2,6 +2,7 @@
 import { createHash } from 'crypto';
 import { posix as path } from 'path';
 import { RemoteFileError } from './annex-file-identity';
+import { closeOpened } from './staged-file-io';
 import type { StagedSaveMetadataBackend } from './staged-save-metadata';
 
 export interface LinuxSaveStat {
@@ -71,16 +72,7 @@ class PinnedPath {
       if (!sameInode(entry.stat, this.sys.stat(entry.fd)) || entry.parent !== undefined && !sameInode(entry.stat, this.sys.statAt(entry.parent, entry.name, { noFollow: true }))) fail('linux_file_path_changed');
     }
   }
-  close() {
-    let failure: unknown;
-    for (const entry of this.opened.splice(0).reverse()) {
-      try { this.sys.close(entry.fd); } catch (error) {
-        // telemetry-exempt: retain and rethrow the first close failure after attempting every owned fd.
-        failure ??= error;
-      }
-    }
-    if (failure) throw failure;
-  }
+  close() { closeOpened(this.opened, entry => this.sys.close(entry.fd)); }
 }
 
 /** Captures the VISIBLE set only. The trusted.* visibility/product decision is deliberately outside

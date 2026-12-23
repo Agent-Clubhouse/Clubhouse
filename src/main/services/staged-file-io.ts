@@ -20,3 +20,15 @@ export interface StagedSyncFiles {
   lstatSync(name: string): StagedStat; renameSync(from: string, to: string): void;
   readSync(fd: number, buffer: Buffer, offset: number, length: number, position: number): number;
 }
+
+/** Closes every owned descriptor, last opened first, then rethrows the first failure. */
+export function closeOpened<T>(opened: T[], close: (entry: T) => void): void {
+  let failure: unknown;
+  for (const entry of opened.splice(0).reverse()) {
+    try { close(entry); } catch (error) {
+      // telemetry-exempt: rethrow the first failure after attempting every owned descriptor.
+      failure ??= error;
+    }
+  }
+  if (failure) throw failure;
+}
