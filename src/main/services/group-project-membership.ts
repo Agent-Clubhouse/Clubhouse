@@ -52,7 +52,7 @@ import { readAllCanvasStores } from './canvas-store-reader';
 import { markRosterChanged } from './group-change-signal';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
-import { linkedAgents, previewLinkedAgents, linkedProjectCopies, watchLinkedAgents } from './group-project-linked-agents';
+import { type LinkedAgents, linkedAgents, previewLinkedAgents, linkedProjectCopies, watchLinkedAgents } from './group-project-linked-agents';
 import { groupProjectLabel } from '../../shared/group-project-labels';
 import { previewCoverage } from './group-project-coverage';
 import { groupCopyActive, groupMemberActive, groupMemberBound, groupMemberInactive, personInLocalWindow, rebindGroupMember } from './group-project-bindings';
@@ -132,6 +132,14 @@ async function liveQuickAgents(): Promise<Map<string, QuickFact>> {
   return out;
 }
 
+function agentsNow(): Promise<[Inventory, Map<string, QuickFact>]> {
+  return Promise.all([readInventory(), liveQuickAgents()]);
+}
+
+function linkedAgentsOf(gp: GroupProject): Promise<LinkedAgents> {
+  return linkedAgents(gp.scope, groupProjectHost.selfMachine(), (machine) => groupProjectHost.isNetworkMember(machine));
+}
+
 function quickRunId(agentId: string, startedAtMs: number): string {
   return `${agentId}:${startedAtMs}`;
 }
@@ -145,7 +153,7 @@ export function quickMemberName(name: string, agentId: string): string {
 /** Display metadata only: membership still uses the exact saved address. */
 async function remoteExclusionLabels(gp: GroupProject) {
   const [linked, { getSatellites }, { peekPeerAlias }] = await Promise.all([
-    linkedAgents(gp.scope, groupProjectHost.selfMachine(), (machine) => groupProjectHost.isNetworkMember(machine)),
+    linkedAgentsOf(gp),
     import('./annex-client'),
     import('./annex-peers'),
   ]);
@@ -205,6 +213,13 @@ function autoCandidates(gp: GroupProject, inventory: Inventory): AgentFact[] {
 
 function memberFrom(agent: AgentFact, via: ResolvedGroupProjectMember['via']): ResolvedGroupProjectMember {
   return { agentId: agent.id, name: agent.name, kind: agent.helper ? 'helper' : 'durable', via, projectId: agent.projectId, projectName: agent.projectName };
+}
+
+function quickMember(run: QuickFact): ResolvedGroupProjectMember {
+  return {
+    agentId: run.id, name: quickMemberName(run.name, run.id), kind: 'quick', via: 'explicit', runId: run.runId,
+    ...(run.projectId && { projectId: run.projectId, projectName: run.projectName }),
+  };
 }
 
 /** A member on another computer, as the record has it. */
@@ -279,10 +294,7 @@ export function resolveMembership(
     if (entry.kind === 'quick') {
       const run = quick.get(entry.address);
       if (!run || (entry.runId && entry.runId !== run.runId)) continue;
-      members.set(run.id, {
-        agentId: run.id, name: quickMemberName(run.name, run.id), kind: 'quick', via: 'explicit', runId: run.runId,
-        ...(run.projectId && { projectId: run.projectId, projectName: run.projectName }),
-      });
+      members.set(run.id, quickMember(run));
       continue;
     }
     if (groupProjectHost.localAgentId(gp, entry.address) === null) {
@@ -304,9 +316,26 @@ export function resolveMembership(
   return { members: [...members.values()], unverified };
 }
 
+/** The members of a group project still on wires: the agents its live bindings connect. */
+function resolveWires(gp: GroupProject, inventory: Inventory, quick: ReadonlyMap<string, QuickFact>): Resolution {
+  const members: ResolvedGroupProjectMember[] = [];
+  const unverified: string[] = [];
+  for (const b of bindingManager.getAllBindings()) {
+    if (b.targetKind !== 'group-project' || b.targetId !== gp.id) continue;
+    const run = quick.get(b.agentId);
+    const agent = inventory.agents.get(b.agentId);
+    if (run) {
+      members.push({ ...quickMember(run), name: b.agentName || quickMemberName(run.name, run.id) });
+    } else if (agent) {
+      if (!agent.disposed) members.push({ ...memberFrom(agent, 'explicit'), name: b.agentName || agent.name });
+    } else if (inventory.unreadable.size > 0) unverified.push(b.agentId);
+  }
+  return { members, unverified };
+}
+
 /** Re-read inventory at admission commit time; a reconcile snapshot is only a proposal. */
 export async function currentAdmissionMembers(gp: GroupProject, membership: GroupProjectMembership): Promise<Map<string, string>> {
-  const [inventory, quick] = await Promise.all([readInventory(), liveQuickAgents()]);
+  const [inventory, quick] = await agentsNow();
   return new Map(resolveMembership(gp, membership, inventory, quick).members.map(m => [groupProjectHost.addressOf(gp, m.agentId), m.name]));
 }
 
@@ -597,6 +626,13 @@ async function readCanvasWiresStrictly(): Promise<PersistedBinding[]> {
   return Array.isArray(inspected) ? inspected : inspected.bindings;
 }
 
+/** What a new group project's record starts as: a project group auto-joins. */
+function startMembership(gp: GroupProject, draft: GroupProjectMembership): void {
+  draft.membershipPolicy = 'project-3546';
+  draft.autoJoin = gp.scope?.level === 'project';
+  draft.includeLinkedComputers = gp.scope?.level === 'project' && gp.scope.reach === 'network';
+}
+
 /**
  * Give a group project its record. A new project group auto-joins. A legacy one keeps
  * exactly its members (live bindings and every canvas wire to it), each
@@ -610,12 +646,7 @@ async function adopt(
 ): Promise<void> {
   const writeOptions = { precondition: options?.precondition, withinExclusive: options?.withinExclusive };
   if (isNewGroupProject(gp)) {
-    const init = (draft: GroupProjectMembership) => {
-      draft.autoJoin = gp.scope?.level === 'project';
-      draft.membershipPolicy = 'project-3546';
-      draft.includeLinkedComputers = gp.scope?.level === 'project' && gp.scope.reach === 'network';
-    };
-    await groupProjectHost.updateMembership(gp.id, init, writeOptions);
+    await groupProjectHost.updateMembership(gp.id, (draft) => startMembership(gp, draft), writeOptions);
     appLog('core:group-project', 'info', 'New group project membership initialized', { meta: { groupProjectId: gp.id } });
     return;
   }
@@ -686,8 +717,7 @@ export async function reconcileMembership(onlyId?: string): Promise<void> {
     const ids = new Set(localMembers(s).map((m) => m.agentId));
     next.set(s.gp.id, ids);
     const before = listed.get(s.gp.id) ?? new Set<string>();
-    for (const member of s.resolution.members) {
-      if (!isReplica(s.gp) && groupProjectHost.localAgentId(s.gp, member.agentId) === null) continue;
+    for (const member of localMembers(s)) {
       if (before.has(member.agentId)) continue;
       // Read before the authority check, which nothing may separate from the claim.
       const waiting = isReplica(s.gp) ? await toolsOffForBinding(s.gp, member.agentId) : [];
@@ -737,7 +767,7 @@ export async function reconcileMembership(onlyId?: string): Promise<void> {
 /** Drop explicit entries whose agent is gone for good: a deleted or disposed helper, a finished quick run. */
 async function tidy(s: Snapshot, inventory: Inventory, quick: ReadonlyMap<string, QuickFact>): Promise<void> {
   const linked = s.membership.explicit.some((entry) => groupProjectHost.localAgentId(s.gp, entry.address) === null)
-    ? await linkedAgents(s.gp.scope, groupProjectHost.selfMachine(), (machine) => groupProjectHost.isNetworkMember(machine)) : null;
+    ? await linkedAgentsOf(s.gp) : null;
   const gone = (e: GroupProjectMembership['explicit'][number]): boolean => {
     if (e.kind === 'quick') {
       const run = quick.get(e.address);
@@ -773,7 +803,7 @@ function runReconcile(onlyId?: string, strict = false): Promise<void> {
   reconcileChain = reconcileChain.catch(() => {}).then(() => reconcileMembership(onlyId)).catch((err) => {
     if (strict) throw err;
     // telemetry-exempt: the next change retries; logged
-    appLog('core:group-project', 'error', 'Group project membership reconcile failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:group-project', 'Group project membership reconcile failed', err, undefined, 'error');
   });
   return reconcileChain;
 }
@@ -819,55 +849,15 @@ export function watchGroupProjectMembership(): () => void {
     }),
   ];
   // Who is a member, for the host's own readers (scope preview, #3355).
-  groupProjectHost.setMemberResolver(async (gp, membership) => {
-    if (!isManagedMembership(membership)) return (await describeMembership(gp.id)).members.map(m => toMemberView(gp, m));
-    const [inventory, quick] = await Promise.all([readInventory(), liveQuickAgents()]);
-    return resolveMembership(gp, membership, inventory, quick).members.map(m => toMemberView(gp, m));
-  });
+  groupProjectHost.setMemberResolver(async (gp, membership) => (isManagedMembership(membership)
+    ? resolveMembership(gp, membership, ...await agentsNow()) : await describeMembership(gp.id)).members.map((m) => toMemberView(gp, m)));
   // Internal delivery-side member query carrying durable/helper/quick kind, projectId, runId, and unverified ids.
   groupProjectHost.setDeliveryMemberResolver(async (gp, membership) => {
-    const [inventory, quick] = await Promise.all([readInventory(), liveQuickAgents()]);
-    if (!isManagedMembership(membership)) {
-      const members: GroupProjectDeliveryMember[] = [];
-      const unverified: string[] = [];
-      for (const b of bindingManager.getAllBindings()) {
-        if (b.targetKind !== 'group-project' || b.targetId !== gp.id) continue;
-        const quickRun = quick.get(b.agentId);
-        if (quickRun) {
-          members.push({
-            address: groupProjectHost.addressOf(gp, b.agentId),
-            name: b.agentName || quickMemberName(quickRun.name, quickRun.id),
-            kind: 'quick',
-            runId: quickRun.runId,
-            ...(quickRun.projectId && { projectId: quickRun.projectId }),
-          });
-          continue;
-        }
-        const agent = inventory.agents.get(b.agentId);
-        if (!agent) {
-          if (inventory.unreadable.size > 0) unverified.push(b.agentId);
-          continue;
-        }
-        if (agent.disposed) continue;
-        members.push({
-          address: groupProjectHost.addressOf(gp, b.agentId),
-          name: b.agentName || agent.name,
-          kind: agent.helper ? 'helper' : 'durable',
-          projectId: agent.projectId,
-        });
-      }
-      return { members, unverified, verified: true };
-    }
-    const resolution = resolveMembership(gp, membership, inventory, quick);
+    const [inventory, quick] = await agentsNow();
+    const { members, unverified } = isManagedMembership(membership) ? resolveMembership(gp, membership, inventory, quick) : resolveWires(gp, inventory, quick);
     return {
-      members: resolution.members.map((m): GroupProjectDeliveryMember => ({
-        address: groupProjectHost.addressOf(gp, m.agentId),
-        name: m.name,
-        kind: m.kind,
-        ...(m.projectId && { projectId: m.projectId }),
-        ...(m.runId && { runId: m.runId }),
-      })),
-      unverified: resolution.unverified,
+      members: members.map((m): GroupProjectDeliveryMember => ({ ...toMemberView(gp, m), kind: m.kind, ...(m.runId && { runId: m.runId }) })),
+      unverified,
       verified: true,
     };
   });
@@ -888,7 +878,7 @@ async function reconcileLinkedMembers(gp: GroupProject): Promise<void> {
   if (current.membershipPolicy !== 'project-3546' || !current.autoJoin || !current.includeLinkedComputers) return;
   await groupProjectHost.updateMembership(gp.id, async (draft) => {
     if (!draft.autoJoin || !draft.includeLinkedComputers) return;
-    const linked = await linkedAgents(gp.scope, groupProjectHost.selfMachine(), (machine) => groupProjectHost.isNetworkMember(machine));
+    const linked = await linkedAgentsOf(gp);
     const excluded = new Set(draft.excluded.map((entry) => entry.address));
     // Unknown/offline copies keep their saved members. An unlink is held for the person's review.
     const verifiedCopies = new Set(linked.copies.map((copy) => `${copy.machine}/${copy.projectId}`)
@@ -953,7 +943,7 @@ export async function setAutomaticMembership(
       throw new GroupProjectError('unlinked_members_pending', 'Review who leaves the unlinked project copy before changing automatic membership.');
     }
     if (draft.membershipPolicy !== 'project-3546') {
-      const linked = await linkedAgents(gp.scope, groupProjectHost.selfMachine(), (machine) => groupProjectHost.isNetworkMember(machine));
+      const linked = await linkedAgentsOf(gp);
       for (const entry of draft.explicit) {
         if (groupProjectHost.localAgentId(gp, entry.address) !== null) continue;
         const remote = linked.available.find((agent) => agent.agentId === entry.address);
@@ -962,7 +952,7 @@ export async function setAutomaticMembership(
         entry.projectName = remote.projectName;
       }
     }
-    const [inventory, quick] = await Promise.all([readInventory(), liveQuickAgents()]);
+    const [inventory, quick] = await agentsNow();
     if ((draft.autoJoin && !options.autoJoin) || (draft.includeLinkedComputers && !options.includeLinkedComputers)) {
       const current = resolveMembership(gp, draft, inventory, quick);
       // An unreadable inventory cannot materialise the complete current membership safely.
@@ -1004,11 +994,7 @@ export async function beginAutoJoin(groupProjectId: string): Promise<void> {
   const gp = await requireGroupProject(groupProjectId);
   if (isReplica(gp)) throw new GroupProjectHostError('not_host', 'Only the computer that holds this group project can initialize membership.');
   await groupProjectHost.updateMembership(groupProjectId, (draft) => {
-    if (!isManagedMembership(draft)) {
-      draft.membershipPolicy = 'project-3546';
-      draft.autoJoin = gp.scope?.level === 'project';
-      draft.includeLinkedComputers = gp.scope?.level === 'project' && gp.scope.reach === 'network';
-    }
+    if (!isManagedMembership(draft)) startMembership(gp, draft);
   });
   const guarded = !!currentGroupWriteScope(groupProjectId)?.creation;
   await runReconcile(guarded ? groupProjectId : undefined, guarded);
@@ -1034,11 +1020,11 @@ export async function addMember(
   options: MemberWriteOptions = {},
 ): Promise<GroupProjectMembershipView> {
   const gp = await requireGroupProject(groupProjectId);
-  const [inventory, quick] = await Promise.all([readInventory(), liveQuickAgents()]);
+  const [inventory, quick] = await agentsNow();
   const replica = isReplica(gp);
   await ensureManaged(gp, inventory, options);
   if (!replica && groupProjectHost.localAgentId(gp, agentId) === null) {
-    const linked = await linkedAgents(gp.scope, groupProjectHost.selfMachine(), (machine) => groupProjectHost.isNetworkMember(machine));
+    const linked = await linkedAgentsOf(gp);
     const remote = linked.available.find((agent) => agent.agentId === agentId);
     if (!remote) throw new GroupProjectHostError('out_of_scope', 'That agent must belong to an explicitly linked project copy with a verified inventory.');
     const saved = await groupProjectHost.getMembership(gp.id);
@@ -1250,7 +1236,7 @@ export async function describeMembership(groupProjectId: string): Promise<GroupP
   const gp = await requireGroupProject(groupProjectId);
   const membership = await groupProjectHost.getMembership(groupProjectId);
   const managed = isManagedMembership(membership);
-  const [inventory, quick] = await Promise.all([readInventory(), liveQuickAgents()]);
+  const [inventory, quick] = await agentsNow();
   const projects = await projectStore.list();
   const scopeId = gp.scope?.level === 'project' ? gp.scope.projectId : undefined;
   const scopeProject = projects.find((p) => p.id === scopeId);
