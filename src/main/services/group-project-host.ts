@@ -374,6 +374,9 @@ function validateReplicaState(value: unknown): ReplicaState {
 
 // Explicit wire fields: private send provenance must never leave this store.
 const stripHost = (item: OutboxItem): QueuedWrite => ({ id: item.id, groupProjectId: item.groupProjectId, queuedAt: item.queuedAt, author: item.author, write: item.write });
+/** The same write always makes the same message, so a replay after a crash finds it. */
+const forwardedMessageId = (machine: string | null, item: QueuedWrite): string =>
+  `msg_${Date.parse(item.queuedAt) || 0}_${createHash('sha256').update(`${machine}\u0000${item.id}`).digest('hex').slice(0, 12)}`;
 /** An unanswered caller holds only its own writes in this group, never the entire host. */
 const writeLane = (item: QueuedWrite): string => JSON.stringify([item.groupProjectId, item.author.agentId ?? `person:${item.author.label}`]);
 
@@ -1022,14 +1025,19 @@ class GroupProjectHostService {
         await groupProjectRegistry.delete(id);
         await groupProjectRegistry.flush();
       }
-      this.hostStates.delete(id);
-      this.rollbackHolds.delete(id);
-      this.replicaIntegrityHolds.delete(id);
-      this.hostNotices.delete(id);
+      this.forgetHeldState(id);
       await destroyBulletinBoard(id, { strict: true });
       return { ...done, host: { ...done.host } };
     };
     return options.withinExclusive ? body() : this.run(id, body);
+  }
+
+  /** What is only in memory for a group project that is going away. */
+  private forgetHeldState(id: string): void {
+    this.hostStates.delete(id);
+    this.rollbackHolds.delete(id);
+    this.replicaIntegrityHolds.delete(id);
+    this.hostNotices.delete(id);
   }
 
   /** Run `fn` with `id` marked as held by this async context, so a queued write from inside it fails fast. */
@@ -1776,10 +1784,7 @@ class GroupProjectHostService {
     const gp = await this.get(id);
     if (!gp || this.isReplica(gp)) return;
     const board = getBulletinBoard(id);
-    const alreadyAdmitted = async (name: string, address: string): Promise<boolean> => {
-      const channel = await resolveInboxChannel(id, name, address);
-      return (await board.inboxOwner(channel)) === address && await board.hasTopic(channel) && board.isTopicProtected(channel);
-    };
+    const alreadyAdmitted = async (name: string, address: string): Promise<boolean> => (await this.inboxClaim(id, name, address)).claimed;
     const pending: Array<{ name: string; address: string }> = [];
     const seen = new Set<string>();
     // Already-admitted groups never enter the write queue.
@@ -1822,21 +1827,26 @@ class GroupProjectHostService {
     });
   }
 
+  /** A member's inbox channel, and whether it is already theirs. */
+  private async inboxClaim(id: string, name: string, address: string): Promise<{ channel: string; claimed: boolean }> {
+    const board = getBulletinBoard(id);
+    const channel = await resolveInboxChannel(id, name, address);
+    return { channel, claimed: (await board.inboxOwner(channel)) === address && await board.hasTopic(channel) && board.isTopicProtected(channel) };
+  }
+
   /** Seed a member's inbox, kept apart from any other member with the same name (#1646). Returns its channel. */
   async ensureInbox(id: string, agentName: string, address: string, options: { withinExclusive?: boolean } = {}): Promise<string> {
     const replica = await this.replicaFor(id);
     if (replica) {
       const canonical = this.addressOf(replica, address);
-      const board = getBulletinBoard(id);
-      const channel = await resolveInboxChannel(id, agentName, canonical);
-      if ((await board.inboxOwner(channel)) === canonical && (await board.hasTopic(channel)) && board.isTopicProtected(channel)) return channel;
+      const { channel, claimed } = await this.inboxClaim(id, agentName, canonical);
+      if (claimed) return channel;
       return this.forward(replica, { op: 'ensureInbox', agentName, address: canonical }, { label: agentName }, (result) => (typeof result === 'string' ? result : channel), () => channel);
     }
     return this.commit(id, 'board', async ({ project, reserve }) => {
       const canonical = this.addressOf(project, address);
-      const board = getBulletinBoard(id);
-      const channel = await resolveInboxChannel(id, agentName, canonical);
-      if ((await board.inboxOwner(channel)) === canonical && (await board.hasTopic(channel)) && board.isTopicProtected(channel)) return channel;
+      const { channel, claimed } = await this.inboxClaim(id, agentName, canonical);
+      if (claimed) return channel;
       return ensureInboxChannel(id, agentName, canonical, await reserve());
     }, options.withinExclusive);
   }
@@ -2154,8 +2164,7 @@ class GroupProjectHostService {
       id, host, groupProjectId: project.id, author: structuredClone(author), queuedAt: new Date().toISOString(), write: structuredClone(write),
     };
     if (write.op === 'post') {
-      const expected = `msg_${Date.parse(item.queuedAt) || 0}_${createHash('sha256').update(`${this.selfMachine()}\u0000${item.id}`).digest('hex').slice(0, 12)}`;
-      noteLocalGroupRequest(item.id, expected);
+      noteLocalGroupRequest(item.id, forwardedMessageId(this.selfMachine(), item));
     }
     const replica = await this.replicaState(project.id).catch((): ReplicaState => ({ version: 1 }));
     if (replica.hostRemoved || (this.link && !this.link.isMember(host))) {
@@ -2511,19 +2520,19 @@ class GroupProjectHostService {
 
   /** Whether the host at `machine` merges per-tool default changes; null when it couldn't be asked. */
   private async takesDefaultTools(machine: string): Promise<boolean | null> {
-    const known = this.defaultSupport.get(machine);
-    if (known && Date.now() - known.at < HOST_SUPPORT_TTL_MS) return known.supported;
-    const supported = this.link?.defaultToolsSupport ? await this.link.defaultToolsSupport(machine) : false;
-    if (supported !== null) this.defaultSupport.set(machine, { at: Date.now(), supported });
-    return supported;
+    return this.askSupport(this.defaultSupport, machine, async () => (this.link?.defaultToolsSupport ? this.link.defaultToolsSupport(machine) : false));
   }
 
   /** Whether the host at `machine` applies per-member tool changes; null when it couldn't be asked. */
   private async takesMemberTools(machine: string): Promise<boolean | null> {
-    const known = this.memberSupport.get(machine);
+    return this.askSupport(this.memberSupport, machine, async () => await this.link?.memberToolsSupport(machine) ?? null);
+  }
+
+  private async askSupport(answers: Map<string, { at: number; supported: boolean }>, machine: string, ask: () => Promise<boolean | null>): Promise<boolean | null> {
+    const known = answers.get(machine);
     if (known && Date.now() - known.at < HOST_SUPPORT_TTL_MS) return known.supported;
-    const supported = await this.link?.memberToolsSupport(machine) ?? null;
-    if (supported !== null) this.memberSupport.set(machine, { at: Date.now(), supported });
+    const supported = await ask();
+    if (supported !== null) answers.set(machine, { at: Date.now(), supported });
     return supported;
   }
 
@@ -2814,7 +2823,7 @@ class GroupProjectHostService {
       if (!this.writeActive(item)) continue;
       const project = await this.replicaFor(item.groupProjectId);
       if (project?.host?.machine !== host) continue;
-      const id = `msg_${Date.parse(item.queuedAt) || 0}_${createHash('sha256').update(`${item.attempt.sourceMachine}\u0000${item.id}`).digest('hex').slice(0, 12)}`;
+      const id = forwardedMessageId(item.attempt.sourceMachine, item);
       const message = await getBulletinBoard(item.groupProjectId).getMessageById(id);
       if (!message || message.body !== item.write.body || message.topic !== normalizeChannelName(item.write.topic) || message.sender !== item.write.sender) continue;
       assertCurrent?.();
@@ -2955,6 +2964,23 @@ class GroupProjectHostService {
     await writeJsonFile(replicaStatePath(id), { version: 1, syncedAt: new Date().toISOString() } satisfies ReplicaState, { precondition: whileCurrent(current) });
   }
 
+  /** Keep this copy as it is, with automatic delivery held until the host's board identity matches it again. */
+  private async holdMismatch(id: string, { seq, boardIncarnation }: HostState, observed: string, current: () => boolean, message: string, meta: Record<string, unknown>): Promise<void> {
+    const held: HostState = {
+      version: 1,
+      seq,
+      ...(boardIncarnation !== undefined && {
+        boardIncarnation,
+        incarnationMismatch: { expected: boardIncarnation, observed, at: new Date().toISOString() },
+      }),
+    };
+    await writeJsonFile(hostStatePath(id), held, { precondition: whileCurrent(current) });
+    this.hostStates.set(id, held);
+    appLog('core:group-project', 'warn', message, { meta: { groupProjectId: id, ...meta } });
+    groupProjectRegistry.touch();
+    this.emit({ groupProjectId: id, seq, part: 'record' });
+  }
+
   /** Store the host's current state of one group project as this computer's copy. */
   private applySnapshot(host: string, snapshot: ReplicaSnapshot, current: () => boolean = () => true): Promise<void> {
     const id = snapshot.record.id;
@@ -2992,25 +3018,8 @@ class GroupProjectHostService {
       const incomingIncarnation = snapshot.boardIncarnation;
       const fromWrongHost = !!existingRecord?.host?.machine && existingRecord.host.machine !== host;
       if (fromWrongHost || (existingIncarnation !== undefined && incomingIncarnation === undefined)) {
-        const mismatchState: HostState = {
-          version: 1,
-          seq: existingState.seq,
-          ...(existingIncarnation !== undefined && { boardIncarnation: existingIncarnation }),
-          ...(existingIncarnation !== undefined && {
-            incarnationMismatch: {
-              expected: existingIncarnation,
-              observed: fromWrongHost ? `host:${host}` : 'missing',
-              at: new Date().toISOString(),
-            },
-          }),
-        };
-        await writeJsonFile(hostStatePath(id), mismatchState, { precondition: whileCurrent(current) });
-        this.hostStates.set(id, mismatchState);
-        appLog('core:group-project', 'warn', 'Held replica group project delivery due to mismatched or missing board incarnation', {
-          meta: { groupProjectId: id, host, fromWrongHost },
-        });
-        groupProjectRegistry.touch();
-        this.emit({ groupProjectId: id, seq: existingState.seq, part: 'record' });
+        await this.holdMismatch(id, existingState, fromWrongHost ? `host:${host}` : 'missing', current,
+          'Held replica group project delivery due to mismatched or missing board incarnation', { host, fromWrongHost });
         return;
       }
       // The board's authoritative host rotated boardIncarnation with a strictly newer seq (e.g. clearAll): adopt it as a clear instead of wedging.
@@ -3031,23 +3040,8 @@ class GroupProjectHostService {
         return;
       }
       if (incarnationDiffers && !hostCleared) {
-        const mismatchState: HostState = {
-          version: 1,
-          seq: existingState.seq,
-          boardIncarnation: existingIncarnation,
-          incarnationMismatch: {
-            expected: existingIncarnation,
-            observed: incomingIncarnation,
-            at: new Date().toISOString(),
-          },
-        };
-        await writeJsonFile(hostStatePath(id), mismatchState, { precondition: whileCurrent(current) });
-        this.hostStates.set(id, mismatchState);
-        appLog('core:group-project', 'warn', 'Held replica group project delivery due to non-advancing board incarnation change', {
-          meta: { groupProjectId: id, host, previous, received: snapshot.seq },
-        });
-        groupProjectRegistry.touch();
-        this.emit({ groupProjectId: id, seq: existingState.seq, part: 'record' });
+        await this.holdMismatch(id, existingState, incomingIncarnation, current,
+          'Held replica group project delivery due to non-advancing board incarnation change', { host, previous, received: snapshot.seq });
         return;
       }
       // Checked again after the registry's own wait. Bound only below, once its membership is saved too.
@@ -3093,14 +3087,26 @@ class GroupProjectHostService {
       if (invalidReason) return;
       // Each post that arrived is announced as the host's change, so this computer tells its own
       // members (#3362). Not on a first copy: its history isn't news.
-      const arrived = hostCleared
-        ? [...new Set(snapshot.board.messages.map((m) => m.seq ?? 0).filter((n) => n > 0))].sort((x, y) => x - y)
-        : previous > 0
-          ? [...new Set(snapshot.board.messages.map((m) => m.seq ?? 0).filter((n) => n > previous))].sort((x, y) => x - y)
-          : [];
+      const after = hostCleared ? 0 : previous;
+      const arrived = hostCleared || previous > 0
+        ? [...new Set(snapshot.board.messages.map((m) => m.seq ?? 0).filter((n) => n > after))].sort((x, y) => x - y)
+        : [];
       for (const seqArrived of arrived) this.emit({ groupProjectId: id, seq: seqArrived, part: 'board' });
       if (arrived.length === 0) this.emit({ groupProjectId: id, seq: snapshot.seq, part: 'board' });
     });
+  }
+
+  /** Changes whose host is gone: a sent one's outcome stays unknown, a waiting one is refused. */
+  private async refusePending(pending: OutboxItem[], reason: string, fence: () => void): Promise<void> {
+    fence();
+    await this.archiveUnknown(pending.filter(i => i.attempt !== undefined), fence);
+    const waiting = pending.filter(i => i.attempt === undefined);
+    for (const item of waiting) {
+      fence();
+      await this.recordRefusal(item, reason, { assertCurrent: fence });
+    }
+    fence();
+    await this.removeFromOutbox(new Set(waiting.map((i) => i.id)), fence);
   }
 
   /** Drop this computer's copy: deleted on the host, or no longer shared. Writes waiting for it are refused, except those whose pairing ended: they stay. */
@@ -3115,24 +3121,13 @@ class GroupProjectHostService {
       const pending = (await this.loadOutbox()).filter(i => i.groupProjectId === id && this.writeActive(i));
       // From here each save or removal also needs every change picked to still be active.
       fence = this.whileActive(pending, fence);
-      fence();
-      await this.archiveUnknown(pending.filter(i => i.attempt !== undefined), fence);
-      const waiting = pending.filter(i => i.attempt === undefined);
-      for (const item of waiting) {
-        fence();
-        await this.recordRefusal(item, reason, { assertCurrent: fence });
-      }
-      fence();
-      await this.removeFromOutbox(new Set(waiting.map((i) => i.id)), fence);
+      await this.refusePending(pending, reason, fence);
       fence();
       // Checked again inside, after the registry's own wait, right before the record goes.
       await groupProjectRegistry.delete(id, current);
       fence();
       await groupProjectRegistry.flush();
-      this.hostStates.delete(id);
-      this.rollbackHolds.delete(id);
-      this.replicaIntegrityHolds.delete(id);
-      this.hostNotices.delete(id);
+      this.forgetHeldState(id);
       fence();
       // And again inside, after its own wait, right before the folder is removed.
       await destroyBulletinBoard(id, { current });
@@ -3157,11 +3152,7 @@ class GroupProjectHostService {
         // If one of them stops being active meanwhile, nothing more is recorded or removed for them.
         const fence = this.whileActive(pending);
         try {
-          await this.archiveUnknown(pending.filter(i => i.attempt !== undefined), fence);
-          const waiting = pending.filter(i => i.attempt === undefined);
-          for (const item of waiting) { fence(); await this.recordRefusal(item, `${this.hostNameOf(project)} left your network.`, { assertCurrent: fence }); }
-          fence();
-          await this.removeFromOutbox(new Set(waiting.map((i) => i.id)), fence);
+          await this.refusePending(pending, `${this.hostNameOf(project)} left your network.`, fence);
         } catch (err) {
           if (!(err instanceof StaleAnswerError)) throw err;
           appLog('core:group-project', 'info', 'Left waiting changes whose pairing ended as they are', { meta: { id: project.id } });
@@ -3552,8 +3543,7 @@ class GroupProjectHostService {
         case 'post': {
           const topic = normalizeChannelName(write.topic);
           if (topic === 'system' && !(system && write.sender === 'system')) return refuse('The system channel is reserved.');
-          // The same write always makes the same message, so a replay after a crash finds it.
-          const messageId = `msg_${Date.parse(item.queuedAt) || 0}_${createHash('sha256').update(`${machine}\u0000${item.id}`).digest('hex').slice(0, 12)}`;
+          const messageId = forwardedMessageId(machine, item);
           result = await this.post(id, write.sender, write.topic, write.body, { messageId, remoteOrigin: true, urgent: write.urgent, author: { ...item.author, ...(item.author.agentId && { agentId: this.memberAddress(project, parseAgentAddress(item.author.agentId).agentId, machine) }) } });
           break;
         }
