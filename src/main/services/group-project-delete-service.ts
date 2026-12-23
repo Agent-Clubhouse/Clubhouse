@@ -35,6 +35,7 @@ export async function purgeGroupProjectViews(id: string): Promise<void> {
 
 /** Build the local cascade; release is supplied by the durable membership source. */
 export function createLocalGroupProjectDeleteService(releaseBindings: (id: string) => void) {
+  /** One step of the cascade, reported to a reviewed execution when there is one. */
   const stage = async (execution: ReviewedGroupProjectDeleteExecution | undefined, name: GroupProjectDeleteStage, run: () => void | Promise<unknown>) => {
     execution?.check(); execution?.started(name);
     await run();
@@ -42,29 +43,14 @@ export function createLocalGroupProjectDeleteService(releaseBindings: (id: strin
   };
   const cleanup = async (id: string, execution?: ReviewedGroupProjectDeleteExecution) => {
     const canvas = await readGroupProjectCanvasInventory(id);
-    if (execution) {
-      await stage(execution, 'canvases', () => removeGroupProjectFromCanvasInventory(canvas, id, writeKeyWithinCanvasBarrier));
-      await stage(execution, 'guidance', () => purgeGroupProjectGuidance(id));
-    } else {
-      await removeGroupProjectFromCanvasInventory(canvas, id, writeKeyWithinCanvasBarrier);
-      await purgeGroupProjectGuidance(id);
-    }
+    await stage(execution, 'canvases', () => removeGroupProjectFromCanvasInventory(canvas, id, writeKeyWithinCanvasBarrier));
+    await stage(execution, 'guidance', () => purgeGroupProjectGuidance(id));
     // Lead and admin grants on it (#3360): the agent grants store, not a host write; safe to rerun.
-    if (execution) {
-      await stage(execution, 'roles', () => purgeGroupProjectRoles(id));
-      await stage(execution, 'bindings', () => releaseBindings(id));
-    } else {
-      await purgeGroupProjectRoles(id);
-      releaseBindings(id);
-    }
+    await stage(execution, 'roles', () => purgeGroupProjectRoles(id));
+    await stage(execution, 'bindings', () => releaseBindings(id));
     const { purgeGroupProjectActions } = await import('./actions');
-    if (execution) {
-      await stage(execution, 'actions', () => purgeGroupProjectActions(id));
-      await stage(execution, 'stores', () => journal.finishDelete(id, { withinExclusive: true }));
-    } else {
-      await purgeGroupProjectActions(id);
-      await journal.finishDelete(id, { withinExclusive: true });
-    }
+    await stage(execution, 'actions', () => purgeGroupProjectActions(id));
+    await stage(execution, 'stores', () => journal.finishDelete(id, { withinExclusive: true }));
   };
   const execute = async (id: string, expected: GroupProjectDeletionInventory, execution?: ReviewedGroupProjectDeleteExecution) => withCanvasWriteBarrier(() => groupProjectHost.exclusive(id, async ({ seq }) => {
     execution?.check();
@@ -73,8 +59,7 @@ export function createLocalGroupProjectDeleteService(releaseBindings: (id: strin
     if (JSON.stringify(current) !== JSON.stringify(expected)) throw new Error('The impact changed. Refresh the impact check before deleting.');
     const canvas = await readGroupProjectCanvasInventory(id);
     if (canvas.revision !== expected.revisions[1]) throw new Error('The canvases changed. Refresh the impact check before deleting.');
-    if (execution) await stage(execution, 'tombstone', () => journal.beginDelete(id, { expectedSeq: seq, withinExclusive: true }));
-    else await journal.beginDelete(id, { expectedSeq: seq, withinExclusive: true });
+    await stage(execution, 'tombstone', () => journal.beginDelete(id, { expectedSeq: seq, withinExclusive: true }));
     try { tel.event('clubhouse.group_project.deleted', []); }
     catch { /* telemetry-exempt: telemetry must not interrupt the confirmed cascade. */ }
     await cleanup(id, execution);
