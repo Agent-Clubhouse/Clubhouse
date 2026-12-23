@@ -745,22 +745,8 @@ const shellReservations = new Map<string, object>();
 const MAX_SHELLS_PER_CONNECTION = 8;
 const MAX_SHELL_SESSION_ID_LENGTH = 128;
 
-let unsubHelperRouting: (() => void) | null = null;
-let unsubPtyData: (() => void) | null = null;
-let unsubHookEvent: (() => void) | null = null;
-let unsubChatEvent: (() => void) | null = null;
-let unsubPtyExit: (() => void) | null = null;
-let unsubPermissionRequest: (() => void) | null = null;
-let unsubGroupProjectChanged: (() => void) | null = null;
-let unsubBulletinMessage: (() => void) | null = null;
-let unsubGroupChanges: (() => void) | null = null;
-let unsubImportChanges: (() => void) | null = null;
-let unsubGroupProjectRegistry: (() => void) | null = null;
-let unsubActionSnapshots: (() => void) | null = null;
-let unsubHelperRequests: (() => void) | null = null;
-let unsubDispatcher: (() => void) | null = null;
-let unsubDispatcherPresence: (() => void) | null = null;
-let unsubAppUpdate: (() => void) | null = null;
+/** Ends each subscription this run made, so none pile up when Annex is switched off and on. */
+const eventSubscriptions: Array<(() => void) | undefined> = [];
 let staleEvictionInterval: ReturnType<typeof setInterval> | null = null;
 
 // Server-side WebSocket heartbeat: detect dead controller connections (e.g. mobile app killed)
@@ -920,47 +906,10 @@ function reattachBackgroundLease(ws: WebSocket): BackgroundLease | undefined {
   return lease;
 }
 
-/** Unsubscribe all event bus listeners to prevent accumulation on restart cycles. */
-let unsubNotices: (() => void) | undefined;
-
 function unsubscribeEventBus(): void {
-  offObservationSources?.(); offObservationSources = undefined;
+  for (const off of eventSubscriptions.splice(0)) off?.();
   for (const off of ptyObservationListeners.values()) off();
   ptyObservationListeners.clear(); observationRevisions.clear(); observationProjectPaths.clear();
-  unsubNotices?.();
-  unsubNotices = undefined;
-  unsubAppUpdate?.();
-  unsubAppUpdate = null;
-  unsubPtyData?.();
-  unsubHookEvent?.();
-  unsubChatEvent?.();
-  unsubPtyExit?.();
-  unsubPermissionRequest?.();
-  unsubGroupProjectChanged?.();
-  unsubBulletinMessage?.();
-  unsubGroupChanges?.();
-  unsubImportChanges?.();
-  unsubGroupProjectRegistry?.();
-  unsubActionSnapshots?.();
-  unsubHelperRequests?.();
-  unsubDispatcher?.();
-  unsubDispatcherPresence?.();
-  unsubHelperRouting?.();
-  unsubHelperRouting = null;
-  unsubPtyData = null;
-  unsubHookEvent = null;
-  unsubChatEvent = null;
-  unsubPtyExit = null;
-  unsubPermissionRequest = null;
-  unsubGroupProjectChanged = null;
-  unsubBulletinMessage = null;
-  unsubGroupChanges = null;
-  unsubImportChanges = null;
-  unsubGroupProjectRegistry = null;
-  unsubActionSnapshots = null;
-  unsubHelperRequests = null;
-  unsubDispatcher = null;
-  unsubDispatcherPresence = null;
 }
 
 // ---------------------------------------------------------------------------
@@ -2945,7 +2894,6 @@ const observationProjectPaths = new Map<string, string>();
 const observationRevisions = new Map<string, number>();
 let observationEpoch = 0;
 const ptyObservationListeners = new Map<string, () => void>();
-let offObservationSources: (() => void) | undefined;
 
 // One outstanding transcript read per runtime, including a timed-out disk read.
 // A stuck summary cannot block snapshots or accumulate additional reads.
@@ -10953,7 +10901,7 @@ function startServer(strict = false): Promise<void> {
   annexEventBus.setActive(true);
   // The same notices reach every connected peer, including phones. No approval
   // is answered here; this is presentation only.
-  unsubNotices = onWindowBroadcast((channel, args) => {
+  eventSubscriptions.push(onWindowBroadcast((channel, args) => {
     if (channel === IPC.APP.NOTICE) {
       const notice = args[0] as import('../../shared/one-time-notices').AppNotice;
       if (notice.action?.type === 'action') {
@@ -10964,9 +10912,9 @@ function startServer(strict = false): Promise<void> {
     if (![IPC.APP.AGENT_ATTENTION, IPC.AGENT.AGENT_WAKE_FAILED,
       IPC.AGENT.AGENT_SLEEP_REASON, IPC.CHAT.RUNTIME_NOTICE].some((allowed) => allowed === channel)) return;
     broadcastAndBuffer('host:notice', { channel, args, ...thisMachine(), nextAction: 'Open the agent to review and respond.' });
-  });
+  }));
 
-  unsubPtyData = annexEventBus.onPtyData((agentId, data, outputSeq) => {
+  eventSubscriptions.push(annexEventBus.onPtyData((agentId, data, outputSeq) => {
     // A controller's shell is private: only it reads the output, and replay keeps none (#2476).
     // A detached shell's output stays in its PTY buffer for the reattach snapshot (#3843).
     if (detachedShells.has(agentId)) return;
@@ -10977,22 +10925,21 @@ function startServer(strict = false): Promise<void> {
     }
     // `outputSeq` lets a controller stitch this onto a /buffer snapshot (#2324).
     broadcastAndBuffer('pty:data', { agentId, data, ...(outputSeq !== undefined && { outputSeq }) });
-  });
+  }));
 
-  unsubChatEvent = onChatEvent(publishAnnexChat, captureInstallationChat);
-  const offObservationEvents = onAppEvent(event => {
+  eventSubscriptions.push(onChatEvent(publishAnnexChat, captureInstallationChat));
+  eventSubscriptions.push(onAppEvent(event => {
     if ('agentId' in event && typeof event.agentId === 'string') {
       observePtyAgent(event.agentId);
       // Chat output must retain its captured installation audience above.
       if (getAgentRuntime(event.agentId)?.kind !== 'chat') pushAgentObservation(event.agentId);
     }
-  });
-  const offObservationAuth = agentRegistry.onAuthChange(agentId => {
+  }));
+  eventSubscriptions.push(agentRegistry.onAuthChange(agentId => {
     if (hasObservationAudience() && observationDurablePath(agentId)) { observePtyAgent(agentId); pushAgentObservation(agentId); broadcastSnapshotRefresh(); }
-  });
-  offObservationSources = () => { offObservationEvents(); offObservationAuth(); };
+  }));
 
-  unsubHookEvent = annexEventBus.onHookEvent((agentId, event) => {
+  eventSubscriptions.push(annexEventBus.onHookEvent((agentId, event) => {
     const prompt = terminalPromptState.get(agentId);
     const detailedStatus = prompt ? { ...prompt, state: 'needs_permission' as const } : hookEventToDetailedStatus(event);
     detailedStatusCache.set(agentId, detailedStatus);
@@ -11003,9 +10950,9 @@ function startServer(strict = false): Promise<void> {
     if (detailedStatus.terminalPrompt || event.terminalState) {
       broadcastAndBuffer('agent:status', { agentId, id: agentId, status: 'running', detailedStatus });
     }
-  });
+  }));
 
-  unsubPtyExit = annexEventBus.onPtyExit((agentId, exitCode) => {
+  eventSubscriptions.push(annexEventBus.onPtyExit((agentId, exitCode) => {
     if (endShellClaim(agentId, exitCode)) return;
     detailedStatusCache.delete(agentId);
     permissionQueue.clearForAgent(agentId);
@@ -11047,10 +10994,10 @@ function startServer(strict = false): Promise<void> {
         lastActivityAt,
       });
     }
-  });
+  }));
 
-  const offInstallationPermission = permissionQueue.onInstallationPermission(captureInstallationPermission);
-  const offPermissionRequest = permissionQueue.onPermissionRequest((permission) => {
+  eventSubscriptions.push(permissionQueue.onInstallationPermission(captureInstallationPermission));
+  eventSubscriptions.push(permissionQueue.onPermissionRequest((permission) => {
     broadcastAndBuffer('permission:request', {
       requestId: permission.requestId,
       ...(permission.chatRequestId && { chatRequestId: permission.chatRequestId }),
@@ -11062,34 +11009,32 @@ function startServer(strict = false): Promise<void> {
       deadline: permission.createdAt + permission.timeoutMs,
       remainingMs: Math.max(0, permission.createdAt + permission.timeoutMs - Date.now()),
     });
-  });
-  const offPermissionChange = permissionQueue.onChange(() => broadcastSnapshotRefresh());
-  unsubPermissionRequest = () => { offInstallationPermission(); offPermissionRequest(); offPermissionChange(); };
+  }));
+  eventSubscriptions.push(permissionQueue.onChange(() => broadcastSnapshotRefresh()));
 
-  unsubGroupProjectChanged = annexEventBus.onGroupProjectChanged((action, project) => {
+  eventSubscriptions.push(annexEventBus.onGroupProjectChanged((action, project) => {
     broadcastWs({ type: 'group-project:changed', payload: { action, project } });
-  });
+  }));
 
-  unsubBulletinMessage = annexEventBus.onBulletinMessage((projectId, message) => {
+  eventSubscriptions.push(annexEventBus.onBulletinMessage((projectId, message) => {
     broadcastWs({ type: 'bulletin:message', payload: { projectId, message } });
-  });
+  }));
 
   // Beside `bulletin:message`, which phones and older desktops still get: every kind of board change, and rosters (#5470).
-  const offBoards = onBoardChanged((ids) => sendGroupChange(BULLETIN_CHANGED_EVENT, ids));
-  const offRosters = onRosterChanged((ids) => { void sendRosterChange(ids); });
-  unsubGroupChanges = () => { offBoards(); offRosters(); };
-  unsubImportChanges = onImportsChanged(sendImportsChanged);
+  eventSubscriptions.push(onBoardChanged((ids) => sendGroupChange(BULLETIN_CHANGED_EVENT, ids)));
+  eventSubscriptions.push(onRosterChanged((ids) => { void sendRosterChange(ids); }));
+  eventSubscriptions.push(onImportsChanged(sendImportsChanged));
 
   // Helper starts and disposes waiting on the user (#159) are in the snapshot.
-  const offProjectLinks = projectLinksStore().onChange((change) => {
+  eventSubscriptions.push(projectLinksStore().onChange((change) => {
     if (!change.recordsChanged) return;
     broadcastAndBuffer(MOBILE_PROJECT_LINKS_EVENT, snapshotProjectLinks());
     broadcastSnapshotRefresh();
-  });
-  const offStarts = onStartRequestsChanged(() => broadcastSnapshotRefresh());
+  }));
+  eventSubscriptions.push(onStartRequestsChanged(() => broadcastSnapshotRefresh()));
   // Clubhouse permission requests (#3205) too, each opened or resolved also as an event, in the order they happened.
   let grantEvents: Promise<void> = Promise.resolve();
-  const offGrants = onGrantRequestsChanged((change) => {
+  eventSubscriptions.push(onGrantRequestsChanged((change) => {
     grantEvents = grantEvents.then(async () => {
       if (change.kind === 'added') {
         const request = toMobileGrantRequest(change.request, grantRequestPlaces(await projectStore.list()));
@@ -11102,11 +11047,11 @@ function startServer(strict = false): Promise<void> {
       appLog('core:annex', 'warn', 'Grant request event failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
     });
     broadcastSnapshotRefresh();
-  });
-  const offDisposes = onDisposeRequestsChanged(() => broadcastSnapshotRefresh());
+  }));
+  eventSubscriptions.push(onDisposeRequestsChanged(() => broadcastSnapshotRefresh()));
   // A project's name, color or image, wherever it changed, or one added or removed. A burst is one snapshot.
   let projectsChangedTimer: ReturnType<typeof setTimeout> | null = null;
-  const offProjects = projectStore.onProjectsChanged(() => {
+  eventSubscriptions.push(projectStore.onProjectsChanged(() => {
     noteProjectChange(true);
     if (projectsChangedTimer) return;
     projectsChangedTimer = setTimeout(() => {
@@ -11114,19 +11059,14 @@ function startServer(strict = false): Promise<void> {
       if (refreshHasReader()) scheduleSnapshotRefresh();
     }, PROJECTS_CHANGED_DEBOUNCE_MS);
     projectsChangedTimer.unref?.();
-  });
-  unsubHelperRequests = () => {
-    offProjectLinks();
-    offStarts();
-    offGrants();
-    offDisposes();
-    offProjects();
+  }));
+  eventSubscriptions.push(() => {
     if (projectsChangedTimer) clearTimeout(projectsChangedTimer);
     projectsChangedTimer = null;
-  };
+  });
 
   // Presets or a cell's state changed (#2671): a phone refetches. Never for a quota sample, and no snapshot is built.
-  unsubHelperRouting = onHelperRoutingChanged((revision) => broadcastAndBuffer(HELPER_ROUTING_CHANGED_EVENT, { revision }));
+  eventSubscriptions.push(onHelperRoutingChanged((revision) => broadcastAndBuffer(HELPER_ROUTING_CHANGED_EVENT, { revision })));
 
   // The Dispatcher turned on or off, or its config changed (#2533): phones add, drop or update it live.
   const dispatcherChangedPayload = (state: ReturnType<typeof getDispatcherState>) => ({ ...dispatcherChange(state), ...dispatcherOffFields(state, dispatcherAgentView) });
@@ -11136,7 +11076,7 @@ function startServer(strict = false): Promise<void> {
   const initialUpdate = getAppUpdateStatus();
   let lastUpdateState = appUpdateStateKey(initialUpdate);
   let lastUpdateProgress = Math.floor(initialUpdate.downloadProgress);
-  unsubAppUpdate = onAppUpdateChanged(() => {
+  eventSubscriptions.push(onAppUpdateChanged(() => {
     const next = getAppUpdateStatus();
     const state = appUpdateStateKey(next);
     const progress = Math.floor(next.downloadProgress);
@@ -11146,8 +11086,8 @@ function startServer(strict = false): Promise<void> {
     lastUpdateProgress = progress;
     broadcastAndBuffer(APP_UPDATE_CHANGED_EVENT, next);
     if (stateChanged) broadcastSnapshotRefresh();
-  });
-  unsubDispatcher = onDispatcherChanged((state) => {
+  }));
+  eventSubscriptions.push(onDispatcherChanged((state) => {
     const change = dispatcherChangedPayload(state);
     const key = JSON.stringify(change);
     if (key !== lastDispatcherChange) {
@@ -11155,21 +11095,21 @@ function startServer(strict = false): Promise<void> {
       broadcastAndBuffer(DISPATCHER_CHANGED_EVENT, change);
     }
     broadcastSnapshotRefresh();
-  });
+  }));
 
   // Other computers' Dispatchers (#3349): phones show them read-only.
-  unsubDispatcherPresence = onDispatcherPresenceChanged(() => broadcastAndBuffer(DISPATCHER_PRESENCE_EVENT, getDispatcherPresence()));
+  eventSubscriptions.push(onDispatcherPresenceChanged(() => broadcastAndBuffer(DISPATCHER_PRESENCE_EVENT, getDispatcherPresence())));
 
   // Listen for group project registry changes and broadcast them
-  unsubGroupProjectRegistry = groupProjectRegistry.onChange(() => {
+  eventSubscriptions.push(groupProjectRegistry.onChange(() => {
     // Registry changed — broadcast updated list to all clients
     void groupProjectRegistry.list().then((projects) => {
       broadcastWs({ type: 'group-project:list', payload: { projects } });
     });
-  });
-  unsubActionSnapshots = onAppEvent((event) => {
+  }));
+  eventSubscriptions.push(onAppEvent((event) => {
     if (event.type === 'actions.changed') noteSnapshotChange();
-  });
+  }));
 
   let ticketKeysSetAt = Date.now();
   staleEvictionInterval = setInterval(() => {
