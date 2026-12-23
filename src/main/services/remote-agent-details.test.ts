@@ -1,5 +1,3 @@
-import { createAnnexIdentityFixture } from '../../../test/annex-identity-fixture';
-import { fixtureBindingPage, fixtureSourcePage, fixtureDirectionPage, fixturePeerMetadata } from './connection-card-fixtures.qa';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentConfigTargetNotFoundError } from './agent-config-target-error';
 import * as fs from 'fs/promises';
@@ -14,7 +12,7 @@ import { noteAgentStarting, _resetAgentDisplayStateForTesting } from './agent-di
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { ORCHESTRATION_DEFAULTS } from '../../shared/orchestration-policy';
 import { isRemoteAgentDetails, type RemoteAgentDetails } from '../../shared/remote-agent-details';
-const m = vi.hoisted(() => ({ actionEngine: undefined as Pick<import('./actions/engine').ActionsEngine, 'list' | 'lastRunForDisplay'> | undefined, target: vi.fn(), settings: vi.fn(), provider: vi.fn(), running: vi.fn(), policies: vi.fn(), helpers: vi.fn(), requests: vi.fn(), bindings: vi.fn(), connectionFixture: vi.fn(), sourceFrame: { pairs: [], unreadable: [] } as import('../../shared/connection-sources').AgentConnectionSources, satellite: vi.fn(), peer: vi.fn(), directions: vi.fn(), dispatcher: vi.fn(), dispatcherOn: vi.fn(), agentCard: vi.fn(), actions: vi.fn(), canvases: vi.fn(), status: vi.fn(), entries: vi.fn(), template: vi.fn(), mcp: vi.fn(), branch: vi.fn(), transcript: vi.fn(), historical: vi.fn(), envCached: vi.fn(), catalog: vi.fn(), connection: vi.fn(), work: vi.fn(), realConnections: false, realWitness: false, realDispatcher: false, realPolicy: false, base: '', registration: vi.fn(), runtime: vi.fn(), useRealRuntime: false }));
+const m = vi.hoisted(() => ({ actionEngine: undefined as Pick<import('./actions/engine').ActionsEngine, 'list' | 'lastRunForDisplay'> | undefined, target: vi.fn(), settings: vi.fn(), provider: vi.fn(), running: vi.fn(), policies: vi.fn(), helpers: vi.fn(), requests: vi.fn(), connectionFixture: vi.fn(), satellite: vi.fn(), peer: vi.fn(), directions: vi.fn(), dispatcher: vi.fn(), dispatcherOn: vi.fn(), agentCard: vi.fn(), actions: vi.fn(), canvases: vi.fn(), status: vi.fn(), entries: vi.fn(), template: vi.fn(), mcp: vi.fn(), branch: vi.fn(), transcript: vi.fn(), historical: vi.fn(), envCached: vi.fn(), catalog: vi.fn(), connection: vi.fn(), work: vi.fn(), realWitness: false, realDispatcher: false, realPolicy: false, base: '', registration: vi.fn(), runtime: vi.fn(), useRealRuntime: false }));
 const liveProbes = vi.hoisted(() => ({ model: vi.fn(() => { throw new Error('Historical Details must not probe live models.'); }), quota: vi.fn(() => { throw new Error('Historical Details must not probe live quota.'); }) }));
 // Native transcript lookup/parser stay real. Their unrelated live CLI probe
 // ports must remain unused, without importing a spawn/transport graph here.
@@ -48,16 +46,10 @@ vi.mock('./orchestration-settings', async (original) => ({ ...await original<typ
 vi.mock('./helper-index', () => ({ listHelpersEverywhere: m.helpers }));
 vi.mock('./read-only-helper-work', () => ({ readOnlyHelperWork: m.work, HELPER_TRANSFORM_UNAVAILABLE: 'Custom Git filters or text transforms are not run for helper work.' }));
 vi.mock('./helper-start-requests', () => ({ readStartRequestsForDisplay: () => ({ state: 'ok', value: m.requests(), inputs: [] }) }));
-vi.mock('./clubhouse-mcp/binding-manager', async (original) => { const actual = await original<typeof import('./clubhouse-mcp/binding-manager')>(); return { ...actual, bindingManager: new Proxy(actual.bindingManager, { get(target, key) { if (key === 'getAllBindings') return () => { throw new Error('legacy global bindings must not be read'); }; if (key === 'readBindingsForDisplay') return (id: string, options: Parameters<typeof target.readBindingsForDisplay>[1]) => m.realConnections ? target.readBindingsForDisplay(id, options) : fixtureBindingPage(m.bindings(), id, options!.direction!, actual.projectBindingRowForDisplay); const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value; } }) }; });
-vi.mock('./persisted-bindings', async (original) => { const actual = await original<typeof import('./persisted-bindings')>(); const binding = await vi.importActual<typeof import('./clubhouse-mcp/binding-manager')>('./clubhouse-mcp/binding-manager'); return { ...actual, readCachedConnectionSourcesForDisplay: (...args: Parameters<typeof actual.readCachedConnectionSourcesForDisplay>) => m.realConnections ? actual.readCachedConnectionSourcesForDisplay(...args) : fixtureSourcePage(m.sourceFrame, args[0], binding.projectBindingRowForDisplay) }; });
-vi.mock('./connection-directions-display', async (original) => { const actual = await original<typeof import('./connection-directions-display')>(); return { ...actual, readConnectionDirectionsForDisplay: (...args: Parameters<typeof actual.readConnectionDirectionsForDisplay>) => m.realConnections ? actual.readConnectionDirectionsForDisplay(...args) : fixtureDirectionPage(m.directions(), args[0]) }; });
-// A modeled async admission at the actual card API boundary preserves the old
-// assembly-race schedules. It is NOT the production legacy source reader.
-vi.mock('./remote-details-cards', async (original) => { const actual = await original<typeof import('./remote-details-cards')>(); return { ...actual, readConnectionCard: async (...args: Parameters<typeof actual.readConnectionCard>) => { if (!m.realConnections) m.sourceFrame = await m.connectionFixture(args[1]); return actual.readConnectionCard(...args); } }; });
 vi.mock('./clubhouse-mcp/bridge-server', () => ({ getAgentConnection: m.connection, getCurrentAgentConnection: () => m.connection()?.current ? m.connection() : null }));
 vi.mock('./annex-client', () => ({ getSatellite: m.satellite }));
-vi.mock('./annex-peers', () => ({ getPeer: () => { throw new Error('legacy credential reader must not be read'); }, readPeerMetadataForDisplay: () => fixturePeerMetadata(m.peer()), peekPeerAlias: () => m.peer()?.alias, capturePeerPairingForDisplay: () => ({ state: 'unavailable', inputs: [], matches: () => undefined }) }));
-vi.mock('./connection-sources', () => ({ listConnectionSources: () => { throw new Error('legacy source reader must not be read'); } }));
+vi.mock('./annex-peers', () => ({ getPeer: () => { throw new Error('legacy credential reader must not be read'); }, peekPeerAlias: () => m.peer()?.alias }));
+vi.mock('./connection-sources', () => ({ listConnectionSources: m.connectionFixture }));
 vi.mock('./connection-grants-store', () => ({ listConnectionDirectionsForInspection: m.directions }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ dispatcherDisplayName: () => m.dispatcher()?.config?.name ?? 'Dispatcher', getDispatcherState: () => { throw new Error('ordinary Dispatcher state must not be read'); }, getDispatcherAgentId: () => m.dispatcher()?.agentId ?? null, getDispatcherChatAgentId: () => m.dispatcher()?.chatAgentId ?? null, isDispatcherAgentId: (id: string) => id === m.dispatcher()?.agentId, isDispatcherIdentityAgentId: (id: string) => [m.dispatcher()?.agentId, m.dispatcher()?.chatAgentId].includes(id) }));
 vi.mock('./dispatcher/dispatcher-settings', async (original) => {
@@ -97,13 +89,14 @@ import { ChatDetailsRecorder } from './agent-runtime/chat-details-evidence';
 import { MINIMAL_CHAT_CAPABILITIES } from '../../shared/chat';
 import { projectActionDetails } from './actions/details-read';
 import { readRemoteAgentDetails } from './remote-agent-details';
+import { bindingManager } from './clubhouse-mcp/binding-manager';
 const agent = () => ({ id: 'a1', name: 'Selected', color: 'blue', createdAt: '2026-11-18', worktreePath: '/host/selected', branch: 'feature' });
 const project = { id: 'p1', name: 'Project', path: '/host/project' };
 const PEER_MACHINE = 'aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa';
 const setting = () => ({ version: 1, agentId: 'a1', readOnly: true, provider: 'Host CLI', model: 'model', runtime: 'terminal', access: 'Ask first', executionPolicy: 'defaults', autoSleep: null, context: null, setup: { state: 'ok', managed: false, template: null, instructions: 'None', skills: null, mcps: null } });
 beforeEach(() => {
   _resetAgentDisplayStateForTesting();
-  m.actionEngine = undefined; m.realConnections = false; m.realPolicy = false; m.envCached.mockReturnValue(true); m.realDispatcher = false; m.realWitness = false; m.useRealRuntime = false; m.registration.mockReturnValue(undefined); m.runtime.mockReturnValue(undefined);
+  m.actionEngine = undefined; m.realPolicy = false; m.envCached.mockReturnValue(true); m.realDispatcher = false; m.realWitness = false; m.useRealRuntime = false; m.registration.mockReturnValue(undefined); m.runtime.mockReturnValue(undefined);
   m.target.mockResolvedValue({ agent: agent(), project });
   m.settings.mockResolvedValue({ status: 200, body: setting() });
   m.provider.mockReturnValue({ id: 'codex-cli', conventions: {}, readSessionTranscript: m.transcript });
@@ -112,7 +105,7 @@ beforeEach(() => {
   m.running.mockReturnValue(false);
   m.policies.mockReturnValue(new Map([['a1', ORCHESTRATION_DEFAULTS]]));
   m.helpers.mockResolvedValue([]); m.requests.mockReturnValue([]); m.work.mockResolvedValue({ dirty: 0, unpushed: 0, unmerged: null });
-  m.bindings.mockReturnValue([]); m.connectionFixture.mockResolvedValue({ pairs: [], unreadable: [] }); m.satellite.mockReturnValue(null); m.peer.mockReturnValue(undefined); m.directions.mockReturnValue([]);
+  bindingManager._resetForTesting(); m.connectionFixture.mockResolvedValue({ pairs: [], unreadable: [] }); m.satellite.mockReturnValue(null); m.peer.mockReturnValue(undefined); m.directions.mockReturnValue([]);
   m.dispatcher.mockReturnValue({ agentId: 'disp', config: { name: 'Host Dispatcher' } }); m.dispatcherOn.mockReturnValue(false);
   m.actions.mockReturnValue([]); m.canvases.mockResolvedValue([]);
   m.status.mockResolvedValue({ managed: false, running: false, waiting: false, changes: [] }); m.entries.mockResolvedValue({}); m.template.mockResolvedValue({ name: 'Template' });
@@ -332,13 +325,11 @@ describe('host selected-agent Details projections', () => {
       expect(JSON.stringify(response.body)).not.toContain('private-auth-nonce');
     } else { expect(getDetailsEvidence).not.toHaveBeenCalled(); expect(JSON.stringify(response.body)).not.toContain('INITIAL_VERSION'); }
   });
-  it('does not describe a connected peer without a snapshot as cached name evidence', async () => {
+  it('names a peer’s agent by its id when no snapshot of that computer is kept', async () => {
     m.directions.mockReturnValue([{ from: { agentId: 'a1' }, to: { agentId: 'b', machineId: PEER_MACHINE }, disabledTools: [], link: { createdAt: '2026-11-19' }, updatedAt: '2026-11-19' }]);
     m.satellite.mockReturnValue({ alias: 'Studio', state: 'connected' });
     const connections = (await read()).cards.find((c) => c.id === 'connections')!;
-    expect(connections.rows.find((r) => r.label === 'b')?.value).toContain('target name unavailable');
-    expect(JSON.stringify(connections)).not.toContain('names from cached snapshot');
-    expect(connections.notes.join(' ')).toContain('unavailable or ambiguous');
+    expect(connections.rows).toEqual([{ label: 'b on Studio', value: expect.stringMatching(/^sends to it · From: Made by you · To it, on: /) }]);
   });
   it('folds only the selected local agent’s network directions and projects cached peer fields without raw trust records or unrelated agents', async () => {
     const base = { disabledTools: ['send_message'], link: { createdAt: '2026-11-19' }, updatedAt: '2026-11-19' };
@@ -352,11 +343,10 @@ describe('host selected-agent Details projections', () => {
     m.peer.mockReturnValue({ alias: 'Saved alias', lastSeen: '2026-11-19T00:00:00Z', publicKey: 'PRIVATE_UNUSED_TRUST_RECORD' });
     const value = await read();
     const connections = value.cards.find((c) => c.id === 'connections')!;
-    expect.soft(connections.summary).toBe('0 local directions · 1 remote connections');
-    expect.soft(connections.rows.find((r) => r.label === 'Peer B on Studio')?.value).toContain('two-way records');
-    expect.soft(connections.rows.find((r) => r.label === 'Peer B on Studio')?.value).toContain('saved network link · names from retained metadata');
-    expect.soft(connections.rows.find((r) => r.label === 'Peer B on Studio host record')?.value).toBe('Studio · retained transport: disconnected · snapshot missing or incomplete');
-    expect.soft(connections.rows.find((r) => r.label === 'Peer B on Studio outgoing switches')?.value).toContain('Off: Send messages');
+    expect.soft(connections.summary).toBe('1');
+    expect.soft(connections.rows).toHaveLength(1);
+    expect.soft(connections.rows[0].label).toBe('Peer B on Studio');
+    expect.soft(connections.rows[0].value).toMatch(/^two-way · From: Made by you · To it, .*; off: Send messages · To this agent, .*; off: Send messages$/);
     expect.soft(connections.notes.join(' ')).not.toContain('No Clubhouse MCP connections');
     expect.soft(JSON.stringify(value)).not.toMatch(/PRIVATE_OTHER|PRIVATE_UNRELATED|PRIVATE_CERTIFICATE|PRIVATE_UNUSED/i);
     expect.soft(m.satellite.mock.calls.every(([id]) => id === PEER_MACHINE)).toBe(true);
@@ -365,8 +355,7 @@ describe('host selected-agent Details projections', () => {
     m.directions.mockReturnValue([{ from: { agentId: 'a1' }, to: { agentId: 'missing', machineId: PEER_MACHINE }, disabledTools: [], link: { createdAt: '2026-11-19' }, updatedAt: '2026-11-19' }]);
     m.satellite.mockReturnValue({ alias: 'Studio', state: 'connected', snapshot: { agents: { p: [{ id: 'different', name: 'PRIVATE_OTHER_AGENT_NAME' }] }, quickAgents: {} } });
     const c = (await read()).cards.find((c) => c.id === 'connections')!;
-    expect.soft(c.rows.some((r) => r.label === 'missing')).toBe(true);
-    expect.soft(c.notes.join(' ')).toContain('target name is unavailable or ambiguous');
+    expect.soft(c.rows.map((r) => r.label)).toEqual(['missing on Studio']);
     expect.soft(JSON.stringify(c)).not.toContain('PRIVATE_OTHER_AGENT_NAME');
   });
   it.each(['parent-removal', 'earlier-helper-release', 'cross-project-reparent', 'disposed-reparent'] as const)('withholds complete Details when real primary membership changes after helper work: %s', async (condition) => {
@@ -431,7 +420,8 @@ describe('host selected-agent Details projections', () => {
     expect(m.transcript).not.toHaveBeenCalled();
   });
   it('returns only touching connections and related actions, never private definitions or unrelated records', async () => {
-    m.bindings.mockReturnValue([{ agentId: 'a1', targetId: 'b', targetKind: 'agent', label: 'Peer', instructions: { '*': 'PRIVATE_INSTRUCTIONS' } }, { agentId: 'x', targetId: 'y', targetKind: 'agent', label: 'UNRELATED_WIRE' }]);
+    bindingManager.bind('a1', { targetId: 'b', targetKind: 'agent', label: 'Peer', instructions: { '*': 'PRIVATE_INSTRUCTIONS' } });
+    bindingManager.bind('x', { targetId: 'y', targetKind: 'agent', label: 'UNRELATED_WIRE' });
     const action = (id: string, target: string) => ({ id, name: id, owner: { kind: 'agent', agentId: 'owner' }, enabled: true, trigger: { kind: 'once', at: Date.now() }, steps: [{ kind: 'message', agentId: target, message: 'PRIVATE_ACTION_MESSAGE' }] });
     m.actions.mockReturnValue([action('related', 'a1'), action('UNRELATED_ACTION', 'other')]);
     const value = await read();
@@ -624,7 +614,7 @@ describe('host selected-agent Details projections', () => {
     m.canvases.mockResolvedValue(Array.from({ length: 112 }, (_, i) => ({ name: `Board ${i}`, scope: 'project' })));
     const value = await read();
     expect(value.cards.find((c) => c.id === 'actions')).toMatchObject({ state: 'error', rows: [] });
-    expect(value.cards.find((c) => c.id === 'connections')).toMatchObject({ state: 'ok', rows: [], summary: '0 known directions' });
+    expect(value.cards.find((c) => c.id === 'connections')).toMatchObject({ state: 'ok', rows: [], summary: 'none' });
     expect(value.cards.find((c) => c.id === 'canvases')).toMatchObject({ state: 'ok', omitted: 12 });
     expect(JSON.stringify(value)).not.toContain('PRIVATE_ERROR');
   });
@@ -775,393 +765,55 @@ it('keeps independently known Settings rows when the unchanged v1 contract canno
 });
 
 
-describe('actual selected Connections receipts at the complete Details boundary', () => {
-  it.each(['unchanged', 'binding-before-connections', 'unrelated-binding', 'binding', 'source', 'primary', 'revoked-and-changed'] as const)('retains actual admitted selected evidence across a later card await: %s', async (mode) => {
-    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-details-connection-')));
-    const getPath = vi.spyOn(app, 'getPath').mockReturnValue(root);
-    const { bindingManager } = await import('./clubhouse-mcp/binding-manager');
-    const sources = await import('./persisted-bindings');
-    const { readConnectionDirectionsForDisplay } = await import('./connection-directions-display');
-    m.realConnections = true; resetAllSettingsStoresForTests(); bindingManager._resetForTesting(); sources._resetPersistedBindingSourcesForTesting();
-    bindingManager.setConnectionToolsSource(null, null); bindingManager.setConnectionInstructionsSource(null);
-    const collect = vi.fn(async () => []);
-    sources.registerPersistedBindingSource({ id: 'selected-test-source', collect });
-    await sources.rebuildPersistedBindings(); collect.mockClear();
-    expect(sources.claimSourceBinding('selected-test-source', { agentId: 'a1', targetId: 'selected-target', targetKind: 'agent', label: 'Selected target before', targetName: 'Selected target before' })).toBe('created');
-    const file = path.join(root, 'connection-grants.json');
-    const put = (disabledTools: string[]) => fs.writeFile(file, JSON.stringify({ version: 1, directions: [{ from: { agentId: 'a1' }, to: { agentId: 'selected-target' }, disabledTools, link: { createdAt: '2026-11-19T00:00:00Z' } }] }));
-    await put([]);
-    const admitted: Array<{ current(): boolean }> = [];
-    expect(bindingManager.readBindingsForDisplay('a1', { direction: 'outgoing', receipts: admitted }).state).toBe('ok');
-    expect(sources.readCachedConnectionSourcesForDisplay('a1', { receipts: admitted }).state).toBe('ok');
-    expect(readConnectionDirectionsForDisplay('a1', { receipts: admitted }).state).toBe('ok');
-    expect(admitted.every((receipt) => receipt.current())).toBe(true);
+describe('the agent’s own wires at the complete Details boundary', () => {
+  it.each(['unchanged', 'binding-before-connections', 'unrelated-binding', 'binding', 'revoked-and-changed'] as const)('refuses an answer whose wires changed while later cards were read: %s', async (mode) => {
+    bindingManager.bind('a1', { targetId: 'selected-target', targetKind: 'agent', label: 'Selected target before', targetName: 'Selected target before' });
     if (mode === 'binding-before-connections') m.mcp.mockImplementation(async () => { bindingManager.updateBinding('a1', 'selected-target', { targetName: 'Changed before Connections read' }); return []; });
     let allowed = true, laterRead = false;
     m.canvases.mockImplementation(async () => {
       laterRead = true;
-      // These are real owner/primary changes AFTER the Connections producer
-      // returns, not a mocked receipt returning false or an admission hook.
       if (mode === 'unrelated-binding') bindingManager.bind('unrelated', { targetId: 'other', targetKind: 'agent', label: 'Unrelated' });
-      if (mode === 'binding') bindingManager.updateBinding('a1', 'selected-target', { targetName: 'Selected target after' });
-      if (mode === 'source' || mode === 'revoked-and-changed') sources.markSourceRemovedByUser('selected-test-source', 'a1', 'selected-target');
-      if (mode === 'primary') await put(['read_output']);
+      if (mode === 'binding' || mode === 'revoked-and-changed') bindingManager.updateBinding('a1', 'selected-target', { targetName: 'Selected target after' });
       if (mode === 'revoked-and-changed') allowed = false;
       return [];
     });
-    try {
-      const response = await readRemoteAgentDetails('a1', () => allowed);
-      expect(laterRead).toBe(true); expect(m.connectionFixture).not.toHaveBeenCalled(); expect(collect).not.toHaveBeenCalled();
-      expect(admitted.every((receipt) => receipt.current())).toBe(mode === 'unchanged' || mode === 'unrelated-binding');
-      if (mode === 'unchanged' || mode === 'unrelated-binding') {
-        expect(response.status).toBe(200); expect(isRemoteAgentDetails(response.body, 'a1')).toBe(true);
-        expect((response.body as RemoteAgentDetails).outgoingWires).toEqual({ source: 'selected-outgoing-binding-records', state: 'recorded', rows: [{ name: 'Selected target before', kind: 'agent' }], total: 1, omitted: 0 });
-        expect((response.body as RemoteAgentDetails).cards.find((card) => card.id === 'connections')?.rows.some((row) => row.label === 'Selected target before')).toBe(true);
-      } else {
-        expect.soft(response.status).toBe(mode === 'revoked-and-changed' ? 403 : 409);
-        expect.soft(response.body).toEqual({ error: mode === 'revoked-and-changed' ? 'details_read_refused' : 'connection_evidence_changed' });
-        expect.soft(response.body).not.toHaveProperty('cards'); expect.soft(response.body).not.toHaveProperty('providerId'); expect.soft(response.body).not.toHaveProperty('settings');
-      }
-    } finally {
-      m.realConnections = false; sources._resetPersistedBindingSourcesForTesting(); bindingManager._resetForTesting(); resetAllSettingsStoresForTests(); getPath.mockRestore(); await fs.rm(root, { recursive: true, force: true });
+    const response = await readRemoteAgentDetails('a1', () => allowed);
+    expect(laterRead).toBe(true);
+    if (mode === 'unchanged' || mode === 'unrelated-binding') {
+      expect(response.status).toBe(200); expect(isRemoteAgentDetails(response.body, 'a1')).toBe(true);
+      expect((response.body as RemoteAgentDetails).outgoingWires).toEqual({ source: 'selected-outgoing-binding-records', state: 'recorded', rows: [{ name: 'Selected target before', kind: 'agent' }], total: 1, omitted: 0 });
+      expect((response.body as RemoteAgentDetails).cards.find((card) => card.id === 'connections')?.rows.map((row) => row.label)).toEqual(['Selected target before']);
+    } else {
+      expect.soft(response.status).toBe(mode === 'revoked-and-changed' ? 403 : 409);
+      expect.soft(response.body).toEqual({ error: mode === 'revoked-and-changed' ? 'details_read_refused' : 'connection_evidence_changed' });
+      expect.soft(response.body).not.toHaveProperty('cards'); expect.soft(response.body).not.toHaveProperty('providerId'); expect.soft(response.body).not.toHaveProperty('settings');
     }
   });
 });
 
-
-describe('cold manual Dispatcher connection evidence at final Details assembly', () => {
-  it.each(['unchanged', 'primary-late', 'owner-only-late', 'revoked-and-primary'] as const)('keeps independent saved and process-known final receipts: %s', async (mode) => {
-    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-details-manual-link-')));
-    const getPath = vi.spyOn(app, 'getPath').mockReturnValue(root), projectPath = path.join(root, 'selected-project');
-    const source = await import('./dispatcher-saved-links-display'), owner = await import('./dispatcher-connections');
-    const { bindingManager } = await import('./clubhouse-mcp/binding-manager'); const sources = await import('./persisted-bindings');
-    m.base = root; m.realConnections = true; resetAllSettingsStoresForTests(); owner._resetDispatcherConnectionsForTesting(); bindingManager._resetForTesting(); sources._resetPersistedBindingSourcesForTesting();
-    m.target.mockResolvedValue({ agent: agent(), project: { ...project, path: projectPath } });
-    const file = path.join(root, 'dispatcher-connections.json'), pending = path.join(root, 'dispatcher-connections.pending-removals.json');
-    const pair = { agentId: 'a1', targetId: 'manual-target' };
-    const putLinks = (version = 1, targetId = pair.targetId) => fs.writeFile(file, JSON.stringify({ version, connections: [{ ...pair, targetId, agentProjectPath: projectPath, targetProjectPath: '/other-project', createdBy: 'controller', createdAt: '2026-11-19T00:00:00Z', PRIVATE_ARGS: 'PRIVATE_CONFIG' }], removedByUser: [] }));
-    await putLinks();
-    const primary: Array<{ current(): boolean }> = [], memory: Array<{ current(): boolean }> = [];
-    expect(source.readSavedDispatcherLinksForDisplay('a1', projectPath, { receipts: primary })).toMatchObject({ state: 'ok', value: { total: 1 } });
-    expect(owner.readDispatcherLinkMemoryForDisplay('a1', projectPath, [pair], { receipts: memory })).toMatchObject({ state: 'ok', value: { rows: [{ pendingRemoval: { value: false } }] } });
-    expect([...primary, ...memory].every((receipt) => receipt.current())).toBe(true);
-    let allowed = true, entered = false, removed: boolean | undefined;
-    m.canvases.mockImplementation(async () => {
-      entered = true;
-      if (mode === 'primary-late' || mode === 'revoked-and-primary') await putLinks(1, 'changed-target');
-      if (mode === 'owner-only-late') {
-        // Actual owner admission/removal. Restore committed semantic fields and
-        // delete its saved queue file so ONLY the independent owner receipt
-        // changes; no mocked current() result or local fallback is involved.
-        await putLinks(2); removed = await owner.recordUserRemoval(pair); await putLinks(); await fs.unlink(pending);
-      }
-      if (mode === 'revoked-and-primary') allowed = false;
-      return [];
-    });
-    try {
-      const response = await readRemoteAgentDetails('a1', () => allowed); expect(entered).toBe(true); expect(m.connectionFixture).not.toHaveBeenCalled();
-      if (mode === 'owner-only-late') {
-        expect(removed).toBe(true); expect(primary.every((receipt) => receipt.current())).toBe(true); expect(memory.some((receipt) => !receipt.current())).toBe(true);
-        expect(source.readSavedDispatcherLinksForDisplay('a1', projectPath)).toMatchObject({ state: 'ok', value: { rows: [{ removalRecorded: { value: false } }] } });
-        expect(owner.readDispatcherLinkMemoryForDisplay('a1', projectPath, [pair])).toMatchObject({ state: 'ok', value: { rows: [{ pendingRemoval: { value: true }, removalSaved: { value: true } }] } });
-      }
-      if (mode === 'primary-late' || mode === 'revoked-and-primary') { expect(primary.some((receipt) => !receipt.current())).toBe(true); expect(memory.every((receipt) => receipt.current())).toBe(true); }
-      if (mode === 'unchanged') {
-        expect(response.status).toBe(200); expect(isRemoteAgentDetails(response.body, 'a1')).toBe(true);
-        expect((response.body as RemoteAgentDetails).cards.find((card) => card.id === 'connections')?.rows.find((row) => row.label === 'manual-target saved Dispatcher connection')?.value).toBe('No removal record in saved settings');
-        expect((response.body as RemoteAgentDetails).cards.find((card) => card.id === 'connections')?.rows.find((row) => row.label === 'manual-target Dispatcher availability')?.value).toContain('This agent’s Connect to Dispatcher is off');
-        expect(JSON.stringify(response.body)).not.toMatch(/PRIVATE_|createdBy|targetProjectPath/);
-      } else {
-        expect.soft(response.status).toBe(mode === 'revoked-and-primary' ? 403 : 409); expect.soft(response.body).toEqual({ error: mode === 'revoked-and-primary' ? 'details_read_refused' : 'connection_evidence_changed' });
-        expect.soft(response.body).not.toHaveProperty('cards'); expect.soft(response.body).not.toHaveProperty('settings'); expect.soft(response.body).not.toHaveProperty('providerId');
-      }
-    } finally {
-      m.realConnections = false; m.base = ''; owner._resetDispatcherConnectionsForTesting(); sources._resetPersistedBindingSourcesForTesting(); bindingManager._resetForTesting(); resetAllSettingsStoresForTests(); getPath.mockRestore(); await fs.rm(root, { recursive: true, force: true });
+describe('selected Connections pages', () => {
+  it('offers outgoing and incoming, still answers the lists it used to offer, and refuses the one it can’t tell apart', async () => {
+    m.connectionFixture.mockResolvedValue({ unreadable: [], pairs: [
+      { agentId: 'a1', targetId: 'tool-target', bound: false, sources: [{ kind: 'tool_link', sourceId: 'orchestrator-connections' }] },
+      { agentId: 'canvas-sender', targetId: 'a1', bound: false, sources: [{ kind: 'canvas', sourceId: 'canvas-wires' }] },
+    ] });
+    expect((await read()).connectionPageSources).toEqual(['outgoing', 'incoming']);
+    for (const [source, label] of [['outgoing', 'tool-target'], ['incoming', 'canvas-sender'], ['tool-records', 'tool-target'], ['canvas-records', 'canvas-sender']] as const) {
+      const response = await readRemoteAgentDetails('a1', () => true, { card: 'connections', source });
+      expect(response.status).toBe(200); expect(isRemoteAgentDetails(response.body, 'a1')).toBe(true);
+      const c = (response.body as RemoteAgentDetails).cards.find((card) => card.id === 'connections')!;
+      expect(c.connectionPage).toEqual({ source, offset: 0, projectOffset: 0, known: 1, complete: true, next: null }); expect(c.rows.map((r) => r.label)).toEqual([label]);
     }
+    expect(await readRemoteAgentDetails('a1', () => true, { card: 'connections', source: 'zone-records' })).toEqual({ status: 404, body: { error: 'connection_source_not_shared' } });
   });
-});
-describe('admitted endpoint target fields at complete normal Details assembly', () => {
-  it.each(['unchanged', 'related-primary-late', 'revoked-and-related-primary'] as const)('delivers qualified primary fields and preserves final refusal: %s', async (mode) => {
-    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-details-endpoint-fields-'))), a = path.join(root, 'selected'), b = path.join(root, 'related');
-    for (const folder of [a, b]) await fs.mkdir(path.join(folder, '.clubhouse'), { recursive: true });
-    m.base = root; m.realConnections = true; m.realWitness = true;
-    const selected = { ...agent(), orchestrator: 'codex-cli' as const, worktreePath: a }, selectedProject = { ...project, path: a };
-    await fs.writeFile(path.join(root, 'projects.json'), JSON.stringify({ version: 1, projects: [selectedProject, { id: 'p-related', name: 'Related project', path: b }] }));
-    await fs.writeFile(path.join(a, '.clubhouse', 'agents.json'), JSON.stringify([selected]));
-    const related = { id: 'qualified-target', name: 'Qualified target', color: 'blue', createdAt: '2026-11-19', orchestrator: 'codex-cli', orchestration: { connectToDispatcher: false }, instructions: 'PRIVATE_RELATED_INSTRUCTIONS', env: { key: 'PRIVATE_RELATED_KEY' } };
-    const relatedFile = path.join(b, '.clubhouse', 'agents.json'); await fs.writeFile(relatedFile, JSON.stringify([related]));
-    await fs.writeFile(path.join(root, 'dispatcher-connections.json'), JSON.stringify({ version: 1, connections: [{ agentId: 'a1', targetId: related.id, agentProjectPath: a, targetProjectPath: b, createdBy: 'a1', createdAt: '2026-11-19T00:00:00Z' }], removedByUser: [] }));
-    m.target.mockResolvedValue({ agent: selected, project: selectedProject });
-    const saved = await import('./dispatcher-saved-links-display'), parentReceipts: Array<{ current(): boolean }> = [];
-    expect(saved.readSavedDispatcherLinksForDisplay('a1', a, { receipts: parentReceipts })).toMatchObject({ state: 'ok', value: { total: 1 } }); expect(parentReceipts.every((r) => r.current())).toBe(true);
-    const module = await import('./remote-connection-card'), original = module.readPassiveConnectionCard;
-    let captured: import('../../shared/remote-agent-details').RemoteDetailsCard | undefined, allowed = true, hookReached = false, mutated = false, oldReceiptsCurrent: boolean | undefined;
-    let observed: { name: boolean; saved?: string; memory?: string } | undefined;
-    const capture = vi.spyOn(module, 'readPassiveConnectionCard').mockImplementation(async (...args) => { await original(...args); captured = args[0]; });
-    m.canvases.mockImplementationOnce(async () => {
-      hookReached = true; observed = { name: captured?.rows.some((r) => r.label === 'Qualified target') === true, saved: captured?.rows.find((r) => r.label === 'Qualified target saved target')?.value, memory: captured?.rows.find((r) => r.label === 'Qualified target host memory target')?.value };
-      if (mode !== 'unchanged') { await fs.writeFile(relatedFile, JSON.stringify([{ ...related, name: 'Changed related primary' }])); mutated = true; }
-      oldReceiptsCurrent = parentReceipts.every((r) => r.current()); // Assert OUTSIDE application's section error catch.
-      if (mode === 'revoked-and-related-primary') allowed = false;
-      return [];
-    });
-    try {
-      const response = await readRemoteAgentDetails('a1', () => allowed);
-      expect(hookReached).toBe(true); expect(observed?.name).toBe(true); expect(observed?.saved).toContain('Connect to Dispatcher Off'); expect(observed?.memory).toBe('Host memory not loaded'); expect(oldReceiptsCurrent).toBe(true); expect(mutated).toBe(mode !== 'unchanged');
-      if (mutated) expect(JSON.parse(await fs.readFile(relatedFile, 'utf8'))[0].name).toBe('Changed related primary');
-      if (mode === 'unchanged') {
-        expect(response.status).toBe(200); expect(isRemoteAgentDetails(response.body, 'a1')).toBe(true);
-        const c = (response.body as RemoteAgentDetails).cards.find((c) => c.id === 'connections'); expect(c?.rows.some((r) => r.label === 'Qualified target')).toBe(true); expect(JSON.stringify(c)).not.toMatch(/PRIVATE_|expectedProjectNamespace|rootNamespace|agentProjectPath|targetProjectPath/); expect(JSON.stringify(c)).not.toContain(root);
-      } else {
-        expect.soft(response.status).toBe(mode === 'revoked-and-related-primary' ? 403 : 409); expect.soft(response.body).not.toHaveProperty('cards'); expect.soft(response.body).not.toHaveProperty('settings'); expect.soft(response.body).not.toHaveProperty('providerId');
-      }
-    } finally { capture.mockRestore(); await fs.rm(root, { recursive: true, force: true }); }
-  });
-});
-
-describe('cold selected saved automatic Dispatcher source at whole Details assembly', () => {
-  it.each(['on', 'off', 'unknown-controller', 'wrong-role', 'unreadable-controller', 'switch-late-off', 'controller-late-off', 'role-late-off', 'selected-late-off', 'revoked-off'] as const)('uses passive admitted policy/controller and final receipts: %s', async (mode) => {
-    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-details-automatic-'))), a = path.join(root, 'selected'), d = path.join(root, 'dispatcher');
-    const getPath = vi.spyOn(app, 'getPath').mockReturnValue(root);
-    const selected = { ...agent(), worktreePath: a, orchestration: { orchestrate: false, connectToDispatcher: true } }, selectedProject = { ...project, path: a };
-    const canonical = { ...agent(), id: 'controller1', name: 'Admitted Operations', worktreePath: d, env: { token: 'PRIVATE_CONTROLLER_ENV' } };
-    for (const folder of [a, d]) await fs.mkdir(path.join(folder, '.clubhouse'), { recursive: true });
-    const selectedFile = path.join(a, '.clubhouse', 'agents.json'), controllerFile = path.join(d, '.clubhouse', 'agents.json');
-    await fs.writeFile(path.join(root, 'projects.json'), JSON.stringify({ version: 1, projects: [selectedProject] })); await fs.writeFile(selectedFile, JSON.stringify([selected])); await fs.writeFile(controllerFile, mode === 'unreadable-controller' ? '{broken' : JSON.stringify([canonical]));
-    await fs.writeFile(path.join(root, 'dispatcher-settings.json'), JSON.stringify({ enabled: mode === 'on' }));
-    m.base = root; m.realConnections = true; m.realPolicy = true; m.realDispatcher = true; m.realWitness = true; resetAllSettingsStoresForTests();
-    m.dispatcher.mockReturnValue({ agentId: mode === 'unknown-controller' ? null : 'controller1', chatAgentId: 'chat1' });
-    m.target.mockImplementation(async (id: string) => id === 'a1' ? { agent: selected, project: selectedProject } : { agent: canonical, project: mode === 'wrong-role' ? selectedProject : { id: DISPATCHER_PROJECT_ID, name: 'Dispatcher', path: d } });
-    const sources = await import('./persisted-bindings'), { bindingManager } = await import('./clubhouse-mcp/binding-manager'); sources._resetPersistedBindingSourcesForTesting(); bindingManager._resetForTesting();
-    const collect = vi.fn(async () => { await fs.writeFile(path.join(root, 'unexpected-marker'), 'called'); return []; }); const stop = sources.registerPersistedBindingSource({ id: 'dispatcher-wires', collect, inspect: collect });
-    const module = await import('./remote-connection-card'), original = module.readPassiveConnectionCard; let captured: RemoteAgentDetails['cards'][number] | undefined, reached = false, observed = false, allowed = true;
-    const capture = vi.spyOn(module, 'readPassiveConnectionCard').mockImplementation(async (...args) => { await original(...args); captured = args[0]; });
-    m.canvases.mockImplementationOnce(async () => {
-      reached = true; observed = captured?.rows.some((r) => r.label === 'Admitted Operations' && r.value.includes('two-way records')) === true;
-      if (mode === 'switch-late-off') await fs.writeFile(path.join(root, 'dispatcher-settings.json'), JSON.stringify({ enabled: true }));
-      if (mode === 'controller-late-off') await fs.writeFile(controllerFile, JSON.stringify([{ ...canonical, disposedAt: '2026-11-19' }]));
-      if (mode === 'role-late-off') m.dispatcher.mockReturnValue({ agentId: 'replacement-controller', chatAgentId: 'chat1' });
-      if (mode === 'selected-late-off') await fs.writeFile(selectedFile, JSON.stringify([{ ...selected, orchestration: { orchestrate: false, connectToDispatcher: false } }]));
-      if (mode === 'revoked-off') allowed = false;
-      return [];
-    });
-    const snapshot = async (folder = root): Promise<unknown> => Object.fromEntries(await Promise.all((await fs.readdir(folder)).sort().map(async (name) => { const f = path.join(folder, name), st = await fs.lstat(f); return [name, st.isDirectory() ? { ino: st.ino, files: await snapshot(f) } : { ino: st.ino, mtime: st.mtimeMs, bytes: (await fs.readFile(f)).toString('base64') }]; })));
-    const before = await snapshot();
-    try {
-      const response = await readRemoteAgentDetails('a1', () => allowed), unknown = ['unknown-controller', 'wrong-role', 'unreadable-controller'].includes(mode), late = mode.endsWith('-late-off');
-      expect(reached).toBe(true); expect(observed).toBe(!unknown); expect(collect).not.toHaveBeenCalled(); expect(m.connectionFixture).not.toHaveBeenCalled(); expect(m.target.mock.calls.every(([, , options]) => options?.strict === true)).toBe(true);
-      if (mode === 'controller-late-off') expect(JSON.parse(await fs.readFile(controllerFile, 'utf8'))[0].disposedAt).toBe('2026-11-19');
-      if (mode === 'selected-late-off') expect(JSON.parse(await fs.readFile(selectedFile, 'utf8'))[0].orchestration.connectToDispatcher).toBe(false);
-      if (mode === 'role-late-off') expect(m.dispatcher().agentId).toBe('replacement-controller');
-      expect.soft(response.status).toBe(mode === 'revoked-off' ? 403 : late ? 409 : 200);
-      if (late || mode === 'revoked-off') { expect.soft(response.body).not.toHaveProperty('cards'); expect.soft(response.body).not.toHaveProperty('settings'); expect.soft(response.body).not.toHaveProperty('providerId'); }
-      else {
-        expect(isRemoteAgentDetails(response.body, 'a1')).toBe(true); const c = (response.body as RemoteAgentDetails).cards.find((c) => c.id === 'connections');
-        if (unknown) expect.soft(c?.notes.join(' ')).toContain('Automatic Dispatcher source details are unavailable');
-        else { expect.soft(c?.rows.find((r) => r.label === 'Host Dispatcher')?.value).toBe(mode === 'on' ? 'On' : 'Off'); expect.soft(c?.rows.filter((r) => r.label.endsWith('automatic starting switches'))).toHaveLength(2); }
-        expect.soft(JSON.stringify(response.body)).not.toMatch(/PRIVATE_|controllerReceipts|primarySignature|"current":/);
-      }
-      if (!late) expect.soft(await snapshot()).toEqual(before);
-    } finally { capture.mockRestore(); stop(); sources._resetPersistedBindingSourcesForTesting(); bindingManager._resetForTesting(); resetAllSettingsStoresForTests(); getPath.mockRestore(); await fs.rm(root, { recursive: true, force: true }); }
-  });
-});
-
-describe('whole Details joins configured sources only through admitted endpoint project identity', () => {
-  it.each(['cross-project', 'convergent', 'convergent-controller-late', 'cross-project-primary-late', 'cross-project-revoked'] as const)('preserves distinct source associations and final evidence: %s', async (mode) => {
-    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-details-source-identity-'))), a = path.join(root, 'selected'), b = path.join(root, 'ordinary'), d = path.join(root, 'dispatcher');
-    const getPath = vi.spyOn(app, 'getPath').mockReturnValue(root), selected = { ...agent(), worktreePath: a, orchestration: { orchestrate: false, connectToDispatcher: true } }, selectedProject = { ...project, path: a };
-    const canonical = { ...agent(), id: 'controller1', name: 'Operations', worktreePath: d, orchestration: { connectToDispatcher: true }, env: { token: 'PRIVATE_ROLE_ENV' } }, ordinary = { ...canonical, name: 'Project agent', worktreePath: b, orchestration: { connectToDispatcher: false } };
-    const convergent = mode.startsWith('convergent'), manualProject = convergent ? d : b;
-    for (const [folder, config] of [[a, selected], [b, ordinary], [d, canonical]] as const) { await fs.mkdir(path.join(folder, '.clubhouse'), { recursive: true }); await fs.writeFile(path.join(folder, '.clubhouse', 'agents.json'), JSON.stringify([config])); }
-    await fs.writeFile(path.join(root, 'projects.json'), JSON.stringify({ version: 1, projects: [selectedProject, { id: 'related', name: 'Manual endpoint project', path: manualProject }] }));
-    await fs.writeFile(path.join(root, 'dispatcher-settings.json'), JSON.stringify({ enabled: false }));
-    await fs.writeFile(path.join(root, 'dispatcher-connections.json'), JSON.stringify({ version: 1, connections: [{ agentId: 'a1', targetId: 'controller1', agentProjectPath: a, targetProjectPath: manualProject, createdBy: 'a1', createdAt: '2026-11-19T00:00:00Z' }], removedByUser: [] }));
-    m.base = root; m.realConnections = true; m.realPolicy = true; m.realDispatcher = true; m.realWitness = true; resetAllSettingsStoresForTests(); m.dispatcher.mockReturnValue({ agentId: 'controller1', chatAgentId: 'chat1' });
-    m.target.mockImplementation(async (id: string) => id === 'a1' ? { agent: selected, project: selectedProject } : { agent: canonical, project: { id: DISPATCHER_PROJECT_ID, name: 'Dispatcher', path: d } });
-    const sources = await import('./persisted-bindings'), { bindingManager } = await import('./clubhouse-mcp/binding-manager'); sources._resetPersistedBindingSourcesForTesting(); bindingManager._resetForTesting();
-    const collect = vi.fn(async () => { await fs.writeFile(path.join(root, 'unexpected-marker'), 'called'); return []; }); const stop = sources.registerPersistedBindingSource({ id: 'dispatcher-wires', collect, inspect: collect });
-    const saved = await import('./dispatcher-saved-links-display'), originalSourceReceipts: Array<{ current(): boolean }> = [];
-    expect(saved.readSavedDispatcherLinksForDisplay('a1', a, { receipts: originalSourceReceipts })).toMatchObject({ state: 'ok', value: { total: 1 } });
-    const module = await import('./remote-connection-card'), original = module.readPassiveConnectionCard;
-    let captured: RemoteAgentDetails['cards'][number] | undefined, allowed = true, reached = false, observed: { automatic: boolean; manual: boolean; combined: number } | undefined;
-    const capture = vi.spyOn(module, 'readPassiveConnectionCard').mockImplementation(async (...args) => { await original(...args); captured = args[0]; });
-    m.canvases.mockImplementationOnce(async () => {
-      reached = true; const rows = captured?.rows ?? [];
-      observed = { automatic: rows.some((r) => r.label.startsWith('Operations') && r.value.includes('Connect to Dispatcher (saved policy)')), manual: rows.some((r) => r.label.startsWith(convergent ? 'Operations' : 'Project agent') && r.value.includes('Made by the Dispatcher (saved record')), combined: rows.filter((r) => r.value.includes('Connect to Dispatcher (saved policy)') && r.value.includes('Made by the Dispatcher (saved record')).length };
-      if (mode === 'convergent-controller-late') await fs.writeFile(path.join(d, '.clubhouse', 'agents.json'), JSON.stringify([{ ...canonical, disposedAt: '2026-11-19' }]));
-      if (mode === 'cross-project-primary-late') await fs.writeFile(path.join(b, '.clubhouse', 'agents.json'), JSON.stringify([{ ...ordinary, name: 'Changed project agent' }]));
-      if (mode === 'cross-project-revoked') allowed = false;
-      return [];
-    });
-    try {
-      const response = await readRemoteAgentDetails('a1', () => allowed);
-      expect(reached).toBe(true); expect(observed).toEqual({ automatic: true, manual: true, combined: convergent ? 1 : 0 }); expect(originalSourceReceipts.every((r) => r.current())).toBe(true); expect(collect).not.toHaveBeenCalled();
-      if (mode === 'convergent-controller-late') expect(JSON.parse(await fs.readFile(path.join(d, '.clubhouse', 'agents.json'), 'utf8'))[0].disposedAt).toBe('2026-11-19');
-      if (mode === 'cross-project-primary-late') expect(JSON.parse(await fs.readFile(path.join(b, '.clubhouse', 'agents.json'), 'utf8'))[0].name).toBe('Changed project agent');
-      const changed = mode.endsWith('-late'); expect.soft(response.status).toBe(mode === 'cross-project-revoked' ? 403 : changed ? 409 : 200);
-      if (changed || mode === 'cross-project-revoked') { expect.soft(response.body).not.toHaveProperty('cards'); expect.soft(response.body).not.toHaveProperty('settings'); expect.soft(response.body).not.toHaveProperty('providerId'); }
-      else { expect(isRemoteAgentDetails(response.body, 'a1')).toBe(true); expect.soft(JSON.stringify(response.body)).not.toMatch(/PRIVATE_|automaticControllerProjectPath|endpointProjects|identityGroup/); }
-    } finally { capture.mockRestore(); stop(); sources._resetPersistedBindingSourcesForTesting(); bindingManager._resetForTesting(); resetAllSettingsStoresForTests(); getPath.mockRestore(); await fs.rm(root, { recursive: true, force: true }); }
-  });
-});
-
-describe('selected registered Connections pages at final Details assembly', () => {
-  it.each(['unchanged', 'related-primary-late', 'selected-removed', 'run-change', 'revoked'] as const)('keeps source continuation and final selected evidence fences: %s', async (mode) => {
-    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-details-registered-page-'))), a = path.join(root, 'a'), b = path.join(root, 'b');
-    for (const folder of [a, b]) await fs.mkdir(path.join(folder, '.clubhouse'), { recursive: true });
-    m.base = root; m.realConnections = true; m.realWitness = true;
-    const selected = { ...agent(), worktreePath: a, orchestrator: 'codex-cli' as const }, p = { ...project, path: a };
-    await fs.writeFile(path.join(root, 'projects.json'), JSON.stringify({ version: 1, projects: [p, { id: 'other-project', name: 'Other custom project', path: b }] }));
-    await fs.writeFile(path.join(a, '.clubhouse', 'agents.json'), JSON.stringify([selected]));
-    const relatedFile = path.join(b, '.clubhouse', 'agents.json'), children = Array.from({ length: 9 }, (_, i) => ({ id: 'helper-' + i, name: 'Helper ' + i, parentAgentId: 'a1', parentProjectPath: a, env: { token: 'PRIVATE_CREDENTIAL' } }));
-    await fs.writeFile(relatedFile, JSON.stringify(children)); m.target.mockResolvedValue({ agent: selected, project: p });
-    let allowed = true, reached = false, observed = false;
-    const module = await import('./remote-connection-card'), original = module.readPassiveConnectionCard;
-    const capture = vi.spyOn(module, 'readPassiveConnectionCard').mockImplementation(async (...args) => { await original(...args); observed = args[0].rows.some((r) => r.label === 'Helper 8 · Other custom project'); });
-    m.canvases.mockImplementationOnce(async () => { reached = true; if (mode === 'related-primary-late') await fs.writeFile(relatedFile, '[]'); if (mode === 'selected-removed') await fs.writeFile(path.join(a, '.clubhouse', 'agents.json'), '[]'); if (mode === 'run-change') m.registration.mockReturnValue({ nonce: 'replacement-run' }); if (mode === 'revoked') allowed = false; return []; });
-    try {
-      const response = await readRemoteAgentDetails('a1', () => allowed, { card: 'connections', source: 'helpers', offset: 8, projectOffset: 0 });
-      expect(reached).toBe(true); expect(observed).toBe(true);
-      if (mode === 'unchanged') {
-        expect(response.status).toBe(200); expect(isRemoteAgentDetails(response.body, 'a1')).toBe(true);
-        const body = response.body as RemoteAgentDetails, c = body.cards.find((c) => c.id === 'connections'); expect(body.connectionPages).toBe(1);
-        expect(c?.connectionPage).toMatchObject({ source: 'helpers', offset: 8, known: 9, next: null }); expect(c?.rows.some((r) => r.label.includes('Helper 0'))).toBe(false); expect(JSON.stringify(c)).not.toMatch(/PRIVATE_|projectPath|namespace/);
-      } else {
-        expect.soft(response.status).toBe(mode === 'revoked' ? 403 : 409); expect.soft(response.body).not.toHaveProperty('cards'); expect.soft(response.body).not.toHaveProperty('providerId'); expect.soft(response.body).not.toHaveProperty('settings');
-      }
-    } finally { capture.mockRestore(); await fs.rm(root, { recursive: true, force: true }); }
-  });
-});
-
-describe('cold saved tool-source connection pages in Details', () => {
-  it.each(['unchanged', 'source-late', 'endpoint-late', 'revoked', 'display-reopen', 'display-stable', 'display-reopen-early', 'display-reopen-revoked'] as const)('projects source data without operational collection and retains final evidence: %s', async (mode) => {
-    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-details-tool-page-'))), a = path.join(root, 'a'), b = path.join(root, 'b');
-    for (const folder of [a, b]) await fs.mkdir(path.join(folder, '.clubhouse'), { recursive: true });
-    m.base = root; m.realConnections = true; m.realWitness = true;
-    const selected = { ...agent(), worktreePath: a, orchestrator: 'codex-cli' as const }, p = { ...project, path: a };
-    await fs.writeFile(path.join(root, 'projects.json'), JSON.stringify({ version: 1, projects: [p, { id: 'p-other', name: 'Other project', path: b }] }));
-    await fs.writeFile(path.join(a, '.clubhouse', 'agents.json'), JSON.stringify([selected]));
-    const endpoint = path.join(b, '.clubhouse', 'agents.json'); await fs.writeFile(endpoint, JSON.stringify([{ id: 'tool-target', name: 'Qualified tool target', env: { key: 'PRIVATE_ENDPOINT_ENV' } }]));
-    const sourceFile = path.join(a, '.clubhouse', '.local', 'orchestrator-connections.json'); await fs.mkdir(path.dirname(sourceFile));
-    await fs.writeFile(sourceFile, JSON.stringify({ version: 1, connections: [{ ownerId: 'a1', agentId: 'a1', targetId: 'tool-target', targetKind: 'agent', targetProjectPath: b, scope: 'granted', rawArgs: 'PRIVATE_ARGS', createdAt: '2026-11-20T00:00:00Z' }] }));
-    let displayGeneration = 'admitted-display';
-    const admittedRuntime = { kind: 'chat', getSessionId: () => 'same-app-session', getNativeSessionId: () => 'same-native-session', getDisplayRunId: () => displayGeneration };
-    if (mode.startsWith('display-')) { m.running.mockReturnValue(true); m.runtime.mockReturnValue(admittedRuntime); m.registration.mockReturnValue({ nonce: 'same-registration', runtime: 'chat', orchestrator: 'codex-cli', cwd: a, projectPath: a }); }
-    let earlyReached = false;
-    if (mode === 'display-reopen-early') m.settings.mockImplementationOnce(async () => { earlyReached = true; displayGeneration = 'reopened-display'; return { status: 200, body: setting() }; });
-    m.target.mockResolvedValue({ agent: selected, project: p }); let allowed = true, reached = false, observed = false, scopeObserved = false;
-    const module = await import('./remote-connection-card'), original = module.readPassiveConnectionCard;
-    const capture = vi.spyOn(module, 'readPassiveConnectionCard').mockImplementation(async (...args) => { await original(...args); observed = args[0].rows.some((r) => r.label === 'Qualified tool target · Project'); scopeObserved = args[0].rows.some((r) => r.value.includes('current grant not evaluated')); });
-    m.canvases.mockImplementationOnce(async () => { reached = true; if (mode === 'source-late') await fs.writeFile(sourceFile, '{"version":1,"connections":[]}'); if (mode === 'endpoint-late') await fs.writeFile(endpoint, '[]'); if (mode === 'revoked' || mode === 'display-reopen-revoked') allowed = false; if (mode === 'display-reopen' || mode === 'display-reopen-revoked') displayGeneration = 'reopened-display'; return []; });
-    try {
-      const response = await readRemoteAgentDetails('a1', () => allowed, { card: 'connections', source: 'tool-records', offset: 0, projectOffset: 0 });
-      expect(reached).toBe(true); expect(observed).toBe(true); expect(scopeObserved).toBe(true);
-      if (mode.startsWith('display-')) { expect(m.runtime()).toBe(admittedRuntime); expect(admittedRuntime.getSessionId()).toBe('same-app-session'); expect(admittedRuntime.getNativeSessionId()).toBe('same-native-session'); expect(displayGeneration).toBe(mode === 'display-stable' ? 'admitted-display' : 'reopened-display'); if (mode === 'display-reopen-early') expect(earlyReached).toBe(true); }
-      if (mode === 'unchanged' || mode === 'display-stable') {
-        expect(response.status).toBe(200); expect(isRemoteAgentDetails(response.body, 'a1')).toBe(true); const body = response.body as RemoteAgentDetails;
-        expect(body.connectionPageSources).toContain('tool-records'); const c = body.cards.find((c) => c.id === 'connections'); expect(c?.connectionPage).toMatchObject({ source: 'tool-records', known: 1, complete: true, next: null });
-        expect(JSON.stringify(c)).not.toMatch(/PRIVATE_|ownerId|projectPath|ProjectPath|rawArgs/); expect(JSON.stringify(c)).not.toContain(root);
-      } else { expect.soft(response.status).toBe(mode === 'revoked' || mode === 'display-reopen-revoked' ? 403 : 409); expect.soft(response.body).not.toHaveProperty('cards'); expect.soft(response.body).not.toHaveProperty('settings'); expect.soft(response.body).not.toHaveProperty('providerId'); }
-    } finally { capture.mockRestore(); await fs.rm(root, { recursive: true, force: true }); }
-  });
-});
-
-describe('cold saved Canvas and zone connection pages in Details', () => {
-  it.each((['canvas-records', 'zone-records'] as const).flatMap((source) => (['unchanged', 'source-late', 'endpoint-late', 'revoked'] as const).map((mode) => ({ source, mode }))))('keeps selected saved source fields and final receipts: $source/$mode', async ({ source, mode }) => {
-    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-details-canvas-page-'))), a = path.join(root, 'a'), b = path.join(root, 'b');
-    for (const folder of [a, b]) await fs.mkdir(path.join(folder, '.clubhouse'), { recursive: true });
-    const home = vi.spyOn(app, 'getPath').mockReturnValue(root); m.base = root; m.realConnections = true; m.realWitness = true;
-    const selected = { ...agent(), worktreePath: a, orchestrator: 'codex-cli' as const }, p = { ...project, path: a };
-    await fs.writeFile(path.join(root, 'projects.json'), JSON.stringify({ version: 1, projects: [p, { id: 'p-other', name: 'Other project', path: b }] })); await fs.writeFile(path.join(a, '.clubhouse', 'agents.json'), JSON.stringify([selected]));
-    const endpoint = path.join(b, '.clubhouse', 'agents.json'); await fs.writeFile(endpoint, JSON.stringify([{ id: 'canvas-target', name: 'Qualified Canvas target', env: { key: 'PRIVATE_ENDPOINT_ENV' } }]));
-    const dir = path.join(a, '.clubhouse', 'plugin-data-local', 'canvas', 'kv'); await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(path.join(dir, 'canvas-instances.json'), JSON.stringify([{ id: 'project', views: [{ id: 'selected-view', type: 'agent', agentId: selected.id, projectId: p.id }, { id: 'target-view', type: 'agent', agentId: 'canvas-target', projectId: 'p-other' }, { id: 'zone', type: 'zone', containedViewIds: ['selected-view'] }] }]));
-    const sourceFile = path.join(dir, source === 'canvas-records' ? 'canvas-wires.json' : 'canvas-zone-wires.json');
-    await fs.writeFile(sourceFile, JSON.stringify(source === 'canvas-records' ? [{ agentId: selected.id, targetId: 'canvas-target', targetKind: 'agent', label: 'Selected saved label', instructions: { '*': 'PRIVATE_PROMPT' } }] : [{ id: 'wire', sourceZoneId: 'zone', targetId: 'canvas-target', targetType: 'agent' }]));
-    m.target.mockResolvedValue({ agent: selected, project: p }); let allowed = true, reached = false, observed = false;
-    const module = await import('./remote-connection-card'), original = module.readPassiveConnectionCard;
-    const capture = vi.spyOn(module, 'readPassiveConnectionCard').mockImplementation(async (...args) => { await original(...args); observed = args[0].rows.some((r) => r.label === 'Qualified Canvas target · Project'); });
-    m.canvases.mockImplementationOnce(async () => { reached = true; if (mode === 'source-late') await fs.writeFile(sourceFile, '[]'); if (mode === 'endpoint-late') await fs.writeFile(endpoint, '[]'); if (mode === 'revoked') allowed = false; return []; });
-    try {
-      const response = await readRemoteAgentDetails(selected.id, () => allowed, { card: 'connections', source, offset: 0, projectOffset: 0 });
-      expect(reached).toBe(true); expect(observed).toBe(true);
-      if (mode === 'unchanged') { expect(response.status).toBe(200); expect(isRemoteAgentDetails(response.body, selected.id)).toBe(true); const body = response.body as RemoteAgentDetails; expect(body.connectionPageSources).toContain(source); expect(body.cards.find((c) => c.id === 'connections')?.connectionPage).toMatchObject({ source, known: 1, complete: true, next: null }); expect(JSON.stringify(body)).not.toMatch(/PRIVATE_|projectPath|ProjectPath|"receipts"/); }
-      else { expect.soft(response.status).toBe(mode === 'revoked' ? 403 : 409); expect.soft(response.body).not.toHaveProperty('cards'); expect.soft(response.body).not.toHaveProperty('settings'); expect.soft(response.body).not.toHaveProperty('providerId'); }
-    } finally { capture.mockRestore(); home.mockRestore(); await fs.rm(root, { recursive: true, force: true }); }
-  });
-});
-
-describe('qualified Dispatcher native-ID policy ambiguity at final Details', () => {
-  it.each(['unchanged', 'normal-primary-late', 'revoked'] as const)('retains independent project fields and final source refusal: %s', async (mode) => {
-    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-dispatcher-native-policy-'))), a = path.join(root, 'dispatcher'), chatFolder = path.join(root, 'dispatcher-chat'), b = path.join(root, 'normal'); for (const folder of [a, chatFolder, b]) await fs.mkdir(path.join(folder, '.clubhouse'), { recursive: true });
-    m.base = root; m.realWitness = true; m.realConnections = true;
-    const chat = { ...agent(), name: 'Dispatcher chat', worktreePath: chatFolder }, canonical = { ...agent(), id: 'controller1', name: 'Operations', worktreePath: a }, ordinary = { ...agent(), id: canonical.id, name: 'Normal project agent', worktreePath: b, orchestration: { connectToDispatcher: true } };
-    const roleProject = { id: DISPATCHER_PROJECT_ID, name: 'Host Dispatcher', path: a }; await fs.writeFile(path.join(root, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'normal', name: 'Normal custom project', path: b }] })); await fs.writeFile(path.join(a, '.clubhouse', 'agents.json'), JSON.stringify([canonical])); await fs.writeFile(path.join(chatFolder, '.clubhouse', 'agents.json'), JSON.stringify([chat])); const normalFile = path.join(b, '.clubhouse', 'agents.json'); await fs.writeFile(normalFile, JSON.stringify([ordinary]));
-    m.dispatcher.mockReturnValue({ agentId: canonical.id, chatAgentId: chat.id }); m.target.mockImplementation(async (id: string) => ({ agent: id === canonical.id ? canonical : chat, project: id === canonical.id ? roleProject : { ...roleProject, path: chatFolder } }));
-    let allowed = true, reached = false, observed = false, ambiguous = false; const module = await import('./remote-connection-card'), original = module.readPassiveConnectionCard;
-    const capture = vi.spyOn(module, 'readPassiveConnectionCard').mockImplementation(async (...args) => { await original(...args); observed = args[0].rows.some((r) => r.label === 'Normal project agent · Normal custom project'); ambiguous = args[0].rows.some((r) => r.value.includes('endpoint association is ambiguous')); });
-    const native = await import('fs'); m.actions.mockImplementation(() => { reached = true; if (mode === 'normal-primary-late') native.writeFileSync(normalFile, '[]'); if (mode === 'revoked') allowed = false; return []; });
-    try {
-      const response = await readRemoteAgentDetails(chat.id, () => allowed, { card: 'connections', source: 'dispatcher-auto' });
-      expect(reached).toBe(true); expect(observed).toBe(true); expect(ambiguous).toBe(true);
-      if (mode === 'unchanged') { expect(response.status).toBe(200); expect(isRemoteAgentDetails(response.body, chat.id)).toBe(true); const c = (response.body as RemoteAgentDetails).cards.find((c) => c.id === 'connections'); expect(c?.connectionPage).toMatchObject({ known: 1, complete: false, next: null }); expect(c?.rows.some((r) => r.label.endsWith('starting switches') || r.value.includes('two configured directions'))).toBe(false); expect(JSON.stringify(c)).not.toContain(root); }
-      else { expect.soft(response.status).toBe(mode === 'revoked' ? 403 : 409); expect.soft(response.body).not.toHaveProperty('cards'); expect.soft(response.body).not.toHaveProperty('settings'); expect.soft(response.body).not.toHaveProperty('providerId'); }
-    } finally { capture.mockRestore(); await fs.rm(root, { recursive: true, force: true }); }
-  });
-});
-
-describe('selected helper parent connection in full Details', () => {
-  it.each(['stable', 'parent-removed', 'reparented', 'revoked'] as const)('retains exact parent evidence until final assembly: %s', async (mode) => {
-    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-details-parent-page-'))), a = path.join(root, 'a'), b = path.join(root, 'b'); for (const folder of [a, b]) await fs.mkdir(path.join(folder, '.clubhouse'), { recursive: true });
-    m.base = root; m.realConnections = true; m.realWitness = true;
-    const selected = { ...agent(), parentAgentId: 'parent', parentProjectPath: b, worktreePath: a }, p = { ...project, path: a }; const ownFile = path.join(a, '.clubhouse', 'agents.json'), parentFile = path.join(b, '.clubhouse', 'agents.json');
-    await fs.writeFile(path.join(root, 'projects.json'), JSON.stringify({ version: 1, projects: [p, { id: 'parent-project', name: 'Parent custom project', path: b }] })); await fs.writeFile(ownFile, JSON.stringify([selected])); await fs.writeFile(parentFile, JSON.stringify([{ id: 'parent', name: 'Qualified parent' }]));
-    m.target.mockResolvedValue({ agent: selected, project: p }); let allowed = true, reached = false, observed = false;
-    const module = await import('./remote-connection-card'), original = module.readPassiveConnectionCard;
-    const capture = vi.spyOn(module, 'readPassiveConnectionCard').mockImplementation(async (...args) => { await original(...args); observed = args[0].rows.some((r) => r.label === 'Qualified parent · Parent custom project'); });
-    m.canvases.mockImplementationOnce(async () => { reached = true; if (mode === 'parent-removed') await fs.writeFile(parentFile, '[]'); if (mode === 'reparented') await fs.writeFile(ownFile, JSON.stringify([{ ...selected, parentAgentId: 'other' }])); if (mode === 'revoked') allowed = false; return []; });
-    try {
-      const response = await readRemoteAgentDetails(selected.id, () => allowed, { card: 'connections', source: 'helper-parent' }); expect(reached).toBe(true); expect(observed).toBe(true);
-      if (mode === 'stable') { expect(response.status).toBe(200); expect(isRemoteAgentDetails(response.body, selected.id)).toBe(true); const body = response.body as RemoteAgentDetails; expect(body.cards.find((c) => c.id === 'connections')?.connectionPage).toMatchObject({ source: 'helper-parent', known: 1, complete: true, next: null }); expect(JSON.stringify(body)).not.toMatch(/projectPath|ProjectPath|"receipts"/); }
-      else { expect.soft(response.status).toBe(mode === 'revoked' ? 403 : 409); expect.soft(response.body).not.toHaveProperty('cards'); expect.soft(response.body).not.toHaveProperty('settings'); expect.soft(response.body).not.toHaveProperty('providerId'); }
-    } finally { capture.mockRestore(); await fs.rm(root, { recursive: true, force: true }); }
-  });
-});
-
-describe('selected saved group membership in full Details', () => {
-  it.each(['stable', 'membership-late', 'tombstone-late', 'identity-reloaded', 'revoked'] as const)('retains selected group and loaded identity evidence through final assembly: %s', async (mode) => {
-    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-details-group-page-'))), a = path.join(root, 'a'); await fs.mkdir(path.join(a, '.clubhouse'), { recursive: true });
-    const home = vi.spyOn(app, 'getPath').mockReturnValue(root), packaged = !!app.isPackaged, groups = path.join(root, packaged ? '.clubhouse' : '.clubhouse-dev', 'group-projects'); await fs.mkdir(path.join(groups, 'group'), { recursive: true }); m.base = root; m.realConnections = true; m.realWitness = true;
-    const selected = { ...agent(), worktreePath: a }, p = { ...project, path: a }, identityFixture = createAnnexIdentityFixture(), fp = identityFixture.fingerprint; await fs.writeFile(path.join(root, 'projects.json'), JSON.stringify({ version: 1, projects: [p] })); await fs.writeFile(path.join(a, '.clubhouse', 'agents.json'), JSON.stringify([selected]));
-    const identity = await import('./annex-identity'); identity.resetForTests(); await fs.writeFile(path.join(root, 'annex-identity.json'), JSON.stringify(identityFixture)); expect(identity.getIdentity()?.fingerprint).toBe(fp);
-    await fs.writeFile(path.join(groups, 'registry.json'), JSON.stringify([{ id: 'group', name: 'Selected group', createdAt: '2026-11-20', scope: { level: 'project', projectId: p.id, reach: 'local' }, host: { machine: fp }, metadata: {} }]));
-    const memberFile = path.join(groups, 'group', 'membership.json'); await fs.writeFile(memberFile, JSON.stringify({ version: 1, autoJoin: false, explicit: [{ address: selected.id, kind: 'durable', projectId: p.id, addedAt: '2026-11-20', name: 'PRIVATE_RAW_NAME' }], excluded: [], instructions: { [selected.id]: { '*': 'PRIVATE_PROMPT' } } }));
-    m.target.mockResolvedValue({ agent: selected, project: p }); let allowed = true, reached = false, observed = false;
-    const module = await import('./remote-connection-card'), original = module.readPassiveConnectionCard;
-    const capture = vi.spyOn(module, 'readPassiveConnectionCard').mockImplementation(async (...args) => { await original(...args); observed = args[0].rows.some((r) => r.label === 'Selected group'); });
-    m.canvases.mockImplementationOnce(async () => { reached = true; if (mode === 'membership-late') await fs.writeFile(memberFile, '{"version":1,"autoJoin":false,"explicit":[],"excluded":[]}'); if (mode === 'tombstone-late') await fs.writeFile(path.join(groups, 'tombstones.json'), '[{"groupProjectId":"group"}]'); if (mode === 'identity-reloaded' || mode === 'revoked') { identity.resetForTests(); expect(identity.getIdentity()?.fingerprint).toBe(fp); } if (mode === 'revoked') allowed = false; return []; });
-    try {
-      const response = await readRemoteAgentDetails(selected.id, () => allowed, { card: 'connections', source: 'group-records' }); expect(reached).toBe(true); expect(observed).toBe(true);
-      if (mode === 'stable') { expect(response.status).toBe(200); expect(isRemoteAgentDetails(response.body, selected.id)).toBe(true); const body = response.body as RemoteAgentDetails; expect(body.cards.find((c) => c.id === 'connections')?.connectionPage).toMatchObject({ source: 'group-records', known: 1, complete: true, next: null }); for (const secret of [identityFixture.publicKey, identityFixture.privateKey, fp]) expect(JSON.stringify(body)).not.toContain(secret); expect(JSON.stringify(body)).not.toMatch(/PRIVATE_|projectPath|ProjectPath|aa:|"receipts"/); }
-      else { expect.soft(response.status).toBe(mode === 'revoked' ? 403 : 409); expect.soft(response.body).not.toHaveProperty('cards'); expect.soft(response.body).not.toHaveProperty('settings'); expect.soft(response.body).not.toHaveProperty('providerId'); }
-    } finally { capture.mockRestore(); identity.resetForTests(); home.mockRestore(); await fs.rm(root, { recursive: true, force: true }); }
-  });
-});
-
-describe('selected Connections envelope admission', () => {
-  it('preserves every requested source field under unrelated full-card pressure', async () => {
-    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-details-source-envelope-'))), a = path.join(root, 'a'), b = path.join(root, 'b'); for (const f of [a, b]) await fs.mkdir(path.join(f, '.clubhouse'), { recursive: true }); m.base = root; m.realConnections = true; m.realWitness = true;
-    const selected = { ...agent(), worktreePath: a }, p = { ...project, name: '😀'.repeat(120), path: a }; await fs.writeFile(path.join(root, 'projects.json'), JSON.stringify({ version: 1, projects: [p, { id: 'p-other', name: 'Other project', path: b }] })); await fs.writeFile(path.join(a, '.clubhouse', 'agents.json'), JSON.stringify([selected])); await fs.writeFile(path.join(b, '.clubhouse', 'agents.json'), JSON.stringify(Array.from({ length: 8 }, (_, i) => ({ id: 'target-' + i, name: i + '😀'.repeat(120) }))));
-    const sourceFile = path.join(a, '.clubhouse', '.local', 'orchestrator-connections.json'); await fs.mkdir(path.dirname(sourceFile)); await fs.writeFile(sourceFile, JSON.stringify({ version: 1, connections: Array.from({ length: 8 }, (_, i) => ({ ownerId: selected.id, agentId: selected.id, targetId: 'target-' + i, targetKind: 'agent', targetProjectPath: b, scope: 'granted', createdAt: '2026-11-20T00:00:00Z' })) }));
-    m.target.mockResolvedValue({ agent: selected, project: p });
-    const module = await import('./remote-connection-card'), original = module.readPassiveConnectionCard; let before = 0;
-    const capture = vi.spyOn(module, 'readPassiveConnectionCard').mockImplementation(async (...args) => { await original(...args); expect(args[0].omitted).toBe(0); before = args[0].rows.length; });
+  it('preserves every requested connection under unrelated full-card pressure', async () => {
+    for (let i = 0; i < 40; i++) bindingManager.bind('a1', { targetId: `target-${i}`, targetKind: 'agent', label: `${i}${'😀'.repeat(400)}` });
     const presentation = await import('./remote-details-presentation'), actualSection = presentation.section;
     const pressure = vi.spyOn(presentation, 'section').mockImplementation(async (c, run) => { await actualSection(c, run); if (c.id !== 'connections') c.rows = Array.from({ length: 20 }, () => ({ label: '😀'.repeat(1024), value: 'x'.repeat(2048) })); });
     try {
-      const response = await readRemoteAgentDetails(selected.id, () => true, { card: 'connections', source: 'tool-records' }); expect(before).toBe(40); expect(response.status).toBe(200); expect(isRemoteAgentDetails(response.body, selected.id)).toBe(true);
-      const body = response.body as RemoteAgentDetails, c = body.cards.find((c) => c.id === 'connections')!; expect.soft(c.omitted).toBe(0); expect.soft(c.rows).toHaveLength(before); expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThanOrEqual(256 * 1024);
-    } finally { pressure.mockRestore(); capture.mockRestore(); await fs.rm(root, { recursive: true, force: true }); }
+      const response = await readRemoteAgentDetails('a1', () => true, { card: 'connections', source: 'outgoing' }); expect(response.status).toBe(200); expect(isRemoteAgentDetails(response.body, 'a1')).toBe(true);
+      const c = (response.body as RemoteAgentDetails).cards.find((c) => c.id === 'connections')!; expect.soft(c.omitted).toBe(0); expect.soft(c.rows).toHaveLength(40); expect(Buffer.byteLength(JSON.stringify(response.body))).toBeLessThanOrEqual(256 * 1024);
+    } finally { pressure.mockRestore(); }
   });
 });
 

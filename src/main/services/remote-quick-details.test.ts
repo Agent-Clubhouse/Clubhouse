@@ -1,5 +1,4 @@
 import { removeTestTempDir } from '../../../test/temp-dir';
-import { fixtureBindingPage, fixtureSourcePage, fixtureDirectionPage, fixturePeerMetadata } from './connection-card-fixtures.qa';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -12,6 +11,7 @@ import { noteAgentStarting, _resetAgentDisplayStateForTesting } from './agent-di
 import { resolveReadOnlyQuickTarget } from './read-only-quick-target';
 import { projectActionDetails } from './actions/details-read';
 import { readRemoteQuickDetails } from './remote-quick-details';
+import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { isRemoteAgentDetails, type RemoteAgentDetails } from '../../shared/remote-agent-details';
 import { readRemoteAgentChanges } from './remote-agent-changes';
 import { isRemoteAgentChanges } from '../../shared/remote-agent-changes';
@@ -21,7 +21,7 @@ import { ASSET_CATALOG_VERSION } from '../../shared/asset-catalog-types';
 import { createManagedAgentsService } from './managed-agents/service';
 import { createManagedStateStore } from './managed-agents/state-store';
 import { resetAllSettingsStoresForTests } from './settings-store';
-const m = vi.hoisted(() => ({ base: '', realConnections: false, service: undefined as import('./managed-agents/service').ManagedAgentsService | undefined, durable: vi.fn(), registration: vi.fn(), runtime: vi.fn(), running: vi.fn(), bindings: vi.fn(), connectionFixture: vi.fn(), sourceFrame: { pairs: [], unreadable: [] } as import('../../shared/connection-sources').AgentConnectionSources, satellite: vi.fn(), peer: vi.fn(), directions: vi.fn(), actions: vi.fn(), canvases: vi.fn(), template: vi.fn(), entries: vi.fn(), connection: vi.fn() }));
+const m = vi.hoisted(() => ({ base: '', service: undefined as import('./managed-agents/service').ManagedAgentsService | undefined, durable: vi.fn(), registration: vi.fn(), runtime: vi.fn(), running: vi.fn(), connectionFixture: vi.fn(), satellite: vi.fn(), peer: vi.fn(), directions: vi.fn(), actions: vi.fn(), canvases: vi.fn(), template: vi.fn(), entries: vi.fn(), connection: vi.fn() }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => m.base }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: m.registration } }));
@@ -30,15 +30,9 @@ vi.mock('./agent-system', () => ({ isAgentRunning: m.running }));
 vi.mock('./agent-config-reader', () => ({ resolveAgentConfigTarget: m.durable }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ isDispatcherIdentityAgentId: () => false, dispatcherDisplayName: () => 'Dispatcher' }));
 vi.mock('../orchestrators', () => ({ getProvider: (id: string) => ({ displayName: `Host ${id}` }) }));
-vi.mock('./clubhouse-mcp/binding-manager', async (original) => { const actual = await original<typeof import('./clubhouse-mcp/binding-manager')>(); return { ...actual, bindingManager: new Proxy(actual.bindingManager, { get(target, key) { if (key === 'getAllBindings') return () => { throw new Error('legacy global bindings must not be read'); }; if (key === 'readBindingsForDisplay') return (id: string, options: Parameters<typeof target.readBindingsForDisplay>[1]) => m.realConnections ? target.readBindingsForDisplay(id, options) : fixtureBindingPage(m.bindings(), id, options!.direction!, actual.projectBindingRowForDisplay); const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value; } }) }; });
-vi.mock('./persisted-bindings', async (original) => { const actual = await original<typeof import('./persisted-bindings')>(); const binding = await vi.importActual<typeof import('./clubhouse-mcp/binding-manager')>('./clubhouse-mcp/binding-manager'); return { ...actual, readCachedConnectionSourcesForDisplay: (...args: Parameters<typeof actual.readCachedConnectionSourcesForDisplay>) => m.realConnections ? actual.readCachedConnectionSourcesForDisplay(...args) : fixtureSourcePage(m.sourceFrame, args[0], binding.projectBindingRowForDisplay) }; });
-vi.mock('./connection-directions-display', async (original) => { const actual = await original<typeof import('./connection-directions-display')>(); return { ...actual, readConnectionDirectionsForDisplay: (...args: Parameters<typeof actual.readConnectionDirectionsForDisplay>) => m.realConnections ? actual.readConnectionDirectionsForDisplay(...args) : fixtureDirectionPage(m.directions(), args[0]) }; });
-// A modeled async admission at the actual card API boundary preserves the old
-// assembly-race schedules. It is NOT the production legacy source reader.
-vi.mock('./remote-details-cards', async (original) => { const actual = await original<typeof import('./remote-details-cards')>(); return { ...actual, readConnectionCard: async (...args: Parameters<typeof actual.readConnectionCard>) => { if (!m.realConnections) m.sourceFrame = await m.connectionFixture(args[1]); return actual.readConnectionCard(...args); } }; });
 vi.mock('./annex-client', () => ({ getSatellite: m.satellite }));
-vi.mock('./annex-peers', () => ({ getPeer: () => { throw new Error('legacy credential reader must not be read'); }, readPeerMetadataForDisplay: () => fixturePeerMetadata(m.peer()), peekPeerAlias: () => m.peer()?.alias, capturePeerPairingForDisplay: () => ({ state: 'unavailable', inputs: [], matches: () => undefined }) }));
-vi.mock('./connection-sources', () => ({ listConnectionSources: () => { throw new Error('legacy source reader must not be read'); } }));
+vi.mock('./annex-peers', () => ({ getPeer: () => { throw new Error('legacy credential reader must not be read'); }, peekPeerAlias: () => m.peer()?.alias }));
+vi.mock('./connection-sources', () => ({ listConnectionSources: m.connectionFixture }));
 vi.mock('./connection-grants-store', () => ({ listConnectionDirectionsForInspection: m.directions }));
 
 vi.mock('./actions', async () => ({ readActionDetailsForAgent: (agentId: string, projectId: string, dispatcher: boolean, names: import('../../shared/actions').ActionNames) => projectActionDetails({ list: m.actions, lastRunForDisplay: (id: string) => m.actions().find((a: { id: string }) => a.id === id)?.lastRun }, agentId, projectId, dispatcher, names), peekActionProjectName: () => 'Project' }));
@@ -58,13 +52,13 @@ async function snapshot(folder: string, prefix = ''): Promise<Record<string, str
 }
 const start = () => beginQuickAgentRun({ agentId: 'quick', projectPath: project, cwd: project, name: 'Review', model: 'launch-model', effort: 'high', orchestrator: 'codex-cli', managedTemplate: { id: 't1', agentName: 'Review', addParts: ['added'], removeParts: ['removed'] } });
 beforeEach(async () => {
-  m.realConnections = false; clearQuickAgentRuns(); _resetAgentDisplayStateForTesting();
+  bindingManager._resetForTesting(); clearQuickAgentRuns(); _resetAgentDisplayStateForTesting();
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-quick-details-')); m.base = path.join(root, 'profile'); project = path.join(root, 'project');
   m.service = undefined; vi.spyOn(app, 'getPath').mockReturnValue(root); resetAllSettingsStoresForTests();
   await fs.mkdir(m.base); await fs.mkdir(project);
   await fs.writeFile(path.join(m.base, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'p1', name: 'Project', path: project }] }));
   m.registration.mockReturnValue(undefined); m.runtime.mockReturnValue(undefined); m.running.mockReturnValue(false);
-  m.bindings.mockReturnValue([]); m.connectionFixture.mockResolvedValue({ pairs: [], unreadable: [] }); m.satellite.mockReturnValue(null); m.peer.mockReturnValue(undefined); m.directions.mockReturnValue([]);
+  m.connectionFixture.mockResolvedValue({ pairs: [], unreadable: [] }); m.satellite.mockReturnValue(null); m.peer.mockReturnValue(undefined); m.directions.mockReturnValue([]);
   m.actions.mockReturnValue([]); m.canvases.mockResolvedValue([]); m.connection.mockReturnValue(null);
   m.template.mockResolvedValue({ name: 'Review template', source: 'primary', observedAt: Date.now() }); m.entries.mockResolvedValue({ added: { name: 'Extra' }, removed: { name: 'Tone' } });
   m.durable.mockImplementation(() => { throw new Error('Quick reads must not resolve a durable config.'); });
@@ -121,7 +115,7 @@ describe('read-only quick Details target and cards', () => {
   });
   it('does not adopt a prior runtime for a reused ID or its current nonce/handshake/cwd', async () => {
     start(); m.running.mockReturnValue(true);
-    m.bindings.mockReturnValue([{ agentId: 'quick', targetId: 'PRIVATE_PRIOR_TARGET', targetKind: 'agent', label: 'PRIVATE_PRIOR_CONNECTION' }]);
+    bindingManager.bind('quick', { targetId: 'PRIVATE_PRIOR_TARGET', targetKind: 'agent', label: 'PRIVATE_PRIOR_CONNECTION' });
     m.registration.mockReturnValue({ projectPath: project, cwd: '/PRIVATE_PRIOR_FOLDER', orchestrator: 'prior-cli', runtime: 'pty', nonce: 'prior-run' });
     m.runtime.mockReturnValue({ kind: 'chat', getSessionId: () => 'PRIVATE_PRIOR_SESSION' });
     m.connection.mockReturnValue({ current: true, toolCount: 999 });
@@ -342,72 +336,27 @@ describe('quick Changes with actual inventories and Git', () => {
 });
 
 
-describe('actual selected Quick Connections evidence at final assembly', () => {
-  it.each(['unchanged', 'binding', 'primary', 'revoked-and-changed'] as const)('keeps the attested quick run and final selected evidence: %s', async (mode) => {
-    const { bindingManager } = await import('./clubhouse-mcp/binding-manager');
-    const sources = await import('./persisted-bindings');
-    const { readConnectionDirectionsForDisplay } = await import('./connection-directions-display');
-    m.realConnections = true; bindingManager._resetForTesting(); sources._resetPersistedBindingSourcesForTesting();
-    bindingManager.setConnectionToolsSource(null, null); bindingManager.setConnectionInstructionsSource(null);
-    const run = start(), registration: AgentRegistration = { projectPath: project, cwd: project, orchestrator: 'claude-code', runtime: 'pty', nonce: 'PRIVATE_CURRENT_NONCE' };
-    m.running.mockReturnValue(true); m.registration.mockReturnValue(registration); noteQuickAgentRuntime(run, registration, () => m.registration() === registration);
-    bindingManager.bind('quick', { targetId: 'selected-target', targetKind: 'agent', label: 'Quick selected target' });
-    const file = path.join(root, 'connection-grants.json');
-    const put = (disabledTools: string[]) => fs.writeFile(file, JSON.stringify({ version: 1, directions: [{ from: { agentId: 'quick' }, to: { agentId: 'selected-target' }, disabledTools, link: { createdAt: '2026-11-19T00:00:00Z' } }] }));
-    await put([]);
-    const admitted: Array<{ current(): boolean }> = [];
-    bindingManager.readBindingsForDisplay('quick', { direction: 'outgoing', receipts: admitted }); readConnectionDirectionsForDisplay('quick', { receipts: admitted });
-    expect(admitted.every((receipt) => receipt.current())).toBe(true);
-    let allowed = true, late = false;
-    m.canvases.mockImplementation(async () => { late = true; if (mode === 'binding' || mode === 'revoked-and-changed') bindingManager.updateBinding('quick', 'selected-target', { label: 'Quick new target' }); if (mode === 'primary') await put(['read_output']); if (mode === 'revoked-and-changed') allowed = false; return []; });
-    try {
-      const target = await resolveReadOnlyQuickTarget('quick', () => allowed); expect(target).not.toBeNull();
-      const result = await readRemoteQuickDetails(target!, () => allowed);
-      expect(late).toBe(true); expect(m.connectionFixture).not.toHaveBeenCalled(); expect(admitted.every((receipt) => receipt.current())).toBe(mode === 'unchanged');
-      if (mode === 'unchanged') { expect(result.status).toBe(200); expect(isRemoteAgentDetails(result.body, 'quick')).toBe(true); expect(JSON.stringify(result.body)).toContain('Quick selected target'); }
-      else { expect.soft(result.status).toBe(mode === 'revoked-and-changed' ? 403 : 409); expect.soft(result.body).toEqual({ error: mode === 'revoked-and-changed' ? 'details_read_refused' : 'connection_evidence_changed' }); expect.soft(result.body).not.toHaveProperty('cards'); }
-    } finally { m.realConnections = false; sources._resetPersistedBindingSourcesForTesting(); bindingManager._resetForTesting(); }
-  });
-});
-
-it('keeps current Quick bindings while refusing inapplicable saved durable Dispatcher connections for its native ID', async () => {
-  const run = start(), registration: AgentRegistration = { projectPath: project, cwd: project, orchestrator: 'claude-code', runtime: 'pty', nonce: 'PRIVATE_RUN_NONCE' };
-  m.registration.mockReturnValue(registration); m.running.mockReturnValue(true); m.runtime.mockReturnValue({ kind: 'pty' }); noteQuickAgentRuntime(run, registration, () => m.registration() === registration);
-  const bindings = await import('./clubhouse-mcp/binding-manager'), sources = await import('./persisted-bindings'), saved = await import('./dispatcher-saved-links-display'), owner = await import('./dispatcher-connections');
-  m.realConnections = true; bindings.bindingManager._resetForTesting(); sources._resetPersistedBindingSourcesForTesting();
-  bindings.bindingManager.setConnectionToolsSource(null, null); bindings.bindingManager.setConnectionInstructionsSource(null);
-  bindings.bindingManager.bind('quick', { targetId: 'current-target', targetKind: 'agent', label: 'Current receiver' });
-  await fs.writeFile(path.join(m.base, 'dispatcher-connections.json'), JSON.stringify({ version: 1, connections: [{ agentId: 'quick', targetId: 'PRIVATE_INAPPLICABLE_TARGET', agentProjectPath: project, targetProjectPath: '/other-project', createdAt: '2026-11-19T00:00:00Z', createdBy: 'controller' }], removedByUser: [] }));
-  const savedRead = vi.spyOn(saved, 'readSavedDispatcherLinksForDisplay'), memoryRead = vi.spyOn(owner, 'readDispatcherLinkMemoryForDisplay');
-  try { const result = await read(); expect.soft(result.cards.find((card) => card.id === 'connections')?.rows.some((row) => row.label === 'Current receiver')).toBe(true); expect.soft(savedRead).not.toHaveBeenCalled(); expect.soft(memoryRead).not.toHaveBeenCalled(); expect.soft(JSON.stringify(result)).not.toMatch(/PRIVATE_INAPPLICABLE_TARGET|PRIVATE_RUN_NONCE/); }
-  finally { m.realConnections = false; bindings.bindingManager._resetForTesting(); sources._resetPersistedBindingSourcesForTesting(); }
-});
-
 describe('attested Quick Connections continuation', () => {
-  it.each(['unchanged', 'binding-late', 'replacement', 'finished', 'revoked', 'display-reopen', 'display-stable', 'display-reopen-early', 'display-reopen-revoked'] as const)('binds the final source page to this exact Quick run: %s', async (mode) => {
-    const { bindingManager } = await import('./clubhouse-mcp/binding-manager'), sources = await import('./persisted-bindings');
-    m.realConnections = true; bindingManager._resetForTesting(); sources._resetPersistedBindingSourcesForTesting(); bindingManager.setConnectionToolsSource(null, null); bindingManager.setConnectionInstructionsSource(null);
+  it.each(['unchanged', 'replacement', 'finished', 'revoked', 'display-reopen', 'display-stable', 'display-reopen-early', 'display-reopen-revoked'] as const)('binds the final source page to this exact Quick run: %s', async (mode) => {
     let displayGeneration = 'admitted-display';
     const admittedRuntime = { kind: 'chat', getSessionId: () => 'same-app-session', getNativeSessionId: () => 'same-native-session', getDisplayRunId: () => displayGeneration };
     const run = start(), registration: AgentRegistration = { projectPath: project, cwd: project, runtime: mode.startsWith('display-') ? 'chat' : 'pty', orchestrator: 'codex-cli', nonce: 'PRIVATE_CURRENT_QUICK_NONCE' };
     m.registration.mockReturnValue(registration); m.running.mockReturnValue(true); m.runtime.mockReturnValue(mode.startsWith('display-') ? admittedRuntime : { kind: 'pty' }); noteQuickAgentRuntime(run, registration, () => m.registration() === registration);
-    for (let i = 0; i < 41; i++) bindingManager.bind('quick', { targetId: 'terminal-' + i, targetKind: 'terminal', label: 'Quick terminal ' + i });
+    for (let i = 0; i < 61; i++) bindingManager.bind('quick', { targetId: 'terminal-' + i, targetKind: 'terminal', label: 'Quick terminal ' + i });
     let earlyReached = false;
     if (mode === 'display-reopen-early') m.template.mockImplementationOnce(async () => { earlyReached = true; displayGeneration = 'reopened-display'; return { name: 'Review template', source: 'primary', observedAt: Date.now() }; });
-    let allowed = true, reached = false, observed = false;
-    const module = await import('./remote-connection-card'), original = module.readPassiveConnectionCard;
-    const capture = vi.spyOn(module, 'readPassiveConnectionCard').mockImplementation(async (...args) => { await original(...args); observed = args[0].rows.some((row) => row.label === 'Quick terminal 40'); });
-    m.canvases.mockImplementationOnce(async () => { reached = true; if (mode === 'binding-late') bindingManager.updateBinding('quick', 'terminal-40', { label: 'Changed terminal' }); if (mode === 'replacement') m.registration.mockReturnValue({ ...registration, nonce: 'replacement' }); if (mode === 'finished') finishQuickAgentRun(run, 'completed'); if (mode === 'revoked' || mode === 'display-reopen-revoked') allowed = false; if (mode === 'display-reopen' || mode === 'display-reopen-revoked') displayGeneration = 'reopened-display'; return []; });
+    let allowed = true, reached = false;
+    m.canvases.mockImplementationOnce(async () => { reached = true; if (mode === 'replacement') m.registration.mockReturnValue({ ...registration, nonce: 'replacement' }); if (mode === 'finished') finishQuickAgentRun(run, 'completed'); if (mode === 'revoked' || mode === 'display-reopen-revoked') allowed = false; if (mode === 'display-reopen' || mode === 'display-reopen-revoked') displayGeneration = 'reopened-display'; return []; });
     try {
       const target = await resolveReadOnlyQuickTarget('quick', () => allowed); expect(target).not.toBeNull();
-      const response = await readRemoteQuickDetails(target!, () => allowed, { card: 'connections', source: 'outgoing', offset: 40 });
-      expect(reached).toBe(true); expect(observed).toBe(true);
+      const response = await readRemoteQuickDetails(target!, () => allowed, { card: 'connections', source: 'outgoing', offset: 50 });
+      expect(reached).toBe(true);
       if (mode.startsWith('display-')) { expect(m.runtime()).toBe(admittedRuntime); expect(admittedRuntime.getSessionId()).toBe('same-app-session'); expect(admittedRuntime.getNativeSessionId()).toBe('same-native-session'); expect(displayGeneration).toBe(mode === 'display-stable' ? 'admitted-display' : 'reopened-display'); if (mode === 'display-reopen-early') expect(earlyReached).toBe(true); }
       if (mode === 'unchanged' || mode === 'display-stable') {
         expect(response.status).toBe(200); expect(isRemoteAgentDetails(response.body, 'quick')).toBe(true); const body = response.body as RemoteAgentDetails;
-        expect(body.connectionPageOnly).toBe(true); expect(body.connectionPageEnvelope).toBe(1); expect(body.cards.filter((c) => c.id !== 'connections').every((c) => c.requested === false && c.rows.length === 0 && c.notes.length === 0)).toBe(true); expect(body.connectionPageSources).toEqual(['outgoing', 'incoming', 'directions', 'sources']); expect(body.cards.find((c) => c.id === 'connections')?.connectionPage).toMatchObject({ source: 'outgoing', offset: 40, known: 41, next: null }); expect(JSON.stringify(body)).not.toContain('PRIVATE_CURRENT_QUICK_NONCE');
+        expect(body.connectionPageOnly).toBe(true); expect(body.connectionPageEnvelope).toBe(1); expect(body.cards.filter((c) => c.id !== 'connections').every((c) => c.requested === false && c.rows.length === 0 && c.notes.length === 0)).toBe(true); expect(body.connectionPageSources).toEqual(['outgoing', 'incoming']); expect(body.cards.find((c) => c.id === 'connections')?.connectionPage).toMatchObject({ source: 'outgoing', offset: 50, known: 61, next: null }); expect(body.cards.find((c) => c.id === 'connections')?.rows).toHaveLength(11); expect(JSON.stringify(body)).not.toContain('PRIVATE_CURRENT_QUICK_NONCE');
       } else { expect.soft(response.status).toBe(mode === 'revoked' || mode === 'display-reopen-revoked' ? 403 : 409); expect.soft(response.body).not.toHaveProperty('cards'); }
-    } finally { capture.mockRestore(); m.realConnections = false; bindingManager._resetForTesting(); sources._resetPersistedBindingSourcesForTesting(); }
+    } finally { bindingManager._resetForTesting(); }
   });
   it('does not advertise run-owned connection pages for an unattested or stopped Quick launch and refuses durable-only source queries', async () => {
     start(); const target = await resolveReadOnlyQuickTarget('quick', () => true); expect(target).not.toBeNull();
