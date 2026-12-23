@@ -20,6 +20,7 @@ import { assertNoCopilotTerminalHooksForChat } from '../../orchestrators/copilot
 import { randomUUID } from 'crypto';
 import * as path from 'path';
 import type { OrchestratorProvider } from '../../orchestrators';
+import { untilStartAborted } from '../../orchestrators/adapters/start-abort';
 import type { FreeAgentPermissionMode, DurableAgentConfig } from '../../../shared/types';
 import { accessFromLegacy } from '../../../shared/agent-access';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
@@ -146,11 +147,8 @@ function driverLabel(driver: ChatDriver): string {
 
 /** Copilot has one chat driver, so a failed start opens the CLI view (#2868); say what to do next. */
 function copilotRecoveryHint(provider: string, driver?: ChatDriver['id'], failures = ''): string {
-  const protocolRecovery = providerDescriptor(provider)?.fixedChatDriver === 'copilot_sdk' && driver === 'copilot_sdk' ? copilotProtocolRecovery(failures) : undefined;
-  if (protocolRecovery) return `. ${protocolRecovery}`;
-  return providerDescriptor(provider)?.fixedChatDriver === 'copilot_sdk' && driver === 'copilot_sdk'
-    ? '. Copilot chat failed to start. Resolve the reported problem, then sleep and wake the agent to try chat again.'
-    : '';
+  if (providerDescriptor(provider)?.fixedChatDriver !== 'copilot_sdk' || driver !== 'copilot_sdk') return '';
+  return `. ${copilotProtocolRecovery(failures) ?? 'Copilot chat failed to start. Resolve the reported problem, then sleep and wake the agent to try chat again.'}`;
 }
 
 /**
@@ -491,30 +489,9 @@ export async function tryStartChatAgent(
   } finally { finishProviderAttempt(params.agentId, recoveryAttempt); }
 }
 
-/**
- * Wait for `pending` unless `signal` aborts first, which rejects with
- * ChatStartCancelledError. The abort listener is removed either way. It only
- * stops waiting: what `pending` waits on carries on, and a late result is
- * ignored.
- */
+/** Wait for `pending` unless `signal` aborts first, which rejects with ChatStartCancelledError. It only stops waiting. */
 export function untilCancelled<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      signal.removeEventListener('abort', onAbort);
-      reject(new ChatStartCancelledError());
-    };
-    if (signal.aborted) {
-      // Its outcome no longer matters, and a rejection of it isn't left unhandled here.
-      pending.catch((): undefined => undefined);
-      reject(new ChatStartCancelledError());
-      return;
-    }
-    signal.addEventListener('abort', onAbort);
-    pending.then(
-      (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
-      (err: unknown) => { signal.removeEventListener('abort', onAbort); reject(err); },
-    );
-  });
+  return untilStartAborted(pending, signal, () => {}, () => new ChatStartCancelledError());
 }
 
 /** Exactly the environment passed to both a launch probe and session start. */
@@ -705,21 +682,13 @@ async function runChatStart(
       if (params.strictManagedMcp && mcpPort <= 0) throw new MobileControlError('managed_mcp_unavailable');
       if (injectFile) await injectClubhouseMcp(params.cwd, params.agentId, mcpPort, provider.conventions);
     } catch (err) {
-      if (err instanceof ChatStartCancelledError || err instanceof RemoteManagementAuthorityError || err instanceof MobileControlError) {
-        if (err instanceof MobileControlError && injectFile) configPipeline.restoreForAgent(params.agentId);
-        throw err;
-      }
       // Antigravity refused its config (#3793): starting would run an unintended MCP setup.
-      if (err instanceof AntigravityMcpConfigError) throw err;
-      if (params.strictManagedMcp) {
+      if (err instanceof ChatStartCancelledError || err instanceof RemoteManagementAuthorityError || err instanceof AntigravityMcpConfigError) throw err;
+      if (err instanceof MobileControlError || params.strictManagedMcp) {
         if (injectFile) configPipeline.restoreForAgent(params.agentId);
-        throw new MobileControlError('managed_mcp_unavailable');
+        throw err instanceof MobileControlError ? err : new MobileControlError('managed_mcp_unavailable');
       }
       logFailure('core:mcp', 'MCP bridge injection skipped for chat agent', err, { agentId: params.agentId });
-    }
-    if (params.strictManagedMcp && mcpPort <= 0) {
-      if (injectFile) configPipeline.restoreForAgent(params.agentId);
-      throw new MobileControlError('managed_mcp_unavailable');
     }
     const mcpServers = {
       ...configuredServers,
