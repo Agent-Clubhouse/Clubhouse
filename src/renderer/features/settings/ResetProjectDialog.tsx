@@ -3,57 +3,72 @@ import { Modal } from '../../components/Modal';
 import { Spinner } from '../../components/Spinner';
 import { settingsInput, settingsLabel } from './SettingsLayout';
 import { Button } from '../../components/Button';
-import { PROJECT_RESET_EFFECTS } from '../../../shared/remote-project-management';
 
 interface ResetProjectDialogProps {
   projectName: string;
-  projectPath: string;
+  title: string;
+  /** What the reset deletes, shown above the file list. */
+  effects: string;
+  confirmLabel: string;
+  failureMessage: string;
+  /** Lists what is in .clubhouse now. Read again whenever this function changes, so keep it stable. */
+  listFiles: () => Promise<string[]>;
   /** Resolves false when .clubhouse could not be deleted; the dialog then stays open and says so. */
   onConfirm: () => Promise<boolean>;
   onCancel: () => void;
+  /** Blocks every control until the reset answers. Leave it off when `onConfirm` may never settle. */
+  lockWhileResetting?: boolean;
 }
 
-export function ResetProjectDialog({ projectName, projectPath, onConfirm, onCancel }: ResetProjectDialogProps) {
+/** Confirms deleting a project's .clubhouse folder, here or on a paired computer. */
+export function ResetProjectDialog({
+  projectName, title, effects, confirmLabel, failureMessage, listFiles, onConfirm, onCancel, lockWhileResetting = false,
+}: ResetProjectDialogProps) {
   const [files, setFiles] = useState<string[]>([]);
   const [confirmText, setConfirmText] = useState('');
   const [loading, setLoading] = useState(true);
+  const [resetting, setResetting] = useState(false);
   const [listFailed, setListFailed] = useState(false);
   const [deleteFailed, setDeleteFailed] = useState(false);
 
   const loadFiles = useCallback(() => {
     setLoading(true);
-    return window.clubhouse.project.listClubhouseFiles(projectPath).then(
+    return listFiles().then(
       (result: string[]) => { setFiles(result); setListFailed(false); },
       // telemetry-exempt: show a fixed line; project paths and raw IPC errors stay private.
       () => setListFailed(true),
     ).finally(() => setLoading(false));
-  }, [projectPath]);
+  }, [listFiles]);
 
   useEffect(() => { void loadFiles(); }, [loadFiles]);
 
-  const canConfirm = confirmText === projectName;
+  const locked = lockWhileResetting && resetting;
+  const canConfirm = !locked && confirmText === projectName;
 
   const handleConfirm = async () => {
+    setResetting(true);
     setDeleteFailed(false);
-    if (await onConfirm()) return;
-    setDeleteFailed(true);
-    // The delete may have stopped partway, so list what is on disk now.
-    await loadFiles();
+    if (!(await onConfirm())) {
+      setDeleteFailed(true);
+      // The delete may have stopped partway, so list what is on disk now.
+      await loadFiles();
+    }
+    setResetting(false);
   };
 
   return (
-    <Modal open={true} onClose={onCancel} title="Reset project" width="w-[440px] max-w-[calc(100vw-2rem)]" footer={
+    <Modal open={true} busy={locked} onClose={onCancel} title={title} width="w-[440px] max-w-[calc(100vw-2rem)]" footer={
       <>
-        <Button onClick={onCancel} kind="ghost">
+        <Button onClick={onCancel} disabled={locked} kind="ghost">
           Cancel
         </Button>
         <Button onClick={() => void handleConfirm()} disabled={!canConfirm} kind="danger-solid">
-          Delete .clubhouse/ and close
+          {confirmLabel}
         </Button>
       </>
     }>
       <div className="space-y-4">
-        <p className="text-[13px] text-ctp-subtext1">{PROJECT_RESET_EFFECTS}</p>
+        <p className="text-[13px] text-ctp-subtext1">{effects}</p>
 
         {/* File list */}
         <div>
@@ -84,6 +99,7 @@ export function ResetProjectDialog({ projectName, projectPath, onConfirm, onCanc
             id="reset-project-confirm"
             type="text"
             value={confirmText}
+            disabled={locked}
             onChange={(e) => setConfirmText(e.target.value)}
             placeholder={projectName}
             className={`${settingsInput} w-full`}
@@ -93,7 +109,7 @@ export function ResetProjectDialog({ projectName, projectPath, onConfirm, onCanc
 
         {deleteFailed && (
           <p role="alert" className="text-[13px] text-ctp-error">
-            Couldn't delete .clubhouse, so the project was not closed. Some files may already be deleted.
+            {failureMessage}
           </p>
         )}
       </div>

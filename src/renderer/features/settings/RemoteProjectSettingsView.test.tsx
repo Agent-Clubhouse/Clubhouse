@@ -62,6 +62,8 @@ describe('RemoteProjectSettingsView reset without closing (#4675)', () => {
 
     await screen.findByText('agents.json');
     expect(window.clubhouse.annexClient.projectClubhouseFiles).toHaveBeenCalledWith('host', 'proj-1');
+    expect(screen.getByRole('dialog', { name: 'Reset .clubhouse on Studio' })).toBeInTheDocument();
+    expect(screen.getByText('Permanently delete .clubhouse on Studio (including agents, their worktrees and any uncommitted work in them, canvases, saved connections and settings). The project remains open and other files stay.')).toBeInTheDocument();
 
     const confirmBtn = screen.getByRole('button', { name: 'Delete .clubhouse/ (keep open)' });
     expect(confirmBtn).toBeDisabled();
@@ -82,8 +84,11 @@ describe('RemoteProjectSettingsView reset without closing (#4675)', () => {
     expect(await screen.findByText('Reset .clubhouse on Studio. The project remains open.')).toBeInTheDocument();
   });
 
-  it('stays open and reloads files when remote reset returns false', async () => {
-    window.clubhouse.annexClient.projectReset = vi.fn(async () => false);
+  it.each([
+    ['returns false', async () => false],
+    ['rejects', async () => { throw new Error('private path'); }],
+  ])('stays open and reloads files when remote reset %s', async (_result, projectReset) => {
+    window.clubhouse.annexClient.projectReset = vi.fn(projectReset);
     window.clubhouse.annexClient.projectClubhouseFiles = vi.fn()
       .mockResolvedValueOnce(['agents.json', 'settings.json'])
       .mockResolvedValue(['settings.json']);

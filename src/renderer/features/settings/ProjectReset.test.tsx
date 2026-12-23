@@ -30,6 +30,17 @@ async function confirmReset() {
 }
 
 describe('Reset project result', () => {
+  it('names everything Reset deletes', async () => {
+    await act(async () => { render(<ProjectSettings projectId="p2" />); });
+    await act(async () => { fireEvent.click(screen.getByText('Reset…')); });
+    expect(screen.getByRole('dialog', { name: 'Reset project' })).toBeInTheDocument();
+    const effects = screen.getByText(/Permanently delete \.clubhouse/).textContent;
+    for (const part of ['agents', 'worktrees', 'uncommitted work', 'canvases', 'saved connections', 'settings']) {
+      expect(effects).toContain(part);
+    }
+    expect(window.clubhouse.project.listClubhouseFiles).toHaveBeenCalledWith('/synthetic/beta');
+  });
+
   const failures = {
     'resolves false': () => vi.spyOn(window.clubhouse.project, 'resetProject').mockResolvedValue(false),
     rejects: () => vi.spyOn(window.clubhouse.project, 'resetProject').mockRejectedValue(new Error('private path')),
