@@ -56,6 +56,7 @@ import { linkedAgents, previewLinkedAgents, linkedProjectCopies, watchLinkedAgen
 import { groupProjectLabel } from '../../shared/group-project-labels';
 import { previewCoverage } from './group-project-coverage';
 import { groupCopyActive, groupMemberActive, groupMemberBound, groupMemberInactive, personInLocalWindow, rebindGroupMember } from './group-project-bindings';
+import { listenerSet } from '../util/listener-set';
 
 export const GROUP_PROJECT_MEMBERSHIP_SOURCE_ID = 'group-project-membership';
 
@@ -477,23 +478,17 @@ setRecordDecidesMembers((id) => managedSeen.has(id));
 /** Group project id → member agent ids, as last bound or released here. Null until the first rebuild. */
 let listed: Map<string, Set<string>> | null = null;
 let migrated = false;
-const listeners = new Set<(groupProjectId: string) => void>();
+const listeners = listenerSet<[groupProjectId: string]>((err, groupProjectId) => {
+  logFailure('core:group-project', 'Membership listener failed', err, { groupProjectId });
+});
 
 /** Called when a group project's members or exclusions change. Returns the unsubscribe. */
-export function onMembershipChanged(listener: (groupProjectId: string) => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+export const onMembershipChanged = listeners.on;
 
 function notify(groupProjectId: string): void {
   groupProjectHost.notifyMembershipInventoryChanged(groupProjectId);
   markRosterChanged([groupProjectId]);
-  for (const fn of [...listeners]) {
-    try { fn(groupProjectId); } catch (err) {
-      // telemetry-exempt: one listener failing must not stop the others; logged
-      logFailure('core:group-project', 'Membership listener failed', err, { groupProjectId });
-    }
-  }
+  listeners.emitToCurrent(groupProjectId);
 }
 
 /** Whether a group project's members come from its record (not canvas wires). */

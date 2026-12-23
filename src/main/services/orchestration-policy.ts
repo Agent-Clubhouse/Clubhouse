@@ -87,6 +87,7 @@ import {
   type TurnOffOrchestrationResult,
 } from '../../shared/orchestration-policy';
 import { pathKey, samePath } from '../util/same-path';
+import { keyedSerialQueue } from '../util/serial-queue';
 
 /** Whether the agent is running (in the registry) for this project. */
 function isLiveIn(projectPath: string, agentId: string): boolean {
@@ -99,7 +100,7 @@ export class OrchestrationPolicyChangedError extends Error {}
 
 // ── Per-agent lock ───────────────────────────────────────────────────────
 
-const locks = new Map<string, Promise<unknown>>();
+const agentLocks = keyedSerialQueue();
 
 /**
  * Run `fn` after every earlier locked call for this agent has settled. Policy
@@ -110,17 +111,8 @@ const locks = new Map<string, Promise<unknown>>();
  * that names the agent's project by another path, such as a helper's project
  * for a parent in another project, takes the same lock (#2512).
  */
-export async function withAgentLock<T>(_projectPath: string, agentId: string, fn: () => Promise<T>): Promise<T> {
-  const key = agentId;
-  const previous = locks.get(key) ?? Promise.resolve();
-  const run = previous.catch((): undefined => undefined).then(fn);
-  const settled = run.catch((): undefined => undefined);
-  locks.set(key, settled);
-  try {
-    return await run;
-  } finally {
-    if (locks.get(key) === settled) locks.delete(key);
-  }
+export function withAgentLock<T>(_projectPath: string, agentId: string, fn: () => Promise<T>): Promise<T> {
+  return agentLocks(agentId, fn);
 }
 
 // ── Resolution ───────────────────────────────────────────────────────────

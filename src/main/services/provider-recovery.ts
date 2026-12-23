@@ -3,11 +3,8 @@ import { isBuiltinProviderId } from '../../shared/providers/descriptors';
 import type { ProviderRecovery } from '../../shared/provider-recovery';
 import { listenerSet } from '../util/listener-set';
 const attempts = new Map<string, { id: string; provider: string; hadLogin: boolean; status?: ProviderRecovery }>();
-const listeners = listenerSet();
-const changed = () => {
-  listeners.emit();
-};
-export const onProviderRecoveryChanged = listeners.on;
+const { on, emit: changed } = listenerSet();
+export const onProviderRecoveryChanged = on;
 export function beginProviderAttempt(agentId: string, provider: string): string {
   const previous = attempts.get(agentId);
   const hadLogin = previous?.provider === provider && (previous.hadLogin || !!previous.status && previous.status.state !== 'chat_ready');

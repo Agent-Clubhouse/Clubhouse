@@ -27,6 +27,7 @@ import { peekProjects } from './project-store';
 import { readProjectAgentDefaults } from './agent-settings-service';
 import { cliStateDir, homePath } from '../orchestrators/shared';
 import { providerDescriptor } from '../../shared/providers/descriptors';
+import { serialQueue } from '../util/serial-queue';
 
 const PROFILES_FILE = 'profiles.json';
 /** Records that the log line and the notice went out, so neither repeats. Holds no profile data. */
@@ -128,10 +129,10 @@ interface NotedState {
 }
 
 /** Marker writes queue, so the log line and the notice at startup don't overwrite each other's field. */
-let markerQueue: Promise<unknown> = Promise.resolve();
+const markerQueue = serialQueue();
 
 function updateMarker<T>(fn: (state: NotedState) => Promise<{ result: T; next?: NotedState }>): Promise<T> {
-  const run = markerQueue.then(async () => {
+  return markerQueue(async () => {
     const file = path.join(app.getPath('userData'), NOTED_FILE);
     let state: NotedState = {};
     try {
@@ -146,8 +147,6 @@ function updateMarker<T>(fn: (state: NotedState) => Promise<{ result: T; next?: 
     if (next) await fsp.writeFile(file, `${JSON.stringify(next)}\n`, { mode: 0o600 });
     return result;
   });
-  markerQueue = run.catch((): undefined => undefined);
-  return run;
 }
 
 /** The projects whose saved defaults still name a profile, with what that profile set. */

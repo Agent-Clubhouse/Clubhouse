@@ -1,6 +1,7 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { replaceFile } from '../util/atomic-file';
+import { keyedSerialQueue } from '../util/serial-queue';
 
 /**
  * Manages entries in .git/info/exclude (shared across all worktrees instantly,
@@ -89,18 +90,7 @@ function withTag(existing: string, tag: string, patterns: string[]): string | nu
   return content === existing ? null : content;
 }
 
-const writeQueues = new Map<string, Promise<void>>();
-
-function enqueueWrite(excludePath: string, operation: () => Promise<void>): Promise<void> {
-  const previous = writeQueues.get(excludePath) ?? Promise.resolve();
-  const current = previous.then(operation, operation);
-  writeQueues.set(excludePath, current);
-  return current.finally(() => {
-    if (writeQueues.get(excludePath) === current) {
-      writeQueues.delete(excludePath);
-    }
-  });
-}
+const enqueueWrite = keyedSerialQueue();
 
 // Git historically retries EEXIST as well as transient sharing errors.
 const EXCLUDE_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'EEXIST']);

@@ -39,7 +39,9 @@ import { onBindingRemovedByUser, startingTools, type CollectedBindings, type Per
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import type { DurableAgentConfig } from '../../shared/types';
 import { AUTOMATIC_CONNECTION_SWITCHES } from '../../shared/connection-grants';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
+import { keyedSerialQueue } from '../util/serial-queue';
 
 export const ORCHESTRATOR_CONNECTION_SOURCE_ID = 'orchestrator-connections';
 
@@ -172,17 +174,10 @@ async function saveStore(projectPath: string, state: StoreState, precondition?: 
 }
 
 /** One read or read-modify-write at a time per project. */
-const locks = new Map<string, Promise<unknown>>();
+let locks = keyedSerialQueue();
 
 function withStoreLock<T>(projectPath: string, fn: () => Promise<T>): Promise<T> {
-  const key = path.resolve(projectPath);
-  const run = (locks.get(key) ?? Promise.resolve()).catch((): void => undefined).then(fn);
-  const settled = run.catch((): void => undefined);
-  locks.set(key, settled);
-  void settled.then(() => {
-    if (locks.get(key) === settled) locks.delete(key);
-  });
-  return run;
+  return locks(path.resolve(projectPath), fn);
 }
 
 /** The project's connections, read under the store lock; empty when it has none. */
@@ -535,9 +530,7 @@ export function watchOrchestratorConnections(onConnectionsChanged: () => unknown
       }
     } catch (err) {
       // telemetry-exempt: logged; the changed projects are still checked
-      appLog('core:mcp', 'warn', 'Could not list projects after an agent change', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not list projects after an agent change', err);
     }
     let changed = false;
     for (const projectPath of paths) {
@@ -551,9 +544,7 @@ export function watchOrchestratorConnections(onConnectionsChanged: () => unknown
         }
       } catch (err) {
         // telemetry-exempt: logged; the next agent change retries, and rebuilds skip gone agents anyway
-        appLog('core:mcp', 'warn', 'Could not update orchestrator connections after an agent change', {
-          meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:mcp', 'Could not update orchestrator connections after an agent change', err, { projectPath });
       }
     }
     if (changed && !stopped) await onConnectionsChanged();
@@ -565,9 +556,7 @@ export function watchOrchestratorConnections(onConnectionsChanged: () => unknown
       timer = null;
       void check().catch((err) => {
         // telemetry-exempt: logged; the next agent change retries
-        appLog('core:mcp', 'warn', 'Orchestrator connection rebuild failed', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:mcp', 'Orchestrator connection rebuild failed', err);
       });
     }, 50);
   };
@@ -587,9 +576,7 @@ export function watchOrchestratorConnections(onConnectionsChanged: () => unknown
       }
     }, (err) => {
       // telemetry-exempt: logged; the pair stays skipped this session, and the next removal retries
-      appLog('core:mcp', 'warn', 'Could not drop a user-removed orchestrator connection', {
-        meta: { agentId, targetId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not drop a user-removed orchestrator connection', err, { agentId, targetId });
     });
   });
   return () => {
@@ -606,5 +593,5 @@ export function watchOrchestratorConnections(onConnectionsChanged: () => unknown
 export function _resetOrchestratorConnectionsForTesting(): void {
   lastPairs.clear();
   liveEphemeralAgents.clear();
-  locks.clear();
+  locks = keyedSerialQueue();
 }

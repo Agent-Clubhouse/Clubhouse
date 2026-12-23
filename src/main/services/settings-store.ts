@@ -6,6 +6,7 @@ import { remoteManagementPrecondition } from './remote-management-authority';
 import { replaceFile, syncRecoveryDirectory, tempPrefix } from '../util/atomic-file';
 import type { CommitPrecondition as SettingsCommitPrecondition } from '../util/atomic-file';
 import { fillBuffer, fillBufferSync } from '../util/fill-buffer';
+import { serialQueue } from '../util/serial-queue';
 export { replaceFile, replaceFileSync } from '../util/atomic-file';
 export type { AtomicReplacementOptions, CommitPrecondition as SettingsCommitPrecondition } from '../util/atomic-file';
 
@@ -335,7 +336,7 @@ export function createSettingsStore<T>(
   let needsRecoveryCopy = false;
   let pendingWrite: Promise<void> = Promise.resolve();
   // Serializes concurrent update() calls so each read sees the prior write's result.
-  let updateLock: Promise<unknown> = Promise.resolve();
+  let updateLock = serialQueue();
 
   function parseSettings(raw: string): T {
     const merged = {
@@ -492,7 +493,7 @@ export function createSettingsStore<T>(
     },
     updateStoredText(fn, precondition) {
       precondition = remoteManagementPrecondition(precondition);
-      const result = updateLock.catch(() => {}).then(async (): Promise<T> => {
+      return updateLock(async (): Promise<T> => {
         await pendingWrite.catch(() => {});
         if (precondition) { await precondition.prepare(); precondition.check(); }
         const before = auditSnapshot();
@@ -506,22 +507,18 @@ export function createSettingsStore<T>(
         if (text !== original && before !== undefined) await reportAudit(before, parsed);
         return cloneSettings(parsed);
       });
-      updateLock = result;
-      return result;
     },
     update(fn: (current: T) => T, precondition?: SettingsCommitPrecondition): Promise<T> {
       const logicalCommit = precondition?.logicalCommit;
       precondition = remoteManagementPrecondition(precondition);
       if (logicalCommit) precondition = { ...precondition!, logicalCommit };
-      const result = updateLock.catch(() => {}).then(async (): Promise<T> => {
+      return updateLock(async (): Promise<T> => {
         if (precondition) { await precondition.prepare(); precondition.check(); }
         const current = store.get();
         const updated = fn(current);
         if (options?.skipUnchangedUpdates && updated === current) return cloneSettings(current);
         return store.save(updated, precondition).then(() => cloneSettings(updated));
       });
-      updateLock = result;
-      return result;
     },
   };
 
@@ -531,7 +528,7 @@ export function createSettingsStore<T>(
     displaySnapshot = undefined;
     needsRecoveryCopy = false;
     pendingWrite = Promise.resolve();
-    updateLock = Promise.resolve();
+    updateLock = serialQueue();
   });
 
   return store;

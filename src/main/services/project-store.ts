@@ -10,6 +10,7 @@ import { randomUUID } from 'crypto';
 import { retirementFileWitness } from './project-import/retirement-witness';
 import type { ImportRetirementReview } from '../../shared/project-import';
 import { Project } from '../../shared/types';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { getSettings as getBadgeSettings, saveSettings as saveBadgeSettings } from './badge-settings';
 import { getSettings as getSoundSettings, saveSettings as saveSoundSettings } from './sound-service';
@@ -17,9 +18,12 @@ import { pathExists } from './fs-utils';
 import { persist } from '../telemetry/persist';
 import { publishAppEvent } from './app-event-bus';
 import { getBaseDirPath } from './base-dir';
+import { iconFolder } from './icon-folder';
 import { auditChanges, type AuditKeyFormat } from './settings-audit';
 import { moveFinishedQuickAgents } from './finished-quick-agents-store';
+import { serialQueue } from '../util/serial-queue';
 import { listenerSet } from '../util/listener-set';
+import { inNamedOrder } from '../../shared/named-order';
 
 const CURRENT_VERSION = 1;
 
@@ -58,12 +62,12 @@ async function getQuarantinePath(): Promise<string> {
   return path.join(await getBaseDir(), `projects.json.corrupt-${timestamp}`);
 }
 
-async function getIconsDir(): Promise<string> {
-  const dir = path.join(await getBaseDir(), 'project-icons');
-  assertRemoteManagementAuthority();
-  await fsp.mkdir(dir, { recursive: true });
-  return dir;
-}
+const icons = iconFolder('project-icons');
+/** Where a project icon file is, or null for a name outside the icons folder. */
+export const iconFilePath = icons.filePath;
+export const readIconData = icons.read;
+/** Stage an image for `update` to record. */
+export const writeIconFile = icons.write;
 
 /** Deterministic short hash for a filesystem path, used to key preserved icons. */
 function pathHash(dirPath: string): string {
@@ -76,7 +80,7 @@ function pathHash(dirPath: string): string {
  */
 async function preserveIcon(project: Project): Promise<string | undefined> {
   if (!project.icon || path.basename(project.icon) !== project.icon) return undefined;
-  const iconsDir = await getIconsDir();
+  const iconsDir = await icons.dir();
   const name = `_preserved_${pathHash(project.path)}.${randomUUID()}${path.extname(project.icon)}`;
   try {
     assertRemoteManagementAuthority();
@@ -136,29 +140,21 @@ async function restorePreservedSettings(project: Project): Promise<PreservedSett
  * sound-settings) from the old project ID to the new one.
  */
 async function migrateProjectOverrides(oldId: string, newId: string, opts: { keepExisting?: boolean } = {}): Promise<void> {
-  try {
-    // Badge settings — await the write so the next read sees the migrated state
-    const badge = getBadgeSettings();
-    if (badge.projectOverrides?.[oldId]) {
-      if (!opts.keepExisting || !badge.projectOverrides[newId]) badge.projectOverrides[newId] = badge.projectOverrides[oldId];
-      delete badge.projectOverrides[oldId];
-      await saveBadgeSettings(badge);
+  const migrate = async <T extends { projectOverrides?: Record<string, unknown> }>(read: () => T, save: (settings: T) => Promise<unknown>): Promise<void> => {
+    try {
+      const settings = read();
+      const overrides: Record<string, unknown> | undefined = settings.projectOverrides;
+      if (!overrides?.[oldId]) return;
+      if (!opts.keepExisting || !overrides[newId]) overrides[newId] = overrides[oldId];
+      delete overrides[oldId];
+      // Await the write so the next read sees the migrated state
+      await save(settings);
+    } catch {
+      // Non-critical — don't block add()
     }
-  } catch {
-    // Non-critical — don't block add()
-  }
-
-  try {
-    // Sound settings — await the write so the next read sees the migrated state
-    const sound = getSoundSettings();
-    if (sound.projectOverrides?.[oldId]) {
-      if (!opts.keepExisting || !sound.projectOverrides[newId]) sound.projectOverrides[newId] = sound.projectOverrides[oldId];
-      delete sound.projectOverrides[oldId];
-      await saveSoundSettings(sound);
-    }
-  } catch {
-    // Non-critical — don't block add()
-  }
+  };
+  await migrate(getBadgeSettings, saveBadgeSettings);
+  await migrate(getSoundSettings, saveSoundSettings);
 }
 
 /**
@@ -167,7 +163,7 @@ async function migrateProjectOverrides(oldId: string, newId: string, opts: { kee
  */
 async function restorePreservedIcon(project: Project, selected?: string): Promise<string | null> {
   if (selected === '') return null;
-  const iconsDir = await getIconsDir();
+  const iconsDir = await icons.dir();
   const hash = pathHash(project.path);
   try {
     const files = (await fsp.readdir(iconsDir)).filter(file => file.startsWith(`_preserved_${hash}.`));
@@ -540,9 +536,7 @@ async function loadStore(forChange: boolean): Promise<ProjectStoreV1> {
         await writeStore(store);
       } catch (writeErr) {
         // telemetry-exempt: logged; the parsed list is still served, and a later load rewrites it
-        appLog('core:project-store', 'warn', 'Could not rewrite the project list', {
-          meta: { storePath, error: writeErr instanceof Error ? writeErr.message : String(writeErr) },
-        });
+        logFailure('core:project-store', 'Could not rewrite the project list', writeErr, { storePath });
       }
     }
     return store;
@@ -765,11 +759,7 @@ async function readProjects(): Promise<Project[]> {
   }
 }
 
-const projectsChangeListeners = listenerSet((err) => {
-  appLog('core:project-store', 'warn', 'Project change listener failed', {
-    meta: { error: err instanceof Error ? err.message : String(err) },
-  });
-});
+const projectsChangeListeners = listenerSet((err) => logFailure('core:project-store', 'Project change listener failed', err));
 
 /**
  * Listen for changes to the project list: a project added, removed, renamed
@@ -778,18 +768,8 @@ const projectsChangeListeners = listenerSet((err) => {
  */
 export const onProjectsChanged = projectsChangeListeners.on;
 
-function notifyProjectsChanged(): void {
-  projectsChangeListeners.emit();
-}
-
-let projectUpdateQueue: Promise<unknown> = Promise.resolve();
-
 /** Run after every earlier change and repair of the registry has settled. */
-function inRegistryQueue<T>(run: () => Promise<T>): Promise<T> {
-  const next = projectUpdateQueue.then(run, run);
-  projectUpdateQueue = next.then((): void => undefined, (): void => undefined);
-  return next;
-}
+const inRegistryQueue = serialQueue();
 
 /** A change to the registry, counted as pending from the moment it is asked for. */
 function changeRegistry<T>(run: () => Promise<T>): Promise<T> {
@@ -813,7 +793,7 @@ async function updateProjects(
     if (updated === projects) return updated;
     const nextState: ProjectStoreV1 = { ...state, projects: updated };
     await writeStore(nextState, precondition);
-    notifyProjectsChanged();
+    projectsChangeListeners.emit();
     return updated;
   });
 }
@@ -946,7 +926,7 @@ async function projectsAt(state: ProjectStoreV1, destination: string): Promise<P
 }
 
 export async function reviewRepositoryImportRetirement(scope: Pick<ImportRetirementReview, 'importId' | 'agentId' | 'destination'>) {
-  await projectUpdateQueue;
+  await inRegistryQueue.settled();
   const { state } = retirementRegistry();
   const membership = retirementMembership(state, scope);
   const projects = await projectsAt(state, scope.destination);
@@ -973,7 +953,7 @@ export async function retireRepositoryImport(review: ImportRetirementReview, jou
     beforeCommit();
     await writeStore({ ...state, repositoryImports: state.repositoryImports!.map((entry) =>
       entry === membership ? { ...entry, retiredBy: review.id } : entry) }, beforeCommit, { retirement: true });
-    notifyProjectsChanged();
+    projectsChangeListeners.emit();
   });
 }
 
@@ -1172,47 +1152,6 @@ export async function update(id: string, updates: Partial<Pick<Project, 'color' 
   return updated;
 }
 
-/** Where a project icon file is, or null for a name outside the icons folder. */
-export async function iconFilePath(filename: string): Promise<string | null> {
-  const iconsDir = await getIconsDir();
-  const filePath = path.resolve(iconsDir, filename);
-  return filePath.startsWith(iconsDir + path.sep) ? filePath : null;
-}
-
-export async function readIconData(filename: string): Promise<string | null> {
-  const filePath = await iconFilePath(filename);
-  if (!filePath || !await pathExists(filePath)) return null;
-
-  const ext = path.extname(filename).toLowerCase();
-  const mimeMap: Record<string, string> = {
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.gif': 'image/gif',
-    '.webp': 'image/webp',
-    '.svg': 'image/svg+xml',
-    '.ico': 'image/x-icon',
-  };
-  const mime = mimeMap[ext] || 'image/png';
-  const data = await fsp.readFile(filePath);
-  return `data:${mime};base64,${data.toString('base64')}`;
-}
-
-/**
- * Stage an exclusively named image for `update` to record. Referenced old
- * images stay intact until the metadata commit and backup rotation finish.
- */
-export async function writeIconFile(projectId: string, bytes: Uint8Array, extension: string): Promise<string> {
-  const hash = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 12);
-  const filename = `${projectId}.${hash}.${randomUUID()}.${extension}`;
-  const iconsDir = await getIconsDir();
-  assertRemoteManagementAuthority();
-  await fsp.writeFile(path.join(iconsDir, filename), bytes, { flag: 'wx' });
-  // Old images remain until the referencing metadata has committed.
-
-  return filename;
-}
-
 /** Save a cropped PNG data URL as the project icon. Returns the filename. */
 export async function saveCroppedIcon(projectId: string, dataUrl: string): Promise<string> {
   const base64 = dataUrl.replace(/^data:image\/\w+;base64,/, '');
@@ -1222,23 +1161,5 @@ export async function saveCroppedIcon(projectId: string, dataUrl: string): Promi
 }
 
 export async function reorder(orderedIds: string[], precondition?: () => void): Promise<Project[]> {
-  const apply = (projects: Project[]) => {
-    const byId = new Map(projects.map((p) => [p.id, p]));
-
-    const result: Project[] = [];
-    for (const id of orderedIds) {
-      const p = byId.get(id);
-      if (p) {
-        result.push(p);
-        byId.delete(id);
-      }
-    }
-    // Append any projects not in orderedIds (defensive)
-    for (const p of byId.values()) {
-      result.push(p);
-    }
-
-    return result;
-  };
-  return updateProjects(apply, precondition);
+  return updateProjects((projects) => inNamedOrder(projects, orderedIds), precondition);
 }

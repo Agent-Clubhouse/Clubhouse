@@ -641,24 +641,26 @@ const detachedHead = (verb: string): Attempt<GitOpResult> => ({
   failure: { errorType: 'validation', timedOut: false },
 });
 
-/** The branch and remote Push and Pull use: the branch's upstream remote, else origin, else the only remote (#4459). */
-async function networkTarget(dirPath: string, op: 'push' | 'pull', verb: string): Promise<{ branch: string; remote: string } | Attempt<GitOpResult>> {
-  const branch = (await tryGitExec(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, op)) ?? '';
-  if (!branch) return unknownBranch();
-  if (branch === 'HEAD') return detachedHead(verb);
-  validateBranchName(branch);
-  const remote = await resolvePushRemote(dirPath, branch, op);
-  if (!remote) return noRemote();
-  return { branch, remote };
+/** Push or pull the branch with its upstream remote, else origin, else the only remote (#4459). */
+function transfer(dirPath: string, op: 'push' | 'pull', verb: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
+  return gitOp(op, async () => {
+    const branch = (await tryGitExec(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, op)) ?? '';
+    if (!branch) return unknownBranch();
+    if (branch === 'HEAD') return detachedHead(verb);
+    validateBranchName(branch);
+    const remote = await resolvePushRemote(dirPath, branch, op);
+    if (!remote) return noRemote();
+    await beforeEffect?.();
+    return runResultDetailed([op, '--', remote, branch], dirPath, NETWORK_OP_TIMEOUT_MS, op);
+  });
 }
 
 export async function push(dirPath: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
-  return gitOp('push', async () => {
-    const target = await networkTarget(dirPath, 'push', 'push');
-    if ('value' in target) return target;
-    await beforeEffect?.();
-    return runResultDetailed(['push', '--', target.remote, target.branch], dirPath, NETWORK_OP_TIMEOUT_MS, 'push');
-  });
+  return transfer(dirPath, 'push', 'push', beforeEffect);
+}
+
+export async function pull(dirPath: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
+  return transfer(dirPath, 'pull', 'pull into', beforeEffect);
 }
 
 /**
@@ -837,15 +839,6 @@ async function readFileDiff(
   }
 
   return { original, modified };
-}
-
-export async function pull(dirPath: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
-  return gitOp('pull', async () => {
-    const target = await networkTarget(dirPath, 'pull', 'pull into');
-    if ('value' in target) return target;
-    await beforeEffect?.();
-    return runResultDetailed(['pull', '--', target.remote, target.branch], dirPath, NETWORK_OP_TIMEOUT_MS, 'pull');
-  });
 }
 
 export async function stageAll(dirPath: string): Promise<GitOpResult> {

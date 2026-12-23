@@ -30,6 +30,7 @@ import { replaceFileSync } from '../util/atomic-file';
 import { appLog } from './log-service';
 import { every } from './timing';
 import { keptUsageFiles, oldestKeptUsageDay, openPlainFile, removePlainFile, requirePlainDir, USAGE_DAY_FILE_MAX_BYTES, usageFileDay } from './usage-store-files.mjs';
+import { listenerSet } from '../util/listener-set';
 
 const DAY_MS = 24 * 60 * 60_000;
 const TRACKING_FILE = 'tracking.json';
@@ -79,7 +80,7 @@ let broken = false;
 /** The break is on disk, so a restart knows of it too. */
 let breakSaved = false;
 let pruneTimer: ReturnType<typeof every> | null = null;
-const turnListeners = new Set<(agentId: string) => void>();
+const turnListeners = listenerSet<[agentId: string]>();
 
 const codeOf = (err: unknown): string => (err as NodeJS.ErrnoException)?.code ?? 'error';
 
@@ -299,20 +300,11 @@ export function recordUsageTurn(meta: Record<string, unknown>, at: number): void
   if (!store) return;
   keepTurn(store, meta, at);
   if (typeof meta.agentId !== 'string') return;
-  for (const listener of turnListeners) {
-    try {
-      listener(meta.agentId);
-    } catch {
-      // telemetry-exempt: a listener never affects the turn it hears about
-    }
-  }
+  turnListeners.emit(meta.agentId);
 }
 
 /** Hear whose turn or run just finished, whether or not it could be kept. Returns the unsubscribe. */
-export function onUsageTurn(listener: (agentId: string) => void): () => void {
-  turnListeners.add(listener);
-  return () => { turnListeners.delete(listener); };
-}
+export const onUsageTurn = turnListeners.on;
 
 function keepTurn(options: UsageStoreOptions, meta: Record<string, unknown>, at: number): void {
   const { dir, recording, redact, maxFileBytes } = options;

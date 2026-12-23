@@ -21,6 +21,7 @@ import * as http from 'http';
 import * as path from 'path';
 import { randomBytes, timingSafeEqual } from 'crypto';
 import { getBaseDirPath } from './base-dir';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 
 export const CLI_ROUTE_PREFIX = '/cli/';
@@ -57,9 +58,7 @@ export function unpublishCliEndpoint(): void {
     fs.rmSync(endpointFilePath(), { force: true });
   } catch (err) {
     // telemetry-exempt: logged; a file left behind just points at a closed port, which the CLI reports the same way
-    appLog('core:cli', 'warn', 'Could not remove the CLI endpoint file', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:cli', 'Could not remove the CLI endpoint file', err);
   }
 }
 

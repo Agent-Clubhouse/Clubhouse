@@ -19,6 +19,7 @@ import * as path from 'path';
 import { replaceFile } from '../util/atomic-file';
 import { getBaseDirPath } from './base-dir';
 import { readOnlyWorktreeFile } from './read-only-worktree-file';
+import { keyedSerialQueue } from '../util/serial-queue';
 
 /** The only files a receipt may name, and how each is compared. */
 export const DELIVERED_FILES: ReadonlyMap<string, 'exact' | 'config'> = new Map([
@@ -192,16 +193,7 @@ async function loadReceipt(file: string): Promise<Receipt | null> {
 }
 
 /** One queue per receipt: every read and change of it takes its turn. */
-const queues = new Map<string, Promise<unknown>>();
-
-function queued<T>(file: string, work: () => Promise<T>): Promise<T> {
-  const next = (queues.get(file) ?? Promise.resolve()).then(work);
-  const tail: Promise<void> = next.then((): void => undefined, (): void => undefined).then(() => {
-    if (queues.get(file) === tail) queues.delete(file);
-  });
-  queues.set(file, tail);
-  return next;
-}
+const queued = keyedSerialQueue();
 
 /** One worktree as it was at one moment: what a delivery or a removal is bound to. */
 export interface WorktreeWitness {

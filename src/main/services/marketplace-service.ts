@@ -29,6 +29,7 @@ import { tel } from '../telemetry/facade';
 import type { SpanHandle } from '../telemetry/types';
 import { byteSizeBucket, classifyFetchError, flowClassifyingThrows } from '../telemetry/workspace';
 import { ATTR } from '../../shared/telemetry/attributes';
+import { keyedSerialQueue } from '../util/serial-queue';
 
 const REGISTRY_URL =
   'https://raw.githubusercontent.com/Agent-Clubhouse/Clubhouse-Workshop/main/registry/registry.json';
@@ -283,7 +284,7 @@ export interface MarketplaceInstallExecution {
   progress?(phase: 'downloading' | 'verifying' | 'extracting' | 'installing'): void;
   expected: { api: number; permissions: string[]; installedIdentity: string | null };
 }
-const installLocks = new Map<string, Promise<unknown>>();
+const installLocks = keyedSerialQueue();
 /** Exact bounded installed tree identity, resolved on the host; never accepts renderer paths. */
 export function marketplacePluginInstallPath(pluginId: string): string { return resolvePluginInstallDir(getCommunityPluginsDir(), pluginId); }
 export function installedPluginIdentity(pluginId: string): string | null {
@@ -300,11 +301,8 @@ export function installedPluginIdentity(pluginId: string): string | null {
  * (spec §4.11): the failure stage and download size bucket, never the id
  * (hashed) or the asset URL.
  */
-export async function installPlugin(req: MarketplaceInstallRequest, execution?: MarketplaceInstallExecution): Promise<MarketplaceInstallResult> {
-  const before = installLocks.get(req.pluginId) ?? Promise.resolve();
-  const work = before.catch(() => {}).then(() => installPluginMeasured(req, execution));
-  installLocks.set(req.pluginId, work);
-  try { return await work; } finally { if (installLocks.get(req.pluginId) === work) installLocks.delete(req.pluginId); }
+export function installPlugin(req: MarketplaceInstallRequest, execution?: MarketplaceInstallExecution): Promise<MarketplaceInstallResult> {
+  return installLocks(req.pluginId, () => installPluginMeasured(req, execution));
 }
 async function installPluginMeasured(req: MarketplaceInstallRequest, execution?: MarketplaceInstallExecution): Promise<MarketplaceInstallResult> {
   const track: InstallTrack = { stage: 'invalid_id', bytes: 0 };

@@ -34,6 +34,7 @@ import { listAllConnectionDirections } from './connection-grants-store';
 import { getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 import { archivableHelpers, archiveHelpers, neededByLiveAgents, readHelperArchive } from './disposed-helper-archive';
 import { pathExists } from './fs-utils';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import * as projectStore from './project-store';
 
@@ -57,9 +58,7 @@ async function readProjects(extra: string[] = []): Promise<{ rows: ProjectRows[]
   } catch (err) {
     listFailed = true;
     // telemetry-exempt: logged; only the projects already named are read.
-    appLog('core:agent-config', 'warn', 'Disposed helper cleanup could not list projects', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:agent-config', 'Disposed helper cleanup could not list projects', err);
   }
   const seen = new Set<string>();
   const rows: ProjectRows[] = [];

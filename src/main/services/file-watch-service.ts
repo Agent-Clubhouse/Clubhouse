@@ -12,10 +12,6 @@ const fileChangeListeners = listenerSet();
 /** Observe existing watches; subscribers never create additional filesystem watches. */
 export const onWatchedFileChange = fileChangeListeners.on;
 
-function notifyFileChange(): void {
-  fileChangeListeners.emit();
-}
-
 type FileEventType = 'created' | 'modified' | 'deleted';
 
 interface WatchEntry {
@@ -167,7 +163,7 @@ function flushPendingEvents(entry: WatchEntry): void {
     const events = Array.from(entry.pendingEvents, ([filePath, type]) => ({ type, path: filePath }));
     entry.pendingEvents.clear();
     try {
-      notifyFileChange();
+      fileChangeListeners.emit();
       entry.sender.send(IPC.FILE.WATCH_EVENT, { watchId: entry.watchId, events });
     } catch {
       stopWatch(entry.watchId, entry.webContentsId);
@@ -229,7 +225,7 @@ export function startWatch(watchId: string, glob: string, sender: Electron.WebCo
     const watcher = fs.watch(watchDir, { recursive }, async (eventType, filename) => {
       // Before the noise filter: a change under .git (a commit or checkout made
       // outside Clubhouse) must still drop cached git reads.
-      notifyFileChange();
+      fileChangeListeners.emit();
       if (!filename) return;
       const noise = classifyNoise(eventType, filename);
       if (noise === 'drop') return;

@@ -15,6 +15,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { app } from 'electron';
 import { createSettingsStore } from './settings-store';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import {
   MAX_FINISHED_QUICK_AGENTS,
@@ -59,11 +60,7 @@ const store = createSettingsStore<StoredFinishedQuickAgents>(
 /** Windows remembered for acks. A window reload is a new client; the oldest are dropped. */
 const MAX_CLIENTS = 32;
 const acked = new Map<string, number>();
-const listeners = listenerSet<[change: FinishedQuickAgentsChange]>((err) => {
-  appLog('core:finished-quick-agents', 'warn', 'Finished quick agents listener failed', {
-    meta: { error: err instanceof Error ? err.message : String(err) },
-  });
-});
+const listeners = listenerSet<[change: FinishedQuickAgentsChange]>((err) => logFailure('core:finished-quick-agents', 'Finished quick agents listener failed', err));
 
 export function getFinishedQuickAgents(): FinishedQuickAgents {
   return Object.fromEntries(Object.entries(store.get().projects).map(([id, list]) => [id, [...list]]));
@@ -113,8 +110,7 @@ function save(next: StoredFinishedQuickAgents): void {
 }
 
 function notify(): void {
-  const change: FinishedQuickAgentsChange = { state: getFinishedQuickAgents(), acked: Object.fromEntries(acked) };
-  listeners.emit(change);
+  listeners.emit({ state: getFinishedQuickAgents(), acked: Object.fromEntries(acked) });
 }
 
 /**

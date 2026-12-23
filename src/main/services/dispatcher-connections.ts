@@ -68,6 +68,7 @@ import { resolveOrchestrationPolicy, type ResolvedOrchestrationPolicy } from '..
 import type { DispatcherLink, DurableAgentConfig } from '../../shared/types';
 import { isConnectionsAuthRevokedError } from './connection-auth-fence';
 import type { SettingsCommitPrecondition } from './settings-store';
+import { serialQueue } from '../util/serial-queue';
 
 export const DISPATCHER_CONNECTION_SOURCE_ID = 'dispatcher-connections';
 export const DISPATCHER_CONNECTION_STORE_VERSION = 1;
@@ -344,13 +345,7 @@ async function saveStore(state: StoreState, requirePendingCleanup = false, preco
   await clearPendingRemovals(requirePendingCleanup);
 }
 
-let lock: Promise<unknown> = Promise.resolve();
-
-function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
-  const run = lock.catch((): void => undefined).then(fn);
-  lock = run.catch((): void => undefined);
-  return run;
-}
+let withStoreLock = serialQueue();
 
 const samePair = (a: Pair, b: Pair) => a.agentId === b.agentId && a.targetId === b.targetId;
 
@@ -895,7 +890,7 @@ export function watchDispatcherConnections(onChanged: () => unknown, observeWork
 export function _resetDispatcherConnectionsForTesting(): void {
   lastPairs = [];
   lastListed = '';
-  lock = Promise.resolve();
+  withStoreLock = serialQueue();
   pendingRemovals.clear();
   pendingSaved = true;
   writesProven = false;

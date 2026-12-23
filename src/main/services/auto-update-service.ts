@@ -13,6 +13,7 @@ import { IPC } from '../../shared/ipc-channels';
 import { UpdateSettings, UpdateStatus, UpdateState, UpdateManifest, UpdateArtifact, PendingReleaseNotes, VersionHistoryEntry } from '../../shared/types';
 import { AppUpdateError, APP_UPDATE_FAILURE_MESSAGES } from '../../shared/app-update';
 import { getSettings, saveSettings, updateSettings } from './update-settings';
+import { logFailure } from './log-failure';
 import { appLog, flush as flushLogs, flushSync as flushLogsSync } from './log-service';
 import { pathExists } from './fs-utils';
 import { flushBeforeExit } from '../telemetry/facade';
@@ -695,9 +696,7 @@ async function runUpdateCheck(
     try {
       await saveSettings({ ...getSettings(), ...patch, lastCheck: new Date().toISOString(), lastCheckError: error });
     } catch (saveErr) {
-      appLog('update:check', 'warn', 'Saving the last check time failed', {
-        meta: { error: saveErr instanceof Error ? saveErr.message : String(saveErr) },
-      });
+      logFailure('update:check', 'Saving the last check time failed', saveErr);
     }
   };
   const recordCheck = (result: Parameters<typeof recordUpdateCheck>[0]['result'], error?: unknown): void =>

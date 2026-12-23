@@ -25,9 +25,8 @@ interface ReplicaConfig<R, S extends { records: R[] }> {
 export function createReplicaStore<R, S extends { records: R[] } = { records: R[] }>(config: ReplicaConfig<R, S>) {
   let state: S | undefined;
   const pending = serialQueue();
-  const listeners = listenerSet<[change: ReplicaChange]>((error) => { config.observerFailed(error); });
+  const listeners = listenerSet<[change: ReplicaChange]>((error) => config.observerFailed(error));
   const get = (): S => state ??= config.read();
-  const notify = listeners.emit;
   const update = <T = void>(change: (previous: S) => S, source?: string, current: () => boolean = () => true,
     before?: (previous: S, next: S) => void, committed?: () => void, result?: () => T): Promise<T> => pending(async () => {
     if (!current()) throw new Error(config.pairingChanged);
@@ -41,7 +40,7 @@ export function createReplicaStore<R, S extends { records: R[] } = { records: R[
     committed?.();
     state = next;
     config.committed?.(previous, next);
-    notify({ source, recordsChanged: next.records !== previous.records });
+    listeners.emit({ source, recordsChanged: next.records !== previous.records });
     return result?.() as T;
   });
   return {

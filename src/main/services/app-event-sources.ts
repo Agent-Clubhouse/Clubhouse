@@ -14,6 +14,7 @@ import { listDurableChecked, onAgentConfigChanged } from './agent-config';
 import { onAgentExit } from './agent-exit-broadcast';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { forgetHookTurn, onAppEvent, publishAppEvent, publishFromChatEvent } from './app-event-bus';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { pathExists } from './fs-utils';
 import * as projectStore from './project-store';
@@ -117,9 +118,7 @@ export async function diffProjectAgents(projectPath: string): Promise<void> {
   } catch (err) {
     if (letGo()) return;
     // telemetry-exempt: logged; the next change reads again
-    appLog('core:app-events', 'warn', 'Could not read agents for created and deleted events', {
-      meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:app-events', 'Could not read agents for created and deleted events', err, { projectPath });
     return;
   }
   if (letGo()) return;
@@ -252,9 +251,7 @@ export async function startAppEventSources(): Promise<void> {
     ]);
   } catch (err) {
     // telemetry-exempt: logged; created and deleted events start with the next change
-    appLog('core:app-events', 'warn', 'Could not read projects for the agent baseline', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:app-events', 'Could not read projects for the agent baseline', err);
     if (controllerStore) await pending.get(controllerStore);
   }
 }

@@ -59,11 +59,8 @@ export interface AnnexDeliveryTransition {
   reason?: string;
 }
 
-export type LocalQueueListener = (transition: LocalQueueTransition) => void;
-export type AnnexDeliveryListener = (transition: AnnexDeliveryTransition) => void;
-
-const localListeners = listenerSet<Parameters<LocalQueueListener>>();
-const annexListeners = listenerSet<Parameters<AnnexDeliveryListener>>();
+const localListeners = listenerSet<[transition: LocalQueueTransition]>();
+const annexListeners = listenerSet<[transition: AnnexDeliveryTransition]>();
 
 export function normalizeLocalQueueState(
   status: LocalQueueTransition['status'],
@@ -106,16 +103,10 @@ export function normalizeAnnexDeliveryState(state: AnnexDeliveryState): ScribeQu
 }
 
 export const onLocalQueueTransition = localListeners.on;
-
 export const onAnnexDeliveryTransition = annexListeners.on;
 
-export function emitLocalQueueTransition(transition: LocalQueueTransition): void {
-  localListeners.emitToCurrent(transition);
-}
-
-export function emitAnnexDeliveryTransition(transition: AnnexDeliveryTransition): void {
-  annexListeners.emitToCurrent(transition);
-}
+export const emitLocalQueueTransition = localListeners.emitToCurrent;
+export const emitAnnexDeliveryTransition = annexListeners.emitToCurrent;
 
 export function hasQueueTelemetryListeners(): boolean {
   return localListeners.size() > 0 || annexListeners.size() > 0;

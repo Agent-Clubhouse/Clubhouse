@@ -111,17 +111,11 @@ export type ProviderQuotaSignal =
   | { kind: 'quota_updated'; providerId: string; source: 'cli_query' | 'session_event'; now: number }
   | { kind: 'runtime_rate_limited'; providerId: string; agentId: string; resetsAt?: number; now: number };
 
-export type ProviderQuotaSignalListener = (signal: ProviderQuotaSignal) => void;
-
 const entries = new Map<string, QuotaEntry>();
-const quotaSignalListeners = listenerSet<Parameters<ProviderQuotaSignalListener>>();
+const quotaSignalListeners = listenerSet<[signal: ProviderQuotaSignal]>();
 
 /** Subscribe to token-free quota updates and observed runtime rate-limit signals. Never probes. */
 export const onProviderQuotaSignal = quotaSignalListeners.on;
-
-function emitQuotaSignal(signal: ProviderQuotaSignal): void {
-  quotaSignalListeners.emitToCurrent(signal);
-}
 
 function windowWireName(window: QuotaWindow): QuotaWindowName {
   if (window.name === 'week') return 'weekly';
@@ -302,7 +296,7 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
         activity: backgroundSampler ? (window) => backgroundSampler?.activityFor(providerId, window, entry.windows) : undefined,
       });
       if (reading.kind === 'windows') {
-        emitQuotaSignal({ kind: 'quota_updated', providerId, source: 'cli_query', now });
+        quotaSignalListeners.emitToCurrent({ kind: 'quota_updated', providerId, source: 'cli_query', now });
       }
       return {
         startedAt,
@@ -734,7 +728,7 @@ export function watchSessionQuota(options: { backgroundSampling?: boolean } = {}
         const knownReset = kind === 'quota' ? knownReachedReset(entryFor(providerId), now) : undefined;
         void noteProviderFailure(providerId, kind);
         if (kind === 'quota' && data.willRetry !== true) {
-          emitQuotaSignal({
+          quotaSignalListeners.emitToCurrent({
             kind: 'runtime_rate_limited',
             providerId,
             agentId: event.agentId,
@@ -761,7 +755,7 @@ export function watchSessionQuota(options: { backgroundSampling?: boolean } = {}
         recordQuotaHistory(providerId, entry.windows, now, {
           activity: backgroundSampler ? (window) => backgroundSampler?.activityFor(providerId, window, entry.windows) : undefined,
         });
-        emitQuotaSignal({ kind: 'quota_updated', providerId, source: 'session_event', now });
+        quotaSignalListeners.emitToCurrent({ kind: 'quota_updated', providerId, source: 'session_event', now });
       }
       if (planLimitReached && getProvider(providerId as OrchestratorId)?.readPlanQuota
         && viewOf(entry, now).state !== 'exhausted'

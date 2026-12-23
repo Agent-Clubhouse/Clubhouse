@@ -74,6 +74,7 @@ import type { ScopeRecordTransition } from './group-project-registry';
 import type { McpBinding } from './clubhouse-mcp/types';
 import { bindGroupCopy, bindMembershipChange, groupMemberActive, keepInactiveMembers, personInLocalWindow, switchOffMembersOf } from './group-project-bindings';
 import { bindCreatedRecords, capturePairing, recordActive, remotePeers } from './pairing-bindings';
+import { listenerSet } from '../util/listener-set';
 
 let scopeProjectRevision = 0;
 let watchingScopeProjects = false;
@@ -142,7 +143,6 @@ export interface GroupProjectDeliveryIdentity {
 
 type DeliveryHoldProvider = (groupProjectId: string) => GroupProjectDeliveryHold | null;
 
-type ChangeListener = (change: GroupProjectChange) => void;
 
 /** How the host service reaches other computers in the network (#3363); group-project-network.ts provides it. */
 export interface GroupProjectNetworkLink {
@@ -495,11 +495,11 @@ class GroupProjectHostService {
   private admissionBatches = new Map<string, { accepting: boolean; pending: Map<string, { name: string; address: string }>; promise: Promise<void> }>();
   private tombstones: GroupProjectTombstone[] | null = null;
   private reconciled: Promise<void> | null = null;
-  private listeners = new Set<ChangeListener>();
+  private listeners = listenerSet<[change: GroupProjectChange]>();
   private memberResolver: GroupProjectMemberResolver | null = null;
   private deliveryMemberResolver: GroupProjectDeliveryMemberResolver | null = null;
   private deliveryHoldProvider: DeliveryHoldProvider | null = null;
-  private membershipInventoryListeners = new Set<(groupProjectId: string) => void>();
+  private membershipInventoryListeners = listenerSet<[groupProjectId: string]>();
   private link: GroupProjectNetworkLink | null = null;
   private remoteWriteGate: RemoteWriteGate | null = null;
   private outbox: OutboxItem[] | null = null;
@@ -539,7 +539,7 @@ class GroupProjectHostService {
   private accepted = storedList<AcceptedTools>(networkAcceptedPath, NETWORK_STATE, {
     rows: (saved) => memberToolRows(saved, (row) => Number.isSafeInteger(row.seq)),
   });
-  private operationListeners = new Set<(groupProjectId: string) => void>();
+  private operationListeners = listenerSet<[groupProjectId: string]>();
 
   // ── Identity ─────────────────────────────────────────────────────────────
 
@@ -637,19 +637,12 @@ class GroupProjectHostService {
 
   /** Subscribe to membership inventory reconciliations (used by delivery to re-check recipient holds). */
   onMembershipInventoryChanged(listener: (groupProjectId: string) => void): () => void {
-    this.membershipInventoryListeners.add(listener);
-    return () => { this.membershipInventoryListeners.delete(listener); };
+    return this.membershipInventoryListeners.on(listener);
   }
 
   /** Called by group-project-membership when local membership inventory changes. */
   notifyMembershipInventoryChanged(groupProjectId: string): void {
-    for (const listener of [...this.membershipInventoryListeners]) {
-      try {
-        listener(groupProjectId);
-      } catch {
-        // telemetry-exempt: listener failures do not affect membership reconciliation
-      }
-    }
+    this.membershipInventoryListeners.emitToCurrent(groupProjectId);
   }
 
   /**
@@ -740,13 +733,7 @@ class GroupProjectHostService {
     if (deferGroupCreationNotification(change.groupProjectId, () => this.emit(change))) return;
     // Every board write, a trim and a copy catching up included, is told here once saved (#5470).
     if (change.part !== 'membership') markBoardChanged([change.groupProjectId]);
-    for (const listener of this.listeners) {
-      try {
-        withoutGroupWriteScope(() => listener(change));
-      } catch {
-        // telemetry-exempt: a listener's failure isn't the writer's; listeners report their own
-      }
-    }
+    withoutGroupWriteScope(() => this.listeners.emit(change));
   }
 
   private async requireProject(id: string): Promise<GroupProject> {
@@ -2567,20 +2554,13 @@ class GroupProjectHostService {
   }
 
   onOperationsChanged(listener: (groupProjectId: string) => void): () => void {
-    this.operationListeners.add(listener);
-    return () => { this.operationListeners.delete(listener); };
+    return this.operationListeners.on(listener);
   }
 
   private emitOperations(groupProjectId: string): void {
     // A copy's board shows the posts waiting for its host.
     markBoardChanged([groupProjectId]);
-    for (const listener of this.operationListeners) {
-      try {
-        withoutGroupWriteScope(() => listener(groupProjectId));
-      } catch {
-        // telemetry-exempt: a status listener failing must not fail the change
-      }
-    }
+    withoutGroupWriteScope(() => this.operationListeners.emit(groupProjectId));
   }
 
   /**
@@ -3626,9 +3606,8 @@ class GroupProjectHostService {
     return flushAllBulletinBoards();
   }
 
-  onChange(listener: ChangeListener): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+  onChange(listener: (change: GroupProjectChange) => void): () => void {
+    return this.listeners.on(listener);
   }
 
   /** For testing: forget cached state (files are untouched). */

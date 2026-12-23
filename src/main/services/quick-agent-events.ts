@@ -46,17 +46,13 @@ const runtimeObservers = listenerSet();
 /** Passive catalog invalidation only. Observers cannot affect a launch or completion. */
 export const observeQuickAgentRuntimes = runtimeObservers.on;
 
-function runtimeChanged(): void {
-  runtimeObservers.emit();
-}
-
 /** Called only with a specific created runtime, never a post-await ID lookup. No execution authority. */
 export function noteQuickAgentRuntime(run: QuickAgentRun, registration: AgentRegistration | undefined, isCurrent: () => boolean): void {
   try {
     if (!registration || runs.get(run.agentId) !== run || run.finishedAt !== undefined || registration.projectPath !== run.projectPath || !isCurrent()) return;
     observedRuntimes.set(run, { registration, nonce: registration.nonce,
       display: Object.freeze({ provider: registration.orchestrator, runtime: registration.runtime, ...(registration.cwd && { cwd: registration.cwd }) }), isCurrent });
-    runtimeChanged();
+    runtimeObservers.emit();
   } catch { /* telemetry-exempt: a display observation must never change the spawn's outcome. */ }
 }
 
@@ -174,7 +170,7 @@ export function finishQuickAgentRun(run: QuickAgentRun, outcome: 'completed' | '
   if (run.finishedAt !== undefined) return;
   run.finishedAt = Date.now();
   run.completion = outcome;
-  runtimeChanged();
+  runtimeObservers.emit();
   publishAppEvent({
     type: 'agent.quick_finished',
     agentId: run.agentId,

@@ -15,6 +15,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { CHAT_MEDIA_MAX_PIXELS, mediaDimensions, sniffMediaType } from '../../shared/chat';
 import { ICON_SERVED_MAX_BYTES, ICON_SOURCE_MAX_BYTES, ICON_THUMBNAIL_PASSTHROUGH_BYTES, ICON_THUMBNAIL_PASSTHROUGH_SIZE, ICON_THUMBNAIL_SIZE } from '../../shared/icon-limits';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 
 /** The system thumbnailer gets this long: a stuck one must not hold up a snapshot. */
@@ -119,9 +120,7 @@ async function resizeOrTimeOut(bytes: Uint8Array, filePath: string, box: number)
   } catch (err) {
     if (err instanceof ThumbnailTimeout) throw err;
     // telemetry-exempt: logged; the caller treats it as an image that can't be resized
-    appLog('core:annex', 'warn', 'Could not resize an icon', {
-      meta: { file: path.basename(filePath), bytes: bytes.length, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:annex', 'Could not resize an icon', err, { file: path.basename(filePath), bytes: bytes.length });
     return null;
   }
 }
@@ -197,9 +196,7 @@ const isGone = (err: unknown): boolean => {
 function temporaryFailure(filePath: string, err: unknown): IconRead {
   if (isGone(err)) return null;
   // telemetry-exempt: logged; the caller keeps what's known, and the next read tries again
-  appLog('core:annex', 'warn', 'Could not read an icon right now', {
-    meta: { file: path.basename(filePath), error: err instanceof Error ? err.message : String(err) },
-  });
+  logFailure('core:annex', 'Could not read an icon right now', err, { file: path.basename(filePath) });
   return ICON_TEMPORARILY_UNAVAILABLE;
 }
 

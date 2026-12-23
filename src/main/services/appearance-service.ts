@@ -33,7 +33,7 @@ import { resolveLocalPath } from './agent-runtime/chat-media';
 import { resizeIcon } from './icon-images';
 import { getDispatcherPath } from './dispatcher/dispatcher-paths';
 import { getDispatcherChatPath, getDispatcherState, isDispatcherAgentId, isDispatcherChatAgentId } from './dispatcher/dispatcher-service';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import * as projectStore from './project-store';
 
 export type AppearanceErrorCode =
@@ -220,9 +220,7 @@ export async function listAgentAppearances(projectRef?: string): Promise<Array<A
       agents = await agentConfig.listDurable(project.path);
     } catch (err) {
       // telemetry-exempt: logged; one unreadable project must not hide the others
-      appLog('core:cli', 'warn', 'Could not list a project\'s agents', {
-        meta: { projectPath: project.path, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:cli', 'Could not list a project\'s agents', err, { projectPath: project.path });
       continue;
     }
     for (const agent of agents) {

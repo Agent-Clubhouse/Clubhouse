@@ -25,6 +25,7 @@ import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { errorText } from '../../shared/error-text';
 import { isRecord } from '../../shared/records';
+import { serialQueue } from '../util/serial-queue';
 
 const LEDGER_FILENAME = 'group-project-delivery-ledger.json';
 const SIDECAR_FILENAME = 'group-project-delivery-ledger.compacted.ndjson';
@@ -173,7 +174,7 @@ interface LoadedLedger {
 }
 
 const directoryFlusher = new NoticeDirectoryFlusher();
-let pending: Promise<unknown> = Promise.resolve();
+let inTurn = serialQueue();
 let loaded: LoadedLedger | undefined;
 let testWriteHook: ((filePath: string, data: unknown, byteLength: number) => Promise<void> | void) | null = null;
 let retentionOverride: { maxSettled: number; compactTarget: number; retentionMs: number } | null = null;
@@ -808,9 +809,7 @@ async function commitAttempts(state: LoadedLedger, attempts: DeliveryAttemptReco
 }
 
 function serializeLedger<T>(fn: (state: LoadedLedger) => Promise<T>): Promise<T> {
-  const next = pending.catch((): undefined => undefined).then(async () => fn(await loadLedger()));
-  pending = next;
-  return next;
+  return inTurn(async () => fn(await loadLedger()));
 }
 
 function isPostFencedInState(
@@ -1097,7 +1096,7 @@ export function getDeliveryAttempt(attemptId: string): Promise<DeliveryAttemptRe
 /** For tests: drop in-memory cache without deleting disk state (simulates restart). */
 export function _resetDeliveryLedgerCacheForTesting(): void {
   loaded = undefined;
-  pending = Promise.resolve();
+  inTurn = serialQueue();
   testWriteHook = null;
   retentionOverride = null;
 }

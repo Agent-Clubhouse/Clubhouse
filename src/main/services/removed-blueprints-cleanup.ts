@@ -1,6 +1,7 @@
 import { execFile } from 'child_process';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 
 /**
@@ -130,9 +131,7 @@ export async function cleanupRemovedBlueprintData(opts: RemovedBlueprintsCleanup
         result.removed.push(dir);
       } catch (err) {
         result.failed.push(dir);
-        appLog('core:startup', 'warn', 'Could not delete saved blueprints', {
-          meta: { path: dir, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:startup', 'Could not delete saved blueprints', err, { path: dir });
       }
     }
 
@@ -156,9 +155,7 @@ export async function cleanupRemovedBlueprintData(opts: RemovedBlueprintsCleanup
       await fsp.writeFile(opts.markerFile, JSON.stringify({ completedAt: new Date().toISOString(), removed: result.removed, keptTracked: result.keptTracked, keptLinked: result.keptLinked }), 'utf-8');
     }
   } catch (err) {
-    appLog('core:startup', 'warn', 'Blueprint data cleanup failed', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:startup', 'Blueprint data cleanup failed', err);
   }
   return result;
 }
