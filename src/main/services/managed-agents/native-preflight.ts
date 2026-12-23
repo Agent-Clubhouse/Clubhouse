@@ -26,7 +26,6 @@
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
-import { execFile } from 'node:child_process';
 import { stripComments } from 'jsonc-parser';
 import type {
   ManagedNativeInputFinding,
@@ -45,14 +44,12 @@ import { assertRemoteManagementAuthority } from '../remote-management-authority'
 import { isInjectedClubhouseBridge } from '../clubhouse-mcp/injection';
 import { isCopilotClubhouseHookEntry } from '../../orchestrators/copilot-hooks-document';
 import {
-  emptyOwnership,
-  memoryReceiptStore,
-  setAntigravityReceiptStore,
+  committedOwnership,
   stripOwned,
   type CommittedOwnership,
-  type ReceiptStore,
 } from '../../orchestrators/antigravity/workspace-json';
 import { isManagedStartRefused, ManagedStartRefused } from './start-refused';
+import { insideWithoutLinks, trackedFiles } from './worktree-paths';
 import { isRecord } from '../../../shared/records';
 
 const MAX_INSPECT_BYTES = 1024 * 1024;
@@ -640,34 +637,6 @@ function hasAmbientCodexToml(raw: string): string | null {
 
 // ── Path safety & JSONC helpers ──
 
-function isWithin(base: string, target: string): boolean {
-  const rel = path.relative(base, target);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-}
-
-async function pathIsSafeWithoutLinks(worktree: string, target: string): Promise<boolean> {
-  if (!isWithin(worktree, target)) return false;
-  // Check only relative path segments strictly INSIDE `worktree` so symlinks
-  // above `worktree` (such as `/tmp` -> `/private/tmp` on macOS) never cause false refusals.
-  let cur = worktree;
-  for (const seg of path.relative(worktree, target).split(path.sep).filter(Boolean)) {
-    cur = path.join(cur, seg);
-    try {
-      if ((await fsp.lstat(cur)).isSymbolicLink()) return false;
-    } catch {
-      // telemetry-exempt: cannot verify segment safety, fail closed
-      return false;
-    }
-  }
-  try {
-    const [realBase, realTarget] = await Promise.all([fsp.realpath(worktree), fsp.realpath(target)]);
-    return isWithin(realBase, realTarget);
-  } catch {
-    // telemetry-exempt: cannot resolve realpath, fail closed
-    return false;
-  }
-}
-
 /** Check whether any ancestor inside `worktree` or the target itself is a symlink; returns 'missing' | 'symlink' | 'dir' | 'file' | 'other'. */
 function probeRelative(worktree: string, relativePath: string): 'missing' | 'symlink' | 'dir' | 'file' | 'other' {
   const parts = relativePath.split('/').filter(Boolean);
@@ -795,14 +764,6 @@ function hasAmbientAntigravityHooks(raw: string): string | null {
   return null;
 }
 
-/** Read the currently active Antigravity receipt store without modifying it (synchronous peek). */
-function peekAntigravityReceiptStore(): ReceiptStore {
-  const placeholder = memoryReceiptStore();
-  const current = setAntigravityReceiptStore(placeholder);
-  setAntigravityReceiptStore(current);
-  return current;
-}
-
 /**
  * Read committed Antigravity MCP ownership hashes for `<worktree>/.agents/mcp_config.json`
  * strictly read-only (never mutating disk or receipts). Pending records never confer ownership.
@@ -811,9 +772,7 @@ async function readCommittedAntigravityMcpOwnership(worktree: string): Promise<C
   try {
     const realWorktree = await fsp.realpath(worktree);
     const realFile = path.join(realWorktree, ...ANTIGRAVITY_PATHS.mcpConfig.split('/'));
-    const receipt = await peekAntigravityReceiptStore().get(realFile);
-    if (!receipt) return emptyOwnership();
-    return { ...emptyOwnership(), ...receipt.committed };
+    return await committedOwnership(realFile);
   } catch {
     // telemetry-exempt: receipt store unavailable or unreadable; fail closed with no assumed ownership
     return null;
@@ -874,28 +833,6 @@ function hasAmbientAntigravityMcp(
     }
   }
   return null;
-}
-
-function gitTracked(cwd: string, rels: string[]): Promise<{ ok: true; files: string[] } | { ok: false; code: string }> {
-  if (rels.length === 0) return Promise.resolve({ ok: true, files: [] });
-  return new Promise((resolve) => {
-    execFile(
-      'git',
-      ['--literal-pathspecs', 'ls-files', '-z', '--', ...rels],
-      { cwd, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env: { ...process.env, LC_ALL: 'C' } },
-      (err, stdout, stderr) => {
-        if (err) {
-          // telemetry-exempt: non-git directories have no tracked files
-          if (/not a git repository/i.test(String(stderr))) { resolve({ ok: true, files: [] }); return; }
-          const e = err as NodeJS.ErrnoException & { signal?: NodeJS.Signals | null; code?: string | number | null };
-          // telemetry-exempt: git failure fails closed in preflight
-          resolve({ ok: false, code: String(e.code ?? e.signal ?? 'unknown') });
-          return;
-        }
-        resolve({ ok: true, files: String(stdout).split('\0').filter(Boolean).map((f) => f.replace(/\\/g, '/')) });
-      },
-    );
-  });
 }
 
 interface DetectedInput {
@@ -1116,7 +1053,7 @@ export function assertNoAmbientNativeInputsSync(worktree: string, providerId: st
 
 async function isolatePath(worktree: string, relativePath: string, backupRoot: string, beforeRemove?: () => Promise<void>): Promise<string> {
   const fullPath = path.join(worktree, relativePath);
-  if (!(await pathIsSafeWithoutLinks(worktree, fullPath))) {
+  if (!(await insideWithoutLinks(worktree, fullPath))) {
     throw new ManagedStartRefused('native_input_unisolated', `Refused to isolate ${relativePath} because it is reached through a link.`);
   }
   const safeName = relativePath.replace(/[^A-Za-z0-9._-]/g, '_');
@@ -1178,7 +1115,7 @@ async function evaluatePreflight(
     }
 
     const rels = detected.map((d) => d.relativePath);
-    const tracked = await gitTracked(worktree, rels);
+    const tracked = await trackedFiles(worktree, rels, 4 * 1024 * 1024);
     const isPathTracked = (rel: string): boolean | null => {
       if (tracked.ok === false) return null;
       return tracked.files.some((f) => f === rel || f.startsWith(`${rel}/`));
@@ -1194,27 +1131,18 @@ async function evaluatePreflight(
       // git-tracked or unverifiable files still fail closed below.
       if (item.trackedOnly && trackedState === false) continue;
 
-      const safeNoLinks = await pathIsSafeWithoutLinks(worktree, fullPath);
+      const safeNoLinks = await insideWithoutLinks(worktree, fullPath);
       const canIsolate = item.allowIsolate && safeNoLinks && trackedState === false && !!backupRoot;
 
+      const found = (action: ManagedNativeInputFinding['action'], suffix: string) => {
+        findings.push({ provider: providerId, family: item.entry.family, relativePath: item.relativePath, action, reason: `${item.reason}${suffix}` });
+      };
+
       if (canIsolate && mode === 'enforce') {
-        const isolated = await isolatePath(worktree, item.relativePath, backupRoot!, options.beforeRemove);
-        isolatedPaths.push(isolated);
-        findings.push({
-          provider: providerId,
-          family: item.entry.family,
-          relativePath: item.relativePath,
-          action: 'isolated',
-          reason: `${item.reason}; isolated out of the worktree before launch`,
-        });
-      } else if (canIsolate && mode === 'preview') {
-        findings.push({
-          provider: providerId,
-          family: item.entry.family,
-          relativePath: item.relativePath,
-          action: 'isolated',
-          reason: `${item.reason}; will be isolated out of the worktree at next start`,
-        });
+        isolatedPaths.push(await isolatePath(worktree, item.relativePath, backupRoot!, options.beforeRemove));
+        found('isolated', '; isolated out of the worktree before launch');
+      } else if (canIsolate) {
+        found('isolated', '; will be isolated out of the worktree at next start');
       } else {
         const suffix = !safeNoLinks
           ? ' (cannot isolate through a symbolic link or junction)'
@@ -1225,13 +1153,7 @@ async function evaluatePreflight(
               : !item.allowIsolate
                 ? ' (shared configuration contains unreviewed executable entries)'
                 : ' (no backup isolation directory available)';
-        findings.push({
-          provider: providerId,
-          family: item.entry.family,
-          relativePath: item.relativePath,
-          action: 'refused',
-          reason: `${item.reason}${suffix}`,
-        });
+        found('refused', suffix);
       }
     }
 

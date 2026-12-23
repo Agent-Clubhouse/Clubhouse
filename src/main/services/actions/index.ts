@@ -67,7 +67,7 @@ import * as notificationService from '../notification-service';
 import * as projectStore from '../project-store';
 import { startActionQuickAgent } from './quick-routing';
 import { createActionsStorage, createRunHistory, purgeStoredGroupProjectActions, storedGroupProjectActions } from './actions-store';
-import { ActionsEngine, type ActionRights, type EngineFacts, type EngineObservation } from './engine';
+import { ActionsEngine, type EngineFacts, type EngineObservation } from './engine';
 import { matchProjectRef } from './project-ref';
 import { createGrantRights } from './rights';
 import { grantsFromFacts } from '../agent-grants-service';
@@ -354,8 +354,6 @@ export function observeActions(fn: (o: EngineObservation) => void): () => void {
 }
 
 let engine: ActionsEngine | null = null;
-/** The rights the running engine checks with, so a reader is judged by the same rule as its history (#3672). */
-let engineRights: ActionRights | null = null;
 let starting: Promise<void> | null = null;
 let pendingPurge: Promise<void> = Promise.resolve();
 
@@ -385,6 +383,12 @@ function syncPresence(): void {
       ? [{ id: a.id, absenceMinutes: a.trigger.absenceMinutes }] : []) ?? []);
 }
 
+/** Returns how to stop listening. */
+function listenTo(source: NodeJS.EventEmitter, event: string, fn: () => void): () => void {
+  source.on(event, fn);
+  return () => { source.removeListener(event, fn); };
+}
+
 function createPresence(): ActionPresence {
   let idleFailed = false;
   return new ActionPresence({
@@ -406,27 +410,16 @@ function createPresence(): ActionPresence {
         }
       },
       listen: (listener) => {
-        const focus = () => listener('focus');
-        const blur = () => listener('blur');
-        app.on('browser-window-focus', focus);
-        app.on('browser-window-blur', blur);
-        // Lock/unlock are macOS/Windows only; Linux uses focus, suspend/resume and idle time where reported.
-        const lock = () => listener('lock');
-        const unlock = () => listener('unlock');
-        const suspend = () => listener('suspend');
-        const resume = () => listener('resume');
-        powerMonitor.on('lock-screen', lock);
-        powerMonitor.on('unlock-screen', unlock);
-        powerMonitor.on('suspend', suspend);
-        powerMonitor.on('resume', resume);
-        return () => {
-          app.removeListener('browser-window-focus', focus);
-          app.removeListener('browser-window-blur', blur);
-          powerMonitor.removeListener('lock-screen', lock);
-          powerMonitor.removeListener('unlock-screen', unlock);
-          powerMonitor.removeListener('suspend', suspend);
-          powerMonitor.removeListener('resume', resume);
-        };
+        const stops = [
+          listenTo(app, 'browser-window-focus', () => listener('focus')),
+          listenTo(app, 'browser-window-blur', () => listener('blur')),
+          // Lock/unlock are macOS/Windows only; Linux uses focus, suspend/resume and idle time where reported.
+          listenTo(powerMonitor, 'lock-screen', () => listener('lock')),
+          listenTo(powerMonitor, 'unlock-screen', () => listener('unlock')),
+          listenTo(powerMonitor, 'suspend', () => listener('suspend')),
+          listenTo(powerMonitor, 'resume', () => listener('resume')),
+        ];
+        return () => { for (const stop of stops) stop(); };
       },
     },
   });
@@ -524,7 +517,6 @@ function createEngine(): ActionsEngine {
       deliver: deliverActionToDispatcher,
     },
   });
-  engineRights = rights;
   return new ActionsEngine({
     clock: { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) },
     storage: createActionsStorage(),
@@ -585,12 +577,8 @@ async function startActionsNow(): Promise<void> {
   unsubs.push(onLocalQueueTransition((event) => withoutGroupWriteScope(() => {
     engine?.handleQueueTransition(event, currentAgentChain(event.agentId, event.at));
   })));
-  const onSuspend = () => engine?.suspend();
-  powerMonitor.on('suspend', onSuspend);
-  unsubs.push(() => powerMonitor.removeListener('suspend', onSuspend));
-  const onResume = () => engine?.resume();
-  powerMonitor.on('resume', onResume);
-  unsubs.push(() => powerMonitor.removeListener('resume', onResume));
+  unsubs.push(listenTo(powerMonitor, 'suspend', () => engine?.suspend()));
+  unsubs.push(listenTo(powerMonitor, 'resume', () => engine?.resume()));
   engine.start();
   unsubs.push(subscribeRemoteActionEvents((event, deletionWitness) => withoutGroupWriteScope(() => engine?.handleEvent(event, deletionWitness)),
     (id, value) => withoutGroupWriteScope(() => engine?.handleRemoteAgentState(id, value)),
@@ -610,7 +598,6 @@ export function stopActions(): void {
   unsubs = [];
   engine?.stop();
   engine = null;
-  engineRights = null;
 }
 
 function requireEngine(): ActionsEngine {
@@ -802,13 +789,7 @@ export function readsActionBoard(reader: ActionOwner, action: Pick<Action, 'trig
   const { trigger } = action;
   if (trigger.kind !== 'event' || trigger.source.kind !== 'group_project') return true;
   if (reader.kind !== 'agent' && reader.kind !== 'dispatcher') return true;
-  requireEngine();
-  const rights = engineRights;
-  if (!rights) throw new ActionError('unavailable', 'Actions are still starting. Try again in a moment.');
-  const { groupProjectId } = trigger.source;
-  return !!groupProjectId && rights.checkSource(reader, {
-    kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId },
-  }) === null;
+  return requireEngine().readsBoard(reader, trigger.source.groupProjectId);
 }
 
 // ── Lookups for the Clubhouse MCP tools ─────────────────────────────────────

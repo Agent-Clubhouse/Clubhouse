@@ -34,6 +34,7 @@ import { buildWildcardContext } from '../agent-wildcards';
 import { replaceManagedWildcards } from '../../../shared/wildcard-replacer';
 import {
   blockingErrorMessage,
+  loadStandaloneParts,
   planManagedPluginProjection,
   planManagedPluginProjectionMatrix,
   type CanonicalProjectionPlan,
@@ -167,6 +168,13 @@ export interface ManagedAgentsDeps {
 const KINDS: ManagedPartKind[] = ['block', 'skill', 'mcp'];
 const BUILTINS = new Map(builtinParts().map((p) => [p.id, p]));
 const BUILTIN_TEMPLATES = new Map(builtinTemplates().map((t) => [t.id, t]));
+
+/** The saved default while that template is still offered, else Clubhouse's own. */
+function defaultHelperTemplateIn(s: ManagedState): string {
+  const id = s.defaultHelperTemplateId;
+  if (id && ((BUILTIN_TEMPLATES.has(id) && isListed(BUILTIN_TEMPLATES.get(id)!)) || s.templates[id])) return id;
+  return DEFAULT_HELPER_TEMPLATE_ID;
+}
 
 function isKind(kind: string): kind is ManagedPartKind {
   return (KINDS as string[]).includes(kind);
@@ -351,10 +359,10 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
   }
 
   async function inertSummary(entry: CatalogEntry): Promise<InertManagedPartSummary> {
-    const templatesUsing = new Set((await allTemplates()).filter(t => t.setup.plugins?.some(p => p.id === entry.id)).map(t => t.id));
+    const templates = (await allTemplates()).filter(t => t.setup.plugins?.some(p => p.id === entry.id)).map(t => ({ id: t.id, name: t.name }));
+    const templatesUsing = new Set(templates.map(t => t.id));
     const usedBy = (await managedAgents()).filter(({ agent }) => agent.managed?.plugins?.some(p => p.id === entry.id) || !!agent.managed?.templateId && templatesUsing.has(agent.managed.templateId))
       .map(consumerOf);
-    const templates = (await allTemplates()).filter(t => t.setup.plugins?.some(p => p.id === entry.id)).map(t => ({ id: t.id, name: t.name }));
     const head = entry.revisions.find(r => r.revision === entry.headRevision)!;
     return {
       id: entry.id,
@@ -433,38 +441,15 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     standaloneMcps: StandaloneMcpInput[];
     loadedPlugins: Map<string, LoadedPluginEntry>;
   }> {
-    const standaloneBlocks: StandaloneBlockInput[] = [];
-    for (const id of setup.blocks) {
+    const parts = await loadStandaloneParts(setup, async (id, kind) => {
       const entry = live[id];
-      if (!entry || entry.kind !== 'block') continue;
-      const head = await readHead(entry);
-      if (head.content.kind === 'block') {
-        standaloneBlocks.push({ id, name: entry.name, builtin: entry.source.kind === 'builtin', revision: entry.headRevision, content: head.content.content });
-      }
-    }
-    const standaloneSkills: StandaloneSkillInput[] = [];
-    for (const id of setup.skills) {
-      const entry = live[id];
-      if (!entry || entry.kind !== 'skill') continue;
-      const head = await readHead(entry);
-      if (head.content.kind === 'skill') {
-        standaloneSkills.push({ id, name: entry.name, revision: entry.headRevision, builtin: entry.source.kind === 'builtin', content: head.content });
-      }
-    }
-    const standaloneMcps: StandaloneMcpInput[] = [];
-    for (const id of setup.mcps) {
-      const entry = live[id];
-      if (!entry || entry.kind !== 'mcp') continue;
-      const head = await readHead(entry);
-      if (head.content.kind === 'mcp') {
-        standaloneMcps.push({ id, name: entry.name, revision: entry.headRevision, builtin: entry.source.kind === 'builtin', content: head.content, droppedEnvValues: head.droppedEnvValues });
-      }
-    }
+      return entry?.kind === kind ? { entry, ...await readHead(entry) } : null;
+    });
     const loadedPlugins = new Map<string, LoadedPluginEntry>();
     for (const selection of setup.plugins ?? []) {
       if (!loadedPlugins.has(selection.id)) loadedPlugins.set(selection.id, await readPluginBundle(selection.id));
     }
-    return { standaloneBlocks, standaloneSkills, standaloneMcps, loadedPlugins };
+    return { standaloneBlocks: parts.blocks, standaloneSkills: parts.skills, standaloneMcps: parts.mcps, loadedPlugins };
   }
 
   function throwIfProjectionBlocked(plan: CanonicalProjectionPlan): void {
@@ -1836,10 +1821,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     },
 
     async defaultHelperTemplateId(): Promise<string> {
-      const s = await state.read();
-      const id = s.defaultHelperTemplateId;
-      if (id && ((BUILTIN_TEMPLATES.has(id) && isListed(BUILTIN_TEMPLATES.get(id)!)) || s.templates[id])) return id;
-      return DEFAULT_HELPER_TEMPLATE_ID;
+      return defaultHelperTemplateIn(await state.read());
     },
 
     async setDefaultHelperTemplateId(id: string, options: { expected?: string; precondition?: SettingsCommitPrecondition } = {}): Promise<void> {
@@ -1848,8 +1830,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       const before = await state.update((s) => {
         options.precondition?.check();
         if (!BUILTIN_TEMPLATES.has(id) && !s.templates[id]) throw new ManagedError('not_found');
-        const previous = s.defaultHelperTemplateId;
-        const was = previous && ((BUILTIN_TEMPLATES.has(previous) && isListed(BUILTIN_TEMPLATES.get(previous)!)) || s.templates[previous]) ? previous : DEFAULT_HELPER_TEMPLATE_ID;
+        const was = defaultHelperTemplateIn(s);
         if (options.expected !== undefined && was !== options.expected) throw new ManagedError('stale');
         if (id === DEFAULT_HELPER_TEMPLATE_ID) delete s.defaultHelperTemplateId;
         else s.defaultHelperTemplateId = id;

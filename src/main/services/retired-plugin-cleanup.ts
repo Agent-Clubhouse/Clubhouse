@@ -1,6 +1,7 @@
 import { execFile } from 'child_process';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { RETIRED_PLUGINS } from '../../shared/retired-plugins';
 
@@ -234,9 +235,7 @@ class Cleanup {
         // A link is never read through for its manifest: it's judged by its name and marker.
         this.installs.push({ name, dir, isLink, declared: isLink ? undefined : await manifestId(dir) });
       } catch (err) { // telemetry-exempt: logged; best effort, retried next launch
-        appLog('core:plugins', 'warn', `Failed to check installed plugin folder "${name}"`, {
-          meta: { dir, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:plugins', `Failed to check installed plugin folder "${name}"`, err, { dir });
       }
     }
   }
@@ -276,9 +275,7 @@ class Cleanup {
         }
         await removeIfPresent(dir, this.result.removed);
       } catch (err) { // telemetry-exempt: logged; best effort, retried next launch
-        appLog('core:plugins', 'warn', `Failed to check installed plugin folder "${name}"`, {
-          meta: { dir, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:plugins', `Failed to check installed plugin folder "${name}"`, err, { dir });
       }
     }
   }
@@ -314,9 +311,7 @@ export async function cleanupRetiredPluginData(opts: RetiredPluginCleanupOptions
       if (cleanup.isInstalled(pluginId)) continue;
       await cleanup.removePluginStorage(pluginId);
     } catch (err) { // telemetry-exempt: logged; best effort, retried next launch
-      appLog('core:plugins', 'warn', `Failed to clean up data for retired plugin "${pluginId}"`, {
-        meta: { pluginId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:plugins', `Failed to clean up data for retired plugin "${pluginId}"`, err, { pluginId });
     }
   }
 
@@ -328,9 +323,7 @@ export async function cleanupRetiredPluginData(opts: RetiredPluginCleanupOptions
         await cleanup.removeProjectFolder(pluginId, project.path, path.join('.clubhouse', 'plugin-data', pluginId));
       }
     } catch (err) { // telemetry-exempt: logged; best effort, retried next launch
-      appLog('core:plugins', 'warn', `Failed to clean up data for retired plugin "${pluginId}"`, {
-        meta: { pluginId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:plugins', `Failed to clean up data for retired plugin "${pluginId}"`, err, { pluginId });
     }
   }
 

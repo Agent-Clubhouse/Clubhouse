@@ -397,32 +397,18 @@ function stampAttributes(
 }
 
 /**
- * Per-destination copy of a shared span. A plain object with every
- * ReadableSpan field, so exporters that spread, clone or serialize it keep
- * the stamped attributes, and other destinations keep seeing the original.
+ * Per-destination copy of a shared span, which redactSpan already made a plain
+ * object with every ReadableSpan field, so exporters that spread, clone or
+ * serialize it keep the stamped attributes, and other destinations keep seeing
+ * the original.
  */
 function stampSpan(span: ReadableSpan, stamp: DestinationStamp): ReadableSpan {
-  const spanContext = span.spanContext();
   return {
-    name: span.name,
-    kind: span.kind,
-    spanContext: () => spanContext,
-    parentSpanContext: span.parentSpanContext,
-    startTime: span.startTime,
-    endTime: span.endTime,
-    status: span.status,
+    ...span,
     attributes: stampAttributes(span.attributes, span.resource, stamp) as ReadableSpan['attributes'],
-    links: span.links,
     events: stamp.dropAttributes?.length ? span.events.map((e) => (e.attributes && stamp.dropAttributes!.some((k) => k in e.attributes!)
       ? { ...e, attributes: Object.fromEntries(Object.entries(e.attributes).filter(([k]) => !stamp.dropAttributes!.includes(k))) }
       : e)) : span.events,
-    duration: span.duration,
-    ended: span.ended,
-    resource: span.resource,
-    instrumentationScope: span.instrumentationScope,
-    droppedAttributesCount: span.droppedAttributesCount,
-    droppedEventsCount: span.droppedEventsCount,
-    droppedLinksCount: span.droppedLinksCount,
   };
 }
 

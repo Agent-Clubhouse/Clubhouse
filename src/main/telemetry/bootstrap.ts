@@ -13,6 +13,7 @@ import { adoptIdentity, deleteLocalSalt } from './local-salt';
 import * as os from 'os';
 import { telemetryInstanceId as instanceId } from './instance';
 import { app } from 'electron';
+import { logFailure } from '../services/log-failure';
 import { appLog } from '../services/log-service';
 import { ATTR } from '../../shared/telemetry/attributes';
 import {
@@ -30,7 +31,7 @@ import { isValidIdentity, type TelemetryIdentity } from './ids';
 import { deleteOfflineData, getOfflineDir, OFFLINE_PRUNE_INTERVAL_MS, pruneOfflineDir } from './offline';
 import { buildResourceAttributes, type ResourceInputs } from './resource';
 import { newChromeEnabled } from '../window-chrome';
-import { createScrubber } from './scrubber';
+import { createScrubber, thisComputer } from './scrubber';
 import {
   enabledDestinations,
   getTelemetrySettings,
@@ -289,13 +290,6 @@ async function start(token: TelemetryMutationToken, bound?: BoundTelemetryOperat
     const level = recordingLevel(destinations.map((d) => d.filter.level));
     const { startSdk } = await loadSdk();
 
-    const homeDir = os.homedir();
-    let username: string | undefined;
-    try {
-      username = os.userInfo().username;
-    } catch {
-      username = undefined;
-    }
 
     check();
     const runtime = startSdk({
@@ -303,7 +297,7 @@ async function start(token: TelemetryMutationToken, bound?: BoundTelemetryOperat
       sampleRate: normalizeSampleRate(settings.sampleRate),
       destinations,
       hashSalt: Buffer.from(identity.hashSalt, 'base64'),
-      scrub: createScrubber({ homeDir, username, hostname: os.hostname() }),
+      scrub: createScrubber(thisComputer()),
       resourceAttributes: buildResourceAttributes({
         appVersion: app.getVersion(),
         isPackaged: app.isPackaged,
@@ -416,9 +410,7 @@ export async function migrateLegacySecretsOnReady(): Promise<void> {
       appLog(LOG_NS, 'warn', 'Secure storage is unavailable: the Phase 1 telemetry secret stays in plaintext in telemetry-settings.json until it is cleared in Settings or storage becomes available');
     }
   } catch (err) {
-    appLog(LOG_NS, 'warn', 'Could not move the Phase 1 telemetry secret to secure storage', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(LOG_NS, 'Could not move the Phase 1 telemetry secret to secure storage', err);
   }
 }
 
@@ -429,9 +421,7 @@ function finishExportGraduation(graduation: NonNullable<ReturnType<typeof applyE
   if (graduation.outcome === 'off' || graduation.outcome === 'opted_out') void deleteOfflineData().catch(() => {});
   trackStartupWrite(graduation.saved).catch((err) => {
     // telemetry-exempt: logged; this run uses the migrated settings and the next launch saves again.
-    appLog(LOG_NS, 'warn', 'Could not save the telemetry export settings migration', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(LOG_NS, 'Could not save the telemetry export settings migration', err);
   });
 }
 
@@ -455,9 +445,7 @@ export function initTelemetry(): void {
   if (developerRuleSaved) {
     trackStartupWrite(developerRuleSaved).catch((err) => {
       // telemetry-exempt: logged; this run uses the migrated settings and the next launch migrates again.
-      appLog(LOG_NS, 'warn', 'Could not save the developer destination migration', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure(LOG_NS, 'Could not save the developer destination migration', err);
     });
   }
   try {

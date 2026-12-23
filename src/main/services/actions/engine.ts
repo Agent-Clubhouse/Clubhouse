@@ -336,6 +336,20 @@ const HOUR_MS = 60 * 60 * 1000;
 const BOARD_DETAILS: ReadonlySet<string> = new Set((['group_project.message_posted', 'group_project.member_joined', 'group_project.member_left', 'group_project.board_idle'] as const)
   .map((kind) => `A group project ${eventPhrase(kind)}`));
 
+/** State kept per action, dropped with the action. */
+const PER_ACTION_STATE = ['lastFiredDate', 'throttleStarts', 'hourlyStarts', 'idleFiredAt'] as const;
+
+function copyState(state: EngineState): EngineState {
+  return {
+    ...state, nextAt: { ...state.nextAt }, waits: state.waits.map((wait) => ({ ...wait })),
+    ...(state.offlineDevices && { offlineDevices: Object.fromEntries(Object.entries(state.offlineDevices).map(([id, stretch]) => [id, { ...stretch, notifiedActionIds: [...stretch.notifiedActionIds] }])) }),
+    ...(state.lastFiredDate && { lastFiredDate: { ...state.lastFiredDate } }),
+    ...(state.throttleStarts && { throttleStarts: Object.fromEntries(Object.entries(state.throttleStarts).map(([id, times]) => [id, [...times]])) }),
+    ...(state.hourlyStarts && { hourlyStarts: Object.fromEntries(Object.entries(state.hourlyStarts).map(([id, times]) => [id, [...times]])) }),
+    ...(state.idleFiredAt && { idleFiredAt: { ...state.idleFiredAt } }),
+  };
+}
+
 // ── Event matching ──────────────────────────────────────────────────────────
 
 /** One app event as the trigger kinds it can match. */
@@ -362,6 +376,15 @@ interface Occurrence {
   actionIds?: string[];
   /** A finished turn or commit replaces a no-progress deadline; a turn start keeps it. */
   progress?: boolean;
+}
+
+function occurrenceDetail(occ: Occurrence): string {
+  const branch = occ.branch === '*' ? 'many branches' : occ.branch;
+  return `${occ.subject} ${eventPhrase(occ.kind)}${branch ? ` (${branch})` : ''}`;
+}
+
+function delayMsOf(trigger: EventTrigger): number {
+  return trigger.delaySeconds !== undefined ? trigger.delaySeconds * 1000 : (trigger.delayMinutes ?? 0) * 60_000;
 }
 
 /** Whether two owners are the same person, Dispatcher, agent or Clubhouse. */
@@ -492,26 +515,12 @@ export class ActionsEngine {
     this.suspendedAt = null;
     const loaded = this.deps.storage.load();
     for (const a of loaded.actions) this.actions.set(a.id, a);
-    this.state = {
-      ...loaded.state, nextAt: { ...loaded.state.nextAt }, waits: loaded.state.waits.map((wait) => ({ ...wait })),
-      ...(loaded.state.offlineDevices && { offlineDevices: Object.fromEntries(Object.entries(loaded.state.offlineDevices).map(([id, stretch]) => [id, { ...stretch, notifiedActionIds: [...stretch.notifiedActionIds] }])) }),
-      ...(loaded.state.lastFiredDate && { lastFiredDate: { ...loaded.state.lastFiredDate } }),
-      ...(loaded.state.throttleStarts && { throttleStarts: Object.fromEntries(Object.entries(loaded.state.throttleStarts).map(([id, times]) => [id, [...times]])) }),
-      ...(loaded.state.hourlyStarts && { hourlyStarts: Object.fromEntries(Object.entries(loaded.state.hourlyStarts).map(([id, times]) => [id, [...times]])) }),
-      ...(loaded.state.idleFiredAt && { idleFiredAt: { ...loaded.state.idleFiredAt } }),
-    };
-    const dates = this.state.lastFiredDate;
-    for (const id of Object.keys(dates ?? {})) {
-      if (dates && !this.actions.has(id)) delete dates[id];
-    }
-    for (const id of Object.keys(this.state.throttleStarts ?? {})) {
-      if (!this.actions.has(id)) delete this.state.throttleStarts![id];
-    }
-    for (const id of Object.keys(this.state.hourlyStarts ?? {})) {
-      if (!this.actions.has(id)) delete this.state.hourlyStarts![id];
-    }
-    for (const id of Object.keys(this.state.idleFiredAt ?? {})) {
-      if (!this.actions.has(id)) delete this.state.idleFiredAt![id];
+    this.state = copyState(loaded.state);
+    for (const field of PER_ACTION_STATE) {
+      const byAction = this.state[field];
+      for (const id of Object.keys(byAction ?? {})) {
+        if (!this.actions.has(id)) delete byAction![id];
+      }
     }
     // Waits for actions that are gone or off are dropped.
     this.state.waits = this.state.waits.filter((w) => this.actions.get(w.actionId)?.enabled);
@@ -712,8 +721,7 @@ export class ActionsEngine {
 
   /** Whether the reader may read that agent's turns: it still exists, and its source check passes. */
   private readsAgentTurns(reader: ActionOwner, agentId: string): boolean {
-    return this.deps.facts.agentExists(agentId)
-      && !this.deps.rights.checkSource(reader, { kind: 'event', event: 'agent.turn_ended', source: { kind: 'agent', agentId } });
+    return this.deps.facts.agentExists(agentId) && this.canReadAgent(reader, agentId);
   }
 
   /**
@@ -731,7 +739,7 @@ export class ActionsEngine {
    * a current member on the group's host holding group_project.read, Ask first counting as no
    * (rights.ts). See Actions is no membership. People read everything, as before.
    */
-  private readsBoard(reader: ActionOwner, groupProjectId: string): boolean {
+  readsBoard(reader: ActionOwner, groupProjectId: string): boolean {
     if (reader.kind !== 'agent' && reader.kind !== 'dispatcher') return true;
     return !!groupProjectId && this.deps.rights.checkSource(reader, {
       kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId },
@@ -1020,10 +1028,7 @@ export class ActionsEngine {
   remove(id: string): void {
     const action = this.require(id);
     this.actions.delete(id);
-    if (this.state.lastFiredDate) delete this.state.lastFiredDate[id];
-    if (this.state.throttleStarts) delete this.state.throttleStarts[id];
-    if (this.state.hourlyStarts) delete this.state.hourlyStarts[id];
-    if (this.state.idleFiredAt) delete this.state.idleFiredAt[id];
+    for (const field of PER_ACTION_STATE) delete this.state[field]?.[id];
     this.idleVersions.delete(id);
     this.dropWaits(id);
     delete this.state.nextAt[id];
@@ -1137,13 +1142,7 @@ export class ActionsEngine {
   /** The state as it is now, detached from later changes. */
   private snapshotState(): EngineState {
     this.trimHourlyStarts();
-    return {
-      ...this.state, nextAt: { ...this.state.nextAt }, waits: this.state.waits.map((wait) => ({ ...wait })),
-      ...(this.state.offlineDevices && { offlineDevices: Object.fromEntries(Object.entries(this.state.offlineDevices).map(([id, stretch]) => [id, { ...stretch, notifiedActionIds: [...stretch.notifiedActionIds] }])) }),
-      ...(this.state.lastFiredDate && { lastFiredDate: { ...this.state.lastFiredDate } }),
-      ...(this.state.throttleStarts && { throttleStarts: Object.fromEntries(Object.entries(this.state.throttleStarts).map(([id, times]) => [id, [...times]])) }),
-      ...(this.state.hourlyStarts && { hourlyStarts: Object.fromEntries(Object.entries(this.state.hourlyStarts).map(([id, times]) => [id, [...times]])) }),
-    };
+    return copyState(this.state);
   }
 
   /** Drop starts the hourly limit no longer counts, so the saved file doesn't grow. */
@@ -1270,8 +1269,7 @@ export class ActionsEngine {
       if (event.type === 'device.offline') (this.state.offlineDevices ??= {})[id] ??= { since: this.now(), notifiedActionIds: [] };
       else {
         if (this.state.offlineDevices) delete this.state.offlineDevices[id];
-        this.dropWaitsWhere((wait) => wait.device?.id.toLowerCase() === id && this.actions.get(wait.actionId)?.trigger.kind === 'event'
-          && (this.actions.get(wait.actionId)?.trigger as EventTrigger).event === 'device.offline', true);
+        this.dropWaitsWhere((wait) => wait.device?.id.toLowerCase() === id && this.waitsFor(wait.actionId, 'device.offline'), true);
       }
       if (event.device.kind === 'computer') this.syncRemoteWaits({ id, online: event.type === 'device.online' });
       this.saveState();
@@ -1294,44 +1292,43 @@ export class ActionsEngine {
     if (event.type === 'turn.started') {
       this.lastTurnStart.set(event.agentId, event.at);
       // A new turn cancels an idle wait quietly; the next turn end starts it again.
-      this.dropWaitsWhere((w) => w.agentId === event.agentId && this.isIdleAction(w.actionId), true);
+      this.dropWaitsWhere((w) => w.agentId === event.agentId && this.waitsFor(w.actionId, 'agent.idle'), true);
     }
     if (event.type === 'agent.asleep' || event.type === 'agent.deleted') {
-      this.dropWaitsWhere((w) => w.agentId === event.agentId && this.isQueuedMessageAction(w.actionId), true);
+      this.dropWaitsWhere((w) => w.agentId === event.agentId && this.waitsFor(w.actionId, 'agent.message_queued'), true);
     }
     if (event.type === 'agent.asleep' || event.type === 'agent.deleted' || event.type === 'agent.quick_finished') {
-      this.dropWaitsWhere((w) => w.agentId === event.agentId && this.isNoProgressAction(w.actionId), false);
+      this.dropWaitsWhere((w) => w.agentId === event.agentId && this.waitsFor(w.actionId, 'agent.no_progress'), false);
     }
     const occurrences = this.occurrencesFor(event);
     const chain = event.chain ?? [];
     for (const occ of occurrences) {
       if (event.type === 'agent.deleted' && deletionWitness?.target === event.agentId) occ.deletionWitness = deletionWitness;
-      for (const action of this.list()) {
-        if (!action.enabled || action.trigger.kind !== 'event') continue;
-        if (action.trigger.event !== occ.kind) continue;
-        if (occ.actionIds && !occ.actionIds.includes(action.id)) continue;
-        if (!this.matchesSource(action.trigger, occ)) continue;
-        this.onMatch(action, action.trigger, occ, chain);
-      }
+      this.matchActions(occ, chain);
     }
     if (event.type === 'agent.deleted') this.agentDeleted(event.agentId, event.name);
+  }
+
+  private matchActions(occ: Occurrence, chain: string[]): void {
+    for (const action of this.list()) {
+      if (!action.enabled || action.trigger.kind !== 'event') continue;
+      if (action.trigger.event !== occ.kind) continue;
+      if (occ.actionIds && !occ.actionIds.includes(action.id)) continue;
+      if (!this.matchesSource(action.trigger, occ)) continue;
+      this.onMatch(action, action.trigger, occ, chain);
+    }
   }
 
   /** Snapshot state is an observation, never a fabricated turn end or outcome. */
   handleRemoteAgentState(agentId: string, value: { status: string; detailed?: string }): void {
     if (!this.started || !parseAgentAddress(agentId).machine || !this.deps.facts.agentExists(agentId)) return;
-    if (value.status !== 'running' || value.detailed !== 'idle') this.dropWaitsWhere((wait) => wait.agentId === agentId && this.isIdleAction(wait.actionId), true);
-    if (value.status !== 'running' || !['needs_permission', 'waiting_input'].includes(value.detailed ?? '')) this.dropWaitsWhere((wait) => wait.agentId === agentId && this.actions.get(wait.actionId)?.trigger.kind === 'event'
-      && (this.actions.get(wait.actionId)?.trigger as EventTrigger).event === 'agent.waiting', true);
+    if (value.status !== 'running' || value.detailed !== 'idle') this.dropWaitsWhere((wait) => wait.agentId === agentId && this.waitsFor(wait.actionId, 'agent.idle'), true);
+    if (value.status !== 'running' || !['needs_permission', 'waiting_input'].includes(value.detailed ?? '')) this.dropWaitsWhere((wait) => wait.agentId === agentId && this.waitsFor(wait.actionId, 'agent.waiting'), true);
     if (value.status !== 'running') return;
     if (value.detailed === 'needs_permission' || value.detailed === 'waiting_input') {
       this.handleEvent({ type: 'agent.waiting', agentId, via: 'hook', reason: value.detailed === 'needs_permission' ? 'permission' : 'question', at: this.now() });
     } else if (value.detailed === 'idle') {
-      for (const action of this.list()) {
-        const trigger = action.trigger;
-        const occ: Occurrence = { kind: 'agent.idle', agentId, subject: this.agentSubject(agentId) };
-        if (action.enabled && trigger.kind === 'event' && trigger.event === occ.kind && this.matchesSource(trigger, occ)) this.onMatch(action, trigger, occ, []);
-      }
+      this.matchActions({ kind: 'agent.idle', agentId, subject: this.agentSubject(agentId) }, []);
     } else if (value.detailed === 'tool_error') {
       this.handleEvent({ type: 'agent.error', agentId, via: 'hook', message: 'The paired computer reports a tool error.', at: this.now() });
     }
@@ -1372,25 +1369,21 @@ export class ActionsEngine {
     this.reconcileClock();
     if (event.status !== 'queued') {
       const all = event.reason === 'clearContext' || event.reason === 'session_close';
-      this.dropWaitsWhere((w) => this.isQueuedMessageAction(w.actionId) && w.agentId === event.agentId
+      this.dropWaitsWhere((w) => this.waitsFor(w.actionId, 'agent.message_queued') && w.agentId === event.agentId
         && (all || w.messageId === event.messageId), true);
       this.armTimer();
       return;
     }
     if (!event.messageId.trim() || event.messageId.length > 512 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(event.messageId) || !this.deps.facts.agentExists(event.agentId)) return;
-    const occ: Occurrence = {
+    this.matchActions({
       kind: 'agent.message_queued', agentId: event.agentId, messageId: event.messageId,
       projectId: this.deps.facts.agentProjectId(event.agentId), subject: this.agentSubject(event.agentId),
-    };
-    for (const action of this.list()) {
-      if (!action.enabled || action.trigger.kind !== 'event' || action.trigger.event !== occ.kind) continue;
-      if (this.matchesSource(action.trigger, occ)) this.onMatch(action, action.trigger, occ, chain);
-    }
+    }, chain);
   }
 
-  private isQueuedMessageAction(actionId: string): boolean {
+  private waitsFor(actionId: string, event: ActionEventKind): boolean {
     const trigger = this.actions.get(actionId)?.trigger;
-    return trigger?.kind === 'event' && trigger.event === 'agent.message_queued';
+    return trigger?.kind === 'event' && trigger.event === event;
   }
 
   private noteState(event: AppEvent): void {
@@ -1433,16 +1426,6 @@ export class ActionsEngine {
       default:
         return false;
     }
-  }
-
-  private isIdleAction(actionId: string): boolean {
-    const a = this.actions.get(actionId);
-    return a?.trigger.kind === 'event' && a.trigger.event === 'agent.idle';
-  }
-
-  private isNoProgressAction(actionId: string): boolean {
-    const a = this.actions.get(actionId);
-    return a?.trigger.kind === 'event' && a.trigger.event === 'agent.no_progress';
   }
 
   private agentSubject(agentId: string, fallbackName?: string): string {
@@ -1540,7 +1523,7 @@ export class ActionsEngine {
     if (trigger.event === 'group_project.board_idle') this.idleVersions.set(action.id, (this.idleVersions.get(action.id) ?? 0) + 1);
     // A refused board watch must not reveal activity through runs, coalescing records or waits (#3672).
     if (this.refusedBoardWatch(action, trigger)) return;
-    const delayMs = trigger.delaySeconds !== undefined ? trigger.delaySeconds * 1000 : (trigger.delayMinutes ?? 0) * 60_000;
+    const delayMs = delayMsOf(trigger);
     if (occ.agentId && (this.deps.facts.isQuickAgent?.(occ.agentId) || (delayMs > 0 && trigger.source.kind === 'project'))
       && !this.canReadAgent(action.owner, occ.agentId)) return;
     // A refused device watch must not reveal activity through skipped runs or pending waits.
@@ -1556,8 +1539,7 @@ export class ActionsEngine {
       this.collectTurn(action, trigger, occ, chain);
       return;
     }
-    const branchText = occ.branch === '*' ? 'many branches' : occ.branch;
-    const detail = `${occ.subject} ${eventPhrase(occ.kind)}${branchText ? ` (${branchText})` : ''}`;
+    const detail = occurrenceDetail(occ);
     this.observe(action, { type: 'trigger', trigger: 'event', event: trigger.event, delayed: delayMs > 0 });
     if (!delayMs) {
       const runTrigger: ActionRunTrigger = { kind: 'event', at: this.now(), detail,
@@ -1673,14 +1655,13 @@ export class ActionsEngine {
     // Without the activity grant, even a per-turn skipped history entry would reveal activity.
     if (refused) return;
     const anyAgent = trigger.source.kind === 'any';
-    const branchText = occ.branch === '*' ? 'many branches' : occ.branch;
     const event: ActionRunEvent = {
       at: this.now(), event: occ.kind,
       source: occ.device ? { kind: 'device', deviceId: occ.device.id, deviceKind: occ.device.kind }
         : occ.groupProjectId ? { kind: 'group_project', groupProjectId: occ.groupProjectId, ...(occ.topic && { topic: occ.topic }) }
         : occ.agentId ? { kind: 'agent', agentId: occ.agentId }
         : occ.projectId ? { kind: 'project', projectId: occ.projectId } : { kind: 'app' },
-      detail: `${occ.subject} ${eventPhrase(occ.kind)}${branchText ? ` (${branchText})` : ''}`,
+      detail: occurrenceDetail(occ),
       ...(occ.device && { device: occ.device }),
     };
     if (occ.deletionWitness) this.deletionWitnesses.set(event, occ.deletionWitness);
@@ -1899,7 +1880,7 @@ export class ActionsEngine {
       return;
     }
     if (!branchHolds || !this.conditionHolds(action, wait)) {
-      if (atLaunch || this.isNoProgressAction(action.id)) {
+      if (atLaunch || this.waitsFor(action.id, 'agent.no_progress')) {
         this.observe(action, { type: 'wait', what: 'dropped', ...(action.trigger.kind === 'event' && { event: action.trigger.event }) });
         return;
       }
@@ -1910,7 +1891,7 @@ export class ActionsEngine {
     }
     this.observe(action, { type: 'wait', what: 'fired', ...(action.trigger.kind === 'event' && { event: action.trigger.event }) });
     if (wait.agentId && action.trigger.kind === 'event' && (action.trigger.event === 'agent.idle' || action.trigger.event === 'agent.no_progress' || action.trigger.event === 'agent.waiting')) {
-      const delay = action.trigger.delaySeconds !== undefined ? action.trigger.delaySeconds * 1000 : (action.trigger.delayMinutes ?? 0) * 60_000;
+      const delay = delayMsOf(action.trigger);
       // #5505 moves dueAt across sleep while startedAt stays fixed. Recover active elapsed
       // from the remaining countdown, including ordinary timer lateness, without saved fields.
       const quietMs = Math.max(0, delay + this.now() - wait.dueAt);
@@ -2011,7 +1992,7 @@ export class ActionsEngine {
       const start = latest ?? action.createdAt;
       if ((this.state.idleFiredAt?.[action.id] ?? -1) >= start) return;
       this.state.waits = this.state.waits.filter((wait) => wait.actionId !== action.id);
-      const delay = trigger.delaySeconds !== undefined ? trigger.delaySeconds * 1000 : (trigger.delayMinutes ?? 0) * 60_000;
+      const delay = delayMsOf(trigger);
       this.state.waits.push({ actionId: action.id, startedAt: start, dueAt: start + delay, chain: [], detail: 'A group project has a quiet board' });
       this.saveState();
       this.tick();
@@ -2025,7 +2006,7 @@ export class ActionsEngine {
       const action = this.actions.get(wait.actionId);
       if (action && !this.canReadProjectWait(action, wait)) {
         this.settleWait(wait, true);
-      } else if (action && this.isQueuedMessageAction(wait.actionId) && !this.conditionHolds(action, wait)) {
+      } else if (action && this.waitsFor(wait.actionId, 'agent.message_queued') && !this.conditionHolds(action, wait)) {
         this.dropWaitsWhere((w) => w === wait, true);
       } else if (wait.pausedAt === undefined && wait.dueAt <= now) this.finishWait(wait, true);
     }

@@ -352,7 +352,7 @@ function hasActiveSetup(settings: TelemetrySettings): boolean {
   return settings.destinations.some((d) => d.enabled || couldFollow(d));
 }
 
-function withoutSuspension(settings: TelemetrySettings): TelemetrySettings {
+export function withoutSuspension(settings: TelemetrySettings): TelemetrySettings {
   const next = { ...settings };
   delete next.exportSuspended;
   return next;
@@ -432,12 +432,18 @@ const managed = createManagedSettings<TelemetrySettings>(TELEMETRY_SETTINGS as t
 
 export const getTelemetrySettings = managed.store.get;
 
+/** What the saved file means now, without recording it as this run's load. */
+function settingsFromFile(primary: Exclude<ReturnType<typeof peekStoredSettingsSync>, 'unreadable'>): TelemetrySettings {
+  const settings = migrateTelemetrySettings({ ...TELEMETRY_SETTINGS.defaults, ...(primary === 'missing' ? {} : primary) }, false);
+  return applySavedFlag(graduateExport(settings, readLegacyExportGate()), readSavedFlagState());
+}
+
 /** Same main-owned primary/opt-in resolution used by a conditional writer. */
 export function readTelemetrySettingsSnapshot(): TelemetrySettings {
   getTelemetrySettings();
   const primary = peekStoredSettingsSync(TELEMETRY_SETTINGS.filename);
   if (primary === 'unreadable') throw new Error('Telemetry settings are unavailable.');
-  return applySavedFlag(graduateExport(migrateTelemetrySettings({ ...TELEMETRY_SETTINGS.defaults, ...(primary === 'missing' ? {} : primary) }, false), readLegacyExportGate()), readSavedFlagState());
+  return settingsFromFile(primary);
 }
 
 /**
@@ -454,7 +460,7 @@ export function updateTelemetrySettings(fn: (current: TelemetrySettings) => Tele
     return managed.store.update((current) => {
       const primary = precondition ? peekStoredSettingsSync(TELEMETRY_SETTINGS.filename) : undefined;
       const base = primary && primary !== 'unreadable'
-        ? applySavedFlag(graduateExport(migrateTelemetrySettings({ ...TELEMETRY_SETTINGS.defaults, ...(primary === 'missing' ? {} : primary) }, false), readLegacyExportGate()), readSavedFlagState())
+        ? settingsFromFile(primary)
         : current;
       return { ...fn(base), developerRule: DEVELOPER_RULE, exportGraduation: EXPORT_GRADUATION };
     }, precondition);
@@ -518,6 +524,12 @@ export function legacySecrets(settings: TelemetrySettings = getTelemetrySettings
   return out;
 }
 
+export function withoutLegacyDestination(settings: TelemetrySettings): TelemetrySettings {
+  const next = { ...settings };
+  delete next.legacyDestination;
+  return next;
+}
+
 /**
  * Move a Phase 1 plaintext secret into the secret store and wipe it from
  * telemetry-settings.json. Call after `app.whenReady()`. If secure storage is
@@ -534,11 +546,7 @@ export async function migrateLegacySecrets(token?: TelemetryMutationToken): Prom
     connectionString: current.connectionString ?? legacy.connectionString,
     otlpHeaders: current.otlpHeaders ?? legacy.otlpHeaders,
   }), token ? { telemetryMutation: token, check: () => {} } : undefined);
-  await updateTelemetrySettings((s) => {
-    const next = { ...s };
-    delete next.legacyDestination;
-    return next;
-  }, token ? { telemetryMutation: token, prepare: async () => {}, check: () => {} } : undefined);
+  await updateTelemetrySettings(withoutLegacyDestination, token ? { telemetryMutation: token, prepare: async () => {}, check: () => {} } : undefined);
   return true;
 }
 

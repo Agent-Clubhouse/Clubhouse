@@ -2,23 +2,22 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import { ASSET_CATALOG_VERSION, type CatalogEntry } from '../../shared/asset-catalog-types';
+import type { CatalogEntry } from '../../shared/asset-catalog-types';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { MANAGED_PARTS_PREFIX as PREFIX, MANAGED_PARTS_LIMITS, cleanedManagedBlock, type ManagedBlock, type ManagedPartTarget, type ManagedPartChange, type ManagedPartResult } from '../../shared/remote-managed-parts';
 import { normalizedManagedSetup } from '../../shared/remote-managed-setup';
 import { createManagedSetupTarget, setupSelection } from './managed-setup-target';
 import { managedAgents } from './managed-agents';
-import { builtinPart, type ManagedPartWritePrecondition, ManagedError } from './managed-agents/service';
-import { builtinTemplates } from './managed-agents/builtins';
+import { builtinPart, type ManagedPartWritePrecondition } from './managed-agents/service';
 import { managedStateDir } from './managed-agents/state-store';
 import { assetCatalogDir } from './asset-catalog/store';
-import { nameIssues, validatePayload } from './asset-catalog/validation';
+import { validatePayload } from './asset-catalog/validation';
 import { canonicalHash } from './asset-catalog/canonical-hash';
 import * as config from './agent-config';
 import { HostOperationError } from './annex-host-operations';
+import { actionMismatch, checkedHead, checkedLibrary, checkPartName, jsonHash as hash, notApplied, partUse, setupRefusal } from './managed-library-source';
 import { isRecord } from '../../shared/records';
 const fail = (code: string): never => { throw new HostOperationError(`${PREFIX}_${code}`); };
-const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const same = (a: fs.BigIntStats, b: fs.BigIntStats) => a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 /** Original aliases are allowed as locally. Observe their actual objects rather than introducing a link refusal. */
 function parents(file: string) {
@@ -76,43 +75,31 @@ export type ManagedPartSourceDeps = typeof defaults;
 export function createManagedPartSource(overrides: Partial<ManagedPartSourceDeps> = {}) {
   const deps = { ...defaults, ...overrides };
   return async (target: ManagedPartTarget, current: () => void) => {
-    const selected = await deps.target({ projectId: target.projectId, agentId: target.agentId }, current).catch(error => {
-      if (error instanceof HostOperationError && error.code.startsWith('managed_setup_')) return fail(error.code.slice('managed_setup_'.length));
-      throw error;
-    });
+    const selected = await deps.target({ projectId: target.projectId, agentId: target.agentId }, current).catch(error => setupRefusal(fail, error));
     try {
       const catalogFile = path.join(deps.catalogDir(), 'catalog.json'), stateFile = path.join(deps.stateDir(), 'state.json');
       let catalog = read(catalogFile, 4 * 1024 * 1024), metadata = read(stateFile, 4 * 1024 * 1024, true);
-      const index = catalog.value;
-      if (!isRecord(index) || (index.version !== 2 && index.version !== ASSET_CATALOG_VERSION) || !isRecord(index.assets)) return fail('unavailable');
-      const state = metadata.value;
-      if (state !== null && (!isRecord(state) || state.version !== 1 || state.parts !== undefined && !isRecord(state.parts) || state.templates !== undefined && !isRecord(state.templates))) return fail('unavailable');
-      const metaParts = state && isRecord(state) && isRecord(state.parts) ? state.parts : {};
+      const library = checkedLibrary(fail, catalog.value, metadata.value);
       let part: ManagedBlock | null = null, contentReceipt: ReturnType<typeof read> | undefined;
       if (target.partId) {
-        const entry = index.assets[target.partId];
-        if (!isRecord(entry) || entry.id !== target.partId || entry.kind !== 'block' || entry.deletedAt || !Number.isSafeInteger(entry.headRevision) || Number(entry.headRevision) < 1
-          || !isRecord(entry.source) || !Array.isArray(entry.revisions)) return fail('target_unavailable');
-        const heads = entry.revisions.filter(r => isRecord(r) && r.revision === entry.headRevision);
-        if (heads.length !== 1 || !isRecord(heads[0])) return fail('unavailable');
-        contentReceipt = read(path.join(deps.catalogDir(), 'revisions', target.partId, `${entry.headRevision}.json`), 6 * MANAGED_PARTS_LIMITS.blockBytes + 4096);
+        const head = checkedHead(fail, library.assets, target.partId, 'block');
+        contentReceipt = read(path.join(deps.catalogDir(), 'revisions', target.partId, `${head.revision}.json`), 6 * MANAGED_PARTS_LIMITS.blockBytes + 4096);
         const payload = contentReceipt.value;
-        if (!isRecord(payload) || payload.assetId !== target.partId || payload.revision !== entry.headRevision || !isRecord(payload.payload)
+        if (!isRecord(payload) || payload.assetId !== target.partId || payload.revision !== head.revision || !isRecord(payload.payload)
           || typeof payload.payload.content !== 'string' || Buffer.byteLength(payload.payload.content) > MANAGED_PARTS_LIMITS.blockBytes
-          || canonicalHash(payload.payload) !== heads[0].contentHash) return fail('unavailable');
-        const meta = metaParts[target.partId] ?? {};
+          || canonicalHash(payload.payload) !== head.contentHash) return fail('unavailable');
+        const meta = library.parts[target.partId] ?? {};
         if (!isRecord(meta)) return fail('unavailable');
-        const origin = typeof meta.forkedFrom === 'string' ? index.assets[meta.forkedFrom] : undefined;
-        part = { id: target.partId, name: entry.name as string, revision: entry.headRevision as number, builtin: entry.source.kind === 'builtin',
-          description: entry.source.kind === 'builtin' ? builtinPart(target.partId)?.description ?? '' : (meta.description ?? '') as string,
+        const origin = typeof meta.forkedFrom === 'string' ? library.assets[meta.forkedFrom] : undefined;
+        part = { id: target.partId, name: head.name, revision: head.revision, builtin: head.builtin,
+          description: head.builtin ? builtinPart(target.partId)?.description ?? '' : (meta.description ?? '') as string,
           content: payload.payload.content,
           ...(typeof meta.forkedFrom === 'string' && isRecord(origin) && !origin.deletedAt && ['block', 'skill', 'mcp'].includes(String(origin.kind)) && { forkedFrom: meta.forkedFrom }) };
       }
-      const consumers = target.partId ? (await deps.consumers(target.partId)).map(c => ({ name: c.agentName, project: c.projectName, running: c.running })) : [];
-      const templates = target.partId ? [...builtinTemplates(), ...Object.values(state && isRecord(state) ? (state.templates ?? {}) as Record<string, unknown> : {})].filter(t => isRecord(t) && isRecord(t.setup) && Array.isArray(t.setup.blocks) && t.setup.blocks.includes(target.partId)).map(t => (t as { name: string }).name) : [];
+      const { consumers, templates } = await partUse(target.partId, 'blocks', library.templates, deps.consumers);
       const targetCurrent = (commit: boolean) => {
         try { if (commit) selected.targetCommitCurrent(); else selected.targetPublicationCurrent(); }
-        catch (error) { if (error instanceof HostOperationError && error.code.startsWith('managed_setup_')) return fail(error.code.slice('managed_setup_'.length)); throw error; }
+        catch (error) { return setupRefusal(fail, error); }
       };
       const publicationCurrent = () => { targetCurrent(false); catalog.current(); metadata.current(); contentReceipt?.current(); };
       const commitCurrent = () => { current(); targetCurrent(true); catalog.current(); metadata.current(); contentReceipt?.current(); };
@@ -120,15 +107,11 @@ export function createManagedPartSource(overrides: Partial<ManagedPartSourceDeps
       const revision = hash([selected.revision, catalog.stamp, metadata.stamp, contentReceipt?.stamp]);
       return { revision, part, consumers, templates, selected: !!target.partId && selected.setup.blocks.includes(target.partId), publicationCurrent, close: selected.close,
         validate(change: ManagedPartChange) {
-          if (change.action === 'create' && part || change.action !== 'create' && !part || change.action === 'update' && part?.builtin || change.action === 'back_to_shared' && !part?.forkedFrom) return fail('invalid');
+          if (actionMismatch(change.action, part)) return fail('invalid');
           if (change.draft) {
             const next = cleanedManagedBlock(change.draft);
             if (!validatePayload('block', { content: next.content }).ok) return fail('invalid');
-            if (change.action === 'create' || next.name !== part?.name) {
-              if (nameIssues(next.name).length) return fail('invalid');
-              if (Object.values(index.assets as Record<string, unknown>).some(e => isRecord(e) && e.kind === 'block' && !e.deletedAt && e.id !== target.partId
-                && !(isRecord(e.source) && e.source.kind === 'builtin' && builtinPart(e.id as string)?.retired) && typeof e.name === 'string' && e.name.toLowerCase() === next.name.toLowerCase())) return fail('name_taken');
-            }
+            if (change.action === 'create' || next.name !== part?.name) checkPartName(fail, library.assets, 'block', next.name, target.partId);
             return next;
           }
           return { name: part!.name, description: part!.description, content: part!.content };
@@ -185,9 +168,7 @@ export function createManagedPartSource(overrides: Partial<ManagedPartSourceDeps
               else await service.backToShared({ projectPath: selected.projectPath, agentId: target.agentId, id: part!.id }, precondition);
             } catch (error) {
               if (!touched && !accepted && !setupChecked) {
-                if (error instanceof HostOperationError) throw error;
-                if (error instanceof ManagedError) return fail(error.code === 'stale' ? 'stale' : 'invalid');
-                return fail('not_applied');
+                return notApplied(fail, error);
               }
               return { applied: accepted || setupAccepted ? true : null, result: result(false), error: `${PREFIX}_partial_or_unknown` };
             }

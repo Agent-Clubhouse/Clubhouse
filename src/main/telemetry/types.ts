@@ -4,7 +4,6 @@
  * bundle and must not pull the SDK chunk in.
  */
 import type {
-  ERROR_TYPES,
   EventName,
   MetricName,
   Outcome,
@@ -12,27 +11,12 @@ import type {
   TelAttr,
   TelemetryLevel,
 } from '../../shared/telemetry/attributes';
+import type { ErrorType, FlowExtras, FlowOptions, SpanHandle } from '../../shared/telemetry/flow';
 import { stableErrorTypeName } from '../../shared/telemetry/error-type-name';
 import type { PreviewItem } from './preview-tee';
 
-export type ErrorType = (typeof ERROR_TYPES)[number];
-
-export interface SpanHandle {
-  set(...attrs: TelAttr[]): void;
-}
-
-export interface FlowOptions {
-  attrs?: TelAttr[];
-  /** Marks the flow `cancelled` if it aborts before `fn` settles. */
-  signal?: AbortSignal;
-}
-
-/** Return-value classification for flows that fail without throwing. */
-export type Classification = 'ok' | { error: ErrorType } | { outcome: Exclude<Outcome, 'error'> };
-
-export interface FlowExtras<T> {
-  classify?: (result: Awaited<T>) => Classification;
-}
+export { NOOP_SPAN } from '../../shared/telemetry/flow';
+export type { Classification, ErrorType, FlowExtras, FlowOptions, SpanHandle } from '../../shared/telemetry/flow';
 
 /** Bridged appLog records keep their level (spec §6.6); events default to info. */
 export type EventSeverity = 'info' | 'warn' | 'error' | 'fatal';
@@ -155,8 +139,6 @@ export interface LocalTelemetrySink {
   /** Write what is queued synchronously, for an OS shutdown that won't wait (#2335). */
   flushSync?(): void;
 }
-
-export const NOOP_SPAN: SpanHandle = { set: () => {} };
 
 const ERROR_TYPE_TAG = Symbol.for('clubhouse.telemetry.error_type');
 

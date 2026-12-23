@@ -20,6 +20,7 @@ import type { ManagedHookFinalPlan } from '../../../shared/managed-hook-types';
  *   always-on rules) and refuses overflow (> 24,000 bytes) without truncation.
  */
 import type {
+  CatalogEntry,
   HookAssetPayload,
   ManagedPluginConstituent,
   ManagedPluginPayload,
@@ -32,7 +33,10 @@ import {
   type AntigravityByteBudgetContribution,
   type AntigravityByteBudgetPreview,
   type ExecutionPlanDigest,
+  type ManagedAgentSetup,
   type ManagedMcpContent,
+  type ManagedPartContent,
+  type ManagedPartKind,
   type ManagedPluginConstituentReceipt,
   type ManagedPluginProjectionReason,
   type ManagedPluginProjectionReasonCode,
@@ -110,6 +114,36 @@ export interface StandaloneMcpInput {
   builtin: boolean;
   content: ManagedMcpContent;
   droppedEnvValues: string[];
+}
+
+interface PartHead {
+  entry: CatalogEntry;
+  content: ManagedPartContent;
+  droppedEnvValues: string[];
+  fromRetiredBuiltin?: true;
+}
+
+/** A setup's own parts as the projection takes them, with the ids `headOf` has no part of that kind for. */
+export async function loadStandaloneParts(
+  setup: Pick<ManagedAgentSetup, 'blocks' | 'skills' | 'mcps'>,
+  headOf: (id: string, kind: ManagedPartKind) => Promise<PartHead | null>,
+): Promise<{ blocks: StandaloneBlockInput[]; skills: StandaloneSkillInput[]; mcps: StandaloneMcpInput[]; missing: string[] }> {
+  const blocks: StandaloneBlockInput[] = [];
+  const skills: StandaloneSkillInput[] = [];
+  const mcps: StandaloneMcpInput[] = [];
+  const missing: string[] = [];
+  for (const [kind, ids] of [['block', setup.blocks], ['skill', setup.skills], ['mcp', setup.mcps]] as const) {
+    for (const id of ids) {
+      const head = await headOf(id, kind);
+      if (!head || head.content.kind !== kind) { missing.push(id); continue; }
+      const { entry, content } = head;
+      const part = { id, name: entry.name, revision: entry.headRevision, builtin: entry.source.kind === 'builtin' };
+      if (content.kind === 'block') blocks.push({ ...part, content: content.content });
+      else if (content.kind === 'skill') skills.push({ ...part, ...(head.fromRetiredBuiltin && { retiredCopy: true as const }), content });
+      else mcps.push({ ...part, content, droppedEnvValues: head.droppedEnvValues });
+    }
+  }
+  return { blocks, skills, mcps, missing };
 }
 
 export interface ProjectedBlock extends StandaloneBlockInput {

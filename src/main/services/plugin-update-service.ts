@@ -97,6 +97,7 @@ function broadcastStatus(): void {
 function clearUpdating(pluginId: string): void {
   const { [pluginId]: _, ...restUpdating } = status.updating;
   status = { ...status, updating: restUpdating };
+  broadcastStatus();
 }
 
 // ---------------------------------------------------------------------------
@@ -272,7 +273,6 @@ async function updatePluginNow(pluginId: string): Promise<PluginUpdateResult> {
 
     if (!result.success) {
       clearUpdating(pluginId);
-      broadcastStatus();
       return { success: false, pluginId, error: result.error };
     }
 
@@ -288,7 +288,6 @@ async function updatePluginNow(pluginId: string): Promise<PluginUpdateResult> {
 
     // The renderer handles the hot-reload
     clearUpdating(pluginId);
-    broadcastStatus();
 
     appLog('marketplace:updates', 'info', `Plugin ${pluginId} updated to ${updateInfo.latestVersion}`);
 
@@ -298,7 +297,6 @@ async function updatePluginNow(pluginId: string): Promise<PluginUpdateResult> {
     appLog('marketplace:updates', 'error', `Failed to update plugin ${pluginId}: ${msg}`);
 
     clearUpdating(pluginId);
-    broadcastStatus();
 
     return { success: false, pluginId, error: msg };
   }
