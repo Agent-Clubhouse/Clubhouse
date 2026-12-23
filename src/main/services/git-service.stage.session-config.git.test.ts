@@ -175,15 +175,16 @@ describe('Stage all in less usual repositories', () => {
     expect(git('ls-files', '--unmerged')).toBe('');
   });
 
-  it('keeps a staged file marked skip-worktree by hand and missing from disk', async () => {
-    write('.mcp.json', ONLY_MINE); git('add', '-A'); git('update-index', '--skip-worktree', '.mcp.json');
+  it.each([['skip-worktree', 'S'], ['assume-unchanged', 'h']])('keeps a staged file marked %s by hand and missing from disk', async (mark, tag) => {
+    write('.mcp.json', ONLY_MINE); git('add', '-A'); git('update-index', `--${mark}`, '.mcp.json');
     fs.rmSync(path.join(repo, '.mcp.json'));
     expect(await stageAll(repo)).toMatchObject({ ok: true });
     expect(servers(':.mcp.json')).toEqual({ mine: MINE });
-    write('.github/mcp.json', BOTH); git('add', '.github/mcp.json'); git('update-index', '--skip-worktree', '.github/mcp.json');
+    write('.github/mcp.json', BOTH); git('add', '.github/mcp.json'); git('update-index', `--${mark}`, '.github/mcp.json');
     fs.rmSync(path.join(repo, '.github/mcp.json'));
     expect(await stageAll(repo)).toMatchObject({ ok: true });
     expect(servers(':.github/mcp.json')).toEqual({ mine: MINE });
+    expect(git('ls-files', '-v', '.github/mcp.json')).toBe(`${tag} .github/mcp.json`);
     expect(git('diff', '--name-only')).toBe('');
   });
 

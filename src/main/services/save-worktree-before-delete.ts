@@ -15,6 +15,7 @@ import {
 import {
   CONFLICT_CODES,
   assertRegularTreeEntry,
+  indexMarkOptions,
   parseStatusZ,
   parseTreeEntry,
   readSessionConfigDiskFile,
@@ -369,9 +370,10 @@ export async function saveWorktreeBeforeDelete(
       const oid = op.kind === 'restore-head'
         ? op.oid
         : (await explained(stageFailure, () => runGit(['hash-object', '-w', '--stdin'], wt, { input: op.content }))).trim();
-      // A new entry loses the skip-worktree mark, and a file left out of the worktree would then look deleted.
-      const skipped = (await stageLiteral(['ls-files', '-t', '-z', '--', op.path])).startsWith('S ');
-      await stageLiteral(['update-index', '--add', '--cacheinfo', `${op.mode},${oid},${op.path}`, ...(skipped ? ['--skip-worktree', '--', op.path] : [])]);
+      // A new entry loses its marks, and a file left out of the worktree would then look deleted.
+      const marks = indexMarkOptions(await stageLiteral(['ls-files', '-v', '-z', '--', op.path]));
+      await stageLiteral(['update-index', '--add', '--cacheinfo', `${op.mode},${oid},${op.path}`]);
+      for (const mark of marks) await stageLiteral(['update-index', mark, '--', op.path]);
     }
   }
 

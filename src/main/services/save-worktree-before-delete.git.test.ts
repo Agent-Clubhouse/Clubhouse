@@ -152,11 +152,11 @@ describe('session config git left out of the worktree', () => {
     kept('.mcp.json');
   });
 
-  it('keeps a staged version and still takes Clubhouse’s entries out of one', async () => {
+  it.each([[['skip-worktree']], [['assume-unchanged']], [['skip-worktree', 'assume-unchanged']]])('keeps a staged version marked %s and still takes Clubhouse’s entries out of one', async (marks) => {
     committed();
     const next = MINE.replace('user-mcp', 'next');
     write('out/.mcp.json', next); write('.mcp.json', BOTH); git('add', '-A');
-    for (const rel of ['out/.mcp.json', '.mcp.json']) { git('update-index', '--skip-worktree', rel); fs.rmSync(path.join(wt, rel)); }
+    for (const rel of ['out/.mcp.json', '.mcp.json']) { for (const mark of marks) git('update-index', `--${mark}`, rel); fs.rmSync(path.join(wt, rel)); }
     expect(await save()).toEqual({ committed: true, pushed: false });
     expect(git('show', 'HEAD:out/.mcp.json')).toBe(next); kept('.mcp.json');
     expect(git('status', '--porcelain')).toBe('');

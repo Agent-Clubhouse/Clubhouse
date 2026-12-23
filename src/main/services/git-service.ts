@@ -24,6 +24,7 @@ import {
 } from './clubhouse-session-config';
 import {
   CONFLICT_CODES,
+  indexMarkOptions,
   parseStatusZ,
   readIndexEntries as readGitIndexEntries,
   readSessionConfigDiskFile,
@@ -780,9 +781,9 @@ async function stageOwnChanges(op: GitOp, dirPath: string, filePath?: string): P
       else {
         const head = await readTreeBlob(sessionGit(topRoot), 'HEAD', step.path);
         const oid = step.kind === 'content' ? await writeBlobFor(topRoot, step.path, step.content, op) : head.oid;
-        // A new entry loses the skip-worktree mark, and a file left out of the worktree would then look deleted.
-        const skipped = (await gitExec(['ls-files', '-t', '-z', '--', step.path], topRoot, undefined, op, undefined, true)).startsWith('S ');
-        commands.push(['update-index', '--add', '--cacheinfo', `${head?.mode ?? '100644'},${oid},${step.path}`, ...(skipped ? ['--skip-worktree', '--', step.path] : [])]);
+        // A new entry loses its marks, and a file left out of the worktree would then look deleted.
+        const marks = indexMarkOptions(await gitExec(['ls-files', '-v', '-z', '--', step.path], topRoot, undefined, op, undefined, true));
+        commands.push(['update-index', '--add', '--cacheinfo', `${head?.mode ?? '100644'},${oid},${step.path}`], ...marks.map((mark) => ['update-index', mark, '--', step.path]));
       }
     }
     if (refused.length > 0) commands.push(['add', '--', ...refused]);

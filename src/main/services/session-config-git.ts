@@ -117,6 +117,14 @@ export async function readIndexEntries(git: Pick<SessionConfigGit, 'text'>, rel:
   return entries;
 }
 
+/**
+ * The `git update-index` options that give an entry the marks in its
+ * `git ls-files -v` row. Each needs a command of its own: git takes only the last.
+ */
+export function indexMarkOptions(row: string): string[] {
+  return [...(/^S/i.test(row) ? ['--skip-worktree'] : []), ...(/^[a-z]/.test(row) ? ['--assume-unchanged'] : [])];
+}
+
 /** `readIndexEntries`, failing closed when git can't say. */
 export async function readSessionConfigIndexEntries(git: SessionConfigGit, rel: string): Promise<IndexEntry[]> {
   try {
