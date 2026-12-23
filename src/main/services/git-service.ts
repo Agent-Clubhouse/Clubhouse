@@ -15,14 +15,22 @@ import { readOnlyTextDiff } from '../../shared/read-only-diff';
 import {
   MAX_SESSION_CONFIG_BYTES,
   SessionConfigRefusalError,
-  filterSessionConfigSide,
+  filterSessionConfigSideOrThrow,
   isSessionConfigPath,
   normalizeSessionConfigPath,
-  reconcileSessionConfigDiff,
+  reconcileSessionConfigDiffOrThrow,
 } from './clubhouse-session-config';
-
-// Conflict status codes from git porcelain format
-const CONFLICT_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+import {
+  CONFLICT_CODES,
+  parseStatusZ,
+  readIndexEntries as readGitIndexEntries,
+  readSessionConfigDiskFile,
+  readSessionConfigIndexEntries,
+  readSessionConfigTreeBlob as readTreeBlob,
+  withinPath,
+  type IndexEntry,
+  type SessionConfigGit,
+} from './session-config-git';
 
 /** Reject branch names that could be misinterpreted as git flags or contain dangerous chars. */
 function validateBranchName(name: string): void {
@@ -39,11 +47,6 @@ function validateRemoteName(name: string): void {
   if (!name || name.startsWith('-') || name.includes('\0') || /\s/.test(name)) {
     throw new Error('Invalid remote name');
   }
-}
-
-/** Separator-strict path containment check. */
-function withinPath(root: string, target: string): boolean {
-  return target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 }
 
 /** Validate an optional POSIX subfolder prefix (e.g. 'sub' or 'a/b') before passing as a git pathspec. */
@@ -76,38 +79,6 @@ function validateFilePath(filePath: string): void {
   if (filePath.includes('\0')) {
     throw new Error('Invalid file path: must not contain null bytes');
   }
-}
-
-/** One `git status --porcelain=v1 -z` entry: its two status columns, its path and, for a rename or copy, the path it came from. */
-export interface StatusZEntry {
-  x: string;
-  y: string;
-  path: string;
-  origPath?: string;
-}
-
-/**
- * Parse `git status --porcelain=v1 -z` (#4458). Each entry is `XY path`, ended
- * by NUL, with no quoting, so a name with spaces, quotes or non-ASCII is
- * given exactly. A rename or copy is followed by its original path in a field
- * of its own: the new path comes first.
- */
-export function parseStatusZ(output: string): StatusZEntry[] {
-  const fields = output.split('\0');
-  const entries: StatusZEntry[] = [];
-  for (let i = 0; i < fields.length; i++) {
-    const field = fields[i];
-    if (field.length < 4 || field[2] !== ' ') continue;
-    const x = field[0];
-    const y = field[1];
-    const entry: StatusZEntry = { x, y, path: field.slice(3) };
-    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
-      const orig = fields[++i];
-      if (orig) entry.origPath = orig;
-    }
-    entries.push(entry);
-  }
-  return entries;
 }
 
 /** Normalize a repo-relative file path to POSIX separators without leading `./`. */
@@ -188,73 +159,32 @@ function coalesceGitRead(
   return running.queued;
 }
 
-function gitExecBuffer(
-  args: string[],
-  cwd: string,
-  timeout = 10000,
-  op: GitOp = 'other',
-  maxBuffer = MAX_SESSION_CONFIG_BYTES + 1024,
-  literalPathspecs = false,
-): Promise<Buffer> {
+/** A blob's raw bytes, up to just over the session config size limit. */
+function readBlobBytes(cwd: string, oid: string): Promise<Buffer> {
   const startMs = Date.now();
   return new Promise<Buffer>((resolve, reject) => {
-    const opts = {
-      cwd,
-      encoding: 'buffer' as const,
-      timeout,
-      maxBuffer,
-      ...(literalPathspecs ? { env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' } } : {}),
-    };
-    nodeExecFile('git', args, opts, (error, stdout, stderr) => {
-      if (isTelemetryActive()) tel.count('clubhouse.git.subprocess.duration', (Date.now() - startMs) / 1000, [ATTR.gitOp(op)]);
-      if (error) {
-        (error as NodeJS.ErrnoException & { stderr?: Buffer | string }).stderr = stderr;
-        reject(error);
-      } else {
-        resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
-      }
+    const opts = { cwd, encoding: 'buffer' as const, timeout: 10000, maxBuffer: MAX_SESSION_CONFIG_BYTES + 1024 };
+    nodeExecFile('git', ['cat-file', 'blob', oid], opts, (error, stdout) => {
+      if (isTelemetryActive()) tel.count('clubhouse.git.subprocess.duration', (Date.now() - startMs) / 1000, [ATTR.gitOp('diff')]);
+      if (error) reject(error);
+      else resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
     });
   });
 }
+
+const sessionGit = (cwd: string): SessionConfigGit => ({
+  text: (args) => gitExec(args, cwd, undefined, 'diff', undefined, true),
+  blob: (oid) => readBlobBytes(cwd, oid),
+  hasCommit: async (ref) => (await resolveTreeCommit(cwd, ref)) !== null,
+});
 
 async function resolveRepoTopRoot(dirPath: string, op: GitOp): Promise<string> {
   const top = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, op);
   return top && path.isAbsolute(top) ? top : dirPath;
 }
 
-/**
- * Safely read a session config blob at `ref:repoRel` with pre-read size and mode
- * checks so malformed, oversized, symlink, or binary objects fail closed.
- * Returns `null` when `ref` or `repoRel` does not exist in that tree.
- */
 async function readSessionConfigTreeBlob(gitCwd: string, ref: string, repoRel: string): Promise<Buffer | null> {
-  let raw: string;
-  try {
-    raw = await gitExec(['ls-tree', '-z', '-l', ref, '--', repoRel], gitCwd, undefined, 'diff', undefined, true);
-  } catch {
-    // Missing revision (e.g. unborn HEAD or root commit's parent) means absent; anything else fails closed.
-    const resolved = await resolveTreeCommit(gitCwd, ref);
-    if (!resolved) return null;
-    throw new SessionConfigRefusalError('session_config_git_read_failed', repoRel);
-  }
-  const items = raw.split('\0').filter(Boolean);
-  if (items.length === 0) return null;
-  const match = /^(\d+) (blob|tree|commit) ([0-9a-f]{40,64})\s+(\d+|-)\t([\s\S]+)$/.exec(items[0]);
-  if (!match || match[5] !== repoRel) {
-    throw new SessionConfigRefusalError('session_config_unsupported_mode', repoRel);
-  }
-  if (match[2] !== 'blob' || (match[1] !== '100644' && match[1] !== '100755')) {
-    throw new SessionConfigRefusalError('session_config_unsupported_mode', repoRel);
-  }
-  const size = Number(match[4]);
-  if (!Number.isSafeInteger(size) || size > MAX_SESSION_CONFIG_BYTES) {
-    throw new SessionConfigRefusalError('session_config_too_large', repoRel);
-  }
-  try {
-    return await gitExecBuffer(['cat-file', 'blob', match[3]], gitCwd, undefined, 'diff', MAX_SESSION_CONFIG_BYTES + 1024);
-  } catch {
-    throw new SessionConfigRefusalError('session_config_git_read_failed', repoRel);
-  }
+  return (await readTreeBlob(sessionGit(gitCwd), ref, repoRel))?.raw ?? null;
 }
 
 /**
@@ -262,12 +192,7 @@ async function readSessionConfigTreeBlob(gitCwd: string, ref: string, repoRel: s
  * Refuses conflicted, symlink, non-regular, or oversized entries before reading.
  */
 async function readSessionConfigIndexBlob(gitCwd: string, repoRel: string): Promise<Buffer | null> {
-  let entries: Awaited<ReturnType<typeof readIndexEntries>>;
-  try {
-    entries = await readIndexEntries(gitCwd, repoRel);
-  } catch {
-    throw new SessionConfigRefusalError('session_config_git_read_failed', repoRel);
-  }
+  const entries = await readSessionConfigIndexEntries(sessionGit(gitCwd), repoRel);
   if (entries.length === 0) return null;
   if (entries.length > 1 || entries[0].stage !== '0') {
     throw new SessionConfigRefusalError('session_config_conflicted', repoRel);
@@ -285,50 +210,14 @@ async function readSessionConfigIndexBlob(gitCwd: string, repoRel: string): Prom
     throw new SessionConfigRefusalError('session_config_too_large', repoRel);
   }
   try {
-    return await gitExecBuffer(['cat-file', 'blob', entries[0].oid], gitCwd, undefined, 'diff', MAX_SESSION_CONFIG_BYTES + 1024);
+    return await readBlobBytes(gitCwd, entries[0].oid);
   } catch {
     throw new SessionConfigRefusalError('session_config_git_read_failed', repoRel);
   }
 }
 
-/**
- * Safely read a session config file from the working tree on disk.
- * Refuses symlinks, non-regular files, escapes outside `workRoot`, or >2 MiB files.
- */
 async function readSessionConfigWorkingBlob(workRoot: string, repoRel: string): Promise<Buffer | null> {
-  const full = path.join(workRoot, ...repoRel.split('/'));
-  let stat: fs.Stats;
-  try {
-    stat = await fs.promises.lstat(full);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
-    throw new SessionConfigRefusalError('session_config_unreadable', repoRel);
-  }
-  if (stat.isSymbolicLink()) {
-    throw new SessionConfigRefusalError('session_config_symlink', repoRel);
-  }
-  if (!stat.isFile()) {
-    throw new SessionConfigRefusalError('session_config_unsupported_type', repoRel);
-  }
-  try {
-    const [realRoot, realFull] = await Promise.all([fs.promises.realpath(workRoot), fs.promises.realpath(full)]);
-    if (!withinPath(realRoot, realFull)) {
-      throw new SessionConfigRefusalError('session_config_outside_worktree', repoRel);
-    }
-  } catch (err) {
-    if (err instanceof SessionConfigRefusalError) throw err;
-    throw new SessionConfigRefusalError('session_config_unreadable', repoRel);
-  }
-  if (stat.size > MAX_SESSION_CONFIG_BYTES) {
-    throw new SessionConfigRefusalError('session_config_too_large', repoRel);
-  }
-  try {
-    const raw = await fs.promises.readFile(full);
-    return Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8');
-  } catch {
-    throw new SessionConfigRefusalError('session_config_unreadable', repoRel);
-  }
+  return (await readSessionConfigDiskFile(workRoot, repoRel))?.raw ?? null;
 }
 
 /**
@@ -350,14 +239,10 @@ async function classifyStatusSessionConfigRow(
   if (origRel && isSessionConfigPath(origRel) && !isSessionConfigPath(rel)) {
     // Renamed out of a session config path: verify the destination carries no unclassifiable/session config.
     if (x !== ' ' && x !== '?') {
-      const idx = await readSessionConfigIndexBlob(topRoot, rel);
-      const checked = filterSessionConfigSide(origRel, idx);
-      if (checked.kind === 'refuse') throw new SessionConfigRefusalError(checked.reason, rel);
+      filterSessionConfigSideOrThrow(origRel, await readSessionConfigIndexBlob(topRoot, rel), rel);
     }
     if (y !== ' ') {
-      const work = await readSessionConfigWorkingBlob(topRoot, rel);
-      const checked = filterSessionConfigSide(origRel, work);
-      if (checked.kind === 'refuse') throw new SessionConfigRefusalError(checked.reason, rel);
+      filterSessionConfigSideOrThrow(origRel, await readSessionConfigWorkingBlob(topRoot, rel), rel);
     }
     return true;
   }
@@ -367,15 +252,11 @@ async function classifyStatusSessionConfigRow(
 
   if (x !== ' ' && x !== '?') {
     const indexRaw = await readSessionConfigIndexBlob(topRoot, rel);
-    const indexDiff = reconcileSessionConfigDiff(rel, headRaw, indexRaw);
-    if (indexDiff.kind === 'refuse') throw new SessionConfigRefusalError(indexDiff.reason, rel);
-    if (indexDiff.changed) hasRealChange = true;
+    if (reconcileSessionConfigDiffOrThrow(rel, headRaw, indexRaw).changed) hasRealChange = true;
   }
   if (y !== ' ') {
     const workingRaw = await readSessionConfigWorkingBlob(topRoot, rel);
-    const workingDiff = reconcileSessionConfigDiff(rel, headRaw, workingRaw);
-    if (workingDiff.kind === 'refuse') throw new SessionConfigRefusalError(workingDiff.reason, rel);
-    if (workingDiff.changed) hasRealChange = true;
+    if (reconcileSessionConfigDiffOrThrow(rel, headRaw, workingRaw).changed) hasRealChange = true;
   }
   return hasRealChange;
 }
@@ -892,10 +773,7 @@ async function readFileDiff(
     } else {
       modifiedRaw = await readSessionConfigWorkingBlob(target.workRoot, target.repoRel);
     }
-    const reconciled = reconcileSessionConfigDiff(target.repoRel, originalRaw, modifiedRaw);
-    if (reconciled.kind === 'refuse') {
-      throw new SessionConfigRefusalError(reconciled.reason, target.repoRel);
-    }
+    const reconciled = reconcileSessionConfigDiffOrThrow(target.repoRel, originalRaw, modifiedRaw);
     return { original: reconciled.original, modified: reconciled.modified };
   }
 
@@ -945,8 +823,7 @@ async function readFileDiff(
         const realRel = path.relative(realRoot, realFull).replace(/\\/g, '/');
         if (isSessionConfigPath(realRel)) {
           const raw = await readSessionConfigWorkingBlob(realRoot, realRel);
-          const filtered = filterSessionConfigSide(realRel, raw);
-          if (filtered.kind === 'refuse') throw new SessionConfigRefusalError(filtered.reason, realRel);
+          const filtered = filterSessionConfigSideOrThrow(realRel, raw);
           modified = filtered.kind === 'unchanged' || filtered.kind === 'replace' ? filtered.content : '';
           return { original, modified };
         }
@@ -1101,18 +978,14 @@ async function readCommit(dirPath: string, hash: string, pathPrefix?: string): P
     const beforeRaw = await readSessionConfigTreeBlob(topRoot, `${hash}^`, beforeTarget);
     const afterRaw = await readSessionConfigTreeBlob(topRoot, hash, entry.path);
     if (pathIsSession && (!entry.origPath || origIsSession)) {
-      const reconciled = reconcileSessionConfigDiff(entry.path, beforeRaw, afterRaw);
-      if (reconciled.kind === 'refuse') {
-        throw new SessionConfigRefusalError(reconciled.reason, entry.path);
-      }
+      const reconciled = reconcileSessionConfigDiffOrThrow(entry.path, beforeRaw, afterRaw);
       if (!reconciled.changed) continue;
       files.push(entry);
     } else {
       // Renamed between a session config path and a non-session-config path.
-      const checkBefore = filterSessionConfigSide(origIsSession ? entry.origPath! : entry.path, beforeRaw);
-      if (checkBefore.kind === 'refuse') throw new SessionConfigRefusalError(checkBefore.reason, beforeTarget);
-      const checkAfter = filterSessionConfigSide(origIsSession ? entry.origPath! : entry.path, afterRaw);
-      if (checkAfter.kind === 'refuse') throw new SessionConfigRefusalError(checkAfter.reason, entry.path);
+      const sessionPath = origIsSession ? entry.origPath! : entry.path;
+      filterSessionConfigSideOrThrow(sessionPath, beforeRaw, beforeTarget);
+      filterSessionConfigSideOrThrow(sessionPath, afterRaw, entry.path);
       files.push(entry);
     }
   }
@@ -1144,10 +1017,7 @@ async function readCommitFileDiff(
     const topRoot = await resolveRepoTopRoot(dirPath, 'diff');
     const originalRaw = await readSessionConfigTreeBlob(topRoot, `${hash}^`, repoRel);
     const modifiedRaw = await readSessionConfigTreeBlob(topRoot, hash, repoRel);
-    const reconciled = reconcileSessionConfigDiff(repoRel, originalRaw, modifiedRaw);
-    if (reconciled.kind === 'refuse') {
-      throw new SessionConfigRefusalError(reconciled.reason, repoRel);
-    }
+    const reconciled = reconcileSessionConfigDiffOrThrow(repoRel, originalRaw, modifiedRaw);
     return { original: reconciled.original, modified: reconciled.modified };
   }
 
@@ -1279,14 +1149,8 @@ export async function readTreeEntry(dirPath: string, commitSha: string, repoRel:
 }
 
 /** Read index stage entries for `repoRel` using a literal pathspec. */
-export async function readIndexEntries(dirPath: string, repoRel: string): Promise<Array<{ mode: string; oid: string; stage: string }>> {
-  const raw = await gitExec(['ls-files', '--stage', '-z', '--', repoRel], dirPath, undefined, 'diff', undefined, true);
-  const out: Array<{ mode: string; oid: string; stage: string }> = [];
-  for (const item of raw.split('\0').filter(Boolean)) {
-    const match = /^(\d+) ([0-9a-f]{40,64}) (\d+)\t([\s\S]+)$/.exec(item);
-    if (match && match[4] === repoRel) out.push({ mode: match[1], oid: match[2], stage: match[3] });
-  }
-  return out;
+export function readIndexEntries(dirPath: string, repoRel: string): Promise<IndexEntry[]> {
+  return readGitIndexEntries(sessionGit(dirPath), repoRel);
 }
 
 /** Read the exact raw blob content for `oid` without trimming whitespace. */
@@ -1431,10 +1295,7 @@ export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?
       }
       const beforeRaw = await readSessionConfigTreeBlob(root, ref, entry.path);
       const afterRaw = await readSessionConfigWorkingBlob(root, entry.path);
-      const reconciled = reconcileSessionConfigDiff(entry.path, beforeRaw, afterRaw);
-      if (reconciled.kind === 'refuse') {
-        throw new SessionConfigRefusalError(reconciled.reason, entry.path);
-      }
+      const reconciled = reconcileSessionConfigDiffOrThrow(entry.path, beforeRaw, afterRaw);
       if (!reconciled.changed) continue;
       const diff = readOnlyTextDiff(reconciled.original, reconciled.modified, entry.path);
       if (!diff) throw new SessionConfigRefusalError('session_config_diff_too_large', entry.path);
@@ -1451,10 +1312,7 @@ export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?
     for (const p of untracked) {
       if (isSessionConfigPath(p)) {
         const afterRaw = await readSessionConfigWorkingBlob(root, p);
-        const reconciled = reconcileSessionConfigDiff(p, null, afterRaw);
-        if (reconciled.kind === 'refuse') {
-          throw new SessionConfigRefusalError(reconciled.reason, p);
-        }
+        const reconciled = reconcileSessionConfigDiffOrThrow(p, null, afterRaw);
         if (!reconciled.changed) continue;
         const { added } = countUntrackedLines(Buffer.from(reconciled.modified, 'utf8'));
         entries.push({ path: p, added, removed: 0, binary: false });
@@ -1769,8 +1627,7 @@ export async function getBranchFilePatch(
     if (readUntracked) {
       const res = await readUntracked();
       if (isSessionConfigPath(repoRel) && res.newText !== undefined) {
-        const filtered = filterSessionConfigSide(repoRel, res.newText);
-        if (filtered.kind === 'refuse') throw new SessionConfigRefusalError(filtered.reason, repoRel);
+        const filtered = filterSessionConfigSideOrThrow(repoRel, res.newText);
         if (filtered.kind === 'omit' || filtered.kind === 'absent') return {};
         return { ...res, newText: filtered.content };
       }
@@ -1794,10 +1651,7 @@ export async function getBranchFilePatch(
         throw new SessionConfigRefusalError('session_config_too_large', sessionRel);
       }
       const buf = await fs.promises.readFile(full);
-      const filtered = filterSessionConfigSide(sessionRel, buf);
-      if (filtered.kind === 'refuse') {
-        throw new SessionConfigRefusalError(filtered.reason, sessionRel);
-      }
+      const filtered = filterSessionConfigSideOrThrow(sessionRel, buf);
       if (filtered.kind === 'omit' || filtered.kind === 'absent') return {};
       if (Buffer.byteLength(filtered.content, 'utf8') > BRANCH_PATCH_MAX_BYTES) return { tooLarge: true };
       return { newText: filtered.content };
@@ -1811,10 +1665,7 @@ export async function getBranchFilePatch(
   if (isSessionConfigPath(repoRel)) {
     const fromRaw = await readSessionConfigTreeBlob(root, from, repoRel);
     const workingRaw = await readSessionConfigWorkingBlob(root, repoRel);
-    const reconciled = reconcileSessionConfigDiff(repoRel, fromRaw, workingRaw);
-    if (reconciled.kind === 'refuse') {
-      throw new SessionConfigRefusalError(reconciled.reason, repoRel);
-    }
+    const reconciled = reconcileSessionConfigDiffOrThrow(repoRel, fromRaw, workingRaw);
     if (!reconciled.changed) return { patch: '' };
     const diff = readOnlyTextDiff(reconciled.original, reconciled.modified, repoRel, 2_000_000, BRANCH_PATCH_MAX_BYTES);
     if (!diff) return { tooLarge: true };

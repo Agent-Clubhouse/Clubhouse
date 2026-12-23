@@ -20,6 +20,7 @@ import { arrayArg, numberArg, objectArg, stringArg } from './validation';
 import { handle, handleNoArgs } from './handle';
 import { pickImageDataUrl } from './pick-image';
 import { assertAllowedPath } from '../services/path-sandbox';
+import { errorText } from '../../shared/error-text';
 import type { IpcResponse } from '../../shared/ipc-types';
 import { applyProjectStateChange, hydrateProjectState, onProjectStateChange } from '../services/project-state-store';
 import { startLinkedProjectStateService } from '../services/linked-project-state-service';
@@ -41,6 +42,16 @@ function forwardProjectChanges(): void {
       broadcastToAllWindows(IPC.PROJECT.CHANGED);
     }, PROJECTS_CHANGE_DEBOUNCE_MS);
   });
+}
+
+/** Runs `work` for a project, logging a failure as `message` before passing it on. */
+async function loggingFailure<T>(message: string, projectPath: string, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (err) {
+    appLog('core:project', 'error', message, { meta: { projectPath, error: errorText(err) } });
+    throw err;
+  }
 }
 
 export function registerProjectHandlers(): void {
@@ -96,7 +107,7 @@ export function registerProjectHandlers(): void {
         return true;
       } catch (err) {
         appLog('core:project', 'error', 'git init failed', {
-          meta: { dirPath, error: err instanceof Error ? err.message : String(err) },
+          meta: { dirPath, error: errorText(err) },
         });
         return false;
       }
@@ -119,7 +130,7 @@ export function registerProjectHandlers(): void {
     } catch {
       return []; // Directory does not exist — expected path
     }
-    try {
+    return loggingFailure('Failed to list .clubhouse files', projectPath, async () => {
       const results: string[] = [];
       const walk = async (dir: string, prefix: string) => {
         const entries = await fsp.readdir(dir, { withFileTypes: true });
@@ -135,12 +146,7 @@ export function registerProjectHandlers(): void {
       };
       await walk(clubhouseDir, '');
       return results;
-    } catch (err) {
-      appLog('core:project', 'error', 'Failed to list .clubhouse files', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
-      return [];
-    }
+    }).catch((): string[] => []);
   });
 
   handle(IPC.PROJECT.RESET_PROJECT, [stringArg()], async (projectPath) => {
@@ -148,108 +154,53 @@ export function registerProjectHandlers(): void {
     const clubhouseDir = path.join(projectPath, '.clubhouse');
     try { await fsp.access(clubhouseDir); } catch { return true; }
     appLog('core:project', 'warn', 'Resetting project .clubhouse directory', { meta: { projectPath } });
-    try { await resetProjectDirectory(projectPath); return true; }
-    catch (err) {
-      appLog('core:project', 'error', 'Failed to reset project directory', { meta: { projectPath, error: err instanceof Error ? err.message : String(err) } });
-      return false;
-    }
+    return loggingFailure('Failed to reset project directory', projectPath, async () => {
+      await resetProjectDirectory(projectPath);
+      return true;
+    }).catch((): boolean => false);
   });
 
   handle(IPC.PROJECT.READ_LAUNCH_WRAPPER, [stringArg()], async (projectPath) => {
     await assertAllowedPath(projectPath);
-    try {
-      return await readLaunchWrapper(projectPath);
-    } catch (err) {
-      appLog('core:project', 'error', 'Failed to read launch wrapper', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
-      return undefined;
-    }
+    return loggingFailure('Failed to read launch wrapper', projectPath, () => readLaunchWrapper(projectPath)).catch((): undefined => undefined);
   });
 
   handle(IPC.PROJECT.WRITE_LAUNCH_WRAPPER, [stringArg(), objectArg({ optional: true })], async (projectPath, wrapper: unknown) => {
     await assertAllowedPath(projectPath);
-    try {
+    await loggingFailure('Failed to write launch wrapper', projectPath, async () => {
       if (wrapper && (typeof wrapper !== 'object' || !('binary' in wrapper) || !('orchestratorMap' in wrapper))) {
         throw new Error('Invalid launch wrapper config: must have binary and orchestratorMap');
       }
       await writeLaunchWrapper(projectPath, (wrapper as any) || undefined);
-    } catch (err) {
-      appLog('core:project', 'error', 'Failed to write launch wrapper', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
-      throw err;
-    }
+    });
   });
 
   handle(IPC.PROJECT.READ_MCP_CATALOG, [stringArg()], async (projectPath) => {
     await assertAllowedPath(projectPath);
-    try {
-      return await readMcpCatalog(projectPath);
-    } catch (err) {
-      appLog('core:project', 'error', 'Failed to read MCP catalog', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
-      return [];
-    }
+    return loggingFailure('Failed to read MCP catalog', projectPath, () => readMcpCatalog(projectPath)).catch((): [] => []);
   });
 
   handle(IPC.PROJECT.WRITE_MCP_CATALOG, [stringArg(), arrayArg(objectArg())], async (projectPath, catalog: unknown[]) => {
     await assertAllowedPath(projectPath);
-    try {
-      await writeMcpCatalog(projectPath, catalog as any[]);
-    } catch (err) {
-      appLog('core:project', 'error', 'Failed to write MCP catalog', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
-      throw err;
-    }
+    await loggingFailure('Failed to write MCP catalog', projectPath, () => writeMcpCatalog(projectPath, catalog as any[]));
   });
 
   handle(IPC.PROJECT.READ_DEFAULT_MCPS, [stringArg()], async (projectPath) => {
     await assertAllowedPath(projectPath);
-    try {
-      return await readDefaultMcps(projectPath);
-    } catch (err) {
-      appLog('core:project', 'error', 'Failed to read default MCPs', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
-      return [];
-    }
+    return loggingFailure('Failed to read default MCPs', projectPath, () => readDefaultMcps(projectPath)).catch((): [] => []);
   });
 
   handle(IPC.PROJECT.WRITE_DEFAULT_MCPS, [stringArg(), arrayArg(stringArg())], async (projectPath, mcpIds: string[]) => {
     await assertAllowedPath(projectPath);
-    try {
-      await writeDefaultMcps(projectPath, mcpIds);
-    } catch (err) {
-      appLog('core:project', 'error', 'Failed to write default MCPs', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
-      throw err;
-    }
+    await loggingFailure('Failed to write default MCPs', projectPath, () => writeDefaultMcps(projectPath, mcpIds));
   });
 
   handle(IPC.PROJECT.READ_WRAPPER_CATALOG_SNAPSHOT, [stringArg()], async (projectPath) => {
-    try {
-      return await readWrapperCatalogSnapshot(projectPath);
-    } catch (err) {
-      appLog('core:project', 'error', 'Failed to read wrapper catalog snapshot', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
-      return undefined;
-    }
+    return loggingFailure('Failed to read wrapper catalog snapshot', projectPath, () => readWrapperCatalogSnapshot(projectPath)).catch((): undefined => undefined);
   });
 
   handle(IPC.PROJECT.WRITE_WRAPPER_CATALOG_SNAPSHOT, [stringArg(), objectArg({ optional: true })], async (projectPath, snapshot: unknown) => {
-    try {
-      await writeWrapperCatalogSnapshot(projectPath, (snapshot as any) || undefined);
-    } catch (err) {
-      appLog('core:project', 'error', 'Failed to write wrapper catalog snapshot', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
-      throw err;
-    }
+    await loggingFailure('Failed to write wrapper catalog snapshot', projectPath, () => writeWrapperCatalogSnapshot(projectPath, (snapshot as any) || undefined));
   });
   registerHandoffArtifactHandlers();
 }

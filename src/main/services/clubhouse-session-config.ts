@@ -1109,6 +1109,17 @@ export function filterSessionConfigSide(relPath: string, raw: Buffer | string | 
   return filtered;
 }
 
+/** `filterSessionConfigSide`, throwing instead of refusing. The error names `errorPath`. */
+export function filterSessionConfigSideOrThrow(
+  relPath: string,
+  raw: Buffer | string | null,
+  errorPath = relPath,
+): Exclude<SessionConfigSideResult, { kind: 'refuse' }> {
+  const side = filterSessionConfigSide(relPath, raw);
+  if (side.kind === 'refuse') throw new SessionConfigRefusalError(side.reason, errorPath);
+  return side;
+}
+
 function isEquivalentSessionConfigText(relPath: string, a: string, b: string): boolean {
   if (a === b) return true;
   if (isTomlConfigPath(relPath)) {
@@ -1165,4 +1176,15 @@ export function reconcileSessionConfigDiff(
 
   const changed = beforePresent !== afterPresent || original !== modified;
   return { kind: 'ok', original, modified, beforePresent, afterPresent, changed };
+}
+
+/** `reconcileSessionConfigDiff`, throwing instead of refusing. */
+export function reconcileSessionConfigDiffOrThrow(
+  relPath: string,
+  beforeRaw: Buffer | string | null,
+  afterRaw: Buffer | string | null,
+): Extract<SessionConfigDiffResult, { kind: 'ok' }> {
+  const diff = reconcileSessionConfigDiff(relPath, beforeRaw, afterRaw);
+  if (diff.kind === 'refuse') throw new SessionConfigRefusalError(diff.reason, relPath);
+  return diff;
 }

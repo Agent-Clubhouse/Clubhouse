@@ -1,8 +1,5 @@
 /** Saving what is in an agent's worktree, by commit and push, before the agent is deleted. */
 import { execFile } from 'child_process';
-import * as fs from 'fs';
-import * as fsp from 'fs/promises';
-import * as path from 'path';
 import { DurableAgentConfig } from '../../shared/types';
 import { appLog } from './log-service';
 import {
@@ -11,9 +8,21 @@ import {
   SESSION_CONFIG_LIST_SPECS,
   SessionConfigRefusalError,
   filterSessionConfigSide,
+  filterSessionConfigSideOrThrow,
   isSessionConfigPath,
-  reconcileSessionConfigDiff,
+  reconcileSessionConfigDiffOrThrow,
 } from './clubhouse-session-config';
+import {
+  CONFLICT_CODES,
+  assertRegularTreeEntry,
+  parseStatusZ,
+  parseTreeEntry,
+  readSessionConfigDiskFile,
+  readSessionConfigIndexEntries,
+  readSessionConfigTreeBlob,
+  type SessionConfigGit,
+  type StatusZEntry,
+} from './session-config-git';
 import { assertAgentMutationAuthority, ownsAgentBranch, execGitFileAsync } from './agent-git';
 
 /**
@@ -44,8 +53,6 @@ export interface SavedBeforeDelete {
   pushed: boolean;
 }
 
-const SAVE_CONFLICT_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
-
 function execGitLiteralAsync(args: string[], cwd: string, maxBuffer?: number): Promise<string> {
   assertAgentMutationAuthority();
   return new Promise((resolve, reject) => {
@@ -61,18 +68,13 @@ function execGitLiteralAsync(args: string[], cwd: string, maxBuffer?: number): P
   });
 }
 
-function execGitBufferAsync(args: string[], cwd: string, maxBuffer = MAX_SESSION_CONFIG_BYTES + 1024, literal = false): Promise<Buffer> {
+function readBlobAsync(oid: string, cwd: string): Promise<Buffer> {
   assertAgentMutationAuthority();
   return new Promise((resolve, reject) => {
     execFile(
       'git',
-      args,
-      {
-        cwd,
-        encoding: 'buffer' as const,
-        maxBuffer,
-        ...(literal ? { env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' } } : {}),
-      },
+      ['cat-file', 'blob', oid],
+      { cwd, encoding: 'buffer' as const, maxBuffer: MAX_SESSION_CONFIG_BYTES + 1024 },
       (error, stdout) => {
         if (error) reject(error);
         else resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
@@ -95,119 +97,23 @@ function execGitStdinAsync(args: string[], cwd: string, input: string, maxBuffer
   });
 }
 
-interface PorcelainZEntry {
-  x: string;
-  y: string;
-  statusCode: string;
-  path: string;
-  origPath?: string;
-}
-
-function parsePorcelainZEntries(raw: string): PorcelainZEntry[] {
-  const parts = raw.split('\0');
-  const out: PorcelainZEntry[] = [];
-  for (let i = 0; i < parts.length; ) {
-    const entry = parts[i++];
-    if (!entry || entry.length < 4 || entry[2] !== ' ') continue;
-    const x = entry[0];
-    const y = entry[1];
-    const statusCode = entry.slice(0, 2).trim();
-    const filePath = entry.slice(3);
-    const origPath = (x === 'R' || x === 'C' || y === 'R' || y === 'C') ? parts[i++] : undefined;
-    out.push({ x, y, statusCode, path: filePath, ...(origPath ? { origPath } : {}) });
-  }
-  return out;
-}
-
-function withinWorktree(rootReal: string, targetReal: string): boolean {
-  return targetReal === rootReal || targetReal.startsWith(rootReal.endsWith(path.sep) ? rootReal : rootReal + path.sep);
-}
-
-async function readWorktreeTreeBlob(wt: string, ref: string, rel: string): Promise<{ mode: string; oid: string; raw: Buffer } | null> {
-  let raw: string;
+/** Whether `ref` names a commit; an unborn HEAD doesn't. */
+async function hasCommit(wt: string, ref: string): Promise<boolean> {
   try {
-    raw = await execGitLiteralAsync(['ls-tree', '-z', '-l', ref, '--', rel], wt, SAVE_MAX_BUFFER);
+    return /^[0-9a-f]{40,64}$/i.test((await execGitFileAsync(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], wt)).trim());
   } catch {
-    // Missing ref (e.g. unborn HEAD) means absent; any other error fails closed.
-    try {
-      const verified = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], wt)).trim();
-      if (!/^[0-9a-f]{40,64}$/i.test(verified)) return null;
-    } catch {
-      // telemetry-exempt: missing revision (e.g. unborn HEAD) means no committed file at ref.
-      return null;
-    }
-    throw new SessionConfigRefusalError('session_config_git_read_failed', rel);
-  }
-  const items = raw.split('\0').filter(Boolean);
-  if (items.length === 0) return null;
-  const match = /^(\d+) (blob|tree|commit) ([0-9a-f]{40,64})\s+(\d+|-)\t([\s\S]+)$/.exec(items[0]);
-  if (!match || match[5] !== rel || match[2] !== 'blob' || (match[1] !== '100644' && match[1] !== '100755')) {
-    throw new SessionConfigRefusalError('session_config_unsupported_mode', rel);
-  }
-  const size = Number(match[4]);
-  if (!Number.isSafeInteger(size) || size > MAX_SESSION_CONFIG_BYTES) {
-    throw new SessionConfigRefusalError('session_config_too_large', rel);
-  }
-  try {
-    const bytes = await execGitBufferAsync(['cat-file', 'blob', match[3]], wt, MAX_SESSION_CONFIG_BYTES + 1024);
-    return { mode: match[1], oid: match[3], raw: bytes };
-  } catch {
-    throw new SessionConfigRefusalError('session_config_git_read_failed', rel);
+    // telemetry-exempt: a missing revision is the answer.
+    return false;
   }
 }
 
-async function readWorktreeIndexEntries(wt: string, rel: string): Promise<Array<{ mode: string; oid: string; stage: string }>> {
-  let raw: string;
-  try {
-    raw = await execGitLiteralAsync(['ls-files', '--stage', '-z', '--', rel], wt, SAVE_MAX_BUFFER);
-  } catch {
-    throw new SessionConfigRefusalError('session_config_git_read_failed', rel);
-  }
-  const entries: Array<{ mode: string; oid: string; stage: string }> = [];
-  for (const item of raw.split('\0').filter(Boolean)) {
-    const match = /^(\d+) ([0-9a-f]{40,64}) (\d+)\t([\s\S]+)$/.exec(item);
-    if (match && match[4] === rel) entries.push({ mode: match[1], oid: match[2], stage: match[3] });
-  }
-  return entries;
-}
+const isConflicted = (entry: StatusZEntry): boolean => CONFLICT_CODES.has(`${entry.x}${entry.y}`);
 
-async function readWorktreeDiskSessionFile(wt: string, rel: string): Promise<{ mode: string; raw: Buffer } | null> {
-  const full = path.join(wt, ...rel.split('/'));
-  let stat: fs.Stats;
-  try {
-    stat = await fsp.lstat(full);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
-    throw new SessionConfigRefusalError('session_config_unreadable', rel);
-  }
-  if (stat.isSymbolicLink()) {
-    throw new SessionConfigRefusalError('session_config_symlink', rel);
-  }
-  if (!stat.isFile()) {
-    throw new SessionConfigRefusalError('session_config_unsupported_type', rel);
-  }
-  try {
-    const [realRoot, realFull] = await Promise.all([fsp.realpath(wt), fsp.realpath(full)]);
-    if (!withinWorktree(realRoot, realFull)) {
-      throw new SessionConfigRefusalError('session_config_outside_worktree', rel);
-    }
-  } catch (err) {
-    if (err instanceof SessionConfigRefusalError) throw err;
-    throw new SessionConfigRefusalError('session_config_unreadable', rel);
-  }
-  if (stat.size > MAX_SESSION_CONFIG_BYTES) {
-    throw new SessionConfigRefusalError('session_config_too_large', rel);
-  }
-  try {
-    const raw = await fsp.readFile(full);
-    const bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8');
-    const mode = stat.mode & 0o111 ? '100755' : '100644';
-    return { mode, raw: bytes };
-  } catch {
-    throw new SessionConfigRefusalError('session_config_unreadable', rel);
-  }
-}
+const sessionGit = (wt: string): SessionConfigGit => ({
+  text: (args) => execGitLiteralAsync(args, wt, SAVE_MAX_BUFFER),
+  blob: (oid) => readBlobAsync(oid, wt),
+  hasCommit: (ref) => hasCommit(wt, ref),
+});
 
 type SaveSessionConfigOp =
   | { kind: 'remove'; path: string }
@@ -226,9 +132,10 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     execGitFileAsync(['ls-files', '--stage', '-z', '--', ...SESSION_CONFIG_LIST_SPECS], wt, SAVE_MAX_BUFFER),
   ]);
 
-  const statusEntries = parsePorcelainZEntries(statusRaw);
+  const git = sessionGit(wt);
+  const statusEntries = parseStatusZ(statusRaw);
   const candidatePaths = new Set<string>();
-  const statusByPath = new Map<string, PorcelainZEntry>();
+  const statusByPath = new Map<string, StatusZEntry>();
 
   for (const entry of statusEntries) {
     statusByPath.set(entry.path, entry);
@@ -237,11 +144,8 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
       candidatePaths.add(entry.origPath);
       if (!isSessionConfigPath(entry.path)) {
         // Guard against renaming a session config file to a non-session-config name.
-        const destDisk = await readWorktreeDiskSessionFile(wt, entry.path);
-        const destChecked = filterSessionConfigSide(entry.origPath, destDisk?.raw ?? null);
-        if (destChecked.kind === 'refuse') {
-          throw new SessionConfigRefusalError(destChecked.reason, entry.path);
-        }
+        const destDisk = await readSessionConfigDiskFile(wt, entry.path);
+        const destChecked = filterSessionConfigSideOrThrow(entry.origPath, destDisk?.raw ?? null, entry.path);
         if (destChecked.kind === 'omit' || destChecked.kind === 'replace') {
           throw new SessionConfigRefusalError('session_config_renamed', entry.path);
         }
@@ -257,20 +161,17 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
   const ops: SaveSessionConfigOp[] = [];
   for (const rel of candidatePaths) {
     const statusRow = statusByPath.get(rel);
-    if (statusRow && SAVE_CONFLICT_CODES.has(statusRow.statusCode)) {
+    if (statusRow && isConflicted(statusRow)) {
       throw new SessionConfigRefusalError('session_config_conflicted', rel);
     }
 
-    const stagedEntries = await readWorktreeIndexEntries(wt, rel);
+    const stagedEntries = await readSessionConfigIndexEntries(git, rel);
     if (stagedEntries.length > 1 || stagedEntries.some((e) => e.stage !== '0')) {
       throw new SessionConfigRefusalError('session_config_conflicted', rel);
     }
 
-    const headEntry = await readWorktreeTreeBlob(wt, 'HEAD', rel);
-    const headChecked = filterSessionConfigSide(rel, headEntry?.raw ?? null);
-    if (headChecked.kind === 'refuse') {
-      throw new SessionConfigRefusalError(headChecked.reason, rel);
-    }
+    const headEntry = await readSessionConfigTreeBlob(git, 'HEAD', rel);
+    filterSessionConfigSideOrThrow(rel, headEntry?.raw ?? null);
 
     if (stagedEntries.length === 1 && stagedEntries[0].oid !== headEntry?.oid) {
       if (stagedEntries[0].mode !== '100644' && stagedEntries[0].mode !== '100755') {
@@ -280,18 +181,11 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
       if (!/^\d+$/.test(sizeText) || Number(sizeText) > MAX_SESSION_CONFIG_BYTES) {
         throw new SessionConfigRefusalError('session_config_too_large', rel);
       }
-      const stagedRaw = await execGitBufferAsync(['cat-file', 'blob', stagedEntries[0].oid], wt, MAX_SESSION_CONFIG_BYTES + 1024);
-      const stagedChecked = filterSessionConfigSide(rel, stagedRaw);
-      if (stagedChecked.kind === 'refuse') {
-        throw new SessionConfigRefusalError(stagedChecked.reason, rel);
-      }
+      filterSessionConfigSideOrThrow(rel, await git.blob(stagedEntries[0].oid));
     }
 
-    const disk = await readWorktreeDiskSessionFile(wt, rel);
-    const reconciled = reconcileSessionConfigDiff(rel, headEntry?.raw ?? null, disk?.raw ?? null);
-    if (reconciled.kind === 'refuse') {
-      throw new SessionConfigRefusalError(reconciled.reason, rel);
-    }
+    const disk = await readSessionConfigDiskFile(wt, rel);
+    const reconciled = reconcileSessionConfigDiffOrThrow(rel, headEntry?.raw ?? null, disk?.raw ?? null);
 
     if (disk === null) {
       if (headEntry !== null || stagedEntries.length > 0) {
@@ -336,21 +230,10 @@ export async function assertTreeSessionConfigClassifiable(wt: string, ref: strin
     return;
   }
   for (const item of treeRaw.split('\0').filter(Boolean)) {
-    const match = /^(\d+) (blob|tree|commit) ([0-9a-f]{40,64})\s+(\d+|-)\t([\s\S]+)$/.exec(item);
-    if (!match || !isSessionConfigPath(match[5])) continue;
-    const rel = match[5];
-    if (match[2] !== 'blob' || (match[1] !== '100644' && match[1] !== '100755')) {
-      throw new SessionConfigRefusalError('session_config_unsupported_mode', rel);
-    }
-    const size = Number(match[4]);
-    if (!Number.isSafeInteger(size) || size > MAX_SESSION_CONFIG_BYTES) {
-      throw new SessionConfigRefusalError('session_config_too_large', rel);
-    }
-    const bytes = await execGitBufferAsync(['cat-file', 'blob', match[3]], wt, MAX_SESSION_CONFIG_BYTES + 1024);
-    const checked = filterSessionConfigSide(rel, bytes);
-    if (checked.kind === 'refuse') {
-      throw new SessionConfigRefusalError(checked.reason, rel);
-    }
+    const entry = parseTreeEntry(item);
+    if (!entry || !isSessionConfigPath(entry.path)) continue;
+    assertRegularTreeEntry(entry);
+    filterSessionConfigSideOrThrow(entry.path, await readBlobAsync(entry.oid, wt));
   }
 }
 
@@ -376,13 +259,7 @@ export async function assertNoUnpushedSessionConfigCommits(
     );
   } catch {
     // Missing ref (e.g. unborn HEAD) has no commits to push; any other git failure fails closed.
-    try {
-      const verified = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `${targetRef}^{commit}`], wt)).trim();
-      if (!/^[0-9a-f]{40,64}$/i.test(verified)) return;
-    } catch {
-      // telemetry-exempt: unborn HEAD or nonexistent ref has no commits to push.
-      return;
-    }
+    if (!(await hasCommit(wt, targetRef))) return;
     throw new SessionConfigRefusalError('session_config_git_read_failed');
   }
   if (!logRaw) return;
@@ -397,7 +274,7 @@ export async function assertNoUnpushedSessionConfigCommits(
       const pairKey = `${commitSha}\0${cleanRel}`;
       if (checkedPairs.has(pairKey)) continue;
       checkedPairs.add(pairKey);
-      const entry = await readWorktreeTreeBlob(wt, commitSha, cleanRel);
+      const entry = await readSessionConfigTreeBlob(sessionGit(wt), commitSha, cleanRel);
       if (!entry) continue;
       const checked = filterSessionConfigSide(cleanRel, entry.raw);
       if (checked.kind !== 'unchanged') {
@@ -493,24 +370,20 @@ export async function saveWorktreeBeforeDelete(
 
   const left = await stage(['status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none'], "Couldn't check the worktree after committing");
   if (left.length > 0) {
-    const remaining = parsePorcelainZEntries(left);
+    const remaining = parseStatusZ(left);
     let uncommittedCount = 0;
     for (const entry of remaining) {
       if (!isSessionConfigPath(entry.path) || (entry.origPath && !isSessionConfigPath(entry.origPath))) {
         uncommittedCount++;
         continue;
       }
-      if (SAVE_CONFLICT_CODES.has(entry.statusCode) || (entry.x !== ' ' && entry.x !== '?')) {
+      if (isConflicted(entry) || (entry.x !== ' ' && entry.x !== '?')) {
         uncommittedCount++;
         continue;
       }
-      const newHead = await readWorktreeTreeBlob(wt, 'HEAD', entry.path);
-      const newDisk = await readWorktreeDiskSessionFile(wt, entry.path);
-      const verified = reconcileSessionConfigDiff(entry.path, newHead?.raw ?? null, newDisk?.raw ?? null);
-      if (verified.kind === 'refuse') {
-        throw new SessionConfigRefusalError(verified.reason, entry.path);
-      }
-      if (verified.changed) {
+      const newHead = await readSessionConfigTreeBlob(sessionGit(wt), 'HEAD', entry.path);
+      const newDisk = await readSessionConfigDiskFile(wt, entry.path);
+      if (reconcileSessionConfigDiffOrThrow(entry.path, newHead?.raw ?? null, newDisk?.raw ?? null).changed) {
         uncommittedCount++;
       }
     }

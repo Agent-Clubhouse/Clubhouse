@@ -39,7 +39,8 @@ import type { ChangeStatus, ChangedFile, RevertResult } from '../../../shared/ch
 import { cleanInheritedEnv, cleanSpawnEnv } from '../../util/shell';
 import {
   MAX_SESSION_CONFIG_BYTES,
-  SESSION_CONFIG_FILES,
+  SESSION_CONFIG_EXCLUDE_SPECS,
+  SESSION_CONFIG_LIST_SPECS,
   canonicalJsonText,
   isEmptySessionConfigSkeleton,
   isSessionConfigPath,
@@ -65,10 +66,6 @@ const COMMIT_ENV = {
 };
 /** Paths passed to these commands are file names, never patterns. */
 const LITERAL = { GIT_LITERAL_PATHSPECS: '1' };
-// `:(glob,icase)**/<file>` matches both root and nested paths case-insensitively
-// without triggering git add's literal-pathspec error when a file is gitignored.
-const SESSION_CONFIG_EXCLUDE_SPECS = SESSION_CONFIG_FILES.map((file) => `:(exclude,glob,icase)**/${file}`);
-const SESSION_CONFIG_LIST_SPECS = SESSION_CONFIG_FILES.map((file) => `:(glob,icase)**/${file}`);
 const MISSING_GIT_PATH_RE = /unknown revision|bad revision 'HEAD'|Needed a single revision|exists on disk, but not in|does not exist in|Not a valid object name HEAD/i;
 
 type SanitizedIndexOp =
@@ -80,6 +77,7 @@ function gitBuffer(cwd: string, args: string[], opts: GitOptions = {}): Promise<
   return new Promise((resolve, reject) => {
     const child = execFile('git', args, {
       cwd,
+      // English messages: some failures are recognised by their text.
       env: cleanSpawnEnv({ ...cleanInheritedEnv({ ...process.env }), ...opts.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }),
       maxBuffer: 64 * 1024 * 1024,
       encoding: 'buffer',
@@ -274,22 +272,8 @@ interface GitOptions {
   input?: string;
 }
 
-function git(cwd: string, args: string[], opts: GitOptions = {}): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = execFile('git', args, {
-      cwd,
-      // English messages: some failures are recognised by their text.
-      env: cleanSpawnEnv({ ...cleanInheritedEnv({ ...process.env }), ...opts.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }),
-      maxBuffer: 64 * 1024 * 1024,
-      encoding: 'utf-8',
-      timeout: GIT_TIMEOUT_MS,
-      windowsHide: true,
-    }, (err, stdout, stderr) => {
-      if (err) reject(new Error(`git ${args[0]} failed: ${(stderr || err.message).trim()}`));
-      else resolve(stdout);
-    });
-    if (opts.input !== undefined) child.stdin?.end(opts.input);
-  });
+async function git(cwd: string, args: string[], opts?: GitOptions): Promise<string> {
+  return (await gitBuffer(cwd, args, opts)).toString('utf-8');
 }
 
 function splitZ(raw: string): string[] {

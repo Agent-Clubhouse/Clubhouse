@@ -77,8 +77,6 @@ export type AppEvent = Stamp & (
   | { type: 'agent.quota_alert'; alert: QuotaStallAlert }
 );
 
-export type AppEventType = AppEvent['type'];
-
 /** An event without its stamp, as publishers pass it. */
 type Unstamped<E> = E extends unknown ? Omit<E, 'at'> & { at?: number } : never;
 export type AppEventInput = Unstamped<AppEvent>;

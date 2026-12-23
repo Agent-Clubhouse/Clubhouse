@@ -28,7 +28,7 @@ import type { StoredHandoffArtifact } from './handoff-artifact-store';
 import { HandoffArtifactError, artifactFailure } from './handoff-artifact-errors';
 import type { ArtifactHumanDocument } from './handoff-artifact-selections';
 import {
-  finishGrantAnswer, listGrantRequests, peekGrantRequest, recordGrantRequest, takeGrantRequest, withdrawGrantRequest,
+  finishGrantAnswer, peekGrantRequest, recordGrantRequest, takeGrantRequest, withdrawGrantRequest,
 } from './grant-requests';
 import { currentSettingsOrigin } from './settings-audit';
 import { appLog } from './log-service';
@@ -240,11 +240,6 @@ export function claimFileOfferOnThisComputer(offerId: string): (ended: { state: 
     }
     void resync();
   };
-}
-
-/** Waiting file-offer requests, for tests and diagnostics. */
-export function pendingFileOfferRequests(): GrantRequest[] {
-  return listGrantRequests().filter((r) => !!r.fileOfferReview);
 }
 
 export function _resetFileOfferRequestsForTesting(): void {

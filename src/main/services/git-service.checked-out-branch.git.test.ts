@@ -14,7 +14,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 let root: string;
 let ceiling: string | undefined;
 const folder = (name: string) => path.join(root, name);
-const git = (dir: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, stdio: 'pipe' });
+const git = (dir: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { cwd: dir, stdio: 'pipe' });
 
 describe('getCheckedOutBranch', () => {
   beforeAll(() => {

@@ -22,7 +22,7 @@ vi.mock('../util/shell', async () => {
 });
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn(), flushPendingFor: vi.fn(), setChannelPolicy: vi.fn() }));
 vi.mock('./annex-event-bus', () => ({ emitPtyExit: vi.fn(), emitPtyData: vi.fn(), isActive: vi.fn(() => false), onActiveChange: vi.fn(() => vi.fn()) }));
-vi.mock('./pty-headless-terminal', () => ({ feedData: vi.fn(), resize: vi.fn(), serialize: vi.fn(() => ''), dispose: vi.fn(), disposeAll: vi.fn() }));
+vi.mock('./pty-headless-terminal', () => ({ feedData: vi.fn(), resize: vi.fn(), dispose: vi.fn(), disposeAll: vi.fn() }));
 vi.mock('fs/promises', () => ({
   realpath: (p: string) => Promise.resolve(p),
   stat: () => Promise.resolve({ isDirectory: () => true }),

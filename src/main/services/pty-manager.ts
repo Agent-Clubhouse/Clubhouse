@@ -23,6 +23,7 @@ import * as renderDiag from './pty-render-diagnostics';
 import { altScreenAfter, replayStart, type PtyBufferSnapshot, type PtySnapshotSize } from '../../shared/pty-snapshot';
 import { PtyInputModeTracker } from '../../shared/pty-input-modes';
 import type { AgentDetailedStatus, AgentHookEvent } from '../../shared/types';
+import { errorText } from '../../shared/error-text';
 import { assertAgentWorkOpen } from './launch-gate';
 import { registerShellSessionLookup } from './pty-shell-sessions';
 import { publishAgentInputReady } from './agent-input-ready';
@@ -239,7 +240,7 @@ function spawnErrno(err: unknown): string | undefined {
 function reportSpawnFailure(err: unknown, msg: string, meta: Record<string, unknown>, redactor = new LogRedactor()): void {
   const errno = spawnErrno(err);
   if (errno && SPAWN_ERRNO_TYPES.has(errno)) tagError(err, errno as ErrorType);
-  diag('core:pty', 'error', msg, { ...meta, code: errno, error: redactor.text(err instanceof Error ? err.message : String(err)) });
+  diag('core:pty', 'error', msg, { ...meta, code: errno, error: redactor.text(errorText(err)) });
 }
 
 /**
@@ -273,9 +274,7 @@ const staleSweeper = new StaleSweeper<ManagedSession>(sessions, {
   },
   onStale: (agentId, session) => {
     if (session.requireObservedExit) return;
-    const capturedGeneration = session.generation;
-    const current = sessions.get(agentId);
-    if (!current || current.generation !== capturedGeneration) return;
+    if (sessions.get(agentId) !== session) return;
     diag('core:pty', 'warn', 'Stale PTY session detected, cleaning up', { agentId, pid: session.process.pid });
     agentSwept(agentId);
     endSession(agentId, session, { code: 1, buffer: '', killed: false, tail: '' });
@@ -545,15 +544,19 @@ export function hasPendingCommand(agentId: string): boolean {
   return !!session && !session.killing && !!session.pendingCommand;
 }
 
+function clearKillTimers(session: ManagedSession): void {
+  clearTimeout(session.eofTimer);
+  clearTimeout(session.termTimer);
+  clearTimeout(session.killTimer);
+}
+
 function cleanupSession(agentId: string): void {
   terminalPromptState.clear(agentId);
   headlessTerminal.dispose(agentId);
   const session = sessions.get(agentId);
   if (session) {
     session.logRedactor.endRun();
-    if (session.eofTimer) clearTimeout(session.eofTimer);
-    if (session.termTimer) clearTimeout(session.termTimer);
-    if (session.killTimer) clearTimeout(session.killTimer);
+    clearKillTimers(session);
   }
   sessions.delete(agentId);
   renderDiag.forget(agentId);
@@ -566,7 +569,7 @@ function cleanupSession(agentId: string): void {
  * for a session already ended or replaced, so each run ends once.
  */
 function endSession(agentId: string, session: ManagedSession, exit: { code: number; buffer: string; killed: boolean; tail?: string; replaced?: boolean }): void {
-  if (sessions.get(agentId)?.generation !== session.generation) return;
+  if (sessions.get(agentId) !== session) return;
   const { onExitCallback } = session;
   session.onExitCallback = undefined;
   cleanupSession(agentId);
@@ -586,6 +589,27 @@ function endKilledSession(agentId: string, session: ManagedSession, { replaced =
  */
 function plainExitTail(buffer: string): string {
   return stripTerminalEscapes(buffer.slice(-EXIT_SCAN_CHARS)).slice(-EXIT_TAIL_CHARS);
+}
+
+function createPty(file: string, args: string[], cwd: string, env: Record<string, string>): pty.IPty {
+  return pty.spawn(file, args, { name: 'xterm-256color', cwd, env, cols: SPAWN_COLS, rows: SPAWN_ROWS });
+}
+
+/** Tell the windows a new PTY's size: views still following the previous one under this id must hear about it. */
+function announceSpawn(id: string, kind: 'agent' | 'shell'): void {
+  broadcastToAllWindows(IPC.PTY.RESIZED, id, SPAWN_COLS, SPAWN_ROWS);
+  renderDiag.recordSpawn(id, kind, SPAWN_COLS, SPAWN_ROWS);
+}
+
+/** Keep a session's new output and send it to the windows and Annex. */
+function takeOutput(session: ManagedSession, data: string, mirrored: boolean): void {
+  const id = session.agentId;
+  session.lastActivity = Date.now();
+  appendToBuffer(session, data);
+  renderDiag.recordOutput(id, data.length);
+  if (mirrored) mirrorOutput(session, data);
+  broadcastToAllWindows(IPC.PTY.DATA, id, data, session.outputSeq);
+  annexEventBus.emitPtyData(id, data, session.outputSeq);
 }
 
 export async function spawn(agentId: string, cwd: string, binary: string, args: string[] = [], extraEnv?: Record<string, string>, onExit?: AgentExitCallback, commandPrefix?: string, managed?: { beforeCreate(): void; onCreated(identity: string): void }, observeCreated?: (identity: string) => void): Promise<void> {
@@ -624,13 +648,7 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
       pendingCommand = commandPrefix ? `${validateCommandPrefix(commandPrefix)} & ${shellCmd}` : shellCmd;
 
       managed?.beforeCreate();
-      proc = pty.spawn('cmd.exe', ['/v:off'], {
-        name: 'xterm-256color',
-        cwd,
-        env: spawnEnv,
-        cols: SPAWN_COLS,
-        rows: SPAWN_ROWS,
-      });
+      proc = createPty('cmd.exe', ['/v:off'], cwd, spawnEnv);
     } else {
       const shellCmd = [binary, ...args].map(a => `'${a.replace(/'/g, "'\\''")}'`).join(' ');
       const shell = process.env.SHELL || '/bin/zsh';
@@ -639,13 +657,7 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
         : `exec ${shellCmd}`;
 
       managed?.beforeCreate();
-      proc = pty.spawn(shell, ['-il'], {
-        name: 'xterm-256color',
-        cwd,
-        env: spawnEnv,
-        cols: SPAWN_COLS,
-        rows: SPAWN_ROWS,
-      });
+      proc = createPty(shell, ['-il'], cwd, spawnEnv);
     }
   } catch (err) {
     reportSpawnFailure(err, 'Failed to spawn PTY process', { agentId, binary: binaryName(binary), cwd }, logRedactor);
@@ -660,52 +672,39 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
   managed?.onCreated(processIdentity(agentId)!);
   try { observeCreated?.(processIdentity(agentId)!); }
   catch { /* telemetry-exempt: read-only display observations never affect process lifecycle. */ }
-  // A respawn under the same id starts at the spawn size; views still
-  // following the previous PTY's size must hear about it.
-  broadcastToAllWindows(IPC.PTY.RESIZED, agentId, SPAWN_COLS, SPAWN_ROWS);
-  renderDiag.recordSpawn(agentId, 'agent', SPAWN_COLS, SPAWN_ROWS);
+  announceSpawn(agentId, 'agent');
   agentRunStarted(agentId, 'pty');
-  const expectedGeneration = session.generation;
 
   proc.onData((data: string) => {
-    const current = sessions.get(agentId);
-    if (!current || current.generation !== expectedGeneration) return;
+    if (sessions.get(agentId) !== session) return;
     // Shell emitted data while a command is pending — it's ready for input.
     // Fire the command immediately so agents start without waiting for a
     // terminal UI resize (which only happens when the terminal is visible).
-    if (flushPendingCommand(current)) {
+    if (flushPendingCommand(session)) {
       agentShellReady(agentId);
       return; // suppress shell startup output
     }
 
-    current.lastActivity = Date.now();
-    appendToBuffer(current, data);
-    renderDiag.recordOutput(agentId, data.length);
     agentOutput(agentId, data.length);
-    if (annexEventBus.isActive() || agentRegistry.get(agentId)?.runtime === 'pty') {
-      mirrorOutput(current, data);
-    }
-    broadcastToAllWindows(IPC.PTY.DATA, agentId, data, current.outputSeq);
-    annexEventBus.emitPtyData(agentId, data, current.outputSeq);
+    takeOutput(session, data, annexEventBus.isActive() || agentRegistry.get(agentId)?.runtime === 'pty');
   });
 
   proc.onExit(({ exitCode }) => {
-    const current = sessions.get(agentId);
-    if (!current || current.generation !== expectedGeneration) return;
+    if (sessions.get(agentId) !== session) return;
 
-    const fullBuffer = getSessionBuffer(current);
+    const fullBuffer = getSessionBuffer(session);
     const ptyBuffer = plainExitTail(fullBuffer);
     // Register a partial, unsubmitted input too. Binary or oversized input
     // cannot be proven scrubbed, so those runs retain only the output size.
-    current.logRedactor.rememberText(stripTerminalEscapes(current.logInput));
+    session.logRedactor.rememberText(stripTerminalEscapes(session.logInput));
     // Scrub known prompt values before cutting any diagnostic output.
-    const failed = exitCode !== 0 && !current.killing;
+    const failed = exitCode !== 0 && !session.killing;
     diag('core:pty', failed ? 'error' : 'info', 'PTY exited', {
-      agentId, exitCode, binary: binaryName(binary), ...(failed ? { lastOutput: current.logInputOverflow ? redactLogValue(fullBuffer) : exitTailForDiag(fullBuffer, current.logRedactor) } : {}),
+      agentId, exitCode, binary: binaryName(binary), ...(failed ? { lastOutput: session.logInputOverflow ? redactLogValue(fullBuffer) : exitTailForDiag(fullBuffer, session.logRedactor) } : {}),
     });
 
     // Include last PTY output so the renderer can show diagnostics on early exit
-    endSession(agentId, current, { code: exitCode, buffer: fullBuffer, killed: current.killing, tail: ptyBuffer });
+    endSession(agentId, session, { code: exitCode, buffer: fullBuffer, killed: session.killing, tail: ptyBuffer });
   });
 }
 
@@ -733,13 +732,7 @@ export async function spawnShell(id: string, projectPath: string, opts: { before
 
   let proc: pty.IPty;
   try {
-    proc = pty.spawn(shellPath, shellArgs, {
-      name: 'xterm-256color',
-      cwd: projectPath,
-      env: stripApiKeyEnvVars(unresolvedEnv ?? getShellEnvironment()),
-      cols: SPAWN_COLS,
-      rows: SPAWN_ROWS,
-    });
+    proc = createPty(shellPath, shellArgs, projectPath, stripApiKeyEnvVars(unresolvedEnv ?? getShellEnvironment()));
   } catch (err) {
     reportSpawnFailure(err, 'Failed to spawn shell PTY', { sessionId: id, cwd: projectPath });
     throw err;
@@ -748,31 +741,14 @@ export async function spawnShell(id: string, projectPath: string, opts: { before
   const session = createSession(proc, id);
   session.shellCwd = projectPath;
   sessions.set(id, session);
-  broadcastToAllWindows(IPC.PTY.RESIZED, id, SPAWN_COLS, SPAWN_ROWS);
-  renderDiag.recordSpawn(id, 'shell', SPAWN_COLS, SPAWN_ROWS);
-  const expectedGeneration = session.generation;
+  announceSpawn(id, 'shell');
 
   proc.onData((data: string) => {
-    const current = sessions.get(id);
-    if (!current || current.generation !== expectedGeneration) return;
-
-    current.lastActivity = Date.now();
-    appendToBuffer(current, data);
-    renderDiag.recordOutput(id, data.length);
-    if (annexEventBus.isActive()) {
-      mirrorOutput(current, data);
-    }
-    broadcastToAllWindows(IPC.PTY.DATA, id, data, current.outputSeq);
-    annexEventBus.emitPtyData(id, data, current.outputSeq);
+    if (sessions.get(id) === session) takeOutput(session, data, annexEventBus.isActive());
   });
 
   proc.onExit(({ exitCode }) => {
-    const current = sessions.get(id);
-    if (!current || current.generation !== expectedGeneration) return;
-
-    if (annexEventBus.isActive()) {
-      headlessTerminal.dispose(id);
-    }
+    if (sessions.get(id) !== session) return;
     cleanupSession(id);
     broadcastAgentExit(id, exitCode);
   });
@@ -791,9 +767,6 @@ export function killShell(id: string): boolean {
   const session = sessions.get(id);
   if (!session || session.shellCwd === undefined) return false;
   try { session.process.kill(); } catch { /* dead */ }
-  if (annexEventBus.isActive()) {
-    headlessTerminal.dispose(id);
-  }
   cleanupSession(id);
   return true;
 }
@@ -843,18 +816,23 @@ function rememberPtyInput(session: ManagedSession, data: string): void {
   session.logInput = '';
 }
 
-export function write(agentId: string, data: string): void {
+/** The session `data` may be written to, marked as given input; undefined when there is none or `data` is too long. */
+function acceptInput(agentId: string, data: string, kind: 'text' | 'binary', rejected: string): ManagedSession | undefined {
   assertAgentWorkOpen();
   const session = sessions.get(agentId);
-  if (!session) return;
-
+  if (!session) return undefined;
   if (data.length > MAX_WRITE_LENGTH) {
-    diag('core:pty', 'warn', 'Oversized PTY write rejected', { agentId, length: data.length, limit: MAX_WRITE_LENGTH });
-    ptyWriteRejected('text');
-    return;
+    diag('core:pty', 'warn', rejected, { agentId, length: data.length, limit: MAX_WRITE_LENGTH });
+    ptyWriteRejected(kind);
+    return undefined;
   }
-
   if (data.length) session.receivedInput = true;
+  return session;
+}
+
+export function write(agentId: string, data: string): void {
+  const session = acceptInput(agentId, data, 'text', 'Oversized PTY write rejected');
+  if (!session) return;
   rememberPtyInput(session, data);
   session.process.write(data);
 }
@@ -866,17 +844,8 @@ export function write(agentId: string, data: string): void {
  * the plain `write()` path would UTF-8 encode chars >= 0x80 into two bytes.
  */
 export function writeBinary(agentId: string, data: string): void {
-  assertAgentWorkOpen();
-  const session = sessions.get(agentId);
+  const session = acceptInput(agentId, data, 'binary', 'Oversized PTY binary write rejected');
   if (!session) return;
-
-  if (data.length > MAX_WRITE_LENGTH) {
-    diag('core:pty', 'warn', 'Oversized PTY binary write rejected', { agentId, length: data.length, limit: MAX_WRITE_LENGTH });
-    ptyWriteRejected('binary');
-    return;
-  }
-
-  if (data.length) session.receivedInput = true;
   if (data.length) session.logInputOverflow = true;
   session.process.write(Buffer.from(data, 'latin1'));
 }
@@ -943,45 +912,37 @@ export function gracefulKill(agentId: string, exitCommand: string = '/exit\r'): 
     // already dead
   }
 
-  // Capture the process reference so timer callbacks target the correct
-  // instance even if the session is replaced by a new spawn.
   const proc = session.process;
+  // Each timer checks this is still the session, in case a new spawn replaced it.
+  const isCurrent = () => sessions.get(agentId) === session;
 
   // Clear any existing kill timers from a prior rapid kill call
-  if (session.eofTimer) { clearTimeout(session.eofTimer); session.eofTimer = undefined; }
-  if (session.termTimer) { clearTimeout(session.termTimer); session.termTimer = undefined; }
-  if (session.killTimer) { clearTimeout(session.killTimer); session.killTimer = undefined; }
+  clearKillTimers(session);
 
   session.eofTimer = setTimeout(() => {
-    const current = sessions.get(agentId);
-    if (!current || current.process !== proc) return;
+    if (!isCurrent()) return;
     agentKillStage(agentId, 'eof');
     try { proc.write('\x04'); } catch { /* dead */ }
   }, 3000);
 
   session.termTimer = setTimeout(() => {
-    const current = sessions.get(agentId);
-    if (!current || current.process !== proc) return;
+    if (!isCurrent()) return;
     agentKillStage(agentId, 'sigterm');
     try { proc.kill('SIGTERM'); } catch { /* dead */ }
   }, 6000);
 
   session.killTimer = setTimeout(() => {
-    const current = sessions.get(agentId);
-    if (current && current.process === proc) {
-      agentKillStage(agentId, 'sigkill');
-      try { proc.kill(); } catch (error) {
-        // A failed signal is not an exit. Keep the process tracked so strict
-        // callers time out instead of acknowledging/deleting a live runtime.
-        current.killing = false;
-        diag('core:pty', 'warn', 'Failed to kill PTY', {
-          agentId, error: error instanceof Error ? error.message : String(error),
-        });
-        return;
-      }
-      if (current.requireObservedExit) return;
-      endSession(agentId, current, { code: 1, buffer: '', killed: true, tail: '' });
+    if (!isCurrent()) return;
+    agentKillStage(agentId, 'sigkill');
+    try { proc.kill(); } catch (error) {
+      // A failed signal is not an exit. Keep the process tracked so strict
+      // callers time out instead of acknowledging/deleting a live runtime.
+      session.killing = false;
+      diag('core:pty', 'warn', 'Failed to kill PTY', { agentId, error: errorText(error) });
+      return;
     }
+    if (session.requireObservedExit) return;
+    endSession(agentId, session, { code: 1, buffer: '', killed: true, tail: '' });
   }, 9000);
 }
 

@@ -34,7 +34,7 @@ vi.mock('../util/windows-pty', () => ({
   detectWindowsPty: () => mockDetectWindowsPty(),
 }));
 
-import { ensure, feedData, resize, serialize, dispose, disposeAll } from './pty-headless-terminal';
+import { ensure, feedData, getSize, resize, dispose, disposeAll } from './pty-headless-terminal';
 
 describe('pty-headless-terminal', () => {
   beforeEach(() => {
@@ -95,27 +95,13 @@ describe('pty-headless-terminal', () => {
     });
   });
 
-  describe('serialize', () => {
-    it('returns serialized content for existing terminal', () => {
-      feedData('agent-s', 'data');
-      mockSerialize.mockReturnValue('serialized content');
-      const result = serialize('agent-s');
-      expect(result).toBe('serialized content');
-    });
-
-    it('returns empty string for unknown agent', () => {
-      expect(serialize('unknown')).toBe('');
-    });
-  });
-
   describe('dispose', () => {
     it('disposes terminal and serializer and removes session', () => {
       feedData('agent-d', 'data');
       dispose('agent-d');
       expect(mockTerminalDispose).toHaveBeenCalled();
       expect(mockSerializerDispose).toHaveBeenCalled();
-      // After dispose, serialize should return empty
-      expect(serialize('agent-d')).toBe('');
+      expect(getSize('agent-d')).toBeUndefined();
     });
 
     it('does nothing for unknown agent', () => {

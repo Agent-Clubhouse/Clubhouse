@@ -1,6 +1,5 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { BrowserWindow } from 'electron';
 import picomatch from 'picomatch';
 import { IPC } from '../../shared/ipc-channels';
 import { tel } from '../telemetry/facade';
@@ -145,16 +144,6 @@ export function compileWatchNoiseClassifier(glob: string): (eventType: string, f
     if (!excluded.has(segments[last])) return 'keep';
     return eventType === 'rename' ? 'keep' : 'drop-unless-file';
   };
-}
-
-/**
- * Boolean form of compileWatchNoiseClassifier for callers that do not look at
- * entries: true unless the event is plainly not churn. A plain file named like
- * a churn folder is dropped here; the classifier lets callers tell.
- */
-export function compileWatchNoiseFilter(glob: string): (eventType: string, filename: string) => boolean {
-  const classify = compileWatchNoiseClassifier(glob);
-  return (eventType, filename) => classify(eventType, filename) !== 'keep';
 }
 
 /** Whether `fullPath` is something other than a directory (a file, or a link to one). */
@@ -350,12 +339,7 @@ export function stopAllWatches(): void {
   }
 }
 
-/** Clean up watches when a window is closed. */
-export function cleanupWatchesForWindow(win: BrowserWindow): void {
-  cleanupWatchesForWebContents(win.webContents.id);
-}
-
-/** The same, for a window that is already gone. */
+/** Clean up a window's watches, by id: the window may already be gone. */
 export function cleanupWatchesForWebContents(webContentsId: number): void {
   const toStop = [...activeWatches.values()]
     .filter((entry) => entry.webContentsId === webContentsId)

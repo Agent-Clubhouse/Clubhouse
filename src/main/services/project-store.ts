@@ -799,6 +799,11 @@ function inRegistryQueue<T>(run: () => Promise<T>): Promise<T> {
   return next;
 }
 
+/** A change to the registry, counted as pending from the moment it is asked for. */
+function changeRegistry<T>(run: () => Promise<T>): Promise<T> {
+  return registryMutation(() => inRegistryQueue(run));
+}
+
 /**
  * Serialize project mutations behind a single in-process promise chain so
  * concurrent IPC operations cannot read the same stale snapshot and overwrite
@@ -808,7 +813,7 @@ async function updateProjects(
   fn: (projects: Project[]) => Project[] | Promise<Project[]>,
   precondition?: () => void,
 ): Promise<Project[]> {
-  const run = async (): Promise<Project[]> => {
+  return changeRegistry(async () => {
     const state = await loadStore(true);
     const projects = state.projects;
     const updated = await fn(projects);
@@ -818,9 +823,7 @@ async function updateProjects(
     await writeStore(nextState, precondition);
     notifyProjectsChanged();
     return updated;
-  };
-
-  return registryMutation(() => inRegistryQueue(run));
+  });
 }
 
 export async function list(): Promise<Project[]> {
@@ -877,45 +880,42 @@ export async function reserveRepositoryImport(
   destination: string, importId: string, agentId: string,
   outcome: (importId: string) => RepositoryImportOutcome | undefined,
 ): Promise<void> {
-  await registryMutation(() => {
-    const run = async () => {
-      const state = await loadStore(true);
-      const entries = state.repositoryImports ?? [];
-      const provenance = await readImportProvenance();
-      const existing = allImportMemberships(entries, provenance.entries)
-        .find((entry) => projectPathKey(entry.destination) === projectPathKey(destination));
-      if (existing) {
-        if (existing.retiredBy) throw new Error('This destination retains retired import history. Use a separate new location.');
-        if (existing.importId === importId && existing.agentId === agentId) return;
-        throw new Error('This destination already belongs to a repository import. Inspect its existing outcome.');
+  await changeRegistry(async () => {
+    const state = await loadStore(true);
+    const entries = state.repositoryImports ?? [];
+    const provenance = await readImportProvenance();
+    const existing = allImportMemberships(entries, provenance.entries)
+      .find((entry) => projectPathKey(entry.destination) === projectPathKey(destination));
+    if (existing) {
+      if (existing.retiredBy) throw new Error('This destination retains retired import history. Use a separate new location.');
+      if (existing.importId === importId && existing.agentId === agentId) return;
+      throw new Error('This destination already belongs to a repository import. Inspect its existing outcome.');
+    }
+    let kept = entries;
+    const excess = entries.length + 1 - REPOSITORY_IMPORT_MAX;
+    if (excess > 0) {
+      // A retired entry moves once its ledger retirement completed ('finished'), or when the ledger
+      // no longer has its receipt: the ledger removes only receipts whose retirement completed. While
+      // the ledger's retirement is pending it stays, so reviewing it again can reconcile it. An unknown
+      // entry that isn't retired stays, like a live one.
+      const movable = (entry: RepositoryImportMembership) => {
+        const known = outcome(entry.importId);
+        return known === 'finished' || (entry.retiredBy !== undefined && known === undefined);
+      };
+      const move = [
+        ...entries.filter((entry) => entry.retiredBy && movable(entry)),
+        ...entries.filter((entry) => !entry.retiredBy && movable(entry)),
+      ].slice(0, excess);
+      const stored = provenance.entries.filter((entry) => !move.some((m) => m.importId === entry.importId));
+      if (move.length < excess || !provenance.readable || stored.length + move.length > IMPORT_PROVENANCE_MAX) {
+        throw new Error('Repository import membership is full. Wait for running imports to finish, or retire stopped imports in Repository imports. Existing import outcomes were preserved.');
       }
-      let kept = entries;
-      const excess = entries.length + 1 - REPOSITORY_IMPORT_MAX;
-      if (excess > 0) {
-        // A retired entry moves once its ledger retirement completed ('finished'), or when the ledger
-        // no longer has its receipt: the ledger removes only receipts whose retirement completed. While
-        // the ledger's retirement is pending it stays, so reviewing it again can reconcile it. An unknown
-        // entry that isn't retired stays, like a live one.
-        const movable = (entry: RepositoryImportMembership) => {
-          const known = outcome(entry.importId);
-          return known === 'finished' || (entry.retiredBy !== undefined && known === undefined);
-        };
-        const move = [
-          ...entries.filter((entry) => entry.retiredBy && movable(entry)),
-          ...entries.filter((entry) => !entry.retiredBy && movable(entry)),
-        ].slice(0, excess);
-        const stored = provenance.entries.filter((entry) => !move.some((m) => m.importId === entry.importId));
-        if (move.length < excess || !provenance.readable || stored.length + move.length > IMPORT_PROVENANCE_MAX) {
-          throw new Error('Repository import membership is full. Wait for running imports to finish, or retire stopped imports in Repository imports. Existing import outcomes were preserved.');
-        }
-        // The provenance file first: a crash before projects.json is written leaves a copy in both, never none.
-        assertRemoteManagementAuthority();
-        await writeImportProvenance([...stored, ...move]);
-        kept = entries.filter((entry) => !move.includes(entry));
-      }
-      await writeStore({ ...state, repositoryImports: [...kept, { destination, importId, agentId }] });
-    };
-    return inRegistryQueue(run);
+      // The provenance file first: a crash before projects.json is written leaves a copy in both, never none.
+      assertRemoteManagementAuthority();
+      await writeImportProvenance([...stored, ...move]);
+      kept = entries.filter((entry) => !move.includes(entry));
+    }
+    await writeStore({ ...state, repositoryImports: [...kept, { destination, importId, agentId }] });
   });
 }
 
@@ -944,44 +944,44 @@ function retirementMembership(state: ProjectStoreV1, review: Pick<ImportRetireme
   return entries[0];
 }
 
+/** The projects whose real folder is `destination`. */
+async function projectsAt(state: ProjectStoreV1, destination: string): Promise<Project[]> {
+  const projects: Project[] = [];
+  for (const project of state.projects) {
+    if (projectPathKey(await canonicalProjectPath(project.path)) === projectPathKey(destination)) projects.push(project);
+  }
+  return projects;
+}
+
 export async function reviewRepositoryImportRetirement(scope: Pick<ImportRetirementReview, 'importId' | 'agentId' | 'destination'>) {
   await projectUpdateQueue;
   const { state } = retirementRegistry();
   const membership = retirementMembership(state, scope);
-  const projects: Project[] = [];
-  for (const project of state.projects) {
-    if (projectPathKey(await canonicalProjectPath(project.path)) === projectPathKey(scope.destination)) projects.push(project);
-  }
+  const projects = await projectsAt(state, scope.destination);
   if (projects.length > 1 || (projects[0] && projects[0].path !== scope.destination)) throw new Error('Project identity is ambiguous.');
   return { membership, project: projects[0] && { id: projects[0].id, path: projects[0].path } };
 }
 
 /** Journal intent before the one serialized registry change; a retry only reconciles that exact intent. */
 export async function retireRepositoryImport(review: ImportRetirementReview, journal: () => Promise<() => void>, assertCurrent: () => void): Promise<void> {
-  return registryMutation(() => {
-    const run = async () => {
-      const { state, check: assertRegistry } = retirementRegistry();
-      const membership = retirementMembership(state, review);
-      assertCurrent();
-      if (membership.retiredBy) {
-        if (membership.retiredBy !== review.id) throw new Error('Another retirement owns this provenance.');
-        return;
-      }
-      const matches: Project[] = [];
-      for (const project of state.projects) {
-        if (projectPathKey(await canonicalProjectPath(project.path)) === projectPathKey(review.destination)) matches.push(project);
-      }
-      const project = matches[0] && { id: matches[0].id, path: matches[0].path };
-      if (matches.length > 1 || JSON.stringify(project) !== JSON.stringify(review.project)) throw new Error('The reviewed independent project changed.');
-      assertCurrent();
-      const assertIntent = await journal();
-      const beforeCommit = () => { assertRegistry(); assertIntent(); assertCurrent(); };
-      beforeCommit();
-      await writeStore({ ...state, repositoryImports: state.repositoryImports!.map((entry) =>
-        entry === membership ? { ...entry, retiredBy: review.id } : entry) }, beforeCommit, { retirement: true });
-      notifyProjectsChanged();
-    };
-    return inRegistryQueue(run);
+  return changeRegistry(async () => {
+    const { state, check: assertRegistry } = retirementRegistry();
+    const membership = retirementMembership(state, review);
+    assertCurrent();
+    if (membership.retiredBy) {
+      if (membership.retiredBy !== review.id) throw new Error('Another retirement owns this provenance.');
+      return;
+    }
+    const matches = await projectsAt(state, review.destination);
+    const project = matches[0] && { id: matches[0].id, path: matches[0].path };
+    if (matches.length > 1 || JSON.stringify(project) !== JSON.stringify(review.project)) throw new Error('The reviewed independent project changed.');
+    assertCurrent();
+    const assertIntent = await journal();
+    const beforeCommit = () => { assertRegistry(); assertIntent(); assertCurrent(); };
+    beforeCommit();
+    await writeStore({ ...state, repositoryImports: state.repositoryImports!.map((entry) =>
+      entry === membership ? { ...entry, retiredBy: review.id } : entry) }, beforeCommit, { retirement: true });
+    notifyProjectsChanged();
   });
 }
 
@@ -990,16 +990,7 @@ export async function retireRepositoryImport(review: ImportRetirementReview, jou
  * the store, quarantine a corrupt file and restore the backup; this only parses.
  */
 export async function peekProjects(): Promise<Project[]> {
-  // Not getStorePath: that creates the folder.
-  for (const name of ['projects.json', 'projects.json.bak']) {
-    try {
-      const file = path.join(getBaseDirPath(), name);
-      return migrate(JSON.parse(await fsp.readFile(file, 'utf-8'))).store.projects;
-    } catch {
-      // telemetry-exempt: a read that changes nothing; list() reports the corruption and recovers
-    }
-  }
-  return [];
+  return (await peekProjectsChecked()).projects;
 }
 
 /**
@@ -1010,6 +1001,7 @@ export async function peekProjects(): Promise<Project[]> {
  */
 export async function peekProjectsChecked(options: { strict?: boolean } = {}): Promise<{ projects: Project[]; readable: boolean }> {
   let present = false;
+  // Not getStorePath: that creates the folder.
   for (const name of ['projects.json', 'projects.json.bak']) {
     let raw: string;
     try {
