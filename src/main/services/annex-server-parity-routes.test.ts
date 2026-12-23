@@ -589,11 +589,9 @@ describe('annex-server', () => {
         await fs.promises.symlink(outside, path.join(templatesDir, 'plugin-demo-link'));
 
         vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj-1', name: 'Project', path: root }] as never);
-        vi.mocked(pluginManifestRegistry.getManifest).mockImplementation((id: string) => (
-          id === 'demo'
-            ? { id: 'demo', permissions: ['agent-config', 'agent-config.permissions', 'agent-config.mcp'] } as never
-            : undefined
-        ));
+        const demo = { id: 'demo', permissions: ['agent-config', 'agent-config.permissions', 'agent-config.mcp'] } as never;
+        vi.mocked(pluginManifestRegistry.getManifest).mockImplementation((id: string) => (id === 'demo' ? demo : undefined));
+        vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([demo]);
 
         const { port } = await startAndPair();
 
@@ -628,6 +626,17 @@ describe('annex-server', () => {
         const defaultsRes = await request(port, 'PATCH', '/api/v1/projects/proj-1/plugins/demo/agent-defaults', { instructions: 'Hello from plugin', allow: ['Read(**)'] });
         expect(defaultsRes.status).toBe(200);
 
+        // So is a source skill or template that belongs to none installed here.
+        for (const [method, url, body] of [
+          ['POST', '/api/v1/projects/proj-1/source-skills/plugin-unknown-lint', { content: '# Lint' }],
+          ['DELETE', '/api/v1/projects/proj-1/source-skills/plugin-unknown-lint', undefined],
+          ['POST', '/api/v1/projects/proj-1/source-agent-templates/plugin-unknown-bot', { content: '# Bot' }],
+          ['DELETE', '/api/v1/projects/proj-1/source-agent-templates/plugin-unknown-bot', undefined],
+        ] as const) {
+          const refused = await request(port, method, url, body);
+          expect([refused.status, JSON.parse(refused.body).error]).toEqual([403, 'plugin_not_authorized']);
+        }
+
         // Source skill write + delete works.
         expect((await request(port, 'POST', '/api/v1/projects/proj-1/source-skills/plugin-demo-lint', { content: '# Lint' })).status).toBe(200);
         expect(await fs.promises.readFile(path.join(skillsDir, 'plugin-demo-lint', 'SKILL.md'), 'utf8')).toBe('# Lint');
@@ -640,6 +649,7 @@ describe('annex-server', () => {
         expect((await request(port, 'DELETE', '/api/v1/projects/proj-1/source-agent-templates/plugin-demo-bot')).status).toBe(200);
         await expect(fs.promises.stat(path.join(templatesDir, 'plugin-demo-bot'))).rejects.toThrow();
       } finally {
+        vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
         await fs.promises.rm(root, { recursive: true, force: true });
       }
     });

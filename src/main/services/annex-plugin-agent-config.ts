@@ -38,6 +38,7 @@ export interface PluginAgentConfigProjectRef {
 
 export interface PluginAgentConfigHostDeps {
   getPluginManifest: (pluginId: string) => Promise<Pick<PluginManifest, 'id' | 'permissions'> | undefined>;
+  listPluginManifests: () => Promise<Array<Pick<PluginManifest, 'id' | 'permissions'>>>;
   updateProjectAgentDefaults: (
     projectPath: string,
     updater: (current: ProjectAgentDefaults) => ProjectAgentDefaults | null,
@@ -56,16 +57,29 @@ function assertPluginId(pluginId: string): void {
   }
 }
 
+function holdsPermissions(manifest: Pick<PluginManifest, 'permissions'> | undefined, required: readonly PluginPermission[]): boolean {
+  const perms = manifest?.permissions;
+  return Array.isArray(perms) && required.every((perm) => perms.includes(perm));
+}
+
 async function assertPluginAuthorized(
   deps: PluginAgentConfigHostDeps,
   pluginId: string,
   requiredPermissions: readonly PluginPermission[],
 ): Promise<void> {
-  const manifest = await deps.getPluginManifest(pluginId);
-  const perms = manifest?.permissions;
-  if (!manifest || !Array.isArray(perms) || !requiredPermissions.every((perm) => perms.includes(perm))) {
-    throw new AgentConfigParityError('plugin_not_authorized', 403);
-  }
+  if (!holdsPermissions(await deps.getPluginManifest(pluginId), requiredPermissions)) throw new AgentConfigParityError('plugin_not_authorized', 403);
+}
+
+/**
+ * The same check for a source skill or template. The plugin API names each `plugin-<plugin id>-<name>`. Both parts
+ * may hold dashes, so a name can fit two plugins, and one that may do this is enough.
+ */
+async function assertSourceEntryPluginAuthorized(deps: PluginAgentConfigHostDeps, entryName: string): Promise<void> {
+  const owners = (await deps.listPluginManifests()).filter(({ id }) => {
+    const prefix = `plugin-${id}-`;
+    return entryName.length > prefix.length && entryName.startsWith(prefix);
+  });
+  if (!owners.some((manifest) => holdsPermissions(manifest, ['agent-config']))) throw new AgentConfigParityError('plugin_not_authorized', 403);
 }
 
 function assertSafeContent(content: unknown): string {
@@ -157,7 +171,7 @@ export async function readPluginManagedPartsForRemote(
   return withinLimit(response, PLUGIN_AGENT_CONFIG_LIMITS.maxResponseBytes, 'managed_parts_too_large');
 }
 
-/** Writes and deletes one kind of saved text by name: the name is checked first, then the content, then the place on disk. */
+/** Writes and deletes one kind of saved text by name: the name is checked first, then the content, the place on disk and the plugin it belongs to. */
 function sourceEntries<Named extends object>(
   kind: 'skill' | 'agent template',
   invalidName: string,
@@ -173,12 +187,14 @@ function sourceEntries<Named extends object>(
       assertName(name);
       const content = assertSafeContent(rawContent);
       await assertSafeSourceEntry(project.path, name, kind, invalidName);
+      await assertSourceEntryPluginAuthorized(deps, name);
       await deps[writer](project.path, name, content);
       return { version: 1 as const, projectId: project.id, ...named(name), saved: true as const };
     },
     remove: async (deps: PluginAgentConfigHostDeps, project: PluginAgentConfigProjectRef, name: string) => {
       assertName(name);
       await assertSafeSourceEntry(project.path, name, kind, invalidName);
+      await assertSourceEntryPluginAuthorized(deps, name);
       await deps[remover](project.path, name);
       return { version: 1 as const, projectId: project.id, ...named(name), deleted: true as const };
     },
