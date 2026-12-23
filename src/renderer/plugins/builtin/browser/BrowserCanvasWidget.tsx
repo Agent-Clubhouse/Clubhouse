@@ -2,7 +2,7 @@
 // Provides a standalone embedded browser delivered through the v0.8
 // widget API so 1p widgets go through the same registration/validation path as 3p.
 
-import React, { useEffect, useMemo, useCallback } from 'react';
+import React, { useEffect, useCallback } from 'react';
 import type { CanvasWidgetComponentProps } from '../../../../shared/plugin-types';
 import { validateUrl } from './url-validation';
 import { BrowserWebview, useBrowserWebview, useProtocolSettings } from './BrowserWebviewSurface';
@@ -12,13 +12,11 @@ import { useSatelliteName } from '../../../hooks/useSatelliteName';
 import { AnnexUnsupportedPlaceholder } from '../../../features/annex/AnnexUnsupportedPlaceholder';
 import { EmptyState } from '../../../components/EmptyState';
 import { CardToolbarButton } from '../canvas/CardToolbarButton';
+import { useCardProject } from '../canvas/useCardProject';
 import { ProjectPicker } from '../canvas/WidgetPicker';
 
 export function BrowserCanvasWidget({ widgetId, api, metadata, onUpdateMetadata, size: _size }: CanvasWidgetComponentProps) {
-  const isAppMode = api.context.mode === 'app';
-  const projects = useMemo(() => api.projects.list(), [api]);
-
-  const projectId = (metadata.projectId as string) || (isAppMode ? undefined : api.context.projectId);
+  const { isAppMode, projects, projectId } = useCardProject({ api, metadata });
   const remote = useRemoteProject(projectId);
   const computerName = useSatelliteName(remote.satelliteId);
 

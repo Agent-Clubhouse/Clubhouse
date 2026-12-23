@@ -8,14 +8,15 @@ import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProj
 import { selectableWorktrees } from '../canvas/remote-worktrees';
 import { Spinner } from '../../../components/Spinner';
 import { GitStatusReadError } from './GitStatusReadError';
+import { useCardProject } from '../canvas/useCardProject';
 import { useLocalWorktrees, useRemoteWorktrees } from '../canvas/useWorktrees';
 import { ProjectPicker } from '../canvas/WidgetPicker';
 
-const diffLoadingView = (
+const loadingView = (text: string) => (
   <div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs">
     <div className="flex items-center gap-2">
       <Spinner size="sm" />
-      Loading diff…
+      {text}
     </div>
   </div>
 );
@@ -23,19 +24,11 @@ const diffLoadingView = (
 // ── Component ───────────────────────────────────────────────────────
 
 export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMetadata, size }: CanvasWidgetComponentProps) {
-  const isAppMode = api.context.mode === 'app';
-  const projects = useMemo(() => api.projects.list(), [api]);
-
-  const projectId = (metadata.projectId as string) || (isAppMode ? undefined : api.context.projectId);
+  const { isAppMode, projects, projectId, activeProject } = useCardProject({ api, metadata });
   const worktreePath = metadata.worktreePath as string | undefined;
   const worktreeId = metadata.worktreeId as string | undefined;
   const isRemote = !!(projectId && isRemoteProjectId(projectId));
   const remoteParts = useMemo(() => (isRemote && projectId ? parseNamespacedId(projectId) : null), [isRemote, projectId]);
-
-  const activeProject = useMemo(
-    () => projectId ? projects.find((p) => p.id === projectId) : null,
-    [projects, projectId],
-  );
 
   const effectivePath = worktreePath || activeProject?.path;
   const [gitInfo, setGitInfo] = useState<GitInfo | null>(null);
@@ -114,16 +107,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
     return <ProjectPicker projects={projects} onSelect={handleSelectProject} testIdPrefix="project-picker-" />;
   }
 
-  if (!gitInfo) {
-    return (
-      <div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs">
-        <div className="flex items-center gap-2">
-          <Spinner size="sm" />
-          Loading git status…
-        </div>
-      </div>
-    );
-  }
+  if (!gitInfo) return loadingView('Loading git status…');
 
   if (gitInfo.statusError) return <GitStatusReadError reason={gitInfo.statusError} onRetry={() => { if (target) refreshGitStatus(target); }} />;
 
@@ -206,7 +190,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
               loading={diffLoading}
               diff={diffData}
               filePath={selectedFile}
-              loadingView={diffLoadingView}
+              loadingView={loadingView('Loading diff…')}
               emptyView={(
                 <div className="flex items-center justify-center h-full text-ctp-overlay1 text-xs">
                   {selectedFile ? 'Loading…' : 'Select a file to see its diff'}

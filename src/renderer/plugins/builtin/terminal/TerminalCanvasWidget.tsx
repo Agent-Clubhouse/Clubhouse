@@ -16,6 +16,7 @@ import { RemoteComputerBadge } from '../../../features/annex/RemoteComputerBadge
 import { satellitePtyDataBus, satellitePtyExitBus, useAnnexClientStore } from '../../../stores/annexClientStore';
 import { windowsPtyForHost } from '../../../../shared/annex-pty';
 import { CardToolbarButton } from '../canvas/CardToolbarButton';
+import { useCardProject } from '../canvas/useCardProject';
 import { useLocalWorktrees, useRemoteWorktrees } from '../canvas/useWorktrees';
 import { WidgetPicker, PickerBack, ProjectPicker } from '../canvas/WidgetPicker';
 import { findRemoteWorktree, findRemoteWorktreeByRef, listRemoteWorktrees, unownedWorktrees } from '../canvas/remote-worktrees';
@@ -90,20 +91,16 @@ function showFailure(action: 'open' | 'restart' | 'close', err: unknown): void {
   useToastStore.getState().addToast(`Could not ${action} terminal: ${errorText(err)}`, 'error');
 }
 
-  const projectId = (metadata.projectId as string) || (isAppMode ? undefined : api.context.projectId);
+export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata, size: _size }: CanvasWidgetComponentProps) {
+  const { isAppMode, projects, projectId, activeProject } = useCardProject({ api, metadata });
   const cwd = metadata.cwd as string | undefined;
   const shellAgentId = metadata.shellAgentId as string | undefined;
   const worktreeId = metadata.worktreeId as string | undefined;
-  const remoteAgents = useRemoteProjectStore((state) => state.remoteAgents);
-
   /** Clears the chosen worktree; an older card that never had the key doesn't get one. */
   const noWorktree = useMemo(() => (worktreeId !== undefined ? { worktreeId: null } : {}), [worktreeId]);
-  const remote = useRemoteProject(projectId);
+  const remoteAgents = useRemoteProjectStore((state) => state.remoteAgents);
 
-  const activeProject = useMemo(
-    () => projectId ? projects.find((p) => p.id === projectId) : null,
-    [projects, projectId],
-  );
+  const remote = useRemoteProject(projectId);
 
   // This computer's worktrees, or the host's confined ones, listed while choosing a directory.
   const worktrees = useLocalWorktrees(remote.isRemote || cwd ? null : activeProject?.path);

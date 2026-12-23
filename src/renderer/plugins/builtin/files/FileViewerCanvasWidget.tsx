@@ -28,6 +28,7 @@ import { EmptyState } from '../../../components/EmptyState';
 import { Toggle } from '../../../components/Toggle';
 import { Tooltip } from '../../../components/Tooltip';
 import { CardToolbarButton } from '../canvas/CardToolbarButton';
+import { useCardProject } from '../canvas/useCardProject';
 import { useLocalWorktrees, useRemoteWorktrees } from '../canvas/useWorktrees';
 import { ProjectPicker } from '../canvas/WidgetPicker';
 
@@ -98,8 +99,7 @@ async function readProjectFile(
 }
 
 export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetadata, size: _size }: CanvasWidgetComponentProps) {
-  const isAppMode = api.context.mode === 'app';
-  const projects = useMemo(() => api.projects.list(), [api]);
+  const { isAppMode, projects, projectId, activeProject } = useCardProject({ api, metadata });
   const editorName = useEditorSettingsStore((s) => s.editorName);
   const loadEditorSettings = useEditorSettingsStore((s) => s.loadSettings);
 
@@ -116,15 +116,9 @@ export function FileViewerCanvasWidget({ widgetId, api, metadata, onUpdateMetada
   const editLabelId = useId();
   const [previewMode, setPreviewMode] = useState<'preview' | 'source'>('preview');
 
-  const projectId = (metadata.projectId as string) || (isAppMode ? undefined : api.context.projectId);
   const filePath = metadata.filePath as string | undefined;
 
   const remote = useRemoteProject(projectId);
-
-  const activeProject = useMemo(
-    () => projectId ? projects.find((p) => p.id === projectId) : null,
-    [projects, projectId],
-  );
 
   // A remote project's worktrees come from its host; null until it has answered for this project.
   const remoteWorktrees = useRemoteWorktrees(remote.satelliteId, remote.originalProjectId);
