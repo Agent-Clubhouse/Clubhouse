@@ -174,10 +174,7 @@ function holdPost(groupProjectId: string, hold: GroupProjectDeliveryHold, messag
 }
 
 function isAmbiguousLocalRecipient(member: GroupProjectDeliveryMember, verified: boolean): boolean {
-  if (!verified) return false;
-  if ((member.kind === 'durable' || member.kind === 'helper') && !member.projectId) return true;
-  if (member.kind === 'quick' && !member.runId) return true;
-  return false;
+  return verified && !(member.kind === 'quick' ? member.runId : member.projectId);
 }
 
 function ambiguousRecipientHold(): GroupProjectDeliveryHold {
@@ -239,9 +236,7 @@ async function resumeHeldDelivery(gp: GroupProject): Promise<void> {
   clearDeliveryHold(gp.id);
   const queued = heldPosts.get(gp.id);
   heldPosts.delete(gp.id);
-  if (queued) {
-    for (const msg of queued) await onPost(gp, msg);
-  }
+  for (const message of queued ?? []) await onPost(gp, message);
   for (const state of [...members.values()]) {
     if (state.groupProjectId !== gp.id || !state.asleep) continue;
     const held = state.asleep;
@@ -272,15 +267,9 @@ function explicitRuntimeGeneration(runtime: object): number | undefined {
 
 function runtimeGenerationFor(state: MemberState, runtime: object): number {
   const explicit = explicitRuntimeGeneration(runtime);
-  if (explicit !== undefined) {
-    state.runtimeRef = runtime;
-    state.runtimeGeneration = explicit;
-    return explicit;
-  }
-  if (state.runtimeRef !== runtime) {
-    state.runtimeRef = runtime;
-    state.runtimeGeneration++;
-  }
+  if (explicit !== undefined) state.runtimeGeneration = explicit;
+  else if (state.runtimeRef !== runtime) state.runtimeGeneration++;
+  state.runtimeRef = runtime;
   return state.runtimeGeneration;
 }
 
@@ -377,11 +366,6 @@ export function memberSubscriptions(membership: GroupProjectMembership, address:
   return topics;
 }
 
-/** Compatibility helper; all parsing is shared with the board tools. */
-export function mentions(body: string, name: string): boolean {
-  return resolveMentions(body, [{ name, address: name }]).addresses.has(name);
-}
-
 /** The lead: an agent granted lead on this group project, Allow or Ask first (#3360). */
 function isLead(gp: GroupProject, agentId: string): boolean {
   return roleModeOf(agentId, gp.id, 'lead') !== 'off';
@@ -438,12 +422,7 @@ async function onPost(gp: GroupProject, message: BulletinMessage): Promise<void>
     if (isOwnPost(message, state, gp)) continue;
     let fenced = false;
     try {
-      fenced = await isPostFenced({
-        boardIncarnation: identity.boardIncarnation,
-        machineId: identity.machineId,
-        agentId,
-        postId: message.id,
-      });
+      fenced = await isPostFenced({ boardIncarnation: identity.boardIncarnation, machineId: identity.machineId, agentId, postId: message.id });
     } catch (err) {
       // telemetry-exempt: unreadable ledger fails closed and holds the post
       holdPost(gp.id, unreadableLedgerHold(), message);
@@ -684,37 +663,33 @@ function isBusy(agentId: string): boolean {
   return !!runtime && runtime.kind === 'chat' && isChatAgentMidTurn(runtime.getState());
 }
 
-async function acknowledge(
-  state: MemberState,
-  batch: Batch,
-  identity?: { boardIncarnation: string; machineId: string },
-): Promise<void> {
+/** Move the member's cursor past this delivered batch, but never past a post still waiting or refused. */
+async function acknowledge(state: MemberState, batch: Batch, { boardIncarnation, machineId }: DeliveryIdentity): Promise<void> {
   const check = await checkMemberDelivery(state);
   if (check.status !== 'member' || members.get(keyOf(state.groupProjectId, state.agentId)) !== state) return;
   const targetSeq = Math.max(0, ...batch.messages.map((m) => m.seq ?? 0));
   if (!targetSeq) return;
   const confirmedIds = new Set(batch.messages.map((m) => m.id));
-  let minGapSeq: number | undefined;
-  for (const pendingBatch of [state.window, state.asleep, state.deferred, state.queued]) {
-    if (!pendingBatch) continue;
-    for (const m of pendingBatch.messages) {
-      if (confirmedIds.has(m.id) || m.seq === undefined) continue;
-      if (minGapSeq === undefined || m.seq < minGapSeq) minGapSeq = m.seq;
-    }
-  }
-  if (identity) {
-    const persistedGap = await lowestUnfencedPostSeq({
-      boardIncarnation: identity.boardIncarnation,
-      machineId: identity.machineId,
-      agentId: state.agentId,
-    }).catch((): undefined => undefined);
-    if (persistedGap !== undefined && (minGapSeq === undefined || persistedGap < minGapSeq)) {
-      minGapSeq = persistedGap;
-    }
-  }
-  const safeSeq = minGapSeq !== undefined ? Math.min(targetSeq, minGapSeq - 1) : targetSeq;
+  const waiting = [state.window, state.asleep, state.deferred, state.queued].flatMap((pending) => pending?.messages ?? [])
+    .filter((m) => !confirmedIds.has(m.id)).map((m) => m.seq);
+  const refused = await lowestUnfencedPostSeq({ boardIncarnation, machineId, agentId: state.agentId }).catch((): undefined => undefined);
+  const gaps = [...waiting, refused].filter((seq): seq is number => seq !== undefined);
+  const safeSeq = Math.min(targetSeq, ...gaps.map((seq) => seq - 1));
   if (safeSeq > 0) await markNotified(state.groupProjectId, state.agentId, safeSeq);
 }
+
+/**
+ * What each end of a queued notice settles its attempt as. A runtime's 'dropped' is ambiguous (it is
+ * emitted for generic and post-write submit failures as well), so like 'uncertain' it settles
+ * terminally as 'uncertain', preserving the fence and blocking automatic replay.
+ */
+const QUEUE_OUTCOMES: Record<ActionQueueSettlement, Pick<SettleAttemptInput, 'outcome' | 'reason'>> = {
+  delivered: { outcome: 'confirmed' },
+  replaced: { outcome: 'replaced_unsent', reason: 'replaced' },
+  expired: { outcome: 'replaced_unsent', reason: 'expired' },
+  dropped: { outcome: 'uncertain', reason: 'runtime_dropped_ambiguous' },
+  uncertain: { outcome: 'uncertain', reason: 'runtime_uncertain' },
+};
 
 async function deliver(state: MemberState, batch: Batch, options?: { retryOfAttemptId?: string }): Promise<DeliveryAttemptRecord | null> {
   const check = await checkMemberDelivery(state);
@@ -838,6 +813,9 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
   const attemptId = reserved.attemptId;
   const busyNow = isBusy(state.agentId);
   let settledByCallback = false;
+  const confirm = async (): Promise<void> => {
+    if ((await settle(attemptId, 'confirmed')).applied) await acknowledge(state, notice, identity);
+  };
   try {
     if (liveRuntime.kind === 'chat') {
       if (busyNow) {
@@ -854,45 +832,16 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
           });
           return;
         }
-        const callbackGen = meta?.runtimeGeneration ?? runtimeGen;
-        if (settled === 'dropped' && state.reclaimingAttemptId === attemptId) {
-          // Provably removed from the runtime queue before dispatch by our own removeQueued call.
-          settledByCallback = true;
-          return;
-        }
         settledByCallback = true;
-        if (settled === 'delivered') {
-          return settle(attemptId, 'confirmed', undefined, callbackGen)
-            .then(async (res) => {
-              if (!res.applied) return;
-              clearQueued(state, attemptId);
-              await acknowledge(state, notice, identity);
-            })
-            .catch(logReceiptFailure);
-        }
-        if (settled === 'replaced') {
-          return settle(attemptId, 'replaced_unsent', 'replaced', callbackGen)
-            .then((): undefined => undefined)
-            .catch(logReceiptFailure);
-        }
-        if (settled === 'expired') {
-          return settle(attemptId, 'replaced_unsent', 'expired', callbackGen)
-            .then((res) => {
-              if (!res.applied) return;
-              if (members.get(keyOf(gp.id, state.agentId)) === state) state.asleep = merge(state.asleep, notice);
-              clearQueued(state, attemptId);
-            })
-            .catch(logReceiptFailure);
-        }
-        // Ambiguous runtime 'dropped' (emitted for generic/post-write submit failures as well) and 'uncertain'
-        // settle terminally as 'uncertain', preserving the fence and blocking automatic replay.
-        const reason = settled === 'dropped' ? 'runtime_dropped_ambiguous' : 'runtime_uncertain';
-        return settle(attemptId, 'uncertain', reason, callbackGen)
-          .then((res) => {
-            if (!res.applied) return;
-            clearQueued(state, attemptId);
-          })
-          .catch(logReceiptFailure);
+        // Provably removed from the runtime queue before dispatch by our own removeQueued call.
+        if (settled === 'dropped' && state.reclaimingAttemptId === attemptId) return;
+        const { outcome, reason } = QUEUE_OUTCOMES[settled];
+        return settle(attemptId, outcome, reason, meta?.runtimeGeneration ?? runtimeGen).then(async (res) => {
+          if (!res.applied || settled === 'replaced') return;
+          if (settled === 'expired' && members.get(keyOf(gp.id, state.agentId)) === state) state.asleep = merge(state.asleep, notice);
+          clearQueued(state, attemptId);
+          if (settled === 'delivered') await acknowledge(state, notice, identity);
+        }).catch(logReceiptFailure);
       };
       const result = await deliverWithRuntime(liveRuntime, text, { asleep: 'refuse', busy: 'send', options: {
         source: 'group_project',
@@ -916,14 +865,12 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
         }
       } else {
         clearQueued(state, attemptId);
-        const settled = await settle(attemptId, 'confirmed');
-        if (settled.applied) await acknowledge(state, notice, identity);
+        await confirm();
       }
     } else {
       clearQueued(state);
       await deliverWithRuntime(liveRuntime, text, { asleep: 'refuse', busy: 'send', options: { source: 'group_project', attemptId, routed } }, () => new Error('recipient_not_running'));
-      const settled = await settle(attemptId, 'confirmed');
-      if (settled.applied) await acknowledge(state, notice, identity);
+      await confirm();
     }
     if (!replacing) count('sent');
     return reserved;
@@ -1080,14 +1027,24 @@ async function postedMessage(groupProjectId: string, seq: number, messageId?: st
 let stop: (() => void) | null = null;
 let changes: Promise<void> = Promise.resolve();
 
+function forgetEverything(): void {
+  members.clear();
+  senderAddresses.clear();
+  deliveryHolds.clear();
+  heldPosts.clear();
+}
+
+/** Whether a group project's delivery is held, or posts still wait from when it was. */
+const isHeld = (groupProjectId: string): boolean => deliveryHolds.has(groupProjectId) || heldPosts.has(groupProjectId);
+
 /** Start notifying members of posts. Returns the stop. */
 export function watchGroupProjectDelivery(): () => void {
   if (stop) return stop;
   groupProjectHost.setDeliveryHoldProvider?.(getGroupProjectDeliveryHold);
   const recheckHeldGroup = (groupProjectId: string): void => {
-    if (!deliveryHolds.has(groupProjectId) && !heldPosts.has(groupProjectId)) return;
+    if (!isHeld(groupProjectId)) return;
     changes = changes.catch(logReceiptFailure).then(async () => {
-      if (!deliveryHolds.has(groupProjectId) && !heldPosts.has(groupProjectId)) return;
+      if (!isHeld(groupProjectId)) return;
       const gp = await groupProjectHost.get(groupProjectId);
       if (!gp || !groupProjectMay(gp, 'deliver')) return;
       await recheckHeld(gp);
@@ -1136,9 +1093,7 @@ export function watchGroupProjectDelivery(): () => void {
               if (local) await initializeNotified(gp.id, local, baseline);
             }
           }
-          if (groupProjectMay(gp, 'deliver') && (deliveryHolds.has(gp.id) || heldPosts.has(gp.id))) {
-            await recheckHeld(gp, deliveryMembers);
-          }
+          if (groupProjectMay(gp, 'deliver') && isHeld(gp.id)) await recheckHeld(gp, deliveryMembers);
         }
         else forgetGroupMembers(change.groupProjectId);
       }).catch((err) => {
@@ -1150,9 +1105,7 @@ export function watchGroupProjectDelivery(): () => void {
     if (change.part !== 'board') return;
     changes = changes.catch(logReceiptFailure).then(async () => {
       const gp = await groupProjectHost.get(change.groupProjectId);
-      if (gp && groupProjectMay(gp, 'deliver') && (deliveryHolds.has(gp.id) || heldPosts.has(gp.id))) {
-        await recheckHeld(gp);
-      }
+      if (gp && groupProjectMay(gp, 'deliver') && isHeld(gp.id)) await recheckHeld(gp);
       const message = await postedMessage(change.groupProjectId, change.seq, change.messageId);
       if (message && gp) await onPost(gp, message);
     }).catch((err) => {
@@ -1170,10 +1123,7 @@ export function watchGroupProjectDelivery(): () => void {
     offAgentConfig();
     groupProjectHost.setDeliveryHoldProvider?.(null);
     for (const state of members.values()) clearTimers(state);
-    members.clear();
-    senderAddresses.clear();
-    deliveryHolds.clear();
-    heldPosts.clear();
+    forgetEverything();
     stop = null;
     changes = Promise.resolve();
   };
@@ -1355,9 +1305,6 @@ export async function _whenDeliveryIdleForTesting(timeoutMs = 8_000): Promise<vo
 /** For tests. */
 export function _resetDeliveryForTesting(): void {
   stop?.();
-  members.clear();
-  senderAddresses.clear();
-  deliveryHolds.clear();
-  heldPosts.clear();
+  forgetEverything();
   _resetDeliveryLedgerCacheForTesting();
 }

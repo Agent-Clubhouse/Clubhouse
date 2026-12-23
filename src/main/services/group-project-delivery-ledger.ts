@@ -30,10 +30,8 @@ import { serialQueue } from '../util/serial-queue';
 const LEDGER_FILENAME = 'group-project-delivery-ledger.json';
 const SIDECAR_FILENAME = 'group-project-delivery-ledger.compacted.ndjson';
 const LEDGER_VERSION = 1 as const;
-const COMPACTED_FENCE_MARKER = '__compacted__';
 const VALID_STATES = new Set<DeliveryAttemptState>(['reserved', 'confirmed', 'uncertain', 'replaced_unsent']);
 const VALID_KINDS = new Set<GroupProjectMemberKind>(['durable', 'helper', 'quick']);
-const FENCING_STATES = new Set<DeliveryAttemptState>(['reserved', 'confirmed', 'uncertain']);
 
 /** Maximum retained settled non-uncertain attempts ('confirmed' | 'replaced_unsent'). */
 export const MAX_SETTLED_ATTEMPTS = 2_000;
@@ -69,12 +67,16 @@ export interface DeliveryAttemptRecord {
   reason?: string;
 }
 
-/** One agent on one computer, for one hosted board. */
-interface RecipientKey {
-  groupProjectId: string;
+/** One agent on one computer, for one board. Fences are kept per member. */
+interface BoardMember {
   boardIncarnation: string;
   machineId: string;
   agentId: string;
+}
+
+/** A board member with the group project hosting the board. */
+interface RecipientKey extends BoardMember {
+  groupProjectId: string;
 }
 
 /**
@@ -148,29 +150,12 @@ export interface SettleAttemptResult {
   attempt?: DeliveryAttemptRecord;
 }
 
-export interface FenceLookup {
-  boardIncarnation: string;
-  machineId: string;
-  agentId: string;
-  postId: string;
-}
-
-export interface UnfencedFilterInput {
-  boardIncarnation: string;
-  machineId: string;
-  agentId: string;
-  postIds: string[];
-}
-
 interface LoadedLedger {
   filePath: string;
   sidecarPath: string;
-  data: PersistedDeliveryLedger;
+  attempts: DeliveryAttemptRecord[];
   /** In-memory union of compacted sidecar summaries keyed by summaryKey(). */
   compacted: Map<string, MutableCompactedSummary>;
-  /** Map from logical fence key to active fencing attemptIds ('reserved' | 'confirmed' | 'uncertain' | '__compacted__'). */
-  fences: Map<string, Set<string>>;
-  byId: Map<string, DeliveryAttemptRecord>;
 }
 
 const directoryFlusher = new NoticeDirectoryFlusher();
@@ -197,6 +182,14 @@ function attemptTimestampMs(attempt: DeliveryAttemptRecord): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function recipientOf({ groupProjectId, boardIncarnation, recipient }: DeliveryAttemptRecord | ReserveAttemptInput): RecipientKey {
+  return { groupProjectId, boardIncarnation, machineId: recipient.machineId, agentId: recipient.agentId };
+}
+
+function isSameMember(a: BoardMember, b: BoardMember): boolean {
+  return a.boardIncarnation === b.boardIncarnation && a.machineId === b.machineId && a.agentId === b.agentId;
+}
+
 function summaryKey({ groupProjectId, boardIncarnation, machineId, agentId }: RecipientKey): string {
   return `${groupProjectId}\u0000${boardIncarnation}\u0000${machineId}\u0000${agentId}`;
 }
@@ -213,24 +206,24 @@ function summaryFor(map: Map<string, MutableCompactedSummary>, recipient: Recipi
   return entry;
 }
 
-function foldSummaryIntoMap(
-  map: Map<string, MutableCompactedSummary>,
-  summary: CompactedRecipientSummary,
-  fences?: Map<string, Set<string>>,
-): void {
+/** Keep the lowest sequence number seen for a post that is still unfenced. */
+function noteUnfenced(entry: MutableCompactedSummary, postId: string, seq: number): void {
+  const prev = entry.unfenced.get(postId);
+  if (prev === undefined || seq < prev) entry.unfenced.set(postId, seq);
+}
+
+function foldSummaryIntoMap(map: Map<string, MutableCompactedSummary>, summary: CompactedRecipientSummary): void {
   const entry = summaryFor(map, summary);
-  for (const postId of summary.confirmedPostIds) {
-    entry.confirmed.add(postId);
-    if (fences) {
-      addFenceKey(fences, deliveryFenceKey(summary.boardIncarnation, postId, summary.machineId, summary.agentId), COMPACTED_FENCE_MARKER);
-    }
+  for (const postId of summary.confirmedPostIds) entry.confirmed.add(postId);
+  for (const [postId, seq] of Object.entries(summary.unfencedSeqs ?? {})) noteUnfenced(entry, postId, seq);
+}
+
+/** Whether an evicted attempt already confirmed this post to this member. */
+function isCompactedFence(compacted: ReadonlyMap<string, MutableCompactedSummary>, member: BoardMember, postId: string): boolean {
+  for (const summary of compacted.values()) {
+    if (summary.confirmed.has(postId) && isSameMember(summary, member)) return true;
   }
-  if (summary.unfencedSeqs) {
-    for (const [postId, seq] of Object.entries(summary.unfencedSeqs)) {
-      const prev = entry.unfenced.get(postId);
-      if (prev === undefined || seq < prev) entry.unfenced.set(postId, seq);
-    }
-  }
+  return false;
 }
 
 /**
@@ -241,15 +234,13 @@ function foldSummaryIntoMap(
  */
 function planCompaction(
   attempts: DeliveryAttemptRecord[],
-  existingFences: ReadonlyMap<string, Set<string>>,
-  nowMs = Date.now(),
+  compacted: ReadonlyMap<string, MutableCompactedSummary>,
 ): {
   keptAttempts: DeliveryAttemptRecord[];
-  evicted: DeliveryAttemptRecord[];
   deltaSummaries: CompactedRecipientSummary[];
 } {
   const { maxSettled, compactTarget, retentionMs } = effectiveRetention();
-  const cutoff = nowMs - retentionMs;
+  const cutoff = Date.now() - retentionMs;
   const evictable: Array<{ index: number; attempt: DeliveryAttemptRecord; ts: number }> = [];
   const drop = new Set<number>();
 
@@ -279,14 +270,7 @@ function planCompaction(
   }
 
   if (drop.size === 0) {
-    return { keptAttempts: attempts, evicted: [], deltaSummaries: [] };
-  }
-
-  const evicted: DeliveryAttemptRecord[] = [];
-  const keptAttempts: DeliveryAttemptRecord[] = [];
-  for (let i = 0; i < attempts.length; i++) {
-    if (drop.has(i)) evicted.push(attempts[i]);
-    else keptAttempts.push(attempts[i]);
+    return { keptAttempts: attempts, deltaSummaries: [] };
   }
 
   // Build incremental delta summaries ONLY from the evicted batch (O(evicted), independent of sidecar history).
@@ -300,21 +284,18 @@ function planCompaction(
   }
 
   const deltaMap = new Map<string, MutableCompactedSummary>();
-  for (const attempt of evicted) {
-    const { groupProjectId, boardIncarnation, recipient: { machineId, agentId } } = attempt;
-    const recipient: RecipientKey = { groupProjectId, boardIncarnation, machineId, agentId };
+  for (const index of drop) {
+    const attempt = attempts[index];
+    const recipient = recipientOf(attempt);
     if (attempt.state === 'confirmed') {
       const entry = summaryFor(deltaMap, recipient);
       for (const postId of attempt.postIds) entry.confirmed.add(postId);
     } else if (attempt.state === 'replaced_unsent' && attempt.postSeqs) {
       for (const postId of attempt.postIds) {
-        const fenceKey = deliveryFenceKey(boardIncarnation, postId, machineId, agentId);
-        if (batchConfirmedFences.has(fenceKey) || existingFences.get(fenceKey)?.has(COMPACTED_FENCE_MARKER)) continue;
+        const fenceKey = deliveryFenceKey(recipient.boardIncarnation, postId, recipient.machineId, recipient.agentId);
+        if (batchConfirmedFences.has(fenceKey) || isCompactedFence(compacted, recipient, postId)) continue;
         const seq = attempt.postSeqs[postId];
-        if (seq === undefined) continue;
-        const entry = summaryFor(deltaMap, recipient);
-        const prev = entry.unfenced.get(postId);
-        if (prev === undefined || seq < prev) entry.unfenced.set(postId, seq);
+        if (seq !== undefined) noteUnfenced(summaryFor(deltaMap, recipient), postId, seq);
       }
     }
   }
@@ -335,7 +316,7 @@ function planCompaction(
   }
   deltaSummaries.sort((a, b) => summaryKey(a).localeCompare(summaryKey(b)));
 
-  return { keptAttempts, evicted, deltaSummaries };
+  return { keptAttempts: attempts.filter((_, index) => !drop.has(index)), deltaSummaries };
 }
 
 function ledgerPath(): string {
@@ -517,69 +498,6 @@ function validateSidecarRecord(raw: unknown): CompactedSidecarRecord {
   throw new DeliveryLedgerUnavailableError('Unknown kind in delivery sidecar record.');
 }
 
-function addFenceKey(fences: Map<string, Set<string>>, key: string, marker: string): void {
-  let set = fences.get(key);
-  if (!set) {
-    set = new Set();
-    fences.set(key, set);
-  }
-  set.add(marker);
-}
-
-function buildIndex(
-  filePath: string,
-  sidecarPath: string,
-  attempts: DeliveryAttemptRecord[],
-  compacted: Map<string, MutableCompactedSummary>,
-): LoadedLedger {
-  const fences = new Map<string, Set<string>>();
-  const byId = new Map<string, DeliveryAttemptRecord>();
-  for (const summary of compacted.values()) {
-    for (const postId of summary.confirmed) {
-      const key = deliveryFenceKey(summary.boardIncarnation, postId, summary.machineId, summary.agentId);
-      addFenceKey(fences, key, COMPACTED_FENCE_MARKER);
-    }
-  }
-  for (const attempt of attempts) {
-    byId.set(attempt.attemptId, attempt);
-    if (FENCING_STATES.has(attempt.state)) addAttemptToFences(fences, attempt);
-  }
-  return { filePath, sidecarPath, data: { version: LEDGER_VERSION, attempts }, compacted, fences, byId };
-}
-
-function addAttemptToFences(fences: Map<string, Set<string>>, attempt: DeliveryAttemptRecord): void {
-  for (const postId of attempt.postIds) {
-    const key = deliveryFenceKey(attempt.boardIncarnation, postId, attempt.recipient.machineId, attempt.recipient.agentId);
-    addFenceKey(fences, key, attempt.attemptId);
-  }
-}
-
-function removeAttemptFromFences(fences: Map<string, Set<string>>, attempt: DeliveryAttemptRecord): void {
-  for (const postId of attempt.postIds) {
-    const key = deliveryFenceKey(attempt.boardIncarnation, postId, attempt.recipient.machineId, attempt.recipient.agentId);
-    const set = fences.get(key);
-    if (!set) continue;
-    set.delete(attempt.attemptId);
-    if (set.size === 0) fences.delete(key);
-  }
-}
-
-function applyCompactedDeltaInMemory(
-  state: LoadedLedger,
-  keptAttempts: DeliveryAttemptRecord[],
-  evicted: readonly DeliveryAttemptRecord[],
-  deltaSummaries: readonly CompactedRecipientSummary[],
-): void {
-  for (const summary of deltaSummaries) {
-    foldSummaryIntoMap(state.compacted, summary, state.fences);
-  }
-  for (const attempt of evicted) {
-    state.byId.delete(attempt.attemptId);
-    removeAttemptFromFences(state.fences, attempt);
-  }
-  state.data = { version: LEDGER_VERSION, attempts: keptAttempts };
-}
-
 /** Write to a file opened with `flags` and wait until it is on disk. */
 async function writeSynced(filePath: string, flags: 'a' | 'wx', body: string | Buffer): Promise<void> {
   const handle = await fsp.open(filePath, flags, 0o600);
@@ -591,9 +509,9 @@ async function writeSynced(filePath: string, flags: 'a' | 'wx', body: string | B
   }
 }
 
-async function writeLedgerAtomic(filePath: string, data: PersistedDeliveryLedger): Promise<void> {
+async function writeLedgerAtomic(filePath: string, attempts: DeliveryAttemptRecord[]): Promise<void> {
   const dir = path.dirname(filePath);
-  const liveOnly: PersistedDeliveryLedger = { version: LEDGER_VERSION, attempts: data.attempts };
+  const liveOnly: PersistedDeliveryLedger = { version: LEDGER_VERSION, attempts };
   const body = JSON.stringify(liveOnly, null, 2);
   const byteLength = Buffer.byteLength(body, 'utf8');
   const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
@@ -757,11 +675,10 @@ async function loadLedger(): Promise<LoadedLedger> {
 
   // Migrate legacy single-file inline `compacted` into the append-only sidecar FIRST,
   // then rewrite the live attempts file without inline `compacted`.
-  let migratedInlineCompacted = false;
-  if (data.compacted && data.compacted.length > 0) {
-    await appendSidecarRecord(sidecarPath, { version: LEDGER_VERSION, kind: 'delta', summaries: data.compacted });
-    for (const summary of data.compacted) foldSummaryIntoMap(compacted, summary);
-    migratedInlineCompacted = true;
+  if (data.compacted) {
+    const record: CompactedSidecarRecord = { version: LEDGER_VERSION, kind: 'delta', summaries: data.compacted };
+    await appendSidecarRecord(sidecarPath, record);
+    applySidecarRecord(compacted, record);
   }
 
   // On restart, any unfinished `'reserved'` attempt with no recorded outcome becomes terminal `'uncertain'`.
@@ -776,60 +693,49 @@ async function loadLedger(): Promise<LoadedLedger> {
     }
   }
 
-  const indexBeforeCompaction = buildIndex(filePath, sidecarPath, data.attempts, compacted);
-  const { keptAttempts, evicted, deltaSummaries } = planCompaction(data.attempts, indexBeforeCompaction.fences);
-  if (deltaSummaries.length > 0) {
-    // Crash ordering: durably append newly evicted fences/gaps to sidecar BEFORE dropping attempts from live file.
-    await appendSidecarRecord(sidecarPath, { version: LEDGER_VERSION, kind: 'delta', summaries: deltaSummaries });
+  const state: LoadedLedger = { filePath, sidecarPath, attempts: data.attempts, compacted };
+  await commitAttempts(state, data.attempts, recoveredCount > 0 || data.compacted !== undefined);
+  if (recoveredCount > 0) {
+    appLog('core:group-project', 'warn', 'Settled unfinished delivery attempts as uncertain after restart', {
+      meta: { recoveredCount },
+    });
   }
-  if (recoveredCount > 0 || evicted.length > 0 || migratedInlineCompacted) {
-    await writeLedgerAtomic(filePath, { version: LEDGER_VERSION, attempts: keptAttempts });
-    if (recoveredCount > 0) {
-      appLog('core:group-project', 'warn', 'Settled unfinished delivery attempts as uncertain after restart', {
-        meta: { recoveredCount },
-      });
-    }
-  }
-  applyCompactedDeltaInMemory(indexBeforeCompaction, keptAttempts, evicted, deltaSummaries);
 
-  loaded = indexBeforeCompaction;
+  loaded = state;
   return loaded;
 }
 
-/** Save these attempts, evicting old settled ones; `index` updates what is in memory once they are on disk. */
-async function commitAttempts(state: LoadedLedger, attempts: DeliveryAttemptRecord[], index: () => void): Promise<void> {
-  const { keptAttempts, evicted, deltaSummaries } = planCompaction(attempts, state.fences);
+/** Save these attempts, evicting old settled ones. What is in memory follows once they are on disk. */
+async function commitAttempts(state: LoadedLedger, attempts: DeliveryAttemptRecord[], changed = true): Promise<void> {
+  const { keptAttempts, deltaSummaries } = planCompaction(attempts, state.compacted);
   if (deltaSummaries.length > 0) {
-    // Crash ordering: append newly evicted fences/gaps to sidecar BEFORE dropping attempts from live file.
+    // Crash ordering: durably append newly evicted fences/gaps to sidecar BEFORE dropping attempts from live file.
     await appendSidecarRecord(state.sidecarPath, { version: LEDGER_VERSION, kind: 'delta', summaries: deltaSummaries });
   }
-  await writeLedgerAtomic(state.filePath, { version: LEDGER_VERSION, attempts: keptAttempts });
-  index();
-  applyCompactedDeltaInMemory(state, keptAttempts, evicted, deltaSummaries);
+  if (changed || keptAttempts.length !== attempts.length) await writeLedgerAtomic(state.filePath, keptAttempts);
+  for (const summary of deltaSummaries) foldSummaryIntoMap(state.compacted, summary);
+  state.attempts = keptAttempts;
 }
 
 function serializeLedger<T>(fn: (state: LoadedLedger) => Promise<T>): Promise<T> {
   return inTurn(async () => fn(await loadLedger()));
 }
 
-function isPostFencedInState(
-  state: LoadedLedger,
-  boardIncarnation: string,
-  machineId: string,
-  agentId: string,
-  postId: string,
-  ignoreReservedAttemptId?: string,
-): boolean {
-  const key = deliveryFenceKey(boardIncarnation, postId, machineId, agentId);
-  const ids = state.fences.get(key);
-  if (!ids || ids.size === 0) return false;
-  if (!ignoreReservedAttemptId) return true;
-  for (const id of ids) {
-    if (id !== ignoreReservedAttemptId) return true;
-    const rec = state.byId.get(id);
-    if (!rec || rec.state !== 'reserved') return true;
+function attemptById(state: LoadedLedger, attemptId: string): DeliveryAttemptRecord | undefined {
+  return state.attempts.find((a) => a.attemptId === attemptId);
+}
+
+/**
+ * Tells which posts a reserved, confirmed or uncertain attempt already fences for this member.
+ * `ignored` is a reservation about to be replaced, whose posts stay eligible.
+ */
+function fencesFor(state: LoadedLedger, member: BoardMember, ignored?: DeliveryAttemptRecord): (postId: string) => boolean {
+  const live = new Set<string>();
+  for (const attempt of state.attempts) {
+    if (attempt.state === 'replaced_unsent' || attempt === ignored || !isSameMember(recipientOf(attempt), member)) continue;
+    for (const postId of attempt.postIds) live.add(postId);
   }
-  return false;
+  return (postId) => live.has(postId) || isCompactedFence(state.compacted, member, postId);
 }
 
 /** Verify the delivery ledger is readable and perform restart recovery if needed. */
@@ -838,23 +744,15 @@ export function ensureDeliveryLedgerReady(): Promise<void> {
 }
 
 /** Check whether a single postId is already fenced against automatic delivery. */
-export function isPostFenced(lookup: FenceLookup): Promise<boolean> {
-  return serializeLedger(async (state) => (
-    isPostFencedInState(state, lookup.boardIncarnation, lookup.machineId, lookup.agentId, lookup.postId)
-  ));
+export function isPostFenced(lookup: BoardMember & { postId: string }): Promise<boolean> {
+  return serializeLedger(async (state) => fencesFor(state, lookup)(lookup.postId));
 }
 
 /** Return only the postIds not fenced by any reserved, confirmed, or uncertain attempt. */
-export function filterUnfencedPostIds(input: UnfencedFilterInput): Promise<string[]> {
+export function filterUnfencedPostIds(input: BoardMember & { postIds: string[] }): Promise<string[]> {
   return serializeLedger(async (state) => {
-    const result: string[] = [];
-    for (const postId of input.postIds) {
-      if (!isValidPostId(postId)) continue;
-      if (!isPostFencedInState(state, input.boardIncarnation, input.machineId, input.agentId, postId)) {
-        result.push(postId);
-      }
-    }
-    return result;
+    const isFenced = fencesFor(state, input);
+    return input.postIds.filter((postId) => isValidPostId(postId) && !isFenced(postId));
   });
 }
 
@@ -863,40 +761,23 @@ export function filterUnfencedPostIds(input: UnfencedFilterInput): Promise<strin
  * for this recipient that are still unfenced, so notification cursors never jump
  * over an undelivered adjacent-sequence post.
  */
-export function lowestUnfencedPostSeq(input: {
-  boardIncarnation: string;
-  machineId: string;
-  agentId: string;
-}): Promise<number | undefined> {
+export function lowestUnfencedPostSeq(member: BoardMember): Promise<number | undefined> {
   return serializeLedger(async (state) => {
+    const isFenced = fencesFor(state, member);
     let minSeq: number | undefined;
-    for (const attempt of state.data.attempts) {
-      if (attempt.state !== 'replaced_unsent') continue;
-      if (attempt.boardIncarnation !== input.boardIncarnation) continue;
-      if (attempt.recipient.machineId !== input.machineId || attempt.recipient.agentId !== input.agentId) continue;
-      if (!attempt.postSeqs) continue;
-      for (const postId of attempt.postIds) {
-        if (isPostFencedInState(state, input.boardIncarnation, input.machineId, input.agentId, postId)) continue;
-        const seq = attempt.postSeqs[postId];
-        if (seq !== undefined && (minSeq === undefined || seq < minSeq)) minSeq = seq;
+    const consider = (seqs: Iterable<[string, number]>) => {
+      for (const [postId, seq] of seqs) {
+        if ((minSeq === undefined || seq < minSeq) && !isFenced(postId)) minSeq = seq;
       }
+    };
+    for (const attempt of state.attempts) {
+      if (attempt.state === 'replaced_unsent' && isSameMember(recipientOf(attempt), member)) consider(Object.entries(attempt.postSeqs ?? {}));
     }
     for (const summary of state.compacted.values()) {
-      if (summary.boardIncarnation !== input.boardIncarnation) continue;
-      if (summary.machineId !== input.machineId || summary.agentId !== input.agentId) continue;
-      for (const [postId, seq] of summary.unfenced.entries()) {
-        if (isPostFencedInState(state, input.boardIncarnation, input.machineId, input.agentId, postId)) continue;
-        if (minSeq === undefined || seq < minSeq) minSeq = seq;
-      }
+      if (isSameMember(summary, member)) consider(summary.unfenced);
     }
     return minSeq;
   });
-}
-
-function sameRecipient(attempt: DeliveryAttemptRecord, { boardIncarnation, recipient }: ReserveAttemptInput): boolean {
-  return attempt.boardIncarnation === boardIncarnation
-    && attempt.recipient.machineId === recipient.machineId
-    && attempt.recipient.agentId === recipient.agentId;
 }
 
 /**
@@ -915,42 +796,31 @@ export function reserveDeliveryAttempt(input: ReserveAttemptInput): Promise<Deli
     const candidates = canonicalPostIds(input.postIds);
     if (candidates.length === 0) return null;
 
+    const recipient = recipientOf(input);
     let selectedPostIds: string[];
     if (input.retryOfAttemptId) {
-      const parent = state.byId.get(input.retryOfAttemptId);
+      const parent = attemptById(state, input.retryOfAttemptId);
       if (!parent || parent.groupProjectId !== input.groupProjectId) {
         throw new Error('Cannot retry: original delivery attempt not found.');
       }
       if (parent.state !== 'uncertain') {
         throw new Error(`Cannot retry: delivery attempt is ${parent.state}, not uncertain.`);
       }
-      if (!sameRecipient(parent, input)) {
+      if (!isSameMember(recipientOf(parent), recipient)) {
         throw new Error('Cannot retry: recipient or board incarnation does not match original attempt.');
       }
       // Prevent concurrent overlapping retries while an earlier retry is still in flight.
-      const hasInFlight = state.data.attempts.some((a) => (
-        a.state === 'reserved' && sameRecipient(a, input) && a.postIds.some((id) => candidates.includes(id))
+      const hasInFlight = state.attempts.some((a) => (
+        a.state === 'reserved' && isSameMember(recipientOf(a), recipient) && a.postIds.some((id) => candidates.includes(id))
       ));
       if (hasInFlight) return null;
       selectedPostIds = candidates;
     } else {
-      const supersede = input.supersedeAttemptId ? state.byId.get(input.supersedeAttemptId) : undefined;
-      const ignoreReservedId = supersede
-        && supersede.state === 'reserved'
-        && supersede.groupProjectId === input.groupProjectId
-        && sameRecipient(supersede, input)
-        ? supersede.attemptId
-        : undefined;
-      selectedPostIds = candidates.filter((postId) => (
-        !isPostFencedInState(
-          state,
-          input.boardIncarnation,
-          input.recipient.machineId,
-          input.recipient.agentId,
-          postId,
-          ignoreReservedId,
-        )
+      const superseded = state.attempts.find((a) => (
+        a.attemptId === input.supersedeAttemptId && a.state === 'reserved' && a.groupProjectId === input.groupProjectId
       ));
+      const isFenced = fencesFor(state, recipient, superseded);
+      selectedPostIds = candidates.filter((postId) => !isFenced(postId));
       if (selectedPostIds.length === 0) return null;
     }
 
@@ -973,10 +843,7 @@ export function reserveDeliveryAttempt(input: ReserveAttemptInput): Promise<Deli
       createdAt: new Date().toISOString(),
     };
 
-    await commitAttempts(state, [...state.data.attempts, record], () => {
-      state.byId.set(record.attemptId, record);
-      addAttemptToFences(state.fences, record);
-    });
+    await commitAttempts(state, [...state.attempts, record]);
     return structuredClone(record);
   });
 }
@@ -984,16 +851,12 @@ export function reserveDeliveryAttempt(input: ReserveAttemptInput): Promise<Deli
 /** Attach a queued runtime messageId onto an active `'reserved'` attempt. */
 export function attachQueuedMessageId(attemptId: string, queuedMessageId: string): Promise<void> {
   return serializeLedger(async (state) => {
-    const attempt = state.byId.get(attemptId);
+    const attempt = attemptById(state, attemptId);
     if (!attempt || attempt.state !== 'reserved' || attempt.queuedMessageId === queuedMessageId) return;
     const updated: DeliveryAttemptRecord = { ...attempt, queuedMessageId };
-    const nextData: PersistedDeliveryLedger = {
-      version: LEDGER_VERSION,
-      attempts: state.data.attempts.map((a) => (a.attemptId === attemptId ? updated : a)),
-    };
-    await writeLedgerAtomic(state.filePath, nextData);
-    state.data = nextData;
-    state.byId.set(attemptId, updated);
+    const attempts = state.attempts.map((a) => (a === attempt ? updated : a));
+    await writeLedgerAtomic(state.filePath, attempts);
+    state.attempts = attempts;
   });
 }
 
@@ -1006,7 +869,7 @@ export function attachQueuedMessageId(attemptId: string, queuedMessageId: string
  */
 export function settleDeliveryAttempt(input: SettleAttemptInput): Promise<SettleAttemptResult> {
   return serializeLedger(async (state) => {
-    const attempt = state.byId.get(input.attemptId);
+    const attempt = attemptById(state, input.attemptId);
     if (!attempt) {
       appLog('core:group-project', 'debug', 'Ignored settlement for unknown delivery attempt', {
         meta: { attemptId: input.attemptId, outcome: input.outcome },
@@ -1046,11 +909,7 @@ export function settleDeliveryAttempt(input: SettleAttemptInput): Promise<Settle
       settledAt: new Date().toISOString(),
       ...(input.reason ? { reason: input.reason } : {}),
     };
-    const replaced = state.data.attempts.map((a) => (a.attemptId === input.attemptId ? updated : a));
-    await commitAttempts(state, replaced, () => {
-      state.byId.set(input.attemptId, updated);
-      if (!FENCING_STATES.has(updated.state)) removeAttemptFromFences(state.fences, updated);
-    });
+    await commitAttempts(state, state.attempts.map((a) => (a === attempt ? updated : a)));
     return { applied: true, currentState: updated.state, attempt: structuredClone(updated) };
   });
 }
@@ -1058,19 +917,17 @@ export function settleDeliveryAttempt(input: SettleAttemptInput): Promise<Settle
 /** Remove all ledger entries and compacted summaries for a group project that was deleted or cleared on its host. */
 export function clearGroupDeliveryLedger(groupProjectId: string): Promise<void> {
   return serializeLedger(async (state) => {
-    const remainingAttempts = state.data.attempts.filter((a) => a.groupProjectId !== groupProjectId);
-    const hadAttempts = remainingAttempts.length !== state.data.attempts.length;
+    const remainingAttempts = state.attempts.filter((a) => a.groupProjectId !== groupProjectId);
+    const hadAttempts = remainingAttempts.length !== state.attempts.length;
     const hadCompacted = [...state.compacted.values()].some((s) => s.groupProjectId === groupProjectId);
     if (!hadAttempts && !hadCompacted) return;
-    if (hadAttempts) {
-      await writeLedgerAtomic(state.filePath, { version: LEDGER_VERSION, attempts: remainingAttempts });
-    }
+    if (hadAttempts) await writeLedgerAtomic(state.filePath, remainingAttempts);
     if (hadCompacted) {
       const record: CompactedSidecarRecord = { version: LEDGER_VERSION, kind: 'clear_group', groupProjectId };
       await appendSidecarRecord(state.sidecarPath, record);
       applySidecarRecord(state.compacted, record);
     }
-    loaded = buildIndex(state.filePath, state.sidecarPath, remainingAttempts, state.compacted);
+    state.attempts = remainingAttempts;
   });
 }
 
@@ -1079,7 +936,7 @@ export function listDeliveryAttempts(filter?: {
   groupProjectId?: string;
   state?: DeliveryAttemptState;
 }): Promise<DeliveryAttemptRecord[]> {
-  return serializeLedger(async (state) => state.data.attempts
+  return serializeLedger(async (state) => state.attempts
     .filter((a) => (!filter?.groupProjectId || a.groupProjectId === filter.groupProjectId)
       && (!filter?.state || a.state === filter.state))
     .map((a) => structuredClone(a)));
@@ -1088,7 +945,7 @@ export function listDeliveryAttempts(filter?: {
 /** Fetch a single persisted delivery attempt by id. */
 export function getDeliveryAttempt(attemptId: string): Promise<DeliveryAttemptRecord | undefined> {
   return serializeLedger(async (state) => {
-    const rec = state.byId.get(attemptId);
+    const rec = attemptById(state, attemptId);
     return rec ? structuredClone(rec) : undefined;
   });
 }
