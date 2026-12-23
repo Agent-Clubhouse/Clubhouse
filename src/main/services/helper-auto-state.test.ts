@@ -151,6 +151,8 @@ describe('reservations', () => {
     S.reserveAutoDecision('d1', { provider: 'codex-cli', key: 'codex-cli:default', rotation: { cursorKey: 's', key: 'codex-cli:default' } });
     S.commitAutoDecision('d1', 'h1');
     S.commitAutoDecision('d1', 'h2');
+    // Still h1's: a count that sees h1 live doesn't add it.
+    expect(S.reservedLoad(live('h1'))).toEqual({});
     expect(W.saves).toBe(1);
     S.settleAutoDecision('d1', 'spawn_failed');
     S.settleAutoDecision('d1', 'started');
