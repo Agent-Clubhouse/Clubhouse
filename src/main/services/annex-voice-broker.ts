@@ -1195,7 +1195,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       // Every ending stops it, so a late or stray playbackDrained does nothing.
       call.offs.push(() => endCall.stop());
       // A group leg can't hang the call up by voice: the person ends it on the hosting computer.
-      // §21: with the offer on, the bridge's answers and announcements reach the session through the offer watch.
+      // §21: with the offer on, the bridge's answers reach the session through the offer watch.
       call.bridge = createBridge(
         call.offerWatch ? watchedSession(live, call.offerWatch) : live, port, call.group ? () => false : (id, request) => endCall.delegated(id, request),
         call.group ? (id, words) => askHost(call, live, id, words.length) : undefined,
