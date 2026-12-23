@@ -115,31 +115,6 @@ function normalizeGitRelPath(filePath: string): string {
   return normalizeSessionConfigPath(filePath);
 }
 
-/** Unquote a C-quoted path that git printed without `-z` (the commit file list). */
-function unquotePorcelainPath(rawPath: string): string {
-  if (!rawPath.startsWith('"') || !rawPath.endsWith('"') || rawPath.length < 2) return rawPath;
-  const inner = rawPath.slice(1, -1);
-  const bytes: number[] = [];
-  for (let i = 0; i < inner.length; i++) {
-    if (inner[i] === '\\' && i + 1 < inner.length) {
-      const next = inner[i + 1];
-      if (/[0-7]/.test(next) && i + 3 < inner.length && /^[0-7]{3}$/.test(inner.slice(i + 1, i + 4))) {
-        bytes.push(parseInt(inner.slice(i + 1, i + 4), 8));
-        i += 3;
-        continue;
-      }
-      const escapes: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, '\\': 92, '"': 34 };
-      if (next in escapes) {
-        bytes.push(escapes[next]);
-        i += 1;
-        continue;
-      }
-    }
-    for (const b of Buffer.from(inner[i], 'utf8')) bytes.push(b);
-  }
-  return Buffer.from(bytes).toString('utf8');
-}
-
 // Local read handlers opt in to one running query plus one shared follow-up.
 // A later caller never takes a snapshot started before it arrived. Settled
 // output is never retained; parsing (including porcelain/CRLF) stays unchanged.
@@ -1119,49 +1094,27 @@ async function readCommit(dirPath: string, hash: string, pathPrefix?: string): P
   );
   // git's own text stays in the log above; callers only learn the commit couldn't be read.
   if (!value.ok) return { hash, files: [], unreadable: true };
-  const raw = value.message;
   const rawFiles: GitCommitFileEntry[] = [];
-  if (raw.includes('\0')) {
-    const parts = raw.split('\0');
-    for (let i = 0; i < parts.length; ) {
-      const status = parts[i++];
-      if (!status) continue;
-      if (status.startsWith('R') || status.startsWith('C')) {
-        const origPath = parts[i++] ?? '';
-        const filePath = parts[i++] || origPath;
-        if (!filePath) continue;
-        if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
-        if (pathPrefix && origPath && !matchesPathPrefix(origPath, pathPrefix)) {
-          rawFiles.push({ status: 'A', path: filePath });
-        } else {
-          rawFiles.push({ status, origPath, path: filePath });
-        }
-        continue;
-      }
-      const filePath = parts[i++] ?? '';
+  const parts = value.message.split('\0');
+  for (let i = 0; i < parts.length; ) {
+    const status = parts[i++];
+    if (!status) continue;
+    if (status.startsWith('R') || status.startsWith('C')) {
+      const origPath = parts[i++] ?? '';
+      const filePath = parts[i++] || origPath;
       if (!filePath) continue;
       if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
-      rawFiles.push({ status, path: filePath });
-    }
-  } else {
-    for (const line of raw.split('\n').filter(Boolean)) {
-      const parts = line.split('\t');
-      const status = parts[0];
-      if (status.startsWith('R') || status.startsWith('C')) {
-        const origPath = unquotePorcelainPath(parts[1] || '');
-        const filePath = unquotePorcelainPath(parts[2] || parts[1] || '');
-        if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
-        if (pathPrefix && origPath && !matchesPathPrefix(origPath, pathPrefix)) {
-          rawFiles.push({ status: 'A', path: filePath });
-        } else {
-          rawFiles.push({ status, origPath, path: filePath });
-        }
-        continue;
+      if (pathPrefix && origPath && !matchesPathPrefix(origPath, pathPrefix)) {
+        rawFiles.push({ status: 'A', path: filePath });
+      } else {
+        rawFiles.push({ status, origPath, path: filePath });
       }
-      const filePath = unquotePorcelainPath(parts[1] || '');
-      if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
-      rawFiles.push({ status, path: filePath });
+      continue;
     }
+    const filePath = parts[i++] ?? '';
+    if (!filePath) continue;
+    if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
+    rawFiles.push({ status, path: filePath });
   }
 
   const hasSessionConfig = rawFiles.some(
