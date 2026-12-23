@@ -34,6 +34,7 @@ import { app, shell } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { isValidPluginId } from '../../shared/manifest-validator';
 import { isReservedPluginNamespace } from '../../shared/plugin-broker-protocol';
+import { isRecord } from '../../shared/records';
 import type {
   DirectoryEntry,
   FileEvent,
@@ -57,6 +58,7 @@ import * as pluginManifestRegistry from './plugin-manifest-registry';
 import * as pluginStorage from './plugin-storage';
 import * as projectStore from './project-store';
 import { samePath } from '../util/same-path';
+import { keyedSerialQueue } from '../util/serial-queue';
 
 const MAX_KEY_LENGTH = 256;
 const MAX_PATH_LENGTH = 4096;
@@ -90,25 +92,7 @@ export interface PluginBrokerDataDeps {
   readonly maxWatchesPerActivation?: number;
 }
 
-interface ResolvedDataDeps {
-  readonly getGlobalPluginDataDir: () => string;
-  readonly getHomeDir: () => string;
-  readonly listProjects: () => Promise<Project[]>;
-  readonly getManifest: (pluginId: string) => PluginManifest | undefined;
-  readonly isPluginEnabledInProject: (pluginId: string, projectId: string) => Promise<boolean>;
-  readonly showItemInFolder: (fullPath: string) => void;
-  readonly broadcastSettingSynced: (payload: {
-    pluginId: string;
-    scope: string;
-    key: string;
-    value: unknown;
-  }) => void;
-  readonly resolveRealPath: (p: string) => Promise<string>;
-  readonly resolveLocation: (p: string) => Promise<string>;
-  readonly watchFs: typeof fs.watch;
-  readonly watchDebounceMs: number;
-  readonly maxWatchesPerActivation: number;
-}
+type ResolvedDataDeps = Required<PluginBrokerDataDeps>;
 
 function resolveDeps(deps: PluginBrokerDataDeps = {}): ResolvedDataDeps {
   const resolveRealPathFn = deps.resolveRealPath ?? resolveRealPath;
@@ -250,65 +234,53 @@ function requireRelativeGlob(value: unknown): string {
   return value;
 }
 
-function optionalReadTreeOptions(raw: unknown): { includeHidden?: boolean; depth?: number } | undefined {
+/** Check one option's value. Throws an error that names the option. */
+type OptionCheck = (name: string, value: unknown) => void;
+
+const booleanOption: OptionCheck = (name, value) => {
+  if (typeof value !== 'boolean') throw new Error(`${name} must be boolean`);
+};
+
+const integerOption = (min: number, max: number, what: string): OptionCheck => (name, value) => {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`${name} must be ${what}`);
+  }
+};
+
+const globsOption: OptionCheck = (name, value) => {
+  if (!Array.isArray(value) || value.length > 64 || !value.every((g) => typeof g === 'string' && g.length <= MAX_GLOB_LENGTH && !g.includes('\0'))) {
+    throw new Error(`${name} must be string[]`);
+  }
+};
+
+/** The named options that are set, checked in the order they are listed. Any other field is left out. */
+function optionalOptions<T>(raw: unknown, checks: Record<keyof T, OptionCheck>): T | undefined {
   if (raw === undefined) return undefined;
   const obj = asPlainObject(raw);
-  const out: { includeHidden?: boolean; depth?: number } = {};
-  if (obj.includeHidden !== undefined) {
-    if (typeof obj.includeHidden !== 'boolean') throw new Error('includeHidden must be boolean');
-    out.includeHidden = obj.includeHidden;
+  const out: Record<string, unknown> = {};
+  for (const [name, check] of Object.entries<OptionCheck>(checks)) {
+    const value = obj[name];
+    if (value === undefined) continue;
+    check(name, value);
+    out[name] = Array.isArray(value) ? [...value] : value;
   }
-  if (obj.depth !== undefined) {
-    if (typeof obj.depth !== 'number' || !Number.isInteger(obj.depth) || obj.depth < 0 || obj.depth > 64) {
-      throw new Error('depth must be a bounded non-negative integer');
-    }
-    out.depth = obj.depth;
-  }
-  return out;
+  return out as T;
 }
 
-function optionalSearchOptions(raw: unknown): FileSearchOptions | undefined {
-  if (raw === undefined) return undefined;
-  const obj = asPlainObject(raw);
-  const out: FileSearchOptions = {};
-  if (obj.caseSensitive !== undefined) {
-    if (typeof obj.caseSensitive !== 'boolean') throw new Error('caseSensitive must be boolean');
-    out.caseSensitive = obj.caseSensitive;
-  }
-  if (obj.wholeWord !== undefined) {
-    if (typeof obj.wholeWord !== 'boolean') throw new Error('wholeWord must be boolean');
-    out.wholeWord = obj.wholeWord;
-  }
-  if (obj.regex !== undefined) {
-    if (typeof obj.regex !== 'boolean') throw new Error('regex must be boolean');
-    out.regex = obj.regex;
-  }
-  if (obj.includeGlobs !== undefined) {
-    if (!Array.isArray(obj.includeGlobs) || obj.includeGlobs.length > 64 || !obj.includeGlobs.every((g) => typeof g === 'string' && g.length <= MAX_GLOB_LENGTH && !g.includes('\0'))) {
-      throw new Error('includeGlobs must be string[]');
-    }
-    out.includeGlobs = [...obj.includeGlobs];
-  }
-  if (obj.excludeGlobs !== undefined) {
-    if (!Array.isArray(obj.excludeGlobs) || obj.excludeGlobs.length > 64 || !obj.excludeGlobs.every((g) => typeof g === 'string' && g.length <= MAX_GLOB_LENGTH && !g.includes('\0'))) {
-      throw new Error('excludeGlobs must be string[]');
-    }
-    out.excludeGlobs = [...obj.excludeGlobs];
-  }
-  if (obj.maxResults !== undefined) {
-    if (typeof obj.maxResults !== 'number' || !Number.isInteger(obj.maxResults) || obj.maxResults < 1 || obj.maxResults > 10_000) {
-      throw new Error('maxResults must be a positive integer');
-    }
-    out.maxResults = obj.maxResults;
-  }
-  if (obj.contextLines !== undefined) {
-    if (typeof obj.contextLines !== 'number' || !Number.isInteger(obj.contextLines) || obj.contextLines < 0 || obj.contextLines > 20) {
-      throw new Error('contextLines must be a small non-negative integer');
-    }
-    out.contextLines = obj.contextLines;
-  }
-  return out;
-}
+const optionalReadTreeOptions = (raw: unknown) => optionalOptions<{ includeHidden?: boolean; depth?: number }>(raw, {
+  includeHidden: booleanOption,
+  depth: integerOption(0, 64, 'a bounded non-negative integer'),
+});
+
+const optionalSearchOptions = (raw: unknown) => optionalOptions<FileSearchOptions>(raw, {
+  caseSensitive: booleanOption,
+  wholeWord: booleanOption,
+  regex: booleanOption,
+  includeGlobs: globsOption,
+  excludeGlobs: globsOption,
+  maxResults: integerOption(1, 10_000, 'a positive integer'),
+  contextLines: integerOption(0, 20, 'a small non-negative integer'),
+});
 
 // ── Path confinement helpers ─────────────────────────────────────────────
 
@@ -456,62 +428,66 @@ function computeSettingsScope(ctx: PluginBrokerCallContext): string {
   return 'app';
 }
 
-async function resolveBoundProjectPath(
-  ctx: PluginBrokerCallContext,
-  deps: ResolvedDataDeps,
-): Promise<string | undefined> {
-  if (ctx.projectId === undefined) return undefined;
-  if (!isSafeKeySegment(ctx.projectId)) {
+/** A registered project's folder. Throws when the id can't name one. */
+async function registeredProjectPath(projectId: string, deps: ResolvedDataDeps): Promise<string> {
+  if (!isSafeKeySegment(projectId)) {
     throw new PluginBrokerNamespaceError();
   }
   const projects = await deps.listProjects();
-  const project = projects.find((p) => p.id === ctx.projectId);
+  const project = projects.find((p) => p.id === projectId);
   if (!project || typeof project.path !== 'string' || project.path.length === 0) {
-    throw new PluginBrokerError('invalid_request', 'invalid_params');
+    throw new PluginBrokerError('invalid_request');
   }
   return path.resolve(project.path);
 }
 
-async function resolveStorageDirs(
+async function resolveBoundProjectPath(
+  ctx: PluginBrokerCallContext,
+  deps: ResolvedDataDeps,
+): Promise<string | undefined> {
+  return ctx.projectId === undefined ? undefined : registeredProjectPath(ctx.projectId, deps);
+}
+
+interface FilesRoot {
+  rootDir: string;
+  canonicalRoot?: CanonicalRootPin;
+}
+
+/** A root at fixed segments below a trusted anchor, which it must canonically be. */
+function pinnedRoot(anchor: string, segments: readonly string[]): Required<FilesRoot> {
+  return { rootDir: path.join(anchor, ...segments), canonicalRoot: { anchor, segments } };
+}
+
+async function resolveStorageRoot(
   ctx: PluginBrokerCallContext,
   storageScope: 'project' | 'project-local' | 'global',
   deps: ResolvedDataDeps,
-): Promise<{
-  pluginStorageDir: string;
-  kvDir: string;
-  kvCanonicalRoot: CanonicalRootPin;
-  projectPath?: string;
-}> {
+): Promise<Required<FilesRoot> & { projectPath?: string }> {
   ctx.assertOwnNamespace(ctx.pluginId);
   const projectPath = storageScope === 'global' ? undefined : await resolveBoundProjectPath(ctx, deps);
-  let anchor: string;
-  let pluginSegments: readonly string[];
-  if (storageScope === 'project' && projectPath) {
-    anchor = projectPath;
-    pluginSegments = ['.clubhouse', 'plugin-data', ctx.pluginId];
-  } else if (storageScope === 'project-local' && projectPath) {
-    anchor = projectPath;
-    pluginSegments = ['.clubhouse', 'plugin-data-local', ctx.pluginId];
-  } else {
-    anchor = deps.getGlobalPluginDataDir();
-    pluginSegments = [ctx.pluginId];
-  }
-  const kvSegments = [...pluginSegments, 'kv'] as const;
-  const pluginStorageDir = path.join(anchor, ...pluginSegments);
-  const kvDir = path.join(anchor, ...kvSegments);
+  const anchor = projectPath || deps.getGlobalPluginDataDir();
+  const pluginSegments = projectPath
+    ? ['.clubhouse', storageScope === 'project' ? 'plugin-data' : 'plugin-data-local', ctx.pluginId]
+    : [ctx.pluginId];
+  const kv = pinnedRoot(anchor, [...pluginSegments, 'kv']);
 
   // Pin both the plugin root and `kv` canonically against the trusted anchor so
   // symlinked plugin roots or sibling symlinks (e.g. `plugin-a -> _system` or
   // `plugin-a -> plugin-b`) cannot pass self-anchored containment.
   await assertCanonicalRoot({ anchor, segments: pluginSegments }, deps.resolveRealPath);
-  await assertCanonicalRoot({ anchor, segments: kvSegments }, deps.resolveRealPath);
+  await assertCanonicalRoot(kv.canonicalRoot, deps.resolveRealPath);
 
-  return {
-    pluginStorageDir,
-    kvDir,
-    kvCanonicalRoot: { anchor, segments: kvSegments },
-    projectPath,
-  };
+  return { ...kv, projectPath };
+}
+
+/** Where the settings a person chose for the plugin are kept. A plugin can't reach `_system` itself. */
+function settingsStore(scope: string, pluginId: string) {
+  return { pluginId: '_system', scope: 'global', key: `settings-${scope}-${pluginId}` } as const;
+}
+
+async function readSettings(store: ReturnType<typeof settingsStore>): Promise<Record<string, unknown>> {
+  const saved = await pluginStorage.readKey(store);
+  return isRecord(saved) ? saved : {};
 }
 
 async function resolveFilesRoot(
@@ -519,26 +495,18 @@ async function resolveFilesRoot(
   rootName: string | undefined,
   candidatePath: string | undefined,
   deps: ResolvedDataDeps,
-): Promise<{ rootDir: string; canonicalRoot?: CanonicalRootPin }> {
+): Promise<FilesRoot> {
   ctx.assertOwnNamespace(ctx.pluginId);
 
   if (rootName !== undefined) {
     const entry = ctx.manifest.externalRoots?.find((r) => r.root === rootName);
     if (!entry) {
-      throw new PluginBrokerError('permission_denied', 'permission_denied');
+      throw new PluginBrokerError('permission_denied');
     }
-    const scope = computeSettingsScope(ctx);
-    const saved = await pluginStorage.readKey({
-      pluginId: '_system',
-      scope: 'global',
-      key: `settings-${scope}-${ctx.pluginId}`,
-    });
-    const settingsObj = saved && typeof saved === 'object' && !Array.isArray(saved)
-      ? (saved as Record<string, unknown>)
-      : {};
-    const rawBase = settingsObj[entry.settingKey];
+    const settings = await readSettings(settingsStore(computeSettingsScope(ctx), ctx.pluginId));
+    const rawBase = settings[entry.settingKey];
     if (typeof rawBase !== 'string' || rawBase.length === 0 || rawBase.includes('\0')) {
-      throw new PluginBrokerError('invalid_request', 'invalid_params');
+      throw new PluginBrokerError('invalid_request');
     }
     let expanded = rawBase;
     if (expanded === '~' || expanded.startsWith('~/') || expanded.startsWith('~\\')) {
@@ -546,116 +514,84 @@ async function resolveFilesRoot(
       expanded = expanded === '~' ? home : path.join(home, expanded.slice(2));
     }
     if (isWindowsDriveRelative(expanded)) {
-      throw new PluginBrokerError('invalid_request', 'invalid_params');
+      throw new PluginBrokerError('invalid_request');
     }
     if (!isAbsoluteInput(expanded)) {
       const projectPath = await resolveBoundProjectPath(ctx, deps);
       if (!projectPath) {
-        throw new PluginBrokerError('invalid_request', 'invalid_params');
+        throw new PluginBrokerError('invalid_request');
       }
       expanded = path.resolve(projectPath, expanded);
     }
     return { rootDir: path.resolve(expanded) };
   }
 
-  const globalDataDir = deps.getGlobalPluginDataDir();
   if (ctx.projectId !== undefined && !isSafeKeySegment(ctx.projectId)) {
     throw new PluginBrokerNamespaceError();
   }
-  const dataSegments = ctx.projectId
-    ? [ctx.pluginId, 'files', ctx.projectId]
-    : [ctx.pluginId, 'files'];
-  const dataDir = path.join(globalDataDir, ...dataSegments);
-  const dataCanonicalRoot: CanonicalRootPin = { anchor: globalDataDir, segments: dataSegments };
+  const data = pinnedRoot(
+    deps.getGlobalPluginDataDir(),
+    ctx.projectId ? [ctx.pluginId, 'files', ctx.projectId] : [ctx.pluginId, 'files'],
+  );
 
   if (ctx.projectId !== undefined) {
     const projectPath = await resolveBoundProjectPath(ctx, deps);
     if (!projectPath) {
-      throw new PluginBrokerError('invalid_request', 'invalid_params');
+      throw new PluginBrokerError('invalid_request');
     }
     if (
       candidatePath !== undefined
       && isAbsoluteInput(candidatePath)
       && !isWindowsDriveRelative(candidatePath)
       && !hasParentTraversalSegment(candidatePath)
-      && isPathContained(candidatePath, dataDir)
+      && isPathContained(candidatePath, data.rootDir)
     ) {
-      return { rootDir: dataDir, canonicalRoot: dataCanonicalRoot };
+      return data;
     }
     return { rootDir: projectPath };
   }
 
-  return { rootDir: dataDir, canonicalRoot: dataCanonicalRoot };
+  return data;
 }
 
-function resolveOwnWorkspaceRoot(
-  ctx: PluginBrokerCallContext,
-  deps: ResolvedDataDeps,
-): { rootDir: string; canonicalRoot: CanonicalRootPin } {
+function resolveOwnWorkspaceRoot(ctx: PluginBrokerCallContext, deps: ResolvedDataDeps): FilesRoot {
   ctx.assertOwnNamespace(ctx.pluginId);
-  const globalDataDir = deps.getGlobalPluginDataDir();
-  const segments = [ctx.pluginId, 'workspace'] as const;
-  return {
-    rootDir: path.join(globalDataDir, ...segments),
-    canonicalRoot: { anchor: globalDataDir, segments },
-  };
+  return pinnedRoot(deps.getGlobalPluginDataDir(), [ctx.pluginId, 'workspace']);
 }
 
 function resolveCrossPluginWorkspaceRoot(
   ctx: PluginBrokerCallContext,
   targetPluginId: string,
   deps: ResolvedDataDeps,
-): { rootDir: string; canonicalRoot: CanonicalRootPin } {
+): FilesRoot {
   ctx.assertOwnNamespace(ctx.pluginId);
   if (!isValidPluginId(targetPluginId) || isReservedPluginNamespace(targetPluginId)) {
     throw new PluginBrokerNamespaceError();
   }
   const targetManifest = deps.getManifest(targetPluginId);
   if (!targetManifest || !hasBrokerPermission(targetManifest, 'workspace.shared')) {
-    throw new PluginBrokerError('permission_denied', 'permission_denied');
+    throw new PluginBrokerError('permission_denied');
   }
-  const globalDataDir = deps.getGlobalPluginDataDir();
-  const segments = [targetPluginId, 'workspace'] as const;
-  return {
-    rootDir: path.join(globalDataDir, ...segments),
-    canonicalRoot: { anchor: globalDataDir, segments },
-  };
+  return pinnedRoot(deps.getGlobalPluginDataDir(), [targetPluginId, 'workspace']);
 }
 
 async function resolveCrossProjectWorkspaceRoot(
   ctx: PluginBrokerCallContext,
   targetProjectId: string,
   deps: ResolvedDataDeps,
-): Promise<{ rootDir: string; canonicalRoot: CanonicalRootPin }> {
+): Promise<FilesRoot> {
   ctx.assertOwnNamespace(ctx.pluginId);
-  if (!isSafeKeySegment(targetProjectId)) {
-    throw new PluginBrokerNamespaceError();
-  }
-  const projects = await deps.listProjects();
-  const project = projects.find((p) => p.id === targetProjectId);
-  if (!project || typeof project.path !== 'string' || project.path.length === 0) {
-    throw new PluginBrokerError('invalid_request', 'invalid_params');
-  }
+  const projectPath = await registeredProjectPath(targetProjectId, deps);
   if (ctx.manifest.scope !== 'app') {
     const enabledInTarget = await deps.isPluginEnabledInProject(ctx.pluginId, targetProjectId);
     if (!enabledInTarget) {
-      throw new PluginBrokerError('permission_denied', 'permission_denied');
+      throw new PluginBrokerError('permission_denied');
     }
   }
-  const projectAnchor = path.resolve(project.path);
-  const segments = ['.clubhouse', 'plugin-data', ctx.pluginId] as const;
-  return {
-    rootDir: path.join(projectAnchor, ...segments),
-    canonicalRoot: { anchor: projectAnchor, segments },
-  };
+  return pinnedRoot(projectPath, ['.clubhouse', 'plugin-data', ctx.pluginId]);
 }
 
 // ── What a plugin can do with files ──────────────────────────────────────
-
-interface FilesRoot {
-  rootDir: string;
-  canonicalRoot?: CanonicalRootPin;
-}
 
 /** One set of files a plugin can reach: how a call names it, what that needs, and where it is. */
 interface PluginFiles<TWhich> {
@@ -676,28 +612,18 @@ type FindPath = (candidatePath: string, opts?: Pick<ScopedPathOptions, 'linkItse
 /** Check a call's parameters, and return what to do. */
 type FileOperation = (params: Record<string, unknown>) => (find: FindPath, deps: ResolvedDataDeps) => Promise<unknown>;
 
-const readFile: FileOperation = ({ relativePath }) => {
+/** An operation on the one path a call names. */
+const onPath = (act: (targetPath: string, deps: ResolvedDataDeps) => unknown): FileOperation => ({ relativePath }) => {
   const file = requirePathArg(relativePath);
-  return async (find) => fileService.readFile((await find(file)).targetPath);
+  return async (find, deps) => act((await find(file)).targetPath, deps);
 };
 
-const readBinary: FileOperation = ({ relativePath }) => {
-  const file = requirePathArg(relativePath);
-  return async (find) => fileService.readBinary((await find(file)).targetPath);
-};
-
-const stat: FileOperation = ({ relativePath }) => {
-  const file = requirePathArg(relativePath);
-  return async (find) => fileService.stat((await find(file)).targetPath);
-};
-
-const exists: FileOperation = ({ relativePath }) => {
-  const file = requirePathArg(relativePath);
-  return async (find) => {
-    const { targetPath } = await find(file);
-    return fileService.stat(targetPath).then(() => true, () => false);
-  };
-};
+const readFile = onPath((file) => fileService.readFile(file));
+const readBinary = onPath((file) => fileService.readBinary(file));
+const stat = onPath((file) => fileService.stat(file));
+const exists = onPath((file) => fileService.stat(file).then(() => true, () => false));
+const mkdir = onPath((dir) => fileService.mkdir(dir));
+const showInFolder = onPath((file, deps) => { deps.showItemInFolder(file); });
 
 const listDir: FileOperation = ({ relativePath }) => {
   const dir = optionalPathArg(relativePath);
@@ -749,11 +675,6 @@ const writeInWorkspace: FileOperation = ({ relativePath, content }) => {
   };
 };
 
-const mkdir: FileOperation = ({ relativePath }) => {
-  const dir = requirePathArg(relativePath);
-  return async (find) => fileService.mkdir((await find(dir)).targetPath);
-};
-
 const remove: FileOperation = ({ relativePath }) => {
   const file = requirePathArg(relativePath);
   return async (find) => fileService.deleteFile((await find(file, { linkItself: true, forbidRoot: true })).targetPath);
@@ -779,19 +700,12 @@ const copy: FileOperation = ({ sourcePath, destPath }) => {
   };
 };
 
-const showInFolder: FileOperation = ({ relativePath }) => {
-  const file = requirePathArg(relativePath);
-  return async (find, deps) => { deps.showItemInFolder((await find(file)).targetPath); };
-};
-
 // ── Scoped file watch manager ────────────────────────────────────────────
 
 interface PendingWatchStart {
   readonly kind: 'pending';
   readonly mapKey: string;
   readonly activationId: string;
-  readonly token: symbol;
-  cancelled: boolean;
   unregisterRevoke: () => void;
 }
 
@@ -799,9 +713,7 @@ interface ActiveBrokerWatch {
   readonly kind: 'active';
   readonly mapKey: string;
   readonly activationId: string;
-  readonly channel: string;
-  readonly subscriptionId: string;
-  readonly watcher: fs.FSWatcher;
+  watcher: fs.FSWatcher;
   readonly pendingEvents: Map<string, FileEvent['type']>;
   debounceTimer: ReturnType<typeof setTimeout> | null;
   unregisterRevoke: () => void;
@@ -846,18 +758,16 @@ class BrokerWatchRegistry {
     ctx: PluginBrokerCallContext,
     channel: string,
     subscriptionId: string,
-    resolveRoot: () => Promise<{ rootDir: string; canonicalRoot?: CanonicalRootPin }>,
+    resolveRoot: () => Promise<FilesRoot>,
     glob: string,
     deps: ResolvedDataDeps,
   ): Promise<void> {
     const mapKey = this.keyOf(ctx.activationId, channel, subscriptionId);
-    if (this.watches.has(mapKey)) {
-      this.stopByKey(mapKey);
-    }
+    this.stopByKey(mapKey);
 
     const currentCount = this.countsByActivation.get(ctx.activationId) ?? 0;
     if (currentCount >= deps.maxWatchesPerActivation) {
-      throw new PluginBrokerError('rate_limited', 'rate_limited');
+      throw new PluginBrokerError('rate_limited');
     }
 
     // Reserve the slot SYNCHRONOUSLY before any `await` so concurrent starts
@@ -867,8 +777,6 @@ class BrokerWatchRegistry {
       kind: 'pending',
       mapKey,
       activationId: ctx.activationId,
-      token: Symbol('broker-watch-start'),
-      cancelled: false,
       unregisterRevoke: () => {},
     };
     this.watches.set(mapKey, pending);
@@ -876,13 +784,9 @@ class BrokerWatchRegistry {
 
     // Insert into `watches` BEFORE registering the revoke hook so an already-revoked
     // port synchronously cancels this pending reservation and releases the slot.
-    pending.unregisterRevoke = ctx.onPortRevoked(() => {
-      if (this.watches.get(mapKey) === pending) {
-        this.stopByKey(mapKey);
-      }
-    });
+    pending.unregisterRevoke = ctx.onPortRevoked(() => this.stopSlot(pending));
 
-    const isCancelled = (): boolean => pending.cancelled || this.watches.get(mapKey) !== pending;
+    const isCancelled = (): boolean => this.watches.get(mapKey) !== pending;
     if (isCancelled()) return;
 
     try {
@@ -901,11 +805,11 @@ class BrokerWatchRegistry {
       try {
         stat = await fsp.stat(watchDir);
       } catch {
-        throw new PluginBrokerError('invalid_request', 'invalid_params');
+        throw new PluginBrokerError('invalid_request');
       }
       if (isCancelled()) return;
       if (!stat.isDirectory()) {
-        throw new PluginBrokerError('invalid_request', 'invalid_params');
+        throw new PluginBrokerError('invalid_request');
       }
 
       const fullGlob = path.join(realRoot, glob);
@@ -918,8 +822,6 @@ class BrokerWatchRegistry {
         kind: 'active',
         mapKey,
         activationId: ctx.activationId,
-        channel,
-        subscriptionId,
         watcher: null as unknown as fs.FSWatcher,
         pendingEvents: new Map(),
         debounceTimer: null,
@@ -975,33 +877,28 @@ class BrokerWatchRegistry {
         (entry.debounceTimer as unknown as { unref?: () => void }).unref?.();
       });
 
-      (entry as { watcher: fs.FSWatcher }).watcher = watcher;
-      watcher.on('error', () => {
-        if (this.watches.get(mapKey) === entry) {
-          this.stopByKey(mapKey);
-        }
-      });
+      entry.watcher = watcher;
+      watcher.on('error', () => this.stopSlot(entry));
 
       // Transition pending -> active IN PLACE (slot count already reserved).
       // Insert `entry` into `watches` BEFORE registering the revoke hook so
       // an immediately-firing revoke callback closes the live watcher.
       pending.unregisterRevoke();
       this.watches.set(mapKey, entry);
-      entry.unregisterRevoke = ctx.onPortRevoked(() => {
-        if (this.watches.get(mapKey) === entry) {
-          this.stopByKey(mapKey);
-        }
-      });
+      entry.unregisterRevoke = ctx.onPortRevoked(() => this.stopSlot(entry));
     } catch (err) {
-      if (this.watches.get(mapKey) === pending) {
-        this.stopByKey(mapKey);
-      }
+      this.stopSlot(pending);
       throw err;
     }
   }
 
   stop(activationId: string, channel: string, subscriptionId: string): void {
     this.stopByKey(this.keyOf(activationId, channel, subscriptionId));
+  }
+
+  /** Stop this start or watch, unless another has taken its place. */
+  private stopSlot(slot: BrokerWatchSlot): void {
+    if (this.watches.get(slot.mapKey) === slot) this.stopByKey(slot.mapKey);
   }
 
   private stopByKey(mapKey: string): void {
@@ -1011,7 +908,6 @@ class BrokerWatchRegistry {
     this.decrementCount(slot.activationId);
 
     if (slot.kind === 'pending') {
-      slot.cancelled = true;
       slot.unregisterRevoke();
       return;
     }
@@ -1060,7 +956,7 @@ export function registerPluginBrokerDataMethods(
 ): PluginBrokerDataHandle {
   const deps = resolveDeps(rawDeps);
   const watchRegistry = new BrokerWatchRegistry();
-  const settingsWriteQueues = new Map<string, Promise<void>>();
+  const enqueueSettingsWrite = keyedSerialQueue();
 
   const registerIfMissing = <TParams, TResult>(
     definition: PluginBrokerMethodDefinition<TParams, TResult>,
@@ -1091,10 +987,10 @@ export function registerPluginBrokerDataMethods(
   for (const [methodScope, storageScope] of storageScopes) {
     /** The plugin's own store in this scope, once `key`'s files are known to be inside it. */
     const openStore = async (ctx: PluginBrokerCallContext, key?: string, opts: Pick<ScopedPathOptions, 'linkItself'> = {}) => {
-      const { kvDir, kvCanonicalRoot, projectPath } = await resolveStorageDirs(ctx, storageScope, deps);
+      const { rootDir, canonicalRoot, projectPath } = await resolveStorageRoot(ctx, storageScope, deps);
       if (key !== undefined) {
-        await resolveWithDeps(kvDir, `${key}.json`, { ...opts, canonicalRoot: kvCanonicalRoot });
-        await resolveWithDeps(kvDir, `${key}.json.bak`, { ...opts, canonicalRoot: kvCanonicalRoot });
+        await resolveWithDeps(rootDir, `${key}.json`, { ...opts, canonicalRoot });
+        await resolveWithDeps(rootDir, `${key}.json.bak`, { ...opts, canonicalRoot });
       }
       return { pluginId: ctx.pluginId, scope: storageScope, ...(projectPath ? { projectPath } : {}) };
     };
@@ -1146,42 +1042,16 @@ export function registerPluginBrokerDataMethods(
       // External root settings are user-controlled in Settings; a plugin must
       // never rewrite its own externalRoots settingKey to redirect `files.forRoot`.
       if (ctx.manifest.externalRoots?.some((r) => r.settingKey === key)) {
-        throw new PluginBrokerError('permission_denied', 'permission_denied');
+        throw new PluginBrokerError('permission_denied');
       }
 
       const scope = computeSettingsScope(ctx);
-      const settingsKvKey = `settings-${scope}-${ctx.pluginId}`;
-      const prev = settingsWriteQueues.get(settingsKvKey) ?? Promise.resolve();
-      const next = prev.then(async () => {
-        const existing = await pluginStorage.readKey({
-          pluginId: '_system',
-          scope: 'global',
-          key: settingsKvKey,
-        });
-        const baseObj = existing && typeof existing === 'object' && !Array.isArray(existing)
-          ? { ...(existing as Record<string, unknown>) }
-          : {};
-        baseObj[key] = value;
-        await pluginStorage.writeKey({
-          pluginId: '_system',
-          scope: 'global',
-          key: settingsKvKey,
-          value: baseObj,
-        });
-        deps.broadcastSettingSynced({
-          pluginId: ctx.pluginId,
-          scope,
-          key,
-          value,
-        });
+      const store = settingsStore(scope, ctx.pluginId);
+      await enqueueSettingsWrite(store.key, async () => {
+        const settings = { ...await readSettings(store), [key]: value };
+        await pluginStorage.writeKey({ ...store, value: settings });
+        deps.broadcastSettingSynced({ pluginId: ctx.pluginId, scope, key, value });
       });
-      const tail = next.catch(() => {}).finally(() => {
-        if (settingsWriteQueues.get(settingsKvKey) === tail) {
-          settingsWriteQueues.delete(settingsKvKey);
-        }
-      });
-      settingsWriteQueues.set(settingsKvKey, tail);
-      await next;
     },
   });
 
