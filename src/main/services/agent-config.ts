@@ -5371,62 +5371,25 @@ export async function updateDurableConfigResult(projectPath: string, agentId: st
   }
 }
 
-export async function updateDurable(projectPath: string, agentId: string, updates: { name?: string; color?: string; icon?: string | null; emoji?: string | null }, writePrecondition?: AgentConfigWritePrecondition): Promise<void> {
-  return withAgentActivity(agentId, () => updateDurableInner(projectPath, agentId, updates, writePrecondition));
+/** The same change, run as an activity of the agent it is for. */
+function asAgentActivity<Args extends [projectPath: string, agentId: string, ...rest: unknown[]], Result>(
+  change: (...args: Args) => Promise<Result>,
+): (...args: Args) => Promise<Result> {
+  return (...args) => withAgentActivity(args[1], () => change(...args));
 }
 
-export async function setOrchestrationConfig(projectPath: string, agentId: string, config: OrchestrationPolicyConfig | undefined, precondition?: ManagedSetupCommitPrecondition, settingsUpdates?: DurableConfigUpdates, identity?: DurableSettingsIdentityPatch): Promise<void> {
-  return withAgentActivity(agentId, () => setOrchestrationConfigInner(projectPath, agentId, config, precondition, settingsUpdates, identity));
-}
-
-export async function setManagedSetup(projectPath: string, agentId: string, setup: ManagedAgentSetup | null, precondition?: ManagedSetupCommitPrecondition): Promise<void> {
-  return withAgentActivity(agentId, () => setManagedSetupInner(projectPath, agentId, setup, precondition));
-}
-
-export async function setManagedMigration(...args: Parameters<typeof setManagedMigrationInner>): Promise<void> {
-  return withAgentActivity(args[1], () => setManagedMigrationInner(...args));
-}
-
-export async function setClubhouseFeatures(projectPath: string, agentId: string, on: boolean, precondition?: ManagedSetupCommitPrecondition): Promise<void> {
-  return withAgentActivity(agentId, () => (precondition ? setClubhouseFeaturesInner(projectPath, agentId, on, precondition) : setClubhouseFeaturesInner(projectPath, agentId, on)));
-}
-
-export async function setHelperStartFields(projectPath: string, agentId: string, fields: HelperStartFields): Promise<boolean> {
-  return withAgentActivity(agentId, () => setHelperStartFieldsInner(projectPath, agentId, fields));
-}
-
-export async function renameDurable(...args: Parameters<typeof renameDurableGuardedInner>): ReturnType<typeof renameDurableGuardedInner> {
-  return withAgentActivity(args[1], () => renameDurableGuardedInner(...args));
-}
-
-export async function deleteDurable(...args: Parameters<typeof deleteDurableGuardedInner>): ReturnType<typeof deleteDurableGuardedInner> {
-  return withAgentActivity(args[1], () => deleteDurableGuardedInner(...args));
-}
-
-export async function deleteCommitAndPush(...args: Parameters<typeof deleteCommitAndPushGuardedInner>): ReturnType<typeof deleteCommitAndPushGuardedInner> {
-  return withAgentActivity(args[1], () => deleteCommitAndPushGuardedInner(...args));
-}
-
-export async function deleteWithCleanupBranch(...args: Parameters<typeof deleteWithCleanupBranchGuardedInner>): ReturnType<typeof deleteWithCleanupBranchGuardedInner> {
-  return withAgentActivity(args[1], () => deleteWithCleanupBranchGuardedInner(...args));
-}
-
-export async function deleteSaveAsPatch(...args: Parameters<typeof deleteSaveAsPatchGuardedInner>): ReturnType<typeof deleteSaveAsPatchGuardedInner> {
-  return withAgentActivity(args[1], () => deleteSaveAsPatchGuardedInner(...args));
-}
-
-export async function deleteForce(...args: Parameters<typeof deleteForceGuardedInner>): ReturnType<typeof deleteForceGuardedInner> {
-  return withAgentActivity(args[1], () => deleteForceGuardedInner(...args));
-}
-
-export async function deleteUnregister(...args: Parameters<typeof deleteUnregisterGuardedInner>): ReturnType<typeof deleteUnregisterGuardedInner> {
-  return withAgentActivity(args[1], () => deleteUnregisterGuardedInner(...args));
-}
-
-export async function setParentAgent(...args: Parameters<typeof setParentAgentGuardedInner>): ReturnType<typeof setParentAgentGuardedInner> {
-  return withAgentActivity(args[1], () => setParentAgentGuardedInner(...args));
-}
-
-export async function transferHelperParent(...args: Parameters<typeof transferHelperParentGuardedInner>): ReturnType<typeof transferHelperParentGuardedInner> {
-  return withAgentActivity(args[1], () => transferHelperParentGuardedInner(...args));
-}
+export const updateDurable = asAgentActivity(updateDurableInner);
+export const setOrchestrationConfig = asAgentActivity(setOrchestrationConfigInner);
+export const setManagedSetup = asAgentActivity(setManagedSetupInner);
+export const setManagedMigration = asAgentActivity(setManagedMigrationInner);
+export const setClubhouseFeatures = asAgentActivity(setClubhouseFeaturesInner);
+export const setHelperStartFields = asAgentActivity(setHelperStartFieldsInner);
+export const renameDurable = asAgentActivity(renameDurableGuardedInner);
+export const deleteDurable = asAgentActivity(deleteDurableGuardedInner);
+export const deleteCommitAndPush = asAgentActivity(deleteCommitAndPushGuardedInner);
+export const deleteWithCleanupBranch = asAgentActivity(deleteWithCleanupBranchGuardedInner);
+export const deleteSaveAsPatch = asAgentActivity(deleteSaveAsPatchGuardedInner);
+export const deleteForce = asAgentActivity(deleteForceGuardedInner);
+export const deleteUnregister = asAgentActivity(deleteUnregisterGuardedInner);
+export const setParentAgent = asAgentActivity(setParentAgentGuardedInner);
+export const transferHelperParent = asAgentActivity(transferHelperParentGuardedInner);
