@@ -52,8 +52,6 @@ export interface HelperOwner {
   ownerName: string;
   /** The Dispatcher took it: the helper's own owner chain had nobody who could. */
   fallback?: 'dispatcher';
-  /** The owner is not the helper's parent but one further up. */
-  viaChain?: true;
 }
 
 /**
@@ -139,14 +137,14 @@ export async function resolveFrom(projectPath: string, helper: DurableAgentConfi
     if (!current.parentAgentId) break;
     if (isDispatcherAgentId(current.parentAgentId) && !skip.has(current.parentAgentId)) {
       const d = await dispatcherOwner();
-      if (d) return { ownerId: d.ownerId, ownerName: d.ownerName, ...(depth > 0 && { viaChain: true as const }) };
+      if (d) return { ownerId: d.ownerId, ownerName: d.ownerName };
       break;
     }
     const found = await findParent(path, current).catch((): null => null);
     if (!found) break;
     const parent = found.config;
     if (!isDisposedAgent(parent) && !skip.has(parent.id) && canAnswer(parent.id, found.projectPath)) {
-      return { ownerId: parent.id, ownerName: parent.name, ...(depth > 0 && { viaChain: true as const }) };
+      return { ownerId: parent.id, ownerName: parent.name };
     }
     path = found.projectPath;
     current = parent;
