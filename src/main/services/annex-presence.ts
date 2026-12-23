@@ -1,5 +1,6 @@
 import type { AnnexDevice } from '../../shared/types';
 import type { AppEventInput, DevicePresence } from './app-event-bus';
+import { pendingCall } from './timing';
 
 export const DEVICE_STARTUP_SETTLE_MS = 2_000;
 // Allow an Annex reconnect round and the server's two heartbeat intervals.
@@ -8,7 +9,10 @@ export const DEVICE_RECOVERY_SETTLE_MS = 65_000;
 /** This computer's observations only. Away periods keep the last trustworthy baseline. */
 export class AnnexPresence {
   private baseline = new Map<string, DevicePresence>();
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private readonly settled = pendingCall(() => {
+    this.settling = false;
+    this.changed();
+  });
   private blockers = new Set<string>();
   private settling = true;
   private stopped = true;
@@ -26,7 +30,7 @@ export class AnnexPresence {
 
   stop(): void {
     this.stopped = true;
-    this.clearTimer();
+    this.settled.clear();
   }
 
   setAway(reason: 'suspend' | 'lock' | 'network', away: boolean): void {
@@ -34,7 +38,7 @@ export class AnnexPresence {
     if (away) {
       this.blockers.add(reason);
       this.settling = true;
-      this.clearTimer();
+      this.settled.clear();
     } else if (this.blockers.delete(reason) && !this.blockers.size) {
       this.settle(DEVICE_RECOVERY_SETTLE_MS);
     }
@@ -72,17 +76,7 @@ export class AnnexPresence {
 
   private settle(ms: number): void {
     this.settling = true;
-    this.clearTimer();
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      this.settling = false;
-      this.changed();
-    }, ms);
-    this.timer.unref?.();
-  }
-
-  private clearTimer(): void {
-    if (this.timer !== null) clearTimeout(this.timer);
-    this.timer = null;
+    this.settled.clear();
+    this.settled.start(ms);
   }
 }

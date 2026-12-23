@@ -8,6 +8,7 @@ import { backupUnreadableFile, countLeftoverTempFiles, replaceFileSync } from '.
 import { readStateFileSync, readStateFileWithBackupSync, writeStateFileWithBackupSync } from '../util/state-file-backup';
 import { appLog } from './log-service';
 import { devicesChanged } from './annex-device-signal';
+import { pendingCall } from './timing';
 import { copySavedPairing, decodeSavedPairing, encodeSavedPairings, freshSavedPairing, rowsByIdentity, savedPairingIncarnation } from './annex-pairing-incarnation';
 
 export const PEER_OBSERVATION_FLUSH_MS = 30_000;
@@ -146,7 +147,7 @@ export class AnnexPeerStore {
   private backupMissing = false;
   private needsMainRestore = false;
   private preserveCorruptMain = false;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private readonly nextFlush = pendingCall(() => { this.flush(); });
   private notice: AnnexPeerStoreProblem | undefined;
   private loading = false;
   private recovered = false;
@@ -234,8 +235,7 @@ export class AnnexPeerStore {
   }
 
   private clearPending(): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = undefined; this.pending = undefined;
+    this.nextFlush.clear(); this.pending = undefined;
   }
   private assertWritable(): void {
     if (!this.loaded) this.load();
@@ -320,10 +320,7 @@ export class AnnexPeerStore {
     const body = encodeSavedPairings(rows);
     if (body === this.committed) { this.clearPending(); return; }
     this.pending = body;
-    if (!this.timer) {
-      this.timer = setTimeout(() => { this.timer = undefined; this.flush(); }, PEER_OBSERVATION_FLUSH_MS);
-      this.timer.unref?.();
-    }
+    this.nextFlush.start(PEER_OBSERVATION_FLUSH_MS);
   }
 
   flush(): boolean {

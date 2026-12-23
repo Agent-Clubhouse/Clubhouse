@@ -11044,8 +11044,7 @@ export function stop(): void {
   for (const cancel of pendingListens) cancel();
   // Unsubscribe from event bus
   unsubscribeEventBus();
-  if (refreshFollowUp) clearTimeout(refreshFollowUp);
-  refreshFollowUp = null;
+  refreshFollowUp.clear();
   refreshDebounce.clear();
   clearMobileSettingsCaches();
   refreshAgain = false;
@@ -11234,7 +11233,7 @@ function pairingLink(fingerprint: string, certFingerprint: string | undefined, n
 let refreshInFlight = false;
 let refreshAgain = false;
 let refreshWanted = false;
-let refreshFollowUp: ReturnType<typeof setTimeout> | null = null;
+const refreshFollowUp = pendingCall(refreshSnapshotNow);
 /** Counting down to one build for every change asked for since it was set. */
 const refreshDebounce = pendingCall(refreshSnapshotNow);
 /** Bumped by stop(), so a build still running then can't start another afterwards. */
@@ -11472,8 +11471,7 @@ function refreshSnapshotNow(): void {
   refreshDebounce.clear();
   // An explicit refresh covers the state a raced build scheduled for later.
   // Leaving that timer armed can request a redundant build during these reads.
-  if (refreshFollowUp) clearTimeout(refreshFollowUp);
-  refreshFollowUp = null;
+  refreshFollowUp.clear();
   if (snapshotBlock && Date.now() < snapshotBlock.until) {
     // A failure's retry covers any change. A snapshot too large might fit now, so look, but not often.
     if (snapshotBlock.kind === 'failed') return;
@@ -11598,11 +11596,7 @@ function startSnapshotBuild(): void {
       // Waits like any other change, unless a socket is still owed its first: changes during builds can't mean building nonstop.
       scheduleSnapshotRefresh();
     } else if (raced && (!wss?.clients.size || refreshHasReader())) {
-      refreshFollowUp = setTimeout(() => {
-        refreshFollowUp = null;
-        refreshSnapshotNow();
-      }, RACED_REFRESH_DELAY_MS);
-      refreshFollowUp.unref?.();
+      refreshFollowUp.start(RACED_REFRESH_DELAY_MS);
     }
   });
 }

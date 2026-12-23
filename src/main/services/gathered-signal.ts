@@ -4,6 +4,7 @@
  */
 import { AsyncResource } from 'async_hooks';
 import { listenerSet } from '../util/listener-set';
+import { pendingCall } from './timing';
 
 /** How long a burst is gathered before it is told. */
 const GATHER_MS = 100;
@@ -18,28 +19,23 @@ type Changed = string[] | null;
 export function gathered(intervalMs: number) {
   const listeners = listenerSet<[ids: Changed]>();
   let ids: Set<string> | null = new Set();
-  let timer: ReturnType<typeof setTimeout> | null = null;
   let toldAt = -Infinity;
-  const tell = () => {
-    timer = null;
+  const telling = pendingCall(() => {
     toldAt = performance.now();
     const told = ids ? [...ids] : null;
     ids = new Set();
     outside.runInAsyncScope(() => listeners.emitToCurrent(told));
-  };
+  });
   return {
     mark(changed: readonly string[] | null): void {
       if (listeners.size() === 0) return;
       if (changed === null) ids = null;
       else for (const id of changed) ids?.add(id);
-      if (timer) return;
-      timer = setTimeout(tell, Math.max(GATHER_MS, toldAt + intervalMs - performance.now()));
-      timer.unref?.();
+      telling.start(Math.max(GATHER_MS, toldAt + intervalMs - performance.now()));
     },
     on: listeners.on,
     reset(): void {
-      if (timer) clearTimeout(timer);
-      timer = null;
+      telling.clear();
       ids = new Set();
       toldAt = -Infinity;
       listeners.clear();

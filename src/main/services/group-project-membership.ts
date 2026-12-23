@@ -52,6 +52,7 @@ import { readAllCanvasStores } from './canvas-store-reader';
 import { markRosterChanged } from './group-change-signal';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
+import { pendingCall } from './timing';
 import { type LinkedAgents, linkedAgents, previewLinkedAgents, linkedProjectCopies, watchLinkedAgents } from './group-project-linked-agents';
 import { groupProjectLabel } from '../../shared/group-project-labels';
 import { previewCoverage } from './group-project-coverage';
@@ -796,7 +797,7 @@ async function tidy(s: Snapshot, inventory: Inventory, quick: ReadonlyMap<string
   });
 }
 
-let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
+const nextReconcile = pendingCall(() => void runReconcile());
 let reconcileChain: Promise<void> = Promise.resolve();
 
 function runReconcile(onlyId?: string, strict = false): Promise<void> {
@@ -809,8 +810,8 @@ function runReconcile(onlyId?: string, strict = false): Promise<void> {
 }
 
 function scheduleReconcile(): void {
-  if (reconcileTimer) clearTimeout(reconcileTimer);
-  reconcileTimer = setTimeout(() => { reconcileTimer = null; void runReconcile(); }, 250);
+  nextReconcile.clear();
+  nextReconcile.start(250);
 }
 
 let stopWatching: (() => void) | null = null;
@@ -865,8 +866,7 @@ export function watchGroupProjectMembership(): () => void {
     groupProjectHost.setMemberResolver(null);
     groupProjectHost.setDeliveryMemberResolver(null);
     for (const off of offs) off();
-    if (reconcileTimer) clearTimeout(reconcileTimer);
-    reconcileTimer = null;
+    nextReconcile.clear();
     stopWatching = null;
   };
   return stopWatching;

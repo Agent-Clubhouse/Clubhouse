@@ -1,5 +1,5 @@
 import { DELIVERY_RETRY_BASE_MS as RETRY_MS, DELIVERY_RETRY_MAX_MS as RETRY_MAX_MS, DELIVERY_RETRY_MAX_ATTEMPT } from './backoff-constants';
-import { backoff } from './timing';
+import { backoff, pendingCall } from './timing';
 import { federationRefusalText } from '../../shared/dispatcher-federation-requests';
 import { federationRequestRouter } from './dispatcher-federation-policy';
 /**
@@ -1138,20 +1138,14 @@ function logFlushError(err: unknown): void {
 }
 
 let notifyingFailures: Promise<void> | undefined;
-let noticeRetryTimer: ReturnType<typeof setTimeout> | undefined;
+const noticeRetry = pendingCall(() => void notifyFailures().catch(logFlushError));
 
 function notifyFailures(): Promise<void> {
   if (notifyingFailures) return notifyingFailures;
   const pending = deliverFailureNotices().finally(() => {
     if (notifyingFailures !== pending) return;
     notifyingFailures = undefined;
-    if (service.onDeliveryFailure && !noticeRetryTimer && deliveries.get().deliveries.some((r) => r.failureNotified === false)) {
-      noticeRetryTimer = setTimeout(() => {
-        noticeRetryTimer = undefined;
-        void notifyFailures().catch(logFlushError);
-      }, RETRY_MS);
-      noticeRetryTimer.unref?.();
-    }
+    if (service.onDeliveryFailure && deliveries.get().deliveries.some((r) => r.failureNotified === false)) noticeRetry.start(RETRY_MS);
   });
   notifyingFailures = pending;
   return pending;
@@ -2422,7 +2416,6 @@ export function _resetAgentCallsForTesting(): void {
   flushing.clear();
   directions.clear();
   reconnectSubscription?.cancelAllRetries();
-  if (noticeRetryTimer) clearTimeout(noticeRetryTimer);
-  noticeRetryTimer = undefined;
+  noticeRetry.clear();
   notifyingFailures = undefined;
 }
