@@ -43,6 +43,7 @@ import { formatAgentAddress, parseAgentAddress } from '../../../shared/agent-add
 import { remoteFederationController } from '../dispatcher-federation';
 import { getDispatcherPresence } from '../dispatcher-presence';
 import { canonical } from '../../../shared/canonical';
+import { errorText } from '../../../shared/error-text';
 import { getAgentGrantRevision } from '../agent-grants-store';
 import { captureGroupCallRegistration, resetGroupCallRegistrationsForTesting } from '../group-call-registration';
 import { heldMessageApprovalFactory } from '../held-message-approval';
@@ -95,6 +96,18 @@ function matchesJsonSchemaType(value: unknown, schemaType: string): boolean {
   if (schemaType === 'array') return Array.isArray(value);
   if (schemaType === 'object') return typeof value === 'object' && !Array.isArray(value) && value !== null;
   return typeof value === schemaType;
+}
+
+/** Why `args` don't fit the tool's declared inputSchema, or undefined when they do. */
+function argumentProblem(schema: McpToolDefinition['inputSchema'] | undefined, args: Record<string, unknown>): string | undefined {
+  const missing = schema?.required?.find((field) => args[field] === undefined || args[field] === null);
+  if (missing !== undefined) return `Missing required argument: ${missing}`;
+  const properties = (schema?.properties ?? {}) as Record<string, { type?: string } | undefined>;
+  for (const [key, value] of Object.entries(args)) {
+    const type = properties[key]?.type;
+    if (type && !matchesJsonSchemaType(value, type)) return `Invalid type for argument "${key}": expected ${type}, got ${typeof value}`;
+  }
+  return undefined;
 }
 
 /**
@@ -492,10 +505,7 @@ export async function preflightDispatcherTool(agentId: string, name: string, arg
     caller: { kind: 'agent', agentId, projectPath: state.path },
     grants,
   })) return false;
-  const schema = tool.definition.inputSchema;
-  const properties = schema.properties as Record<string, { type?: string }> | undefined;
-  if ((schema.required as string[] | undefined)?.some(key => args[key] === undefined || args[key] === null)
-    || Object.entries(args).some(([key, value]) => properties?.[key]?.type && !matchesJsonSchemaType(value, properties[key].type!))) return false;
+  if (argumentProblem(tool.definition.inputSchema, args)) return false;
   const { agentAccess } = await import('../free-agent-settings');
   const { fiveLevelOf } = await import('../../../shared/orchestration-policy');
   if ('preGrantRefusal' in tool && tool.preGrantRefusal?.(args, agentId)?.refuse) return false;
@@ -671,10 +681,11 @@ export { sanitizeId, shortHash, buildToolKey } from './binding-tool-key';
  * Other targets: `<targetKind>__<sanitizedId>__<suffix>`
  */
 export function buildToolName(binding: McpBinding, suffix: string): string {
-  const prefix = binding.targetKind === 'agent' ? 'clubhouse'
-    : binding.targetKind === 'group-project' ? 'group'
-    : binding.targetKind;
-  return `${prefix}__${buildToolKey(binding)}__${suffix}`;
+  return `${toolNamePrefix(binding.targetKind)}__${buildToolKey(binding)}__${suffix}`;
+}
+
+function toolNamePrefix(kind: BindingTargetKind): string {
+  return kind === 'agent' ? 'clubhouse' : kind === 'group-project' ? 'group' : kind;
 }
 
 /** Parse a tool name back into its components. Returns null if format doesn't match. */
@@ -910,22 +921,8 @@ export async function callTool(
       if (access !== 'open' || !isDispatcherAgent(agentId)) return refuse('tool_denied', DISPATCHER_ONLY_MESSAGE);
       return globalTool.handler(agentId, args);
     }
-    const schema = globalTool.definition.inputSchema;
-    if (schema && typeof schema === 'object') {
-      const required = (schema.required as string[]) || [];
-      const properties = (schema.properties as Record<string, { type?: string }>) || {};
-      for (const field of required) {
-        if (args[field] === undefined || args[field] === null) {
-          return refuse('invalid_args', `Missing required argument: ${field}`);
-        }
-      }
-      for (const [key, value] of Object.entries(args)) {
-        const propSchema = properties[key];
-        if (propSchema?.type && !matchesJsonSchemaType(value, propSchema.type)) {
-          return refuse('invalid_args', `Invalid type for argument "${key}": expected ${propSchema.type}, got ${typeof value}`);
-        }
-      }
-    }
+    const problem = argumentProblem(globalTool.definition.inputSchema, args);
+    if (problem) return refuse('invalid_args', problem);
     // An agent named with this machine's address is the bare id from here on; another machine's is refused (#3063).
     if (['add_project', 'preview_close_project', 'close_project'].includes(toolName) && args.machine !== undefined) {
       const { resolveRemoteDispatcher } = await import('./tools/remote-dispatcher-tools');
@@ -933,31 +930,20 @@ export async function callTool(
       const { machine: _machine, ...remoteArgs } = args;
       return forwardAgentCall(agentId, peer.address!, peer.label, toolName, remoteArgs);
     }
-    // Before any local resolution: another computer's Dispatcher runs its own read, under its own grants and Ask (#4011).
+    // Before any local resolution: another computer's Dispatcher runs the same tool itself, a read under its own grants and Ask (#4011).
     // list_projects keeps its own catalog read for other callers and for an existing follow-up.
-    if (FEDERATION_READ_TOOLS.has(toolName) && args.machine !== undefined
-      && (toolName !== 'list_projects' || (isDispatcherAgent(agentId) && args.operationId === undefined && args.requestId === undefined))) {
+    const remoteRead = FEDERATION_READ_TOOLS.has(toolName)
+      && (toolName !== 'list_projects' || (isDispatcherAgent(agentId) && args.operationId === undefined && args.requestId === undefined));
+    if (args.machine !== undefined && (remoteRead || FEDERATION_MANAGEMENT_TOOLS.has(toolName))) {
       const { resolveRemoteDispatcher } = await import('./tools/remote-dispatcher-tools');
       let peer: ReturnType<typeof resolveRemoteDispatcher>;
       try { peer = resolveRemoteDispatcher(args.machine); }
-      catch (err) { /* telemetry-exempt: the refusal is returned to the caller. */ return refuse('other_machine', err instanceof Error ? err.message : String(err)); }
-      const tool = globalTool;
+      catch (err) { /* telemetry-exempt: the refusal is returned to the caller. */ return refuse('other_machine', errorText(err)); }
       const authorize = () => agentRegistry.get(agentId) === originalCaller && originalCaller?.nonce === originalNonce
-        && mcpCallAccess(agentId, originalCaller?.projectPath) === 'open' && globalTools.get(toolName) === tool
-        && toolGroupAllows(agentId, tool.group) && getScopedToolList(agentId).some((t) => t.name === toolName);
-      return forwardDispatcherRead(agentId, peer.address!, toolName, args, authorize);
-    }
-    // Before any local resolution: another computer's Dispatcher runs the same tool itself (#4011).
-    if (FEDERATION_MANAGEMENT_TOOLS.has(toolName) && args.machine !== undefined) {
-      const { resolveRemoteDispatcher } = await import('./tools/remote-dispatcher-tools');
-      let peer: ReturnType<typeof resolveRemoteDispatcher>;
-      try { peer = resolveRemoteDispatcher(args.machine); }
-      catch (err) { /* telemetry-exempt: the refusal is returned to the caller. */ return refuse('other_machine', err instanceof Error ? err.message : String(err)); }
+        && mcpCallAccess(agentId, originalCaller?.projectPath) === 'open' && globalTools.get(toolName) === globalTool
+        && toolGroupAllows(agentId, globalTool.group) && getScopedToolList(agentId).some((t) => t.name === toolName);
+      if (remoteRead) return forwardDispatcherRead(agentId, peer.address!, toolName, args, authorize);
       const { machine: _machine, ...remoteArgs } = args;
-      const tool = globalTool;
-      const authorize = () => agentRegistry.get(agentId) === originalCaller && originalCaller?.nonce === originalNonce
-        && mcpCallAccess(agentId, originalCaller?.projectPath) === 'open' && globalTools.get(toolName) === tool
-        && toolGroupAllows(agentId, tool.group) && getScopedToolList(agentId).some((t) => t.name === toolName);
       return forwardAgentCall(agentId, peer.address!, peer.label, toolName, remoteArgs, Date.now(), undefined, authorize);
     }
     if (FEDERATION_MANAGEMENT_TOOLS.has(toolName) && args.idempotency_key !== undefined) return refuse('invalid_args', 'idempotency_key applies only with machine.');
@@ -1010,12 +996,7 @@ export async function callTool(
   }
 
   // Verify the agent has this binding
-  const binding = bindings.find(b => {
-    const expectedPrefix = b.targetKind === 'agent' ? 'clubhouse'
-      : b.targetKind === 'group-project' ? 'group'
-      : b.targetKind;
-    return expectedPrefix === parsed.prefix && buildToolKey(b) === parsed.toolKey;
-  });
+  const binding = bindings.find(b => toolNamePrefix(b.targetKind) === parsed.prefix && buildToolKey(b) === parsed.toolKey);
   if (!binding) {
     appLog('core:mcp', 'warn', 'Tool call: no binding matches target', {
       meta: {
@@ -1051,28 +1032,8 @@ export async function callTool(
     return refuse(wireRefusal.reason, wireRefusal.message);
   }
 
-  // Validate arguments against the tool's declared inputSchema
-  const schema = template.definition.inputSchema;
-  if (schema && typeof schema === 'object') {
-    const schemaObj = schema as Record<string, unknown>;
-    const required = (schemaObj.required as string[]) || [];
-    const properties = (schemaObj.properties as Record<string, { type?: string }>) || {};
-
-    // Check required fields are present
-    for (const field of required) {
-      if (args[field] === undefined || args[field] === null) {
-        return refuse('invalid_args', `Missing required argument: ${field}`);
-      }
-    }
-
-    // Check types of provided fields
-    for (const [key, value] of Object.entries(args)) {
-      const propSchema = properties[key];
-      if (propSchema?.type && !matchesJsonSchemaType(value, propSchema.type)) {
-        return refuse('invalid_args', `Invalid type for argument "${key}": expected ${propSchema.type}, got ${typeof value}`);
-      }
-    }
-  }
+  const problem = argumentProblem(template.definition.inputSchema, args);
+  if (problem) return refuse('invalid_args', problem);
 
   // A group project's lead and admin tools are refused by the grant check below
   // (#3360); a tool switched off on this wire was refused above (#3176).
@@ -1249,18 +1210,8 @@ export async function callTool(
 export async function runAgentToolForRemoteCaller(tool: string, targetId: string, callerId: string, args: Record<string, unknown>): Promise<McpToolResult> {
   const template = toolTemplates.get('agent')?.find((t) => t.nameSuffix === tool);
   if (!template) return refuse('unknown_tool', `Unknown tool action: ${tool}`);
-  const schema = template.definition.inputSchema as Record<string, unknown> | undefined;
-  const required = (schema?.required as string[]) || [];
-  for (const field of required) {
-    if (args[field] === undefined || args[field] === null) return refuse('invalid_args', `Missing required argument: ${field}`);
-  }
-  const properties = (schema?.properties as Record<string, { type?: string }>) || {};
-  for (const [key, value] of Object.entries(args)) {
-    const propSchema = properties[key];
-    if (propSchema?.type && !matchesJsonSchemaType(value, propSchema.type)) {
-      return refuse('invalid_args', `Invalid type for argument "${key}": expected ${propSchema.type}, got ${typeof value}`);
-    }
-  }
+  const problem = argumentProblem(template.definition.inputSchema, args);
+  if (problem) return refuse('invalid_args', problem);
   return withSettingsSurface('mcp', callerId, () => template.handler(targetId, callerId, args));
 }
 
