@@ -70,7 +70,6 @@ vi.mock('./pty-headless-terminal', () => ({
   feedData: vi.fn(),
   feedSnapshot: vi.fn(),
   resize: vi.fn(),
-  serialize: vi.fn().mockReturnValue(''),
   snapshot: vi.fn().mockResolvedValue(null),
   dispose: vi.fn(),
   disposeAll: vi.fn(),
