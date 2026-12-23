@@ -642,6 +642,31 @@ function sendTransferNotifications(opts: {
   }
 }
 
+/** Refuse a helper of a kind that never moves, or one that is being created, started, stopped or disposed. */
+function assertTransferable(helper: DurableAgentConfig, helperPath: string): void {
+  if (helper.scribe === true) {
+    throw new HelperTransferError(`"${helper.name}" is a Scribe helper and cannot be transferred.`);
+  }
+  if (helper.controllerHelper === true || isDispatcherHelpersPath(helperPath)) {
+    throw new HelperTransferError(`"${helper.name}" is a Dispatcher controller helper and cannot be transferred.`);
+  }
+  if (helper.creation?.state === 'creating') {
+    throw new HelperTransferError(`"${helper.name}" is still being created and cannot be transferred yet.`);
+  }
+  if (helper.creation?.state === 'failed') {
+    throw new HelperTransferError(`"${helper.name}" failed to create and cannot be transferred.`);
+  }
+  if (isHelperSpawning(helper.id)) {
+    throw new HelperTransferError(`"${helper.name}" is currently starting or waking. Wait until it settles before transferring.`);
+  }
+  if (agentSystem.isAgentStopping(helper.id)) {
+    throw new HelperTransferError(`"${helper.name}" is currently stopping. Wait until it has stopped before transferring.`);
+  }
+  if (hasPendingDisposeRequest(helperPath, helper.id)) {
+    throw new HelperTransferError(`"${helper.name}" has a pending disposal approval and cannot be transferred.`);
+  }
+}
+
 /**
  * Atomically transfer an existing helper to another managing orchestrator
  * without touching its worktree, branch, commits, or uncommitted files.
@@ -692,27 +717,7 @@ export async function transferHelper(params: TransferHelperParams): Promise<Tran
   if (!initialHelper.parentAgentId) {
     throw new HelperTransferError(`"${initialHelper.name}" is not a helper agent and cannot be transferred.`);
   }
-  if (initialHelper.scribe === true) {
-    throw new HelperTransferError(`"${initialHelper.name}" is a Scribe helper and cannot be transferred.`);
-  }
-  if (initialHelper.controllerHelper === true || isDispatcherHelpersPath(helperPath)) {
-    throw new HelperTransferError(`"${initialHelper.name}" is a Dispatcher controller helper and cannot be transferred.`);
-  }
-  if (initialHelper.creation?.state === 'creating') {
-    throw new HelperTransferError(`"${initialHelper.name}" is still being created and cannot be transferred yet.`);
-  }
-  if (initialHelper.creation?.state === 'failed') {
-    throw new HelperTransferError(`"${initialHelper.name}" failed to create and cannot be transferred.`);
-  }
-  if (isHelperSpawning(initialHelper.id)) {
-    throw new HelperTransferError(`"${initialHelper.name}" is currently starting or waking. Wait until it settles before transferring.`);
-  }
-  if (agentSystem.isAgentStopping(initialHelper.id)) {
-    throw new HelperTransferError(`"${initialHelper.name}" is currently stopping. Wait until it has stopped before transferring.`);
-  }
-  if (hasPendingDisposeRequest(helperPath, initialHelper.id)) {
-    throw new HelperTransferError(`"${initialHelper.name}" has a pending disposal approval and cannot be transferred.`);
-  }
+  assertTransferable(initialHelper, helperPath);
 
   // Locate receiving manager.
   if (isDispatcherAgentId(targetRef) || isDispatcherCoordinatorId(targetRef) || isTrackedDispatcher(targetRef) || isTrackedDispatcherChat(targetRef)) {
@@ -749,25 +754,7 @@ export async function transferHelper(params: TransferHelperParams): Promise<Tran
       if (!helper.parentAgentId || helper.parentAgentId !== oldParentId) {
         throw new HelperTransferError(`"${helper.name}"'s managing orchestrator changed while preparing the transfer.`);
       }
-      if (helper.scribe === true) throw new HelperTransferError(`"${helper.name}" is a Scribe helper and cannot be transferred.`);
-      if (helper.controllerHelper === true || isDispatcherHelpersPath(helperPath)) {
-        throw new HelperTransferError(`"${helper.name}" is a Dispatcher controller helper and cannot be transferred.`);
-      }
-      if (helper.creation?.state === 'creating') {
-        throw new HelperTransferError(`"${helper.name}" is still being created and cannot be transferred yet.`);
-      }
-      if (helper.creation?.state === 'failed') {
-        throw new HelperTransferError(`"${helper.name}" failed to create and cannot be transferred.`);
-      }
-      if (isHelperSpawning(helper.id)) {
-        throw new HelperTransferError(`"${helper.name}" is currently starting or waking. Wait until it settles before transferring.`);
-      }
-      if (agentSystem.isAgentStopping(helper.id)) {
-        throw new HelperTransferError(`"${helper.name}" is currently stopping. Wait until it has stopped before transferring.`);
-      }
-      if (hasPendingDisposeRequest(helperPath, helper.id)) {
-        throw new HelperTransferError(`"${helper.name}" has a pending disposal approval and cannot be transferred.`);
-      }
+      assertTransferable(helper, helperPath);
 
       const currentParentProjectPath = helper.parentProjectPath || helperPath;
       const target = await agentConfig.getDurableConfig(targetPath, foundTarget.config.id, { forLaunch: true });
@@ -834,10 +821,7 @@ export async function transferHelper(params: TransferHelperParams): Promise<Tran
       // Cross-project rule for the receiving manager.
       const sameProject = await agentConfig.isSameProject(helperPath, targetPath);
       if (!sameProject) {
-        if (!targetPolicy.crossProjectHelpers) {
-          throw new HelperTransferError(`Cross-project helpers are turned off for "${target.name}", so it cannot manage a helper in another project.`);
-        }
-        if (agentRegistry.get(target.id) && !isCrossProjectEnabled(target.id)) {
+        if (!targetPolicy.crossProjectHelpers || (agentRegistry.get(target.id) && !isCrossProjectEnabled(target.id))) {
           throw new HelperTransferError(`Cross-project helpers are turned off for "${target.name}", so it cannot manage a helper in another project.`);
         }
       }
