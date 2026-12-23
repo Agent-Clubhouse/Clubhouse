@@ -21,6 +21,7 @@ import { Writable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { createGunzip, createGzip } from 'zlib';
 import { errorText } from '../../../shared/error-text';
+import { orIfMissing } from '../../util/missing-file';
 import { agentRegistry } from '../agent-registry';
 import { appLog } from '../log-service';
 import { chatTranscriptRoot, moveAgentTranscripts, syncDirectory, transcriptPath } from './chat-transcript';
@@ -93,15 +94,7 @@ async function isArchived(source: ChatFile, archive: string): Promise<boolean> {
   return original.digest('hex') === await hashOfCompressed(copy);
 }
 
-async function isThere(target: string): Promise<boolean> {
-  try {
-    await fsp.lstat(target);
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false; // telemetry-exempt: that is the answer.
-    throw err;
-  }
-}
+const isThere = async (target: string): Promise<boolean> => await orIfMissing(fsp.lstat(target), undefined) !== undefined;
 
 /** Whether every folder the transcripts in `files` ran in can be read and doesn't list the agent. */
 function goneWhereItRan(agentId: string, files: readonly string[], legacyLog: string): Promise<boolean> {
@@ -184,14 +177,7 @@ async function deleteArchive(agentId: string, isUnlisted: IsUnlisted): Promise<b
   return true;
 }
 
-async function namesIn(folder: string): Promise<string[]> {
-  try {
-    return await fsp.readdir(folder);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; // telemetry-exempt: nothing there yet.
-    throw err;
-  }
-}
+const namesIn = (folder: string): Promise<string[]> => orIfMissing(fsp.readdir(folder), []);
 
 /**
  * Compress or delete the chats of archived helpers that are due. `helpers`

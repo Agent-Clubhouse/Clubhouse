@@ -34,6 +34,7 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { app } from 'electron';
+import { orIfMissing } from '../../util/missing-file';
 import type { DurableCommit, QueueStateData } from '../../../shared/chat';
 
 export interface DeliveryUnknownRecord {
@@ -123,14 +124,8 @@ function parseLedger(raw: string): Ledger {
 }
 
 async function readLedger(file: string, io: LedgerIo): Promise<Ledger> {
-  let raw: string;
-  try {
-    raw = await io.readFile(file);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { version: 1, records: [] };
-    throw error;
-  }
-  return parseLedger(raw);
+  const raw = await orIfMissing(io.readFile(file), undefined);
+  return raw === undefined ? { version: 1, records: [] } : parseLedger(raw);
 }
 
 /** One write at a time per ledger file, so two marks can't drop each other. */

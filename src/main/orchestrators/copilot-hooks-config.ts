@@ -1,4 +1,5 @@
 import { replaceFile } from '../util/atomic-file';
+import { orIfMissing } from '../util/missing-file';
 import { assertRemoteManagementAuthority } from '../services/remote-management-authority';
 import { isCopilotHooksDocument, isCopilotClubhouseHookEntry, hasUnrecognizedCopilotCallback } from './copilot-hooks-document';
 import * as fsp from 'fs/promises';
@@ -68,10 +69,7 @@ async function readCopilotHooksConfigUnlocked(file: string): Promise<Record<stri
 
 async function repairLegacyVersionOnlyDocument(file: string, contents: string): Promise<Record<string, unknown> | null> {
   try {
-    const now = await fsp.readFile(file, 'utf-8').catch((err: NodeJS.ErrnoException): null => {
-      if (err.code === 'ENOENT') return null;
-      throw err;
-    });
+    const now = await orIfMissing(fsp.readFile(file, 'utf-8'), null);
     if (now !== contents) return readCopilotHooksConfigUnlocked(file);
     // The queue coordinates Clubhouse starts, not edits from external programs.
     assertRemoteManagementAuthority();

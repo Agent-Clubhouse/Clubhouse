@@ -35,6 +35,7 @@ import { assertRemoteManagementAuthority } from '../../services/remote-managemen
  * the moment the file is moved aside, which see no file.
  */
 import { replaceFile } from '../../util/atomic-file';
+import { orIfMissing } from '../../util/missing-file';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
@@ -357,13 +358,7 @@ const nofollow = (): number => fs.constants.O_NOFOLLOW ?? 0;
 const unsafe = (relFile: string, what: string) =>
   new AntigravityWorkspaceError('unsafe_path', `${relFile}: ${what}; Clubhouse will not write through it. Fix the path, then wake the agent again.`);
 
-async function lstatOrNull(p: string): Promise<fs.Stats | null> {
-  try { return await fsp.lstat(p); }
-  catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
-    throw err;
-  }
-}
+const lstatOrNull = (p: string): Promise<fs.Stats | null> => orIfMissing(fsp.lstat(p), null);
 
 const within = (child: string, parent: string): boolean => {
   const rel = path.relative(parent, child);
