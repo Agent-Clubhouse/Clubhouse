@@ -340,9 +340,7 @@ export function extractReadableWindows(
 const CLEAR_PERCENT = DEFAULT_QUOTA_ALERT_NEAR_LIMIT_PERCENT - DEFAULT_QUOTA_ALERT_HYSTERESIS_DROP_PERCENT;
 
 interface TrackedAlertEntry {
-  key: string;
   alert: QuotaStallAlert;
-  state: QuotaAlertState;
   resetsAtMs: number | null;
   alertedAt: number;
 }
@@ -379,23 +377,10 @@ export class QuotaAlertTracker {
 
   /** Record a delivered alert. Returns true when it was newly emitted, false when deduplicated. */
   recordAlert(alert: QuotaStallAlert, now: number): boolean {
-    this.prune(now);
+    if (!this.wouldEmit(alert, now)) return false;
     const key = quotaAlertKey(alert.machine.id, alert.agent.id, alert.provider, alert.limitingWindow);
-    const nextResetMs = parseMs(alert.resetsAt);
-    const prev = this.entries.get(key);
-
-    if (prev && !this.shouldEmit(prev, alert.state, nextResetMs, now)) {
-      return false;
-    }
-
     this.entries.delete(key);
-    this.entries.set(key, {
-      key,
-      alert,
-      state: alert.state,
-      resetsAtMs: nextResetMs,
-      alertedAt: now,
-    });
+    this.entries.set(key, { alert, resetsAtMs: parseMs(alert.resetsAt), alertedAt: now });
     while (this.entries.size > QUOTA_ALERT_MAX_TRACKED) {
       const oldest = this.entries.keys().next().value;
       if (oldest === undefined) break;
@@ -414,7 +399,7 @@ export class QuotaAlertTracker {
 
   private shouldEmit(prev: TrackedAlertEntry, nextState: QuotaAlertState, nextResetMs: number | null, now: number): boolean {
     // Escalation from approaching stall to actually stalled always fires.
-    if (prev.state === 'near_limit' && nextState === 'exhausted') return true;
+    if (prev.alert.state === 'near_limit' && nextState === 'exhausted') return true;
     // Prior window already reset.
     if (prev.resetsAtMs !== null && now >= prev.resetsAtMs) return true;
     // Provider reported a new reset window (beyond provider jitter tolerance).

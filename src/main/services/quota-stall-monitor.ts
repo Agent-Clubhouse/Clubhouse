@@ -122,9 +122,7 @@ export interface QuotaStallMonitorDeps {
 
 interface PendingAlertEntry {
   alert: QuotaStallAlert;
-  monitorGen: number;
   agentGen: number;
-  enqueuedAt: number;
 }
 
 function defaultRunningLocalDurableAgents(): LocalDurableAgentInfo[] {
@@ -264,12 +262,7 @@ function enqueueAlert(alert: QuotaStallAlert, now: number): void {
   // Within one coalescing batch, never downgrade an already-queued exhaustion or re-emit identical state.
   if (existing && (existing.alert.state === 'exhausted' || existing.alert.state === alert.state)) return;
   deps.publishAppEvent({ type: 'agent.quota_alert', alert });
-  pending.set(key, {
-    alert,
-    monitorGen: monitorGeneration,
-    agentGen: currentAgentGen(alert.machine.id, alert.agent.id),
-    enqueuedAt: now,
-  });
+  pending.set(key, { alert, agentGen: currentAgentGen(alert.machine.id, alert.agent.id) });
   scheduleFlush();
 }
 
@@ -697,10 +690,8 @@ function filterLiveEntries(entries: readonly PendingAlertEntry[], batchMonitorGe
   if (batchMonitorGen !== monitorGeneration) return [];
   const liveLocalIds = new Set(deps.runningLocalDurableAgents().map((a) => a.id));
   const out: QuotaStallAlert[] = [];
-  for (const entry of entries) {
-    if (entry.monitorGen !== monitorGeneration) continue;
-    const { alert } = entry;
-    if (entry.agentGen !== currentAgentGen(alert.machine.id, alert.agent.id)) continue;
+  for (const { alert, agentGen } of entries) {
+    if (agentGen !== currentAgentGen(alert.machine.id, alert.agent.id)) continue;
     if (alert.scope === 'local') {
       if (!liveLocalIds.has(alert.agent.id)) continue;
     } else {
@@ -735,15 +726,11 @@ export function flushQuotaStallAlerts(): Promise<void> {
   flushSoon.clear();
   if (pending.size === 0) return deliverInOrder.settled();
   const slice = [...pending.entries()].slice(0, QUOTA_ALERT_MAX_BATCH);
-  const batch: PendingAlertEntry[] = [];
-  for (const [key, entry] of slice) {
-    pending.delete(key);
-    batch.push(entry);
-  }
+  for (const [key] of slice) pending.delete(key);
   if (pending.size > 0) scheduleFlush();
 
   const batchMonitorGen = monitorGeneration;
-  return deliverInOrder(() => deliverPendingBatch(batch, batchMonitorGen));
+  return deliverInOrder(() => deliverPendingBatch(slice.map(([, entry]) => entry), batchMonitorGen));
 }
 
 /**
