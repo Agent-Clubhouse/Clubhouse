@@ -1,15 +1,15 @@
-import { serialQueue } from '../util/serial-queue';
 import { readHandoffMetadata } from './handoff-metadata-read';
 import { createHash, randomUUID } from 'crypto';
 import { isSafeHandoffPath } from '../../shared/handoff-manifest';
 import { safeHandoffDiagnosticPath, scanHandoffSecrets, type HandoffSecretFinding } from '../../shared/handoff-secrets';
 import { HANDOFF_SECRET_MAX_PATHS, HANDOFF_SECRET_MAX_SETTING_BYTES, type HandoffSecretSettings } from '../../shared/handoff-secret-settings';
-import { createSettingsStore, type SettingsStore, type SettingsCommitPrecondition } from './settings-store';
+import { CommittedProjectSettings, isProjectId, parseProjectSettings, settingsOfProject } from './handoff-project-settings';
+import { createGuardedDisk } from './replica-store';
+import type { SettingsCommitPrecondition } from './settings-store';
 import { auditChanged, currentSettingsOrigin } from './settings-audit';
 import { peekProjects } from './project-store';
 
 interface ProjectPolicy extends HandoffSecretSettings { revision: string }
-interface PolicyFile { v: 1; projects: Record<string, ProjectPolicy> }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 function paths(raw: unknown): string[] {
@@ -17,70 +17,20 @@ function paths(raw: unknown): string[] {
     || new Set(raw).size !== raw.length || Buffer.byteLength(JSON.stringify(raw)) > HANDOFF_SECRET_MAX_SETTING_BYTES) throw new Error('Use bounded, unique, exact relative file paths for handoff exceptions.');
   return [...raw].sort();
 }
-function parseFile(raw: unknown): PolicyFile {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid handoff secret settings.');
-  const value = raw as PolicyFile;
-  if (value.v !== 1 || Object.keys(value).some((key) => !['v', 'projects'].includes(key)) || !value.projects
-    || typeof value.projects !== 'object' || Array.isArray(value.projects) || Object.keys(value.projects).length > 1000) throw new Error('Invalid handoff secret settings.');
-  for (const [id, policy] of Object.entries(value.projects)) {
-    if (!id || id.length > 128 || ['__proto__', 'constructor', 'prototype'].includes(id) || !policy || typeof policy !== 'object'
-      || Object.keys(policy).some((key) => !['revision', 'notSecretPaths', 'historyActionIds'].includes(key))
-      || !UUID.test(policy.revision) || !Array.isArray(policy.historyActionIds) || policy.historyActionIds.length > 20
-      || policy.historyActionIds.some((entry) => typeof entry !== 'string' || !entry.startsWith('handoff-secret:') || entry.length > 256)) throw new Error('Invalid handoff secret settings.');
-    paths(policy.notSecretPaths);
-  }
-  return structuredClone(value);
-}
+const parseFile = (raw: unknown) => parseProjectSettings<ProjectPolicy>(raw, 'Invalid handoff secret settings.', (id, policy) => {
+  if (!isProjectId(id) || !policy || typeof policy !== 'object'
+    || Object.keys(policy).some((key) => !['revision', 'notSecretPaths', 'historyActionIds'].includes(key))
+    || !UUID.test(policy.revision) || !Array.isArray(policy.historyActionIds) || policy.historyActionIds.length > 20
+    || policy.historyActionIds.some((entry) => typeof entry !== 'string' || !entry.startsWith('handoff-secret:') || entry.length > 256)) throw new Error('Invalid handoff secret settings.');
+  paths(policy.notSecretPaths);
+});
 
 /** Committed-only policy reads: a failed save can never grant an exception. */
-class PolicyStore {
-  private readonly disk: SettingsStore<PolicyFile>;
-  private committed?: PolicyFile;
-  private unreadable = false;
-  private readonly lock = serialQueue();
-  constructor() {
-    this.disk = createSettingsStore<PolicyFile>('handoff-secret-settings.json', { v: 1, projects: {} }, parseFile, {
-      atomic: true, mode: 0o600, rollBackFailedSaves: true,
-      onLoad: (result) => {
-        if ('error' in result) this.unreadable = (result.error as NodeJS.ErrnoException)?.code !== 'ENOENT';
-        else {
-          try { parseFile(JSON.parse(result.raw)); }
-          catch {
-            // telemetry-exempt: access fails closed below, without reflecting raw policy data.
-            this.unreadable = true;
-          }
-        }
-      },
-    });
-  }
-  private snapshot(): PolicyFile {
-    if (!this.committed) {
-      const value = this.disk.get();
-      if (this.unreadable) throw new Error('Handoff secret settings are unreadable and have not been overwritten.');
-      this.committed = parseFile(value);
-    }
-    return this.committed;
-  }
-  get(id: string): ProjectPolicy | undefined {
-    const projects = this.snapshot().projects;
-    const value = Object.prototype.hasOwnProperty.call(projects, id) ? projects[id] : undefined;
-    return value && structuredClone(value);
-  }
-  set(id: string, update: () => Promise<ProjectPolicy>, precondition?: SettingsCommitPrecondition): Promise<void> {
-    const work = async () => {
-      const next = structuredClone(this.snapshot());
-      next.projects[id] = await update();
-      const checked = parseFile(next);
-      await this.disk.save(checked, precondition);
-      this.committed = checked;
-    };
-    return this.lock(work);
-  }
-}
-let singleton: PolicyStore | undefined;
-const store = () => singleton ??= new PolicyStore();
+let singleton: CommittedProjectSettings<ProjectPolicy> | undefined;
+const store = () => singleton ??= new CommittedProjectSettings(createGuardedDisk<ReturnType<typeof parseFile>>('handoff-secret-settings.json', { v: 1, projects: {} }, parseFile,
+  'Handoff secret settings are unreadable and have not been overwritten.'), parseFile);
 async function project(id: string) {
-  if (!id || id.length > 128 || ['__proto__', 'constructor', 'prototype'].includes(id)) throw new Error('Invalid project.');
+  if (!isProjectId(id)) throw new Error('Invalid project.');
   const found = (await peekProjects()).find((entry) => entry.id === id);
   if (!found) throw new Error('Choose a registered project for handoff exceptions.');
   return found;
@@ -106,8 +56,7 @@ export async function getHandoffSecretSettings(projectId: string): Promise<Hando
 export function inspectHandoffSecretExceptionCount(projectId: string): number {
   const raw = readHandoffMetadata('handoff-secret-settings.json', 8 * 1024 * 1024);
   if (raw === undefined) return 0;
-  const projects = parseFile(raw).projects;
-  return Object.prototype.hasOwnProperty.call(projects, projectId) ? projects[projectId].notSecretPaths.length : 0;
+  return settingsOfProject(parseFile(raw), projectId)?.notSecretPaths.length ?? 0;
 }
 
 /** Actorless human UI entry only. Neither MCP grants nor a transfer manifest can authorize this. */

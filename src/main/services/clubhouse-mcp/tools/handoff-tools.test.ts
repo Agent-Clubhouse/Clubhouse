@@ -8,7 +8,7 @@ const state = vi.hoisted(() => ({
   target: { agentId: 'receiver', machine: Array(16).fill('ab').join(':') } as { agentId: string; machine: string },
 }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../handoff-preparations', () => ({ prepareCallerHandoff: (...args: unknown[]) => state.snapshot(...args), ensurePreparedHandoff: (...args: unknown[]) => state.ensure(...args) }));
+vi.mock('../../handoff-preparations', () => ({ prepareCallerHandoff: (...args: unknown[]) => state.snapshot(...args) }));
 vi.mock('../../handoff-preflight-host', () => ({ checkCallerHandoff: (...args: unknown[]) => state.check(...args) }));
 vi.mock('../tool-registry', () => ({ registerGlobalTool: (name: string, _definition: unknown, handler: McpToolHandler, options: unknown) => { state.handlers.set(name, handler); state.options.set(name, options); } }));
 vi.mock('../arg-targets', () => ({ setHandoffGrantTargetResolver: vi.fn() }));
