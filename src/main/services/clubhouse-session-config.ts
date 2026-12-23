@@ -170,24 +170,20 @@ export function normalizeSessionConfigPath(relPath: string): string {
   return normalized.replace(/^\/+/, '').replace(/\/+$/, '');
 }
 
-function normalizeRelPath(relPath: string): string {
-  return normalizeSessionConfigPath(relPath);
-}
-
 function matchesSuffix(relPath: string, suffix: string): boolean {
-  const normalized = normalizeRelPath(relPath).toLowerCase();
+  const normalized = normalizeSessionConfigPath(relPath).toLowerCase();
   const target = suffix.toLowerCase();
   return normalized === target || normalized.endsWith(`/${target}`);
 }
 
 /** Whether `relPath` is a provider config file Clubhouse may write per session (case-insensitive). */
 export function isSessionConfigPath(relPath: string): boolean {
-  const normalized = normalizeRelPath(relPath).toLowerCase();
+  const normalized = normalizeSessionConfigPath(relPath).toLowerCase();
   return SESSION_CONFIG_FILES_LOWER.some((file) => normalized === file || normalized.endsWith(`/${file}`));
 }
 
 function isTomlConfigPath(relPath: string): boolean {
-  return normalizeRelPath(relPath).toLowerCase().endsWith('.toml');
+  return normalizeSessionConfigPath(relPath).toLowerCase().endsWith('.toml');
 }
 
 function isAntigravityJsoncPath(relPath: string): boolean {
