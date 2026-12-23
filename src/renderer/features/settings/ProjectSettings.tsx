@@ -8,6 +8,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useToastStore } from '../../stores/toastStore';
 import { AGENT_COLORS, getAgentColorHex } from '../../../shared/name-generator';
+import { PROJECT_RESET_EFFECTS } from '../../../shared/remote-project-management';
 import { ResetProjectDialog } from './ResetProjectDialog';
 import { ImageCropDialog } from '../../components/ImageCropDialog';
 import { EmojiPicker } from '../../components/EmojiPicker';
@@ -433,6 +434,7 @@ function RefreshIcon() {
 function RemoveProjectSection({ projectId, projectPath, projectName }: { projectId: string; projectPath: string; projectName: string }) {
   const toggleSettings = useUIStore((s) => s.toggleSettings);
   const [showResetDialog, setShowResetDialog] = useState(false);
+  const listFiles = useCallback(() => window.clubhouse.project.listClubhouseFiles(projectPath), [projectPath]);
 
   const reset = async () => {
     try {
@@ -472,7 +474,11 @@ function RemoveProjectSection({ projectId, projectPath, projectName }: { project
       {showResetDialog && (
         <ResetProjectDialog
           projectName={projectName}
-          projectPath={projectPath}
+          title="Reset project"
+          effects={PROJECT_RESET_EFFECTS}
+          confirmLabel="Delete .clubhouse/ and close"
+          failureMessage="Couldn't delete .clubhouse, so the project was not closed. Some files may already be deleted."
+          listFiles={listFiles}
           onConfirm={handleReset}
           onCancel={() => setShowResetDialog(false)}
         />

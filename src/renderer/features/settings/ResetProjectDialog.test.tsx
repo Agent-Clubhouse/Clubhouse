@@ -4,14 +4,19 @@ import { ResetProjectDialog } from './ResetProjectDialog';
 describe('ResetProjectDialog', () => {
   const defaultProps = {
     projectName: 'my-app',
-    projectPath: '/home/user/my-app',
+    title: 'Reset project',
+    effects: 'Everything in the folder goes.',
+    confirmLabel: 'Delete .clubhouse/ and close',
+    failureMessage: 'The delete failed.',
+    listFiles: vi.fn(),
     onConfirm: vi.fn().mockResolvedValue(true),
     onCancel: vi.fn(),
   };
 
   beforeEach(() => {
     vi.clearAllMocks();
-    window.clubhouse.project.listClubhouseFiles = vi.fn().mockResolvedValue([
+    defaultProps.onConfirm.mockResolvedValue(true);
+    defaultProps.listFiles.mockResolvedValue([
       'CLAUDE.md',
       'agents/',
       'skills/',
@@ -40,7 +45,7 @@ describe('ResetProjectDialog', () => {
   });
 
   it('shows "No .clubhouse/ directory found" when no files', async () => {
-    window.clubhouse.project.listClubhouseFiles = vi.fn().mockResolvedValue([]);
+    defaultProps.listFiles.mockResolvedValue([]);
     render(<ResetProjectDialog {...defaultProps} />);
     await waitFor(() => {
       expect(screen.getByText('No .clubhouse/ directory found')).toBeInTheDocument();
@@ -88,17 +93,33 @@ describe('ResetProjectDialog', () => {
     expect(defaultProps.onCancel).not.toHaveBeenCalled();
   });
 
-  it('names everything Reset deletes', async () => {
+  it('shows what the reset deletes, and the failure message only after a failed delete', async () => {
+    defaultProps.onConfirm.mockResolvedValue(false);
     render(<ResetProjectDialog {...defaultProps} />);
-    const effects = screen.getByText(/Permanently delete \.clubhouse/).textContent;
-    for (const part of ['agents', 'worktrees', 'uncommitted work', 'canvases', 'saved connections', 'settings']) {
-      expect(effects).toContain(part);
-    }
-    await screen.findByText('CLAUDE.md');
+    expect(screen.getByText('Everything in the folder goes.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText('my-app'), { target: { value: 'my-app' } });
+    fireEvent.click(screen.getByText(/Delete .clubhouse/));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The delete failed.');
+    await waitFor(() => expect(defaultProps.listFiles).toHaveBeenCalledTimes(2));
+  });
+
+  it.each([true, false])('locks its controls during a reset only when asked to (%s)', async (lockWhileResetting) => {
+    let settle!: (deleted: boolean) => void;
+    defaultProps.onConfirm.mockReturnValue(new Promise<boolean>((resolve) => { settle = resolve; }));
+    render(<ResetProjectDialog {...defaultProps} lockWhileResetting={lockWhileResetting} />);
+    const input = screen.getByPlaceholderText('my-app');
+    fireEvent.change(input, { target: { value: 'my-app' } });
+    fireEvent.click(screen.getByText(/Delete .clubhouse/));
+    const controls = [input, screen.getByText('Cancel'), screen.getByText(/Delete .clubhouse/)];
+    for (const control of controls) expect((control as HTMLButtonElement).disabled).toBe(lockWhileResetting);
+    settle(false);
+    await screen.findByRole('alert');
+    await waitFor(() => { for (const control of controls) expect(control).toBeEnabled(); });
   });
 
   it('ends the loading state when the files cannot be listed', async () => {
-    window.clubhouse.project.listClubhouseFiles = vi.fn().mockRejectedValue(new Error('private path'));
+    defaultProps.listFiles.mockRejectedValue(new Error('private path'));
     render(<ResetProjectDialog {...defaultProps} />);
     expect(await screen.findByText("Couldn't list the files.")).toBeInTheDocument();
     expect(screen.queryByText('Loading…')).toBeNull();
