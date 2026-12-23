@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import fixtures from './__fixtures__/terminal-prompts/screens.json';
-import { isHookWaiting, publishFromHookEvent, resetAppEventBus, onAppEvent } from './app-event-bus';
+import { holdHookWait, isHookWaiting, publishFromHookEvent, resetAppEventBus, onAppEvent } from './app-event-bus';
 import { IDLE_SETTLE_MS, recognizeInputLine, recognizeTerminalPrompt, TerminalPromptState } from './terminal-prompt-state';
 
 afterEach(() => { vi.useRealTimers(); resetAppEventBus(); });
@@ -140,6 +140,17 @@ describe('menus known by their form', () => {
     ['a key hint, the mark shown by color alone', 'Which?\n  1. Red\n  2. Blue\n\nEnter to confirm'],
   ])('is a prompt with %s', (_form, screen) => {
     expect(recognizeTerminalPrompt('claude-code', screen)).toMatchObject({ kind: 'confirmation' });
+  });
+
+  it.each([
+    ['copilot-cli', 'options without numbers', 'Allow this tool?\n❯ Yes\n  No\n↑↓ to navigate · Enter to select'],
+    ['claude-code', 'options without numbers', 'Allow this tool?\n❯ Yes\n  No\nEnter to confirm · Esc to cancel'],
+    ['claude-code', 'the choice shown by color alone', 'Which?\n  1. Red\n  2. Blue\nEnter to confirm'],
+    ['claude-code', 'a paragraph after the hint', 'Allow this tool?\n❯ Yes\n  No\n\nEnter to confirm · Esc to cancel\n\nctrl+e to explain'],
+    ['claude-code', 'a paragraph after a hint right under the options', 'Which?\n  1. Red\n  2. Blue\nEnter to confirm\n\nctrl+e to explain'],
+  ])('%s waits on a menu with the key hint right under it: %s (UNVERIFIED layout)', (provider, _what, screen) => {
+    expect(recognizeTerminalPrompt(provider, screen)).toBeDefined();
+    for (const typed of ECHOES[provider](screen)) expect(recognizeTerminalPrompt(provider, typed)).toBeUndefined();
   });
 
   it('reads a very narrow permission prompt whose last option and hint wrap', () => {
@@ -310,6 +321,71 @@ describe('when a wait is over', () => {
     see(box());
     vi.advanceTimersByTime(IDLE_SETTLE_MS);
     expect(state.isWaiting('a')).toBe(false);
+  });
+
+  it.each([
+    ['another view', 'Transcript\n\n⏺ Read a.ts\n\nShowing detailed transcript'],
+    ['a blank screen', ''],
+  ])('keeps a prompt that %s covers, until the input line is back', (_name, over) => {
+    for (const provider of ['claude-code', 'copilot-cli']) {
+      const { state } = start();
+      state.observe('a', provider, PROMPT);
+      state.observe('a', provider, over);
+      vi.advanceTimersByTime(60_000);
+      expect(state.isWaiting('a')).toBe(true);
+      state.observe('a', provider, box());
+      vi.advanceTimersByTime(IDLE_SETTLE_MS);
+      expect(state.isWaiting('a')).toBe(false);
+    }
+  });
+
+  it.each(['claude-code', 'codex-cli', 'copilot-cli'])('%s: keeps a line that asks while an answer is typed after it', (provider) => {
+    for (const line of ['Continue? [y/n]', 'Press Enter to continue']) {
+      const { state } = start();
+      state.observe('a', provider, `Output\n${line}`);
+      state.observe('a', provider, `Output\n${line} y`);
+      vi.advanceTimersByTime(60_000);
+      expect(state.isWaiting('a')).toBe(true);
+      state.observe('a', provider, `Output\n${line} y\nGoing on${provider === 'codex-cli' ? '' : `\n\n${box()}`}`);
+      vi.advanceTimersByTime(IDLE_SETTLE_MS);
+      expect(state.isWaiting('a')).toBe(false);
+    }
+  });
+
+  it('keeps a prompt it saw while one of its last options is still drawn', () => {
+    const { state, see } = start();
+    see(PROMPT);
+    see(`  2. No\n${box()}`);
+    vi.advanceTimersByTime(60_000);
+    expect(state.isWaiting('a')).toBe(true);
+  });
+
+  it('ends a request handed over after its prompt was closed, once the empty input line stays', () => {
+    const { state, see } = start();
+    const tool = { toolName: 'Bash', toolUseId: 'use-1', subagentId: 'sub-1' };
+    publishFromHookEvent('a', { kind: 'permission_request', ...tool });
+    see(PROMPT);
+    see(box());
+    vi.advanceTimersByTime(IDLE_SETTLE_MS);
+    expect(isHookWaiting('a')).toBe(false);
+    // The CLI left the hook open, so its deadline hands the request over again.
+    vi.advanceTimersByTime(110_000);
+    holdHookWait('a', 0, tool);
+    state.hookTimedOut('a');
+    expect(isHookWaiting('a')).toBe(true);
+    vi.advanceTimersByTime(IDLE_SETTLE_MS);
+    expect(isHookWaiting('a')).toBe(false);
+    expect(state.isWaiting('a')).toBe(false);
+  });
+
+  it('keeps two open requests when one is handed over and never seen, as it can\'t tell which was closed', () => {
+    const { state, see } = start();
+    subagentAsks('sub-1');
+    subagentAsks('sub-2');
+    see(box());
+    state.hookTimedOut('a');
+    vi.advanceTimersByTime(IDLE_SETTLE_MS);
+    expect(isHookWaiting('a')).toBe(true);
   });
 
   const subagentAsks = (id: string) => publishFromHookEvent('a', { kind: 'permission_request', toolName: 'Bash', toolUseId: `use-${id}`, subagentId: id });
