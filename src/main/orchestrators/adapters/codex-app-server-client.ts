@@ -323,28 +323,23 @@ export class CodexAppServerClient {
     // Method and id only: params carry prompt text and MCP config secrets (#1919).
     this.log('debug', `RPC request → ${method}`, { id, method });
     options?.beforeWrite?.();
-    if (!this.proc || !this.alive || !this.proc.stdin?.writable) {
-      return Promise.reject(new ProcessExitedError(this.proc?.exitCode ?? null, this.proc?.signalCode ?? null));
-    }
 
     return new Promise((resolve, reject) => {
-      const timer = timeoutMs === null ? null : setTimeout(() => {
-        if (this.pending.has(id)) {
-          this.pending.delete(id);
-          this.log('error', `RPC timeout → ${method}`, { id, timeoutMs });
-          reject(new Error(`RPC request '${method}' timed out after ${timeoutMs}ms`));
-        }
+      const timer = timeoutMs === null ? undefined : setTimeout(() => {
+        if (!this.pending.delete(id)) return;
+        this.log('error', `RPC timeout → ${method}`, { id, timeoutMs });
+        reject(new Error(`RPC request '${method}' timed out after ${timeoutMs}ms`));
       }, timeoutMs);
 
       this.pending.set(id, {
-        resolve: (result) => { if (timer) clearTimeout(timer); resolve(result); },
-        reject: (err) => { if (timer) clearTimeout(timer); reject(err); },
+        resolve: (result) => { clearTimeout(timer); resolve(result); },
+        reject: (err) => { clearTimeout(timer); reject(err); },
       });
       try {
         this.sendStrict(msg, options?.onHandoffEntered);
       } catch (err) {
         // telemetry-exempt: send failures reject the pending RPC request below.
-        if (timer) clearTimeout(timer);
+        clearTimeout(timer);
         this.pending.delete(id);
         reject(err instanceof Error ? err : new Error(String(err)));
       }
@@ -385,39 +380,30 @@ export class CodexAppServerClient {
     while ((idx = buffer.indexOf('\n', start)) !== -1) {
       const line = buffer.substring(start, idx).trim();
       start = idx + 1;
-      if (!line) continue;
-      try {
-        const parsed = JSON.parse(line);
-        this.dispatch(parsed);
-      } catch (err) {
-        // telemetry-exempt: malformed JSON (SyntaxError) is expected CLI noise; other dispatch failures are reported.
-        if (!(err instanceof SyntaxError)) {
-          tel.exception(Object.assign(new Error('ndjson_rpc_line_dispatch_failed'), { stack: undefined }), { origin: 'main', handled: true });
-        }
-        this.log('warn', 'Malformed JSON line from Codex stdout', {
-          line: line,
-        });
-      }
+      if (line && !this.receive(line, 'ndjson_rpc_line_dispatch_failed')) this.log('warn', 'Malformed JSON line from Codex stdout', { line });
     }
 
-    const remainder = start < buffer.length ? buffer.substring(start) : '';
-    this.chunks = remainder ? [remainder] : [];
+    this.chunks = start < buffer.length ? [buffer.substring(start)] : [];
   }
 
   private flush(): void {
     const buffer = this.chunks.join('').trim();
-    if (buffer) {
-      try {
-        const parsed = JSON.parse(buffer);
-        this.dispatch(parsed);
-      } catch (err) {
-        // telemetry-exempt: an incomplete JSON tail (SyntaxError) is expected at shutdown; other dispatch failures are reported.
-        if (!(err instanceof SyntaxError)) {
-          tel.exception(Object.assign(new Error('ndjson_rpc_tail_dispatch_failed'), { stack: undefined }), { origin: 'main', handled: true });
-        }
-      }
-    }
+    if (buffer) this.receive(buffer, 'ndjson_rpc_tail_dispatch_failed');
     this.chunks = [];
+  }
+
+  /** Dispatches one line's message. False when it isn't JSON, or handling it failed. */
+  private receive(line: string, failure: string): boolean {
+    try {
+      this.dispatch(JSON.parse(line));
+      return true;
+    } catch (err) {
+      // telemetry-exempt: malformed JSON or a tail cut off at shutdown (SyntaxError) is expected; other dispatch failures are reported.
+      if (!(err instanceof SyntaxError)) {
+        tel.exception(Object.assign(new Error(failure), { stack: undefined }), { origin: 'main', handled: true });
+      }
+      return false;
+    }
   }
 
   // ── Answering server requests ───────────────────────────────────────────
