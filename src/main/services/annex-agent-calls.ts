@@ -220,10 +220,10 @@ export type AgentToolRunner = (tool: string, targetId: string, callerId: string,
 type DescribeAgent = (agentId: string) => Promise<{ name: string; projectName?: string } | undefined>;
 const describeNothing: DescribeAgent = async () => undefined;
 
+/** What the running service was started with; empty while it is stopped. */
+let service: Partial<StartAgentCallsOptions> = {};
 let transport: AgentCallTransport | null = null;
 let runTool: AgentToolRunner | null = null;
-let groupReceiver: GroupCallReceiver | undefined;
-let wakeReceiver: WakeGrantReceiver | undefined;
 let heldRecipient: HeldMessageRecipient | undefined;
 let heldQueue: HeldAgentDeliveryQueue | undefined;
 let heldTimer: ReturnType<typeof setTimeout> | undefined;
@@ -277,34 +277,26 @@ const pendingGroupCalls = new Map<string, { hash: string; admission: GroupCallAd
 const sourceGroupCalls = new Map<string, { hash: string; callerId: string; current(): boolean; authorize(): boolean | Promise<boolean>; dispose?(): void; busy: boolean; requestIds?: string[]; expiresAt?: string }>();
 const savedMemberPairings = pairedPeerLifetimes();
 const wakePairings = pairedPeerLifetimes();
-let configReader: StartAgentCallsOptions['configReader'];
-let projectReader: StartAgentCallsOptions['projectReader'];
-let actionsReader: StartAgentCallsOptions['actionsReader'];
-let dispatcherReader: StartAgentCallsOptions['dispatcherReader'];
-let describeLocalAgent: DescribeAgent = describeNothing;
-let nameOfLocalSender: ((agentId: string) => string | undefined) | undefined;
+
 export interface DispatcherAgentCallReceiver {
   isTarget(id: string): boolean;
   isAvailable(id: string): boolean;
   duplicate?(origin: { machineId: string; agentId: string }, args: Record<string, unknown>, tool: string): Promise<void>;
   receive(request: { origin: AuthenticatedAnnexOrigin; targetId: string; deliveryId: string; cause: AnnexCallContext; tool: string; args: Record<string, unknown> }): Promise<AgentToolRunResult>;
 }
-let remoteDispatcher: DispatcherAgentCallReceiver | undefined;
 let lifecycle = 0;
-let federation: StartAgentCallsOptions['federation'];
-export function federationControllerForShare(): unknown { return federation?.local(); }
+export function federationControllerForShare(): unknown { return service.federation?.local(); }
 
 /** Pairing and service incarnation that authenticated this publication. */
 export function captureControllerPublication(machine: string): FederationPublicationGuard {
   const generation = lifecycle;
-  const owner = federation;
+  const owner = service.federation;
   const epoch = Object.freeze(outgoingEpoch(machine));
-  return { epoch, current: () => generation === lifecycle && owner === federation && isNetworkComputer(machine)
+  return { epoch, current: () => generation === lifecycle && owner === service.federation && isNetworkComputer(machine)
     && deliveryHash(epoch) === deliveryHash(outgoingEpoch(machine)) };
 }
 
-
-const describe = (agentId: string) => describeLocalAgent(agentId).catch((): undefined => undefined);
+const describe = (agentId: string) => (service.describeLocalAgent ?? describeNothing)(agentId).catch((): undefined => undefined);
 
 // ── Limits ─────────────────────────────────────────────────────────────────
 
@@ -334,8 +326,6 @@ export type AgentCallBody = DurableAgentCall;
 type OutboxItem = DeliveryOutboxItem;
 /** `notReady`: the receiver hasn't published what this needs yet (#3829); nothing was sent and it waits, until expiry. */
 type DeliveryAuthorization = { allowed: true } | { allowed: false; reason: string; notReady?: true };
-let authorizeQueuedCall: ((item: OutboxItem) => Promise<DeliveryAuthorization>) | undefined;
-let onDeliveryFailure: ((notice: AnnexDeliveryFailure) => Promise<boolean | void>) | undefined;
 
 const payloadHash = agentCallPayloadHash;
 const queuedResult = (callId: string, message: string): McpToolResult => {
@@ -356,7 +346,7 @@ const deliveryLane = (body: AgentCallBody) => JSON.stringify([body.from.agentId,
 /** Version 1 is the atomic claim/receipt protocol, not an assertion by the calling agent. */
 export function agentDeliveryCapabilities(): { deliveryVersion: 1; receiptBoundary: 'runtime-accepted'; groupCallVersion?: 1; wakeGrantVersion?: 1; heldMessageVersion?: 1 } {
   deliveries.get();
-  return { deliveryVersion: 1, receiptBoundary: 'runtime-accepted', ...(groupReceiver && { groupCallVersion: 1 as const }), ...(wakeReceiver && { wakeGrantVersion: 1 as const }), ...(heldRecipient && { heldMessageVersion: 1 as const }) };
+  return { deliveryVersion: 1, receiptBoundary: 'runtime-accepted', ...(service.groupReceiver && { groupCallVersion: 1 as const }), ...(service.wakeReceiver && { wakeGrantVersion: 1 as const }), ...(heldRecipient && { heldMessageVersion: 1 as const }) };
 }
 
 /** Status-only reconciliation. Delivered describes the tool boundary, never model execution. */
@@ -388,7 +378,7 @@ export function parseHeldMessageQuery(raw: unknown): DirectCallReceiptQuery | nu
 /** Source reauthorization for the original peer; an Ask receipt is atomically consumed once. */
 export async function checkHeldMessageForPeer(machine: string, raw: unknown, current: () => void, bindPublication?: (check: () => void) => void): Promise<boolean> {
   current();
-  const query = parseHeldMessageQuery(raw), store = deliveries, owner = authorizeQueuedCall, generation = lifecycle;
+  const query = parseHeldMessageQuery(raw), store = deliveries, owner = service.authorizeQueuedCall, generation = lifecycle;
   if (!query || !directMember(machine) || !owner) return false;
   const item = store.get().outbox.find(item => item.id === query.callId && item.machine === machine && item.body.heldMessage
     && item.body.from.agentId === query.callerId && item.body.to === query.targetId && payloadHash(item.body) === query.payloadHash
@@ -406,12 +396,12 @@ export async function checkHeldMessageForPeer(machine: string, raw: unknown, cur
     try { return !!saved?.heldSender && deliveryHash(readHeldAgentIdentity(saved.heldSender.projectPath, query.callerId)) === deliveryHash(saved.heldSender); }
     catch { /* telemetry-exempt: unreadable saved identity cannot authorize delivery. */ return false; }
   };
-  const permitted = generation === lifecycle && store === deliveries && owner === authorizeQueuedCall && revision === getAgentGrantRevision(query.callerId)
+  const permitted = generation === lifecycle && store === deliveries && owner === service.authorizeQueuedCall && revision === getAgentGrantRevision(query.callerId)
     && directMember(machine) && deliveryHash(query.epoch) === deliveryHash(outgoingEpoch(machine)) && allowed.allowed
     && !!original && !original.heldCancellation && payloadHash(original.body) === query.payloadHash && senderCurrent(original);
   const assertCurrent = () => {
     current(); const saved = store.get().outbox.find(value => value.id === item.id);
-    if (generation !== lifecycle || store !== deliveries || owner !== authorizeQueuedCall || revision !== getAgentGrantRevision(query.callerId)
+    if (generation !== lifecycle || store !== deliveries || owner !== service.authorizeQueuedCall || revision !== getAgentGrantRevision(query.callerId)
       || !directMember(machine) || deliveryHash(query.epoch) !== deliveryHash(outgoingEpoch(machine)) || !saved || saved.heldCancellation || payloadHash(saved.body) !== query.payloadHash
       || !senderCurrent(saved) || directionHash !== deliveryHash(connectionAuthority({ agentId: query.callerId }, { agentId: query.targetId, machineId: machine }))
       || item.heldApprovalReceipt && (Date.parse(item.heldApprovalReceipt.expiresAt) <= Date.now() || !saved.heldSender || item.heldApprovalReceipt.senderPolicyHash !== heldMessageSavedPolicyHash(saved.heldSender.projectPath, query.callerId))) throw new Error('held_message_authority_retired');
@@ -575,7 +565,7 @@ function directPermission(machine: string, caller: string, target: string, tool:
   // A retained claim does not confer a link or permission. Unrepresented
   // Dispatcher policy cannot be inferred from its earlier successful call.
   if (!remoteDirectionPermits(direction, tool, () => !!federationDirection(from, to))) return false;
-  if (incoming && remoteDispatcher?.isTarget(target) && !remoteDispatcher.isAvailable(target)) return false;
+  if (incoming && service.remoteDispatcher?.isTarget(target) && !service.remoteDispatcher.isAvailable(target)) return false;
   return true;
 }
 
@@ -679,7 +669,7 @@ export function getDelivery(callerId: string, callId: string): AnnexDeliveryStat
 /** Read-only requests to and from other computers. They use this service's transport and limits, never its ledger. */
 const remoteReads = createRemoteReads({
   transport: () => transport,
-  readers: () => ({ projectReader, actionsReader, dispatcherReader }),
+  readers: () => service,
   capturePublication: captureControllerPublication,
   admit: key => hit(key, RATE_LIMIT.windowMs, RATE_LIMIT.calls, Date.now()),
   runAs: (caller, run) => remoteCallers.run(caller, run),
@@ -812,7 +802,7 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   const body: AgentCallBody = {
     v: AGENT_CALL_VERSION,
     callId,
-    from: { agentId: callerId, name: nameOfLocalSender?.(callerId) ?? sender?.name ?? callerId, ...(sender?.projectName && { projectName: sender.projectName }) },
+    from: { agentId: callerId, name: service.nameOfLocalSender?.(callerId) ?? sender?.name ?? callerId, ...(sender?.projectName && { projectName: sender.projectName }) },
     to,
     tool,
     args,
@@ -1150,7 +1140,7 @@ function notifyFailures(): Promise<void> {
   const pending = deliverFailureNotices().finally(() => {
     if (notifyingFailures !== pending) return;
     notifyingFailures = undefined;
-    if (onDeliveryFailure && !noticeRetryTimer && deliveries.get().deliveries.some((r) => r.failureNotified === false)) {
+    if (service.onDeliveryFailure && !noticeRetryTimer && deliveries.get().deliveries.some((r) => r.failureNotified === false)) {
       noticeRetryTimer = setTimeout(() => {
         noticeRetryTimer = undefined;
         void notifyFailures().catch(logFlushError);
@@ -1163,7 +1153,7 @@ function notifyFailures(): Promise<void> {
 }
 
 async function deliverFailureNotices(): Promise<void> {
-  const callback = onDeliveryFailure;
+  const callback = service.onDeliveryFailure;
   const store = deliveries;
   if (!callback) return;
   for (const status of store.get().deliveries.filter((r) => r.failureNotified === false)) {
@@ -1315,7 +1305,7 @@ export async function flushOutbox(machine: string): Promise<void> {
 async function flushOutboxPass(machine: string, generation: number): Promise<void> {
   if (!transport || generation !== lifecycle) return;
   const session = transport;
-  const authorize = authorizeQueuedCall;
+  const authorize = service.authorizeQueuedCall;
   await expireHeldSourceMessages(machine);
   if (generation !== lifecycle) return;
   // One deferred head per lane per pass. An all-busy machine waits for its
@@ -1607,7 +1597,7 @@ export function forwardGroupAgentCall(callerId: string, targetId: string, group:
       const previous = store.get().deliveries.find(record => record.callId === callId);
       const freshCurrent = () => self === selfFingerprint() && owner === transport && store === deliveries && generation === lifecycle && publication.current()
         && pairing.current() && !!originalTrust && trust() === originalTrust && directMember(machine) && owner.connected(machine) && (options.current?.() ?? true);
-      const body: AgentCallBody = { v: AGENT_CALL_VERSION, callId, from: { agentId: callerId, name: nameOfLocalSender?.(callerId) ?? callerId },
+      const body: AgentCallBody = { v: AGENT_CALL_VERSION, callId, from: { agentId: callerId, name: service.nameOfLocalSender?.(callerId) ?? callerId },
         to: parseAgentAddress(targetId).agentId, tool, args: structuredClone(args), group: structuredClone(group), epoch: { ...publication.epoch }, groupIssuedAt: previous?.queuedAt ?? new Date().toISOString() };
       if (options.requestIds) body.groupApproval = [...options.requestIds];
       const hash = payloadHash(body);
@@ -1761,13 +1751,13 @@ async function executeIdempotentReceive<Admission>(template: IdempotentReceiveTe
 
 function receiveGroupAgentCall(machine: string, body: AgentCallBody, authority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {
   try {
-    const owner = groupReceiver, store = deliveries, generation = lifecycle;
+    const owner = service.groupReceiver, store = deliveries, generation = lifecycle;
     const refuse = (error: string): AgentCallRefusal => ({ status: 403, error, message: 'This group call is unavailable or no longer authorized.' });
     if (!owner || !authority?.key || !directEpoch(body.epoch)) return Promise.resolve(refuse('group_calls_unavailable'));
     const age = Date.now() - Date.parse(body.groupIssuedAt ?? '');
     if (!Number.isFinite(age) || age < -CLOCK_SKEW_MS || age >= DELIVERY_MAX_AGE_MS) return Promise.resolve(refuse('group_call_expired'));
     const key = `${machine}/${deliveryHash(outgoingEpoch(machine))}/${body.callId}`, hash = payloadHash(body);
-    const check = () => { authority.assertRequest(); if (owner !== groupReceiver || store !== deliveries || generation !== lifecycle) throw new Error('group_call_service_retired'); };
+    const check = () => { authority.assertRequest(); if (owner !== service.groupReceiver || store !== deliveries || generation !== lifecycle) throw new Error('group_call_service_retired'); };
     return executeIdempotentReceive<NonNullable<ReturnType<typeof pendingGroupCalls.get>>>({
       key, hash, store,
       validate: () => {
@@ -1856,7 +1846,7 @@ const seenCalls = new Map<string, { hash: string; outcome: Promise<AgentCallOutc
 /** A known pending Ask alone can continue; a missing in-memory lease never rebinds it. */
 function receiveWakeAgentCall(machine: string, body: AgentCallBody, authority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {
   try {
-    const owner = wakeReceiver, store = deliveries, generation = lifecycle, run = runTool, self = selfFingerprint();
+    const owner = service.wakeReceiver, store = deliveries, generation = lifecycle, run = runTool, self = selfFingerprint();
     const refusal = (error: string): AgentCallRefusal => ({ status: 403, error, message: 'This wake is unavailable or no longer authorized. Nothing was started.' });
     if (!owner || !run || !self || !authority?.key) return Promise.resolve(refusal('wake_grants_unavailable'));
     const issuedAt = body.wake?.issuedAt ?? new Date().toISOString();
@@ -1883,7 +1873,7 @@ function receiveWakeAgentCall(machine: string, body: AgentCallBody, authority?: 
           const network = receiveWakeAdmission(machine, body.from.agentId, body.to, body.args), pairing = wakePairings.capture(machine);
           const original = () => {
             authority.assertOperation();
-            if (owner !== wakeReceiver || store !== deliveries || generation !== lifecycle || !pairing.current() || !isNetworkComputer(machine) || !network.current()) throw new Error('wake_authorization_retired');
+            if (owner !== service.wakeReceiver || store !== deliveries || generation !== lifecycle || !pairing.current() || !isNetworkComputer(machine) || !network.current()) throw new Error('wake_authorization_retired');
           };
           try {
             const admission = owner.capture(machine, body, original);
@@ -2131,7 +2121,7 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
       if (!memberReady()) {
         return { status: 403, error: 'peer_revoked', message: 'That computer has not completed its Annex Network membership.' };
       }
-      const reader = configReader;
+      const reader = service.configReader;
       if (!reader) return { status: 404, error: 'unavailable', message: 'Configuration reads are not available on this computer.' };
       const from: ConnectionEnd = { agentId: body.from.agentId, machineId: machine };
       const refusal = checkIncomingConfigurationRead(body.tool, connectionAuthority(from, { agentId: to.agentId }), () => reader.isDispatcher(machine, body.from.agentId));
@@ -2141,7 +2131,7 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
       if (generation !== lifecycle || !memberReady() || deliveryHash(currentEpoch) !== deliveryHash(outgoingEpoch(machine))) return { status: 403, error: 'authorization_revoked', message: 'The member connection changed while reading configuration.' };
       return { result };
     })();
-    const dispatcher = remoteDispatcher?.isTarget(to.agentId) ? remoteDispatcher : undefined;
+    const dispatcher = service.remoteDispatcher?.isTarget(to.agentId) ? service.remoteDispatcher : undefined;
     const from: ConnectionEnd = { agentId: body.from.agentId, machineId: machine };
     const refusal = checkIncomingRemoteTool({
       tool: body.tool, args: body.args,
@@ -2284,7 +2274,7 @@ function replayReceipt(body: AgentCallBody, record: ReceiverDelivery): AgentCall
 
 let listDirections: () => ConnectionDirection[] = () => listAllConnectionDirections();
 const directions = createDirectionExchange({
-  transport: () => transport, federation: () => federation, lifecycle: () => lifecycle, listDirections: () => listDirections(), describe,
+  transport: () => transport, federation: () => service.federation, lifecycle: () => lifecycle, listDirections: () => listDirections(), describe,
   pairings: savedMemberPairings, capturePublication: captureControllerPublication, catchUp: machine => { void syncThenFlush(machine); },
 });
 export const {
@@ -2335,30 +2325,19 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   const offWakeGrants = onOrchestrationGateChange(() => sweepWakeCalls());
   remoteReads.clear();
   const generation = ++lifecycle;
+  service = { ...options };
   transport = options.transport;
   runTool = options.runTool;
-  groupReceiver = options.groupReceiver;
-  wakeReceiver = options.wakeReceiver;
   const offWakeAuth = options.wakeReceiver ? agentRegistry.onAuthChange(() => sweepWakeCalls()) : () => {};
   const offWakeChanges = options.wakeReceiver?.onChange?.(() => sweepWakeCalls()) ?? (() => {});
   sweepWakeCalls(true);
   pendingGroupCalls.clear();
   for (const held of sourceGroupCalls.values()) held.dispose?.(); sourceGroupCalls.clear();
-  configReader = options.configReader;
-  projectReader = options.projectReader;
-  actionsReader = options.actionsReader;
-  dispatcherReader = options.dispatcherReader;
-  describeLocalAgent = options.describeLocalAgent;
-  nameOfLocalSender = options.nameOfLocalSender;
   if (options.deliveryStore) deliveries = options.deliveryStore;
   heldQueue?.dispose();
   heldRecipient = options.heldRecipient;
   heldQueue = heldRecipient ? createHeldQueue(heldRecipient) : undefined;
   const offHeldReady = heldRecipient?.onReady(() => kickHeldMessages()) ?? (() => {});
-  authorizeQueuedCall = options.authorizeQueuedCall;
-  onDeliveryFailure = options.onDeliveryFailure;
-  remoteDispatcher = options.remoteDispatcher;
-  federation = options.federation;
   if (options.listDirections) listDirections = options.listDirections;
   const offReadPairings = onDevicePresenceChanged(() => remoteReads.observePairings());
   const offPairingRenewed = onPairingRenewed(renewAgentReadPairings);
@@ -2391,7 +2370,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     if (generation !== lifecycle) return;
     kickHeldMessages();
     await notifyFailures();
-    const members = federation ? annexPeers.listPeers().filter((p) => p.role === 'member' && p.kind !== 'phone').map((p) => p.fingerprint.toLowerCase()) : [];
+    const members = service.federation ? annexPeers.listPeers().filter((p) => p.role === 'member' && p.kind !== 'phone').map((p) => p.fingerprint.toLowerCase()) : [];
     for (const machine of new Set([...members, ...deliveries.get().outbox.map((i) => i.machine)])) {
       if (generation !== lifecycle) return;
       await syncThenFlush(machine);
@@ -2411,25 +2390,14 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     offReadPairings();
     offPairingRenewed();
     offChanged();
+    service = {};
     transport = null;
     runTool = null;
-    groupReceiver = undefined;
-    wakeReceiver = undefined;
     heldRecipient = undefined; heldQueue?.dispose(); heldQueue = undefined;
     if (heldTimer) clearTimeout(heldTimer); heldTimer = undefined;
     sweepWakeCalls(true);
     pendingGroupCalls.clear();
     for (const held of sourceGroupCalls.values()) held.dispose?.(); sourceGroupCalls.clear();
-    configReader = undefined;
-    projectReader = undefined;
-    actionsReader = undefined;
-    dispatcherReader = undefined;
-    describeLocalAgent = describeNothing;
-    nameOfLocalSender = undefined;
-    authorizeQueuedCall = undefined;
-    onDeliveryFailure = undefined;
-    remoteDispatcher = undefined;
-    federation = undefined;
     listDirections = () => listAllConnectionDirections();
     _resetAgentCallsForTesting();
   };
