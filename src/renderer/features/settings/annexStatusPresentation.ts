@@ -1,8 +1,4 @@
 /** A display-only projection. Unknown peer payload fields never become UI or authority. */
-export interface AnnexStatusReadPort {
-  local(debug: boolean): Promise<unknown>;
-  peer(fingerprint: string, debug: boolean): Promise<unknown>;
-}
 export interface StatusVersion { app: string | null; version: string | null; build: string | null; platform: string | null; protocol: number | null }
 export interface StatusPeer {
   id: string; name: string; kind: 'desktop' | 'phone' | 'unknown'; online: boolean | null; lastSeen: string | null;

@@ -10,7 +10,7 @@ import { Button } from '../../components/Button';
 import { settingsInput } from './SettingsLayout';
 import { AnnexPeerStatusSummary } from './AnnexStatusSection';
 import { AnnexPeerStatusReport } from './AnnexPeerStatusReport';
-import type { AnnexStatusReadPort, StatusObservation } from './annexStatusPresentation';
+import type { StatusObservation } from './annexStatusPresentation';
 
 /**
  * Every paired device, whichever way it's paired (#3067): the one list the
@@ -177,7 +177,6 @@ interface Props {
   devices: AnnexDevice[];
   debug?: boolean;
   statusObservation?: StatusObservation;
-  statusPort?: AnnexStatusReadPort;
   statusGeneration?: string;
   /** Whether this machine connects to other computers now; Reconnect is offered only then. */
   canConnect?: boolean;
@@ -185,7 +184,7 @@ interface Props {
   onPairAgain?: (device: AnnexDevice) => void;
 }
 
-export function AnnexDeviceList({ devices, canConnect = true, onPairAgain, debug = false, statusObservation, statusPort, statusGeneration = '' }: Props) {
+export function AnnexDeviceList({ devices, canConnect = true, onPairAgain, debug = false, statusObservation, statusGeneration = '' }: Props) {
   const disconnect = useAnnexClientStore((s) => s.disconnect);
   const retry = useAnnexClientStore((s) => s.retry);
   const removeDevice = useAnnexStore((s) => s.removeDevice);
@@ -291,7 +290,7 @@ export function AnnexDeviceList({ devices, canConnect = true, onPairAgain, debug
             {isEditing('address') && <AddressEditor device={device} onDone={() => setEditing(null)} />}
             {isEditing('name') && <RenameEditor device={device} onDone={() => setEditing(null)} />}
             {device.kind === 'desktop' && <AnnexPeerStatusReport key={`${device.fingerprint}:${device.pairedAt}:${device.sessionOnly ?? false}`}
-              peerId={device.fingerprint} name={device.alias} debug={debug} port={statusPort}
+              peerId={device.fingerprint} name={device.alias} debug={debug}
               generation={JSON.stringify([statusGeneration, device.pairedAt, device.sessionOnly, device.state])} />}
             {device.kind === 'phone' && <p className="text-xs text-ctp-overlay1 pb-2">Phone status is observed by this computer. Phones do not serve peer status reports.</p>}
           </div>
