@@ -251,7 +251,6 @@ export function ChromeBody() {
         onResize={resizeSidebar}
         onToggleCollapse={toggleSidebar}
         collapsed={sidebarCollapsed}
-        collapseDirection="left"
       />
       <div className="flex-1 min-w-0 min-h-0 bg-ctp-base">
         <AgentPanelShell scope={panelScope}>{content}</AgentPanelShell>

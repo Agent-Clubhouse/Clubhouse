@@ -1,9 +1,9 @@
 import { useMemo, useState, useEffect, useCallback } from 'react';
-import type { SettingsSubPage } from '../../../shared/types';
 import { useStore } from 'zustand';
 import { useProjectStore } from '../../stores/projectStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useUIStore } from '../../stores/uiStore';
+import { openSettingsPage } from '../../stores/openSettingsPage';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useKeyboardShortcutsStore, formatBinding } from '../../stores/keyboardShortcutsStore';
 import { useAnnexStore } from '../../stores/annexStore';
@@ -61,7 +61,6 @@ export function useCommandSource(): CommandItem[] {
   const setExplorerTab = useUIStore((s) => s.setExplorerTab);
   const toggleSettings = useUIStore((s) => s.toggleSettings);
   const setSettingsSubPage = useUIStore((s) => s.setSettingsSubPage);
-  const setSettingsContext = useUIStore((s) => s.setSettingsContext);
   const toggleHelp = useUIStore((s) => s.toggleHelp);
   const openAbout = useUIStore((s) => s.openAbout);
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
@@ -352,11 +351,6 @@ export function useCommandSource(): CommandItem[] {
   // Every page the sidebar's settings navigator lists, app and per project, so
   // the two can't drift apart. ⌘, belongs to Open settings, not to one page.
   const settingsItems = useMemo((): CommandItem[] => {
-    const openApp = (page: SettingsSubPage) => {
-      if (useUIStore.getState().explorerTab !== 'settings') toggleSettings();
-      setSettingsContext('app');
-      setSettingsSubPage(page);
-    };
     const items: CommandItem[] = [{
       id: 'settings:open',
       label: 'Open settings',
@@ -376,7 +370,7 @@ export function useCommandSource(): CommandItem[] {
         keywords: c.page === 'helpers'
           ? ['settings', 'managed', 'agent parts', 'orchestration']
           : c.group === 'managed' ? ['settings', 'managed', 'agent parts'] : ['settings', 'preferences', 'config'],
-        execute: () => openApp(c.page),
+        execute: () => openSettingsPage(c.page),
       });
     }
     for (const p of projects) {
@@ -398,7 +392,7 @@ export function useCommandSource(): CommandItem[] {
       }
     }
     return items;
-  }, [settingsCategories, projects, shortcuts, toggleSettings, setSettingsContext, setSettingsSubPage, openProjectSettings]);
+  }, [settingsCategories, projects, shortcuts, toggleSettings, setSettingsSubPage, openProjectSettings]);
 
   const actionItems = useMemo((): CommandItem[] => {
     const items: CommandItem[] = [];
@@ -471,12 +465,7 @@ export function useCommandSource(): CommandItem[] {
       category: CATEGORY.commands,
       keywords: ['annex', 'network', 'pairing', 'pin', 'code', 'phone'],
       detail: annexSettings.enableServer && annexStatus.pin ? `One-time code: ${annexStatus.pin}` : undefined,
-      execute: () => {
-        const uiState = useUIStore.getState();
-        if (uiState.explorerTab !== 'settings') toggleSettings();
-        setSettingsContext('app');
-        setSettingsSubPage('annex');
-      },
+      execute: () => openSettingsPage('annex'),
     });
 
     items.push({
@@ -484,20 +473,11 @@ export function useCommandSource(): CommandItem[] {
       label: 'Agent config',
       category: CATEGORY.commands,
       keywords: ['durable', 'agents', 'orchestrator', 'config'],
-      execute: () => {
-        const uiState = useUIStore.getState();
-        if (uiState.explorerTab !== 'settings') toggleSettings();
-        setSettingsContext('app');
-        setSettingsSubPage('orchestrators');
-      },
+      execute: () => openSettingsPage('orchestrators'),
     });
 
     return items;
-  }, [
-    shortcuts, activeProjectId, annexSettings, annexStatus,
-    toggleSettings,
-    setSettingsContext, setSettingsSubPage, openProjectSettings,
-  ]);
+  }, [shortcuts, activeProjectId, annexSettings, annexStatus]);
 
   // Group Projects (#3544): the hub, and each group by its stable id, never by name alone.
   // The group's scope and host disambiguate same-named groups. Settings > Group Projects stays as an alias.

@@ -42,13 +42,13 @@ describe('McpCard', () => {
     vi.spyOn(m(), 'status').mockResolvedValue({ ok: true, value: {
       managed: true, running: true, waiting: false, changes: [], cliChanged: false, mcpProblems: [{ server: 'workiq', missingEnv: ['WORKIQ_TENANT'] }],
     } } as never);
-    render(<McpCard agent={agent} projectPath="/work/proj" live={[{ name: 'workiq', status: 'failed' }]} spawnedAt={undefined} refreshKey={0} open onToggle={vi.fn()} />);
+    render(<McpCard agent={agent} projectPath="/work/proj" live={[{ name: 'workiq', status: 'failed' }]} spawnedAt={undefined} refreshKey={0} open />);
     await waitFor(() => expect(screen.getByTestId('details-mcp-reason')).toHaveTextContent('WORKIQ_TENANT isn\'t set in your environment.'));
   });
 
   it('asks for no status without a project path', () => {
     const status = vi.spyOn(m(), 'status');
-    render(<McpCard agent={agent} live={[{ name: 'remote', status: 'failed', error: 'exit code 127: npx: command not found' }]} spawnedAt={undefined} refreshKey={0} open onToggle={vi.fn()} />);
+    render(<McpCard agent={agent} live={[{ name: 'remote', status: 'failed', error: 'exit code 127: npx: command not found' }]} spawnedAt={undefined} refreshKey={0} open />);
     expect(screen.getByTestId('details-mcp-reason')).toHaveTextContent('exit code 127: npx: command not found');
     expect(status).not.toHaveBeenCalled();
   });

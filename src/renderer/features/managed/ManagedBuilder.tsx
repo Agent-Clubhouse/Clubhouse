@@ -20,7 +20,7 @@ import { PartDialog } from './PartDialog';
 import { AntigravityBudgetBanner, PluginProjectionDiagnostics, PluginSelectionSection } from './PluginBuilderSection';
 import { ProjectPartsSection } from './ProjectParts';
 import { DroppedEnvNote } from './parts-ui';
-import { ManagedUiError, errorText, managed, unwrap, useManagedParts, useSetupProjectionPreview } from './managedApi';
+import { errorText, isRefusal, managed, unwrap, useManagedParts, useSetupProjectionPreview } from './managedApi';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
 
 export type BuilderTab = 'instructions' | 'skills' | 'mcp' | 'plugins' | 'preview';
@@ -112,9 +112,7 @@ export function useBuilderSetup(target: BuilderTarget): {
       if (failed.current > mine && failed.current === saves.current) reload();
       return true;
     } catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_setup_save', err);
-      }
+      if (!isRefusal(err)) reportChromeActionFailed('managed_setup_save', err);
       setError(null);
       // An older refusal answering late must not replace a newer one, here or in the message.
       failed.current = Math.max(failed.current, mine);
@@ -262,9 +260,7 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
       update(kind, list.includes(id) ? list.map((x) => (x === id ? copy.id : x)) : [...list, copy.id]);
       return copy.id;
     } catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_part_fork', err);
-      }
+      if (!isRefusal(err)) reportChromeActionFailed('managed_part_fork', err);
       setActionError(errorText(err));
       return undefined;
     }
@@ -273,9 +269,7 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
     if (!agent) return;
     try { await unwrap(managed().backToShared(agent.projectPath, agent.agentId, id)); }
     catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_part_back_to_shared', err);
-      }
+      if (!isRefusal(err)) reportChromeActionFailed('managed_part_back_to_shared', err);
       setActionError(errorText(err));
     }
   };

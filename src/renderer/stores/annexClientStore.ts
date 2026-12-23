@@ -24,9 +24,31 @@ import { remoteCanvasAfterChange } from './remote-canvas';
 // Retained across reconnects and listener reinstallations, never hydrated from snapshots.
 const seenGrantAttention = new Set<string>();
 
-const remoteChatListeners = new Set<(satelliteId: string, event: ChatEvent) => void>();
+/** Listeners for one kind of satellite event. One that throws is logged and doesn't stop the others. */
+function listenerSet<Args extends unknown[]>(name: string) {
+  const listeners = new Set<(...args: Args) => void>();
+  return {
+    /** Returns the function that stops listening. */
+    on(listener: (...args: Args) => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    emit(...args: Args): void {
+      for (const listener of [...listeners]) {
+        // An earlier listener may have removed this one.
+        if (!listeners.has(listener)) continue;
+        try { listener(...args); } catch (err) {
+          console.warn(`[annex-client] ${name} listener threw:`, err);
+        }
+      }
+    },
+  };
+}
 
-const snapshotListeners = new Set<(satelliteId: string) => void>();
+const snapshotBus = listenerSet<[satelliteId: string]>('snapshot');
+const remoteChatBus = listenerSet<[satelliteId: string, event: ChatEvent]>('chat event');
+const boardBus = listenerSet<[satelliteId: string, ids: ChangedGroupIds]>('board change');
+const importBus = listenerSet<[satelliteId: string]>('import change');
 
 /** Shown when a remote computer refuses a terminal size this desktop requested (#4409). */
 export const REMOTE_SIZE_REFUSED_MESSAGE = 'The remote computer refused this terminal size.';
@@ -95,32 +117,16 @@ export function _resetSizeRefusalsForTests(): number {
 }
 
 /** Hears each snapshot from a connected satellite (it comes on every connect and reconnect), with its id. */
-export function onSatelliteSnapshot(listener: (satelliteId: string) => void): () => void {
-  snapshotListeners.add(listener);
-  return () => { snapshotListeners.delete(listener); };
-}
-
-const boardListeners = new Set<(satelliteId: string, ids: ChangedGroupIds) => void>();
+export const onSatelliteSnapshot = snapshotBus.on;
 
 /** Hears which boards on a satellite changed (#5470). Null: any may have, as after a gap in its events. */
-export function onRemoteBoardChanged(listener: (satelliteId: string, ids: ChangedGroupIds) => void): () => void {
-  boardListeners.add(listener);
-  return () => { boardListeners.delete(listener); };
-}
-
-const importListeners = new Set<(satelliteId: string) => void>();
+export const onRemoteBoardChanged = boardBus.on;
 
 /** Hears that a satellite's repository imports changed, or may have in a gap in its events (#5470). */
-export function onRemoteImportsChanged(listener: (satelliteId: string) => void): () => void {
-  importListeners.add(listener);
-  return () => { importListeners.delete(listener); };
-}
+export const onRemoteImportsChanged = importBus.on;
 
 /** Hears each chat event from a connected satellite, with its satellite id (#2390). */
-export function onRemoteChatEvent(listener: (satelliteId: string, event: ChatEvent) => void): () => void {
-  remoteChatListeners.add(listener);
-  return () => { remoteChatListeners.delete(listener); };
-}
+export const onRemoteChatEvent = remoteChatBus.on;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -410,7 +416,7 @@ function startupJournal() {
         clear(satelliteId);
         // An authoritative snapshot replaces every preceding operation. If its
         // host metadata isn't here yet, one new local read can fetch that cache.
-        if (!useAnnexClientStore.getState().satellites.some((sat) => sat.id === satelliteId && sat.state === 'connected')) snapshots++;
+        if (!isConnectedSatellite(satelliteId)) snapshots++;
         return;
       }
       const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId);
@@ -447,11 +453,7 @@ function startupJournal() {
         if (validId(p.requestId)) {
           operations.push({ kind: 'settled', requestId: p.requestId, ...(validId(p.agentId) && { agentId: p.agentId }) });
         }
-      } else if (type === 'canvas:mutation:error' || type === 'error') {
-      const message = (payload as { message?: unknown })?.message;
-      // A refused terminal size has its own notice, shown once (#4409); every other failure as before.
-      if (!routeSizeRefusal(satelliteId, payload) && typeof message === 'string') useToastStore.getState().addToast(`Remote action failed: ${message}`, 'error');
-    } else if (type === 'permission:request') {
+      } else if (type === 'permission:request') {
         const permission = remotePermission(satelliteId, payload);
         if (permission && validId(p.requestId) && validId(p.agentId)) {
           // Copy only the validated permission projection, never sibling payload fields.
@@ -657,6 +659,35 @@ interface AnnexClientStoreState {
   sendAgentReorder: (satelliteId: string, projectId: string, orderedIds: string[]) => Promise<void>;
 }
 
+/** Runs a request to a satellite. A failure is only logged, with the ids it was for. */
+async function runLogged(name: string, ids: string[], run: () => Promise<unknown>): Promise<void> {
+  try {
+    await run();
+  } catch (err) {
+    console.warn(`[annex-client] ${name} failed:`, ...ids, err);
+  }
+}
+
+/** Runs an agent action on a satellite. A failure is shown, logged and passed on. */
+async function showFailure(name: string, ids: string[], run: () => Promise<unknown>): Promise<void> {
+  try {
+    await run();
+  } catch (err) {
+    useToastStore.getState().addToast(`Remote action failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    console.warn(`[annex-client] ${name} failed:`, ...ids, err);
+    throw err;
+  }
+}
+
+/** Runs a pairing request, with a plain result when it never reached the main process. */
+async function pairingRequest<T>(run: () => Promise<T>): Promise<T | { success: false; error: string }> {
+  try {
+    return await run();
+  } catch {
+    return { success: false, error: PAIRING_UNAVAILABLE_ERROR };
+  }
+}
+
 export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
   satellites: [],
   discoveredServices: [],
@@ -686,147 +717,37 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
     }
   },
 
-  probeService: async (fingerprint) => {
-    try {
-      return await window.clubhouse.annexClient.probeService(fingerprint);
-    } catch {
-      return { success: false, error: PAIRING_UNAVAILABLE_ERROR };
-    }
-  },
+  probeService: (fingerprint) => pairingRequest(() => window.clubhouse.annexClient.probeService(fingerprint)),
+  pairWith: (fingerprint, pin) => pairingRequest(() => window.clubhouse.annexClient.pairWith(fingerprint, pin)),
+  pairWithLink: (link, addressOverride) => pairingRequest(() => window.clubhouse.annexClient.pairWithLink(link, addressOverride)),
+  pairWithEndpoint: (address, pin, certificateFingerprint) =>
+    pairingRequest(() => window.clubhouse.annexClient.pairWithEndpoint(address, pin, certificateFingerprint)),
 
-  pairWith: async (fingerprint, pin) => {
-    try {
-      return await window.clubhouse.annexClient.pairWith(fingerprint, pin);
-    } catch {
-      return { success: false, error: PAIRING_UNAVAILABLE_ERROR };
-    }
-  },
+  connect: (fingerprint, bearerToken) =>
+    runLogged('connect', [fingerprint], () => window.clubhouse.annexClient.connect(fingerprint, bearerToken)),
+  disconnect: (fingerprint) =>
+    runLogged('disconnect', [fingerprint], () => window.clubhouse.annexClient.disconnect(fingerprint)),
+  forgetSatellite: (fingerprint) =>
+    runLogged('forgetSatellite', [fingerprint], () => window.clubhouse.annexClient.forgetSatellite(fingerprint)),
+  forgetAllSatellites: () => runLogged('forgetAllSatellites', [], () => window.clubhouse.annexClient.forgetAllSatellites()),
+  retry: (fingerprint) => runLogged('retry', [fingerprint], () => window.clubhouse.annexClient.retry(fingerprint)),
+  scan: () => runLogged('scan', [], () => window.clubhouse.annexClient.scan()),
 
-  pairWithLink: async (link, addressOverride) => {
-    try {
-      return await window.clubhouse.annexClient.pairWithLink(link, addressOverride);
-    } catch {
-      return { success: false, error: PAIRING_UNAVAILABLE_ERROR };
-    }
-  },
+  sendPtyInput: (satelliteId, agentId, data) =>
+    runLogged('sendPtyInput', [satelliteId, agentId], () => window.clubhouse.annexClient.ptyInput(satelliteId, agentId, data)),
+  sendPtyBinary: (satelliteId, agentId, data) =>
+    runLogged('sendPtyBinary', [satelliteId, agentId], () => window.clubhouse.annexClient.ptyInputBinary(satelliteId, agentId, data)),
+  sendClipboardImage: (satelliteId, agentId, base64, mimeType) =>
+    runLogged('sendClipboardImage', [satelliteId, agentId], () => window.clubhouse.annexClient.clipboardImage(satelliteId, agentId, base64, mimeType)),
+  sendPtyResize: (satelliteId, agentId, cols, rows) =>
+    runLogged('sendPtyResize', [satelliteId, agentId], () => window.clubhouse.annexClient.ptyResize(satelliteId, agentId, cols, rows)),
 
-  pairWithEndpoint: async (address, pin, certificateFingerprint) => {
-    try {
-      return await window.clubhouse.annexClient.pairWithEndpoint(address, pin, certificateFingerprint);
-    } catch {
-      return { success: false, error: PAIRING_UNAVAILABLE_ERROR };
-    }
-  },
-
-  connect: async (fingerprint, bearerToken) => {
-    try {
-      await window.clubhouse.annexClient.connect(fingerprint, bearerToken);
-    } catch (err) {
-      console.warn('[annex-client] connect failed:', fingerprint, err);
-    }
-  },
-
-  disconnect: async (fingerprint) => {
-    try {
-      await window.clubhouse.annexClient.disconnect(fingerprint);
-    } catch (err) {
-      console.warn('[annex-client] disconnect failed:', fingerprint, err);
-    }
-  },
-
-  forgetSatellite: async (fingerprint) => {
-    try {
-      await window.clubhouse.annexClient.forgetSatellite(fingerprint);
-    } catch (err) {
-      console.warn('[annex-client] forgetSatellite failed:', fingerprint, err);
-    }
-  },
-
-  forgetAllSatellites: async () => {
-    try {
-      await window.clubhouse.annexClient.forgetAllSatellites();
-    } catch (err) {
-      console.warn('[annex-client] forgetAllSatellites failed:', err);
-    }
-  },
-
-  retry: async (fingerprint) => {
-    try {
-      await window.clubhouse.annexClient.retry(fingerprint);
-    } catch (err) {
-      console.warn('[annex-client] retry failed:', fingerprint, err);
-    }
-  },
-
-  scan: async () => {
-    try {
-      await window.clubhouse.annexClient.scan();
-    } catch (err) {
-      console.warn('[annex-client] scan failed:', err);
-    }
-  },
-
-  sendPtyInput: async (satelliteId, agentId, data) => {
-    try {
-      await window.clubhouse.annexClient.ptyInput(satelliteId, agentId, data);
-    } catch (err) {
-      console.warn('[annex-client] sendPtyInput failed:', satelliteId, agentId, err);
-    }
-  },
-
-  sendPtyBinary: async (satelliteId, agentId, data) => {
-    try {
-      await window.clubhouse.annexClient.ptyInputBinary(satelliteId, agentId, data);
-    } catch (err) {
-      console.warn('[annex-client] sendPtyBinary failed:', satelliteId, agentId, err);
-    }
-  },
-
-  sendClipboardImage: async (satelliteId, agentId, base64, mimeType) => {
-    try {
-      await window.clubhouse.annexClient.clipboardImage(satelliteId, agentId, base64, mimeType);
-    } catch (err) {
-      console.warn('[annex-client] sendClipboardImage failed:', satelliteId, agentId, err);
-    }
-  },
-
-  sendPtyResize: async (satelliteId, agentId, cols, rows) => {
-    try {
-      await window.clubhouse.annexClient.ptyResize(satelliteId, agentId, cols, rows);
-    } catch (err) {
-      console.warn('[annex-client] sendPtyResize failed:', satelliteId, agentId, err);
-    }
-  },
-
-  sendAgentSpawn: async (satelliteId, params) => {
-    try {
-      await window.clubhouse.annexClient.agentSpawn(satelliteId, params);
-    } catch (err) {
-      useToastStore.getState().addToast(`Remote action failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
-      console.warn('[annex-client] sendAgentSpawn failed:', satelliteId, err);
-      throw err;
-    }
-  },
-
-  sendAgentKill: async (satelliteId, agentId) => {
-    try {
-      await window.clubhouse.annexClient.agentKill(satelliteId, agentId);
-    } catch (err) {
-      useToastStore.getState().addToast(`Remote action failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
-      console.warn('[annex-client] sendAgentKill failed:', satelliteId, agentId, err);
-      throw err;
-    }
-  },
-
-  sendAgentWake: async (satelliteId, agentId, options) => {
-    try {
-      await window.clubhouse.annexClient.agentWake(satelliteId, agentId, options);
-    } catch (err) {
-      useToastStore.getState().addToast(`Remote action failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
-      console.warn('[annex-client] sendAgentWake failed:', satelliteId, agentId, err);
-      throw err;
-    }
-  },
+  sendAgentSpawn: (satelliteId, params) =>
+    showFailure('sendAgentSpawn', [satelliteId], () => window.clubhouse.annexClient.agentSpawn(satelliteId, params)),
+  sendAgentKill: (satelliteId, agentId) =>
+    showFailure('sendAgentKill', [satelliteId, agentId], () => window.clubhouse.annexClient.agentKill(satelliteId, agentId)),
+  sendAgentWake: (satelliteId, agentId, options) =>
+    showFailure('sendAgentWake', [satelliteId, agentId], () => window.clubhouse.annexClient.agentWake(satelliteId, agentId, options)),
 
   requestPtyBuffer: async (satelliteId, agentId) => {
     try {
@@ -854,59 +775,19 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
 
   sendAgentReorder: async (satelliteId, projectId, orderedIds) => {
     try {
-      await window.clubhouse.annexClient.agentReorder(satelliteId, projectId, orderedIds);
-    } catch (err) {
-      useToastStore.getState().addToast(`Remote action failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
-      console.warn('[annex-client] sendAgentReorder failed:', satelliteId, projectId, err);
-    }
+      await showFailure('sendAgentReorder', [satelliteId, projectId], () => window.clubhouse.annexClient.agentReorder(satelliteId, projectId, orderedIds));
+    } catch { /* telemetry-exempt: already shown and logged, and callers don't expect a rejection */ }
   },
 }));
 
-// ---------------------------------------------------------------------------
-// Satellite PTY Data Bus — simple event emitter for forwarding pty:data events
-// ---------------------------------------------------------------------------
-
 /**
- * `seq` is the controller's output seq at the end of `data`, matching
- * `requestPtyBufferSnapshot` (see `unseenPtySuffix`).
+ * Each satellite's pty:data. `seq` is the controller's output seq at the end of `data`,
+ * matching `requestPtyBufferSnapshot` (see `unseenPtySuffix`).
  */
-type PtyDataListener = (satelliteId: string, agentId: string, data: string, seq?: number) => void;
-const ptyDataListeners = new Set<PtyDataListener>();
+export const satellitePtyDataBus = listenerSet<[satelliteId: string, agentId: string, data: string, seq?: number]>('ptyDataBus');
 
-export const satellitePtyDataBus = {
-  on(listener: PtyDataListener): () => void {
-    ptyDataListeners.add(listener);
-    return () => { ptyDataListeners.delete(listener); };
-  },
-  emit(satelliteId: string, agentId: string, data: string, seq?: number): void {
-    for (const listener of ptyDataListeners) {
-      try { listener(satelliteId, agentId, data, seq); } catch (err) {
-        console.warn('[annex-client] ptyDataBus listener threw:', err);
-      }
-    }
-  },
-};
-
-// ---------------------------------------------------------------------------
-// Satellite PTY Exit Bus — forwards pty:exit events to terminal plugin listeners
-// ---------------------------------------------------------------------------
-
-type PtyExitListener = (satelliteId: string, agentId: string, exitCode: number) => void;
-const ptyExitListeners = new Set<PtyExitListener>();
-
-export const satellitePtyExitBus = {
-  on(listener: PtyExitListener): () => void {
-    ptyExitListeners.add(listener);
-    return () => { ptyExitListeners.delete(listener); };
-  },
-  emit(satelliteId: string, agentId: string, exitCode: number): void {
-    for (const listener of ptyExitListeners) {
-      try { listener(satelliteId, agentId, exitCode); } catch (err) {
-        console.warn('[annex-client] ptyExitBus listener threw:', err);
-      }
-    }
-  },
-};
+/** Each satellite's pty:exit, for the terminal plugin's listeners. */
+export const satellitePtyExitBus = listenerSet<[satelliteId: string, agentId: string, exitCode: number]>('ptyExitBus');
 
 // ---------------------------------------------------------------------------
 // Event batching — reduces setState frequency from 100+/sec to ~10/sec
@@ -1036,9 +917,7 @@ export function initAnnexClientListener(): () => void {
       useAnnexClientStore.setState((state) => ({
         satellites: state.satellites.map((sat) => sat.id === satelliteId ? connection : sat),
       }));
-      for (const listener of [...snapshotListeners]) {
-        try { listener(satelliteId); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-      }
+      snapshotBus.emit(satelliteId);
     } else if (type === 'canvas:mutation:error' || type === 'error') {
       const message = (payload as { message?: unknown })?.message;
       // A refused terminal size has its own notice, shown once (#4409); every other failure as before.
@@ -1072,7 +951,7 @@ export function initAnnexClientListener(): () => void {
         if (typeof reason === 'string') useToastStore.getState().addToast(`${name}: ${reason}. Open the agent or Actions to review.`, p.channel === IPC.AGENT.AGENT_SLEEP_REASON ? 'info' : 'error');
       }
     } else if (type === 'permission:request') {
-      if (!useAnnexClientStore.getState().satellites.some((sat) => sat.id === satelliteId && sat.state === 'connected')) return;
+      if (!isConnectedSatellite(satelliteId)) return;
       const permission = remotePermission(satelliteId, payload);
       if (permission) {
         const fresh = !usePendingPermissionStore.getState().byRequestId[permission.requestId];
@@ -1093,11 +972,7 @@ export function initAnnexClientListener(): () => void {
     } else if (type === 'chat:event') {
       // A satellite chat agent's event (#2390): the chat store keys it by the namespaced agent id.
       const p = payload as { agentId?: string; event?: { agentId?: string } };
-      if (p?.event && typeof p.event === 'object') {
-        for (const listener of [...remoteChatListeners]) {
-          try { listener(satelliteId, p.event as never); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-        }
-      }
+      if (p?.event && typeof p.event === 'object') remoteChatBus.emit(satelliteId, p.event as never);
     } else if (type === 'pty:data') {
       const p = payload as { agentId: string; data: string; seq?: number };
       enqueuePtyData(satelliteId, p.agentId, p.data, typeof p.seq === 'number' ? p.seq : undefined);
@@ -1218,14 +1093,9 @@ export function initAnnexClientListener(): () => void {
       }
     } else if (type === BULLETIN_CHANGED_EVENT) {
       const ids = readChangedGroupIds(payload);
-      if (ids === undefined) return;
-      for (const listener of [...boardListeners]) {
-        try { listener(satelliteId, ids); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-      }
+      if (ids !== undefined) boardBus.emit(satelliteId, ids);
     } else if (type === PROJECT_IMPORTS_CHANGED_EVENT) {
-      for (const listener of [...importListeners]) {
-        try { listener(satelliteId); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-      }
+      importBus.emit(satelliteId);
     } else if (type === 'group-project:list') {
       const p = payload as { projects?: unknown[] };
       if (p.projects) {

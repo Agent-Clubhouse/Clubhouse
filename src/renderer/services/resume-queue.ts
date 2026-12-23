@@ -109,6 +109,54 @@ function buildResumedAgent(
   };
 }
 
+/** The saved config of a durable agent, or null when there is none to read. */
+async function readDurableConfig(entry: RestartSessionEntry): Promise<DurableAgentConfig | null> {
+  if (entry.kind !== 'durable') return null;
+  try {
+    return await window.clubhouse.agent.getDurableConfig(entry.projectPath, entry.agentId, true);
+  } catch {
+    // Config unavailable — fall back to entry-only values
+    return null;
+  }
+}
+
+/** Starts the agent's CLI again; `start` is what differs between a first attempt and the fallback. */
+function spawnResumed(
+  entry: RestartSessionEntry,
+  durableConfig: DurableAgentConfig | null,
+  start: { resume: boolean; sessionId: string | undefined; mission?: string },
+): Promise<void> {
+  return window.clubhouse.agent.spawnAgent({
+    agentId: entry.agentId,
+    projectPath: entry.projectPath,
+    cwd: entry.worktreePath || entry.projectPath,
+    kind: entry.kind,
+    ...start,
+    orchestrator: entry.orchestrator,
+    model: entry.model || durableConfig?.model,
+    permissionMode: entry.permissionMode,
+    ...(!durableConfig && entry.sandbox && { sandbox: entry.sandbox }),
+    ...(!durableConfig && entry.approvalPolicy && { approvalPolicy: entry.approvalPolicy }),
+    freeAgentMode: entry.freeAgentMode ?? durableConfig?.freeAgentMode,
+    ...(entry.access ? { access: entry.access } : {}),
+  });
+}
+
+/** Clear the resuming spinner overlay. */
+function clearResuming(agentId: string): void {
+  useAgentStore.setState((s) => {
+    const agent = s.agents[agentId];
+    if (!agent) return s;
+    return { agents: { ...s.agents, [agentId]: { ...agent, resuming: undefined } } };
+  });
+}
+
+function markResumed(agentId: string): void {
+  clearResuming(agentId);
+  useAgentStore.getState().setResumeStatus(agentId, 'resumed');
+  deleteResumeEntry(agentId);
+}
+
 async function resumeAgent(entry: RestartSessionEntry): Promise<void> {
   useAgentStore.getState().setResumeStatus(entry.agentId, 'resuming');
 
@@ -117,18 +165,7 @@ async function resumeAgent(entry: RestartSessionEntry): Promise<void> {
     // captured in RestartSessionEntry (color, icon, freeAgentMode, etc.).
     // This mirrors how spawnDurableAgent reads the full config in
     // agentLifecycleSlice before constructing the Agent object.
-    let durableConfig: DurableAgentConfig | null = null;
-    if (entry.kind === 'durable') {
-      try {
-        durableConfig = await window.clubhouse.agent.getDurableConfig(
-          entry.projectPath,
-          entry.agentId,
-          true,
-        );
-      } catch {
-        // Config unavailable — fall back to entry-only values
-      }
-    }
+    const durableConfig = await readDurableConfig(entry);
 
     // Also repair incomplete state captured by an older app before this update.
     // A configured worktree must not silently resume in the project root.
@@ -139,7 +176,6 @@ async function resumeAgent(entry: RestartSessionEntry): Promise<void> {
         worktreePath: entry.worktreePath || durableConfig.worktreePath,
       };
     }
-    const cwd = entry.worktreePath || entry.projectPath;
 
     // Add the agent to the renderer store BEFORE calling spawnAgent.
     // This mirrors how spawnDurableAgent works in agentLifecycleSlice —
@@ -167,31 +203,12 @@ async function resumeAgent(entry: RestartSessionEntry): Promise<void> {
     // resumed session already has its mission, so it isn't sent again: every
     // provider would re-run it as a new turn (#2074).
     const fresh = !entry.sessionId && entry.sessionStarted === false;
-    await window.clubhouse.agent.spawnAgent({
-      agentId: entry.agentId,
-      projectPath: entry.projectPath,
-      cwd,
-      kind: entry.kind,
+    await spawnResumed(entry, durableConfig, {
       resume: !fresh,
       sessionId: entry.sessionId || undefined,
-      orchestrator: entry.orchestrator,
-      model: entry.model || durableConfig?.model,
       ...(fresh && entry.mission ? { mission: entry.mission } : {}),
-      permissionMode: entry.permissionMode,
-      ...(!durableConfig && entry.sandbox && { sandbox: entry.sandbox }),
-      ...(!durableConfig && entry.approvalPolicy && { approvalPolicy: entry.approvalPolicy }),
-      freeAgentMode: entry.freeAgentMode ?? durableConfig?.freeAgentMode,
-      ...(entry.access ? { access: entry.access } : {}),
     });
-
-    // Clear the resuming spinner overlay and mark resume complete
-    useAgentStore.setState((s) => {
-      const agent = s.agents[entry.agentId];
-      if (!agent) return s;
-      return { agents: { ...s.agents, [entry.agentId]: { ...agent, resuming: undefined } } };
-    });
-    useAgentStore.getState().setResumeStatus(entry.agentId, 'resumed');
-    deleteResumeEntry(entry.agentId);
+    markResumed(entry.agentId);
   } catch (err) {
     let failure: unknown = err;
     // If we had a specific sessionId and it failed, try --continue fallback
@@ -199,52 +216,16 @@ async function resumeAgent(entry: RestartSessionEntry): Promise<void> {
       try {
         // Kill existing process before retrying to prevent orphaned agents
         window.clubhouse.pty.kill(entry.agentId);
-        const cwd = entry.worktreePath || entry.projectPath;
-        // Re-read durableConfig in fallback scope (original may not be accessible)
-        let fallbackConfig: DurableAgentConfig | null = null;
-        if (entry.kind === 'durable') {
-          try {
-            fallbackConfig = await window.clubhouse.agent.getDurableConfig(
-              entry.projectPath,
-              entry.agentId,
-              true,
-            );
-          } catch { /* config unavailable */ }
-        }
-        await window.clubhouse.agent.spawnAgent({
-          agentId: entry.agentId,
-          projectPath: entry.projectPath,
-          cwd,
-          kind: entry.kind,
-          resume: true,
-          sessionId: undefined, // --continue instead of --resume <id>
-          orchestrator: entry.orchestrator,
-          model: entry.model || fallbackConfig?.model,
-          // No mission on resume (#2074), here as on the first attempt
-          permissionMode: entry.permissionMode,
-          ...(!fallbackConfig && entry.sandbox && { sandbox: entry.sandbox }),
-          ...(!fallbackConfig && entry.approvalPolicy && { approvalPolicy: entry.approvalPolicy }),
-          freeAgentMode: entry.freeAgentMode ?? fallbackConfig?.freeAgentMode,
-          ...(entry.access ? { access: entry.access } : {}),
-        });
-        useAgentStore.setState((s) => {
-          const agent = s.agents[entry.agentId];
-          if (!agent) return s;
-          return { agents: { ...s.agents, [entry.agentId]: { ...agent, resuming: undefined } } };
-        });
-        useAgentStore.getState().setResumeStatus(entry.agentId, 'resumed');
-        deleteResumeEntry(entry.agentId);
+        // Re-read the config: the first attempt may have failed before reading it.
+        // --continue instead of --resume <id>, and no mission on resume (#2074), here as on the first attempt.
+        await spawnResumed(entry, await readDurableConfig(entry), { resume: true, sessionId: undefined });
+        markResumed(entry.agentId);
         return;
       } catch (fallbackErr) {
         failure = fallbackErr;
       }
     }
-    // Clear resuming flag on failure too
-    useAgentStore.setState((s) => {
-      const agent = s.agents[entry.agentId];
-      if (!agent) return s;
-      return { agents: { ...s.agents, [entry.agentId]: { ...agent, resuming: undefined } } };
-    });
+    clearResuming(entry.agentId);
     const message = ipcErrorMessage(failure);
     useAgentStore.getState().setResumeStatus(entry.agentId, 'failed', undefined, message || 'Could not resume');
     console.error(`Failed to resume agent ${entry.agentId}:`, message);

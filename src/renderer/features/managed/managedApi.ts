@@ -49,6 +49,11 @@ export function isStale(err: unknown): boolean {
   return err instanceof ManagedUiError && err.code === 'stale';
 }
 
+/** A plain refusal, such as a taken name: shown to the person, not a fault to report. */
+export function isRefusal(err: unknown): err is ManagedUiError {
+  return err instanceof ManagedUiError && err.code !== 'failed';
+}
+
 export function errorText(err: unknown): string {
   if (err instanceof ManagedUiError) return err.message;
   return MESSAGES.failed;

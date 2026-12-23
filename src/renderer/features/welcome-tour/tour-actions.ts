@@ -1,5 +1,6 @@
 import type { SettingsSubPage } from '../../../shared/types';
 import { useUIStore } from '../../stores/uiStore';
+import { openSettingsPage } from '../../stores/openSettingsPage';
 import { getHelpSections } from '../help/help-content';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { openAutoSettings, openDispatcherSettings, openDispatcherSetup } from '../dispatcher/dispatcherNav';
@@ -67,10 +68,7 @@ export function openHelpLink(link: HelpLink | null): void {
 
 export function openAppSettings(page: SettingsSubPage): void {
   leaveTour();
-  const ui = useUIStore.getState();
-  ui.setSettingsContext('app');
-  ui.setSettingsSubPage(page);
-  if (ui.explorerTab !== 'settings') ui.toggleSettings();
+  openSettingsPage(page);
 }
 
 /** The Dispatcher's own setup (#3047), which owns its first conversation. With it turned off, Settings › Dispatcher. */

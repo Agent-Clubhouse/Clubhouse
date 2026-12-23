@@ -2,18 +2,12 @@ import type { Agent } from '../../../../shared/types';
 import { GRANT_GATED_SKILL_IDS } from '../../../../shared/managed-agents-types';
 import type { ChatSessionView } from '../../../stores/chatStore';
 import { useProjectStore } from '../../../stores/projectStore';
-import { CardNote, CardRow, DetailsCard } from './DetailsCard';
+import { CardNote, CardRow, EmbeddedCard } from './DetailsCard';
 import { useManagedParts, useManagedSetup, useManagedStatus } from '../../managed/managedApi';
 import { reportedSkillsFor } from './reported-skills';
 
 /** Renders provider snapshots and Clubhouse setup/delivery metadata. No provider requests. */
-export function ProviderSkillsCard({ agent, chat, open, onToggle, embedded }: {
-  agent: Agent;
-  chat: ChatSessionView;
-  open: boolean;
-  onToggle: () => void;
-  embedded?: boolean;
-}) {
+export function ProviderSkillsCard({ agent, chat }: { agent: Agent; chat: ChatSessionView }) {
   const project = useProjectStore((s) => s.projects.find((p) => p.id === agent.projectId));
   // Match the selected override, else the known project's default. An absent
   // project cannot establish an inherited selection (e.g. during hydration).
@@ -60,16 +54,15 @@ export function ProviderSkillsCard({ agent, chat, open, onToggle, embedded }: {
     // Nothing reported: show only what Clubhouse knows it installed, or nothing at all.
     if (!installedList) return null;
     return (
-      <DetailsCard id="provider-skills" title="Skills" summary={summary} open={open} onToggle={onToggle} embedded={embedded}>
+      <EmbeddedCard id="provider-skills" title="Skills" summary={summary}>
         {installedList}
-      </DetailsCard>
+      </EmbeddedCard>
     );
   }
   const historical = agent.status === 'sleeping' || agent.status === 'error'
     || chat.state === 'sleeping' || chat.state === 'error';
   return (
-    <DetailsCard id="provider-skills" title="Reported skills"
-      summary={`${names.length} reported`} open={open} onToggle={onToggle} embedded={embedded}>
+    <EmbeddedCard id="provider-skills" title="Reported skills" summary={`${names.length} reported`}>
       <CardNote>
         {historical ? 'Last session snapshot. ' : 'Session snapshot. '}
         CLI-reported names do not prove a skill was used or executed. Filesystem scope and origin are not reported.
@@ -86,6 +79,6 @@ export function ProviderSkillsCard({ agent, chat, open, onToggle, embedded }: {
         </ul>}
       {installedList}
       <CardNote>This snapshot can change on a later turn. Opening this card sends nothing to the CLI.</CardNote>
-    </DetailsCard>
+    </EmbeddedCard>
   );
 }

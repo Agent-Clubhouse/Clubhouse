@@ -22,19 +22,19 @@ afterEach(() => resetFeedbackStore());
 describe('FeedbackButton', () => {
   it('renders nothing unless the switch is on and capture is allowed', () => {
     setFeedback(false);
-    const { rerender } = render(<FeedbackButton variant="sidebar" />);
+    const { rerender } = render(<FeedbackButton />);
     expect(screen.queryByTestId('nav-feedback')).toBeNull();
     setFeedback(true, feedbackStatus({ canCapture: false }));
-    rerender(<FeedbackButton variant="sidebar" />);
+    rerender(<FeedbackButton />);
     expect(screen.queryByTestId('nav-feedback')).toBeNull();
     setFeedback(true);
-    rerender(<FeedbackButton variant="sidebar" />);
+    rerender(<FeedbackButton />);
     expect(screen.getByRole('button', { name: 'Send feedback' })).toBeTruthy();
   });
 
   it('says held reports are held, not waiting to send', () => {
     setFeedback(true, feedbackStatus({ outbox: { ...feedbackStatus().outbox, pending: 2, heldForEnrollment: 2 } }));
-    render(<FeedbackButton variant="sidebar" />);
+    render(<FeedbackButton />);
     const label = screen.getByTestId('nav-feedback').getAttribute('aria-label') ?? '';
     expect(label).toContain('2 feedback reports held, see Settings, Feedback');
     expect(label).not.toContain('waiting to send');
@@ -43,26 +43,25 @@ describe('FeedbackButton', () => {
 
   it('distinguishes unreadable held reports from earlier-connection held reports', () => {
     setFeedback(true, feedbackStatus({ outbox: { ...feedbackStatus().outbox, pending: 2, heldForEnrollment: 2, heldUnreadable: 2 } }));
-    const { rerender } = render(<FeedbackButton variant="sidebar" />);
+    const { rerender } = render(<FeedbackButton />);
     expect(screen.getByTestId('nav-feedback').getAttribute('aria-label')).toContain('2 feedback reports held with unreadable saved state, see Settings, Feedback');
 
     setFeedback(true, feedbackStatus({ outbox: { ...feedbackStatus().outbox, pending: 3, heldForEnrollment: 3, heldUnreadable: 1 } }));
-    rerender(<FeedbackButton variant="sidebar" />);
+    rerender(<FeedbackButton />);
     expect(screen.getByTestId('nav-feedback').getAttribute('aria-label')).toContain('3 feedback reports held (2 from an earlier connection, 1 unreadable), see Settings, Feedback');
   });
 
   it('keeps a marker and explanation while a notice or unsent feedback is pending', () => {
     setFeedback(true, feedbackStatus({ notice: 'migration-required', outbox: { ...feedbackStatus().outbox, pending: 2 } }));
-    render(<FeedbackButton variant="rail" expanded />);
+    render(<FeedbackButton />);
     expect(screen.getByTestId('feedback-marker').getAttribute('data-kind')).toBe('notice');
     const button = screen.getByTestId('nav-feedback');
     expect(button.getAttribute('title')).toMatch(/set up again.*2 feedback reports waiting to send/);
-    expect(button.textContent).toContain('Feedback');
   });
 
   it('after a rejected connection, says where saved reports stand instead of waiting to send', () => {
     setFeedback(true, feedbackStatus({ state: 'enrollment-response-rejected', connected: false, notice: 'enrollment-response-rejected', expiresAt: null, outbox: { ...feedbackStatus().outbox, pending: 2 } }));
-    render(<FeedbackButton variant="rail" expanded />);
+    render(<FeedbackButton />);
     expect(screen.getByTestId('feedback-marker').getAttribute('data-kind')).toBe('notice');
     const title = screen.getByTestId('nav-feedback').getAttribute('title');
     expect(title).toMatch(/That invitation was used.*2 feedback reports saved on this computer, see Settings, Feedback/);
@@ -71,7 +70,7 @@ describe('FeedbackButton', () => {
 
   it.each(['expired', 'access-required', 'connection-uncertain'] as const)('with the %s notice, says where saved reports stand too', (notice) => {
     setFeedback(true, feedbackStatus({ state: notice, connected: false, notice, outbox: { ...feedbackStatus().outbox, pending: 1 } }));
-    render(<FeedbackButton variant="rail" expanded />);
+    render(<FeedbackButton />);
     const title = screen.getByTestId('nav-feedback').getAttribute('title');
     expect(title).toMatch(/1 feedback report saved on this computer, see Settings, Feedback/);
     expect(title).not.toMatch(/waiting to send/);
@@ -79,19 +78,19 @@ describe('FeedbackButton', () => {
 
   it('offline still says waiting to send', () => {
     setFeedback(true, feedbackStatus({ state: 'offline', connected: false, outbox: { ...feedbackStatus().outbox, pending: 2 } }));
-    render(<FeedbackButton variant="rail" expanded />);
+    render(<FeedbackButton />);
     expect(screen.getByTestId('nav-feedback').getAttribute('title')).toMatch(/2 feedback reports waiting to send/);
   });
 
   it('never shows a button for an install that never enrolled, whatever the notice', () => {
     setFeedback(true, feedbackStatus({ state: 'enrollment-response-rejected', connected: false, enrolled: false, canCapture: false, notice: 'enrollment-response-rejected', expiresAt: null }));
-    render(<FeedbackButton variant="rail" />);
+    render(<FeedbackButton />);
     expect(screen.queryByTestId('nav-feedback')).toBeNull();
   });
 
   it('captures first, then opens the review dialog with the preview', async () => {
     setFeedback(true);
-    render(<><FeedbackButton variant="sidebar" /><FeedbackDialogHost /></>);
+    render(<><FeedbackButton /><FeedbackDialogHost /></>);
     fireEvent.click(screen.getByTestId('nav-feedback'));
     expect(await screen.findByTestId('feedback-review')).toBeTruthy();
     expect(window.clubhouse.feedback.capture).toHaveBeenCalledTimes(1);
@@ -100,7 +99,7 @@ describe('FeedbackButton', () => {
 
   it('keeps an open review when capture eligibility flips mid-review', async () => {
     setFeedback(true);
-    render(<><FeedbackButton variant="sidebar" /><FeedbackDialogHost /></>);
+    render(<><FeedbackButton /><FeedbackDialogHost /></>);
     fireEvent.click(screen.getByTestId('nav-feedback'));
     await screen.findByTestId('feedback-review');
     act(() => { useFeedbackStore.setState({ status: feedbackStatus({ canCapture: false, notice: 'expired' }) }); });
@@ -114,7 +113,7 @@ describe('FeedbackButton', () => {
   it('tells the user when capture fails', async () => {
     setFeedback(true);
     window.clubhouse.feedback.capture = vi.fn(async () => { throw new Error('Feedback needs an enrollment'); });
-    render(<><FeedbackButton variant="sidebar" /><FeedbackDialogHost /></>);
+    render(<><FeedbackButton /><FeedbackDialogHost /></>);
     await act(async () => { fireEvent.click(screen.getByTestId('nav-feedback')); });
     await waitFor(() => expect(useToastStore.getState().toasts.map((t) => t.message)).toContain("Couldn't capture feedback: Feedback needs an enrollment"));
     expect(screen.queryByTestId('feedback-review')).toBeNull();
@@ -134,7 +133,7 @@ describe('FeedbackButton', () => {
 
   it('names the capture shortcut in the button title', () => {
     setFeedback(true);
-    render(<FeedbackButton variant="sidebar" />);
+    render(<FeedbackButton />);
     expect(screen.getByTestId('nav-feedback').getAttribute('title')).toMatch(/^Send feedback \((⌘⇧2|Ctrl\+Shift\+2) captures what's under the pointer\)/);
   });
 

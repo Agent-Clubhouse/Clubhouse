@@ -45,10 +45,9 @@ describe('agent panel shell', () => {
     vi.mocked(useLegacyPluginTabs).mockReturnValue([{ id: 'canvas', label: 'Canvas', layout: 'sidebar-content' } as never]);
     const dispatcherScope = { hostId: 'local', projectId: 'dispatcher', agentId: 'chat', allowedSurfaces: DISPATCHER_PANEL_SURFACES };
     useAgentPanelStore.setState({ panels: { [panelScopeKey(dispatcherScope)]: { ...DEFAULT_PANEL, open: true, surface: 'plugin:canvas' } } });
-    const view = render(<AgentPanelShell scope={dispatcherScope} pluginSlot={<button>Plugin extra</button>}>Chat</AgentPanelShell>);
+    const view = render(<AgentPanelShell scope={dispatcherScope}>Chat</AgentPanelShell>);
     expect(within(screen.getByRole('toolbar')).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Browser', 'Artifacts']);
     expect(screen.queryByRole('button', { name: 'Canvas' })).toBeNull();
-    expect(screen.queryByText('Plugin extra')).toBeNull();
     expect(screen.queryByTestId('legacy-plugin-surface-canvas')).toBeNull();
     expect(screen.queryByTestId('persistent-terminal')).toBeNull();
     expect(filesSurface.AgentPanelFilesSurface).not.toHaveBeenCalled();
@@ -96,10 +95,9 @@ describe('agent panel shell', () => {
     act(() => toggleActiveAgentPanel(PANEL_SURFACES[4]));
     expect(screen.getByTestId('agent-panel-surface-artifacts')).toBeVisible();
   });
-  it('keeps a 40px toolbar, fixed slots and plugin slot while toggling surfaces open and closed', () => {
+  it('keeps a 40px toolbar and fixed slots while toggling surfaces open and closed', () => {
     render(shell());
     expect(screen.getByRole('toolbar')).toHaveClass('w-[40px]');
-    expect(screen.getByTestId('agent-panel-plugin-slot')).toBeInTheDocument();
     for (const label of ['Files', 'Changes', 'Terminal', 'Browser', 'Artifacts']) {
       fireEvent.click(screen.getByRole('button', { name: new RegExp('^' + label + '$') }));
       expect(screen.getByRole('region', { name: `${label} panel` })).toBeVisible();
@@ -234,22 +232,6 @@ describe('agent panel shell', () => {
     expect(useAgentPanelStore.getState().activeScope).toBeNull();
     view.rerender(shell());
     expect(screen.getByRole('tab', { name: 'Terminal 1' })).toHaveAttribute('aria-selected', 'true');
-  });
-  it('keeps visited surface sessions mounted across close, other surfaces, and Settings', () => {
-    const unmount = vi.fn<(name: string) => void>();
-    function Surface({ name }: { name: string }) { useEffect(() => () => unmount(name), [name]); return <input aria-label={`${name} session`} defaultValue="session" />; }
-    const renderSurface = (name: string) => <Surface name={name} />;
-    const view = render(<AgentPanelShell scope={scope} renderSurface={renderSurface}><div>Chat</div></AgentPanelShell>);
-    fireEvent.click(screen.getByRole('button', { name: /^Terminal$/ }));
-    const session = screen.getByRole('textbox', { name: 'terminal session' });
-    fireEvent.change(session, { target: { value: 'running work' } });
-    fireEvent.click(screen.getByRole('button', { name: /^Browser$/ }));
-    view.rerender(<AgentPanelShell scope={null} renderSurface={renderSurface}><div>Settings</div></AgentPanelShell>);
-    view.rerender(<AgentPanelShell scope={scope} renderSurface={renderSurface}><div>Chat</div></AgentPanelShell>);
-    fireEvent.click(screen.getByRole('button', { name: /^Terminal$/ }));
-    expect(screen.getByRole('textbox', { name: 'terminal session' })).toBe(session);
-    expect(session).toHaveValue('running work');
-    expect(unmount).not.toHaveBeenCalled();
   });
   it('shows configured shortcut tooltips and a non-color-only activity dot', () => {
     useKeyboardShortcutsStore.setState(s => ({ shortcuts: { ...s.shortcuts, 'panel-surface-4': { id: 'panel-surface-4', label: 'Browser', category: 'Panel', defaultBinding: '', currentBinding: 'Meta+Shift+P' } } }));

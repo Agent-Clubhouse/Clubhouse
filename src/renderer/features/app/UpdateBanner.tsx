@@ -252,22 +252,6 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
     void refreshGateAgents();
   };
 
-  // When in simulate mode, render only the gate modal (no banner needed)
-  if (!shouldShow) {
-    return <>{requestNotice}{showGate ? (
-      <UpdateGateModal
-        agents={gateAgents}
-        actionStates={actionStates}
-        loading={gateLoading}
-        error={gateError}
-        onRetry={refreshGateAgents}
-        onCancel={cancelGate}
-        onConfirm={handleGateConfirm}
-        onResolveAgent={handleGateResolve}
-      />
-    ) : null}</>;
-  }
-
   const gate = showGate && (
     <UpdateGateModal
       agents={gateAgents}
@@ -280,6 +264,9 @@ export function UpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'card' } =
       onResolveAgent={handleGateResolve}
     />
   );
+
+  // When in simulate mode, render only the gate modal (no banner needed)
+  if (!shouldShow) return <>{requestNotice}{gate}</>;
 
   if (variant === 'card') {
     const version = status.availableVersion ? `v${status.availableVersion}` : undefined;

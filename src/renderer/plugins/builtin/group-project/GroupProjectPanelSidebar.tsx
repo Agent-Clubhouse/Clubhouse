@@ -206,7 +206,6 @@ export function GroupProjectPanelSidebar({
         onResize={onResize}
         onToggleCollapse={onToggleCollapse}
         collapsed={false}
-        collapseDirection="left"
       />
     </>
   );

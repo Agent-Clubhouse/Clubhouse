@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { PluginUpdateInfo, IncompatiblePluginUpdate, PluginUpdatesStatus } from '../../shared/marketplace-types';
 import { hotReloadPlugin } from '../plugins/plugin-loader';
+import { omitRecordKey } from './agent/agentUtils';
 
 export const DISMISS_DURATION_MS = 4 * 60 * 60 * 1000; // 4 hours
 
@@ -33,6 +34,12 @@ const DEFAULT_STATUS: PluginUpdatesStatus = {
   error: null,
 };
 
+/** The plugin's update ended with an error. */
+const failed = (s: PluginUpdateStoreState, pluginId: string, error: string) => ({
+  updating: omitRecordKey(s.updating, pluginId),
+  updateErrors: { ...s.updateErrors, [pluginId]: error },
+});
+
 export const usePluginUpdateStore = create<PluginUpdateStoreState>((set, get) => ({
   ...DEFAULT_STATUS,
   updateErrors: {},
@@ -56,13 +63,10 @@ export const usePluginUpdateStore = create<PluginUpdateStoreState>((set, get) =>
 
   updatePlugin: async (pluginId: string) => {
     // Clear any previous error for this plugin
-    set((s) => {
-      const { [pluginId]: _, ...restErrors } = s.updateErrors;
-      return {
-        updating: { ...s.updating, [pluginId]: 'downloading' },
-        updateErrors: restErrors,
-      };
-    });
+    set((s) => ({
+      updating: { ...s.updating, [pluginId]: 'downloading' },
+      updateErrors: omitRecordKey(s.updateErrors, pluginId),
+    }));
 
     try {
       const result = await window.clubhouse.marketplace.updatePlugin({ pluginId });
@@ -79,52 +83,27 @@ export const usePluginUpdateStore = create<PluginUpdateStoreState>((set, get) =>
           // Hot-reload failed — files are updated on disk but the plugin
           // didn't re-activate. Track the error so the user knows.
           const reloadMsg = reloadErr instanceof Error ? reloadErr.message : String(reloadErr);
-          set((s) => {
-            const { [pluginId]: _, ...restUpdating } = s.updating;
-            return {
-              updating: restUpdating,
-              updateErrors: { ...s.updateErrors, [pluginId]: reloadMsg },
-            };
-          });
-
           // Remove from updates list since files are updated, but return
           // a partial-success result so the banner can show the reload error.
-          set((s) => ({
-            updates: s.updates.filter((u) => u.pluginId !== pluginId),
-          }));
+          set((s) => ({ ...failed(s, pluginId, reloadMsg), updates: s.updates.filter((u) => u.pluginId !== pluginId) }));
 
           return { success: true, newVersion: result.newVersion, error: reloadMsg };
         }
 
         // Full success — remove from updates list and clear updating state
-        set((s) => {
-          const { [pluginId]: _, ...restUpdating } = s.updating;
-          return {
-            updates: s.updates.filter((u) => u.pluginId !== pluginId),
-            updating: restUpdating,
-          };
-        });
+        set((s) => ({
+          updates: s.updates.filter((u) => u.pluginId !== pluginId),
+          updating: omitRecordKey(s.updating, pluginId),
+        }));
       } else {
         // Download/install failed — keep in updates list so user can retry
-        set((s) => {
-          const { [pluginId]: _, ...restUpdating } = s.updating;
-          return {
-            updating: restUpdating,
-            updateErrors: { ...s.updateErrors, [pluginId]: result.error || 'Update failed' },
-          };
-        });
+        set((s) => failed(s, pluginId, result.error || 'Update failed'));
       }
 
       return result;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      set((s) => {
-        const { [pluginId]: _, ...restUpdating } = s.updating;
-        return {
-          updating: restUpdating,
-          updateErrors: { ...s.updateErrors, [pluginId]: msg },
-        };
-      });
+      set((s) => failed(s, pluginId, msg));
       return { success: false, error: msg };
     }
   },
@@ -146,10 +125,7 @@ export const usePluginUpdateStore = create<PluginUpdateStoreState>((set, get) =>
   },
 
   clearUpdateError: (pluginId: string) => {
-    set((s) => {
-      const { [pluginId]: _, ...rest } = s.updateErrors;
-      return { updateErrors: rest };
-    });
+    set((s) => ({ updateErrors: omitRecordKey(s.updateErrors, pluginId) }));
   },
 }));
 

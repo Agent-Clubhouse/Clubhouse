@@ -18,8 +18,6 @@ export const GROUP_PROJECTS_VIEW_ID = 'group-projects';
 export interface CoreAppItem {
   id: string;
   label: string;
-  /** Shown in the tooltip when it differs from the label. */
-  title: string;
   icon: ReactNode;
 }
 
@@ -33,17 +31,10 @@ export const groupProjectsIcon = (size = 15) => (
   </svg>
 );
 
-/** In the order the row shows them, after the plugin items and before More. */
-export const CORE_APP_ITEMS: readonly CoreAppItem[] = [
-  { id: GROUP_PROJECTS_VIEW_ID, label: 'Group Projects', title: 'Group Projects', icon: groupProjectsIcon() },
-];
-
-/** Canvas is core navigation only in Chrome; Classic retains its plugin rail item. */
+/** In the order the row shows them, before More. */
 export const CHROME_CORE_APP_ITEMS: readonly CoreAppItem[] = [
-  { id: CANVAS_VIEW_ID, label: 'Canvas', title: 'Canvas', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18M9 9v12" /></svg> },
-  ...CORE_APP_ITEMS,
+  { id: CANVAS_VIEW_ID, label: 'Canvas', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18M9 9v12" /></svg> },
+  { id: GROUP_PROJECTS_VIEW_ID, label: 'Group Projects', icon: groupProjectsIcon() },
 ];
-
-export const coreAppItemFor = (id: string): CoreAppItem | undefined => CORE_APP_ITEMS.find((item) => item.id === id);
 
 export const chromeCoreAppItemFor = (id: string): CoreAppItem | undefined => CHROME_CORE_APP_ITEMS.find((item) => item.id === (id === CANVAS_HUB_VIEW_ID ? CANVAS_VIEW_ID : id));

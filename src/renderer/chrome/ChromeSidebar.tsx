@@ -1,11 +1,12 @@
 import { useLegacyPluginTabs } from './pluginTabSurfaces';
-import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
+import { DEFAULT_PANEL, panelScopeFor, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 import { RemoteProjectDialog } from '../features/projects/RemoteProjectDialog';
 import { useSettingsHostStore } from '../features/settings/settingsHostStore';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentStatuses } from '../features/agents/agent-status-store';
 import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
+import { openSettingsPage } from '../stores/openSettingsPage';
 import { useAgentStore } from '../stores/agentStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 import { useAnnexClientStore, type SatelliteConnection } from '../stores/annexClientStore';
@@ -87,10 +88,6 @@ const PLUGIN_FALLBACK_ICON = (
   </svg>
 );
 
-/** App-level items that get the inline buttons; every other top rail item goes in the overflow menu. */
-const INLINE_APP_ITEMS: string[] = [];
-
-
 const railIcon = (entry: PluginRegistryEntry) => {
   const icon = entry.manifest.contributes!.railItem!.icon;
   return icon ? <span className="flex items-center" dangerouslySetInnerHTML={{ __html: sanitizeSvg(icon) }} /> : PLUGIN_FALLBACK_ICON;
@@ -144,21 +141,6 @@ function MenuButton({ label, testId, children, items, disabled }: {
   );
 }
 
-interface AppRowEntry {
-  id: string;
-  label: string;
-  /** Shown in the tooltip when it differs from the label. */
-  title: string;
-  icon: React.ReactNode;
-}
-
-/**
- * The app row: Canvas (a plugin rail item), Group Projects (a core
- * entry, never in More), then More app views (#3544). Below
- * APP_ROW_LABELS_MIN_SIDEBAR (chromeStore.ts) only the selected entry shows its
- * label and the rest are icons. A button's aria-label is always its label; a
- * tooltip shows while its label is hidden, or when a shown label is cut off.
- */
 function PluginTabRows() {
   const projectId = useProjectStore(s => s.activeProjectId);
   const explorerTab = useUIStore(s => s.explorerTab);
@@ -173,8 +155,14 @@ function PluginTabRows() {
   })}</nav>;
 }
 
-function AppRow({ inline, overflow, explorerTab, onOpen }: {
-  inline: PluginRegistryEntry[];
+/**
+ * The app row: Canvas and Group Projects (core entries, never in More), then
+ * More app views, the plugins' rail items (#3544). Below
+ * APP_ROW_LABELS_MIN_SIDEBAR (chromeStore.ts) only the selected entry shows its
+ * label and the rest are icons. A button's aria-label is always its label; a
+ * tooltip shows while its label is hidden, or when a shown label is cut off.
+ */
+function AppRow({ overflow, explorerTab, onOpen }: {
   overflow: PluginRegistryEntry[];
   explorerTab: string;
   onOpen: (id: string) => void;
@@ -186,16 +174,8 @@ function AppRow({ inline, overflow, explorerTab, onOpen }: {
   useClickOutside(moreRef, moreOpen, close);
   const labels = appRowShowsLabels(useChromeStore((s) => s.sidebarWidth));
 
-  const entries: AppRowEntry[] = [
-    ...inline.map((entry) => {
-      const rail = entry.manifest.contributes!.railItem!;
-      return { id: entry.manifest.id, label: rail.label, title: rail.title || rail.label, icon: railIcon(entry) };
-    }),
-    ...CHROME_CORE_APP_ITEMS,
-  ];
-
   // Narrow, the selected entry's label is the one that shows; with none selected they share the row as icons.
-  const selectionShown = !labels && entries.some((entry) => explorerTab === `plugin:app:${entry.id}`);
+  const selectionShown = !labels && CHROME_CORE_APP_ITEMS.some((entry) => explorerTab === `plugin:app:${entry.id}`);
 
   const menuItems = () => Array.from(moreRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
   const focusItem = (index: number) => {
@@ -224,14 +204,13 @@ function AppRow({ inline, overflow, explorerTab, onOpen }: {
 
   return (
     <nav aria-label="App views" className="flex-shrink-0 px-2 pb-2 flex items-center gap-1.5">
-      {entries.map((entry) => {
+      {CHROME_CORE_APP_ITEMS.map((entry) => {
         const active = explorerTab === `plugin:app:${entry.id}`;
         const showLabel = labels || active;
-        // With the label shown, a title that differs from it is the tooltip; otherwise the label's own
-        // tooltip opens only if it is cut off. With it hidden, the tooltip always names the entry.
-        const distinctTitle = entry.title !== entry.label;
+        // With the label shown, its own tooltip opens only if it is cut off. With it hidden,
+        // the tooltip always names the entry.
         return (
-          <Tooltip key={entry.id} content={entry.title} disabled={showLabel && !distinctTitle}>
+          <Tooltip key={entry.id} content={entry.label} disabled={showLabel}>
           <button
             type="button"
             data-testid={`app-row-${entry.id}`}
@@ -247,7 +226,7 @@ function AppRow({ inline, overflow, explorerTab, onOpen }: {
             }`}
           >
             {entry.icon}
-            {showLabel && (distinctTitle ? <span className="truncate">{entry.label}</span> : <TruncatedLabel text={entry.label} />)}
+            {showLabel && <TruncatedLabel text={entry.label} />}
           </button>
           </Tooltip>
         );
@@ -518,7 +497,7 @@ export function ChromeSidebar() {
   }, [projects, forgetProjects]);
 
   // App-level plugin items, same visibility rule as the legacy rail.
-  const { inlineItems, overflowItems, bottomItems } = useMemo(() => {
+  const { overflowItems, bottomItems } = useMemo(() => {
     const items = appEnabled
       .map((id) => plugins[id])
       .filter((entry): entry is PluginRegistryEntry => {
@@ -527,10 +506,9 @@ export function ChromeSidebar() {
         if (entry.status === 'incompatible') return false;
         return !!entry.manifest.contributes?.railItem && !entry.manifest.contributes?.tab;
       });
-    const top = items.filter((e) => (e.manifest.contributes!.railItem!.position ?? 'top') === 'top');
     return {
-      inlineItems: INLINE_APP_ITEMS.map((id) => top.find((e) => e.manifest.id === id)).filter((e): e is PluginRegistryEntry => !!e),
-      overflowItems: top.filter((e) => !INLINE_APP_ITEMS.includes(e.manifest.id) && !CHROME_CORE_APP_ITEMS.some(item => item.id === e.manifest.id)),
+      overflowItems: items.filter((e) => (e.manifest.contributes!.railItem!.position ?? 'top') === 'top'
+        && !CHROME_CORE_APP_ITEMS.some(item => item.id === e.manifest.id)),
       bottomItems: items.filter((e) => e.manifest.contributes!.railItem!.position === 'bottom'),
     };
   }, [appEnabled, plugins]);
@@ -717,12 +695,8 @@ export function ChromeSidebar() {
   const openTerminal = useCallback((agent: Agent) => {
     if (agent.kind !== 'durable') return;
     openAgent(agent, () => {
-      const remote = parseNamespacedId(agent.projectId);
-      const remoteAgent = parseNamespacedId(agent.id);
-      const fingerprint = remote ? useAnnexClientStore.getState().satellites.find(host => host.id === remote.satelliteId)?.fingerprint : null;
-      if (remote && (!fingerprint || remoteAgent?.satelliteId !== remote.satelliteId)) return;
-      const scope = { hostId: remote ? `remote:${fingerprint!.toLowerCase()}` : 'local',
-        projectId: remote?.agentId ?? agent.projectId, agentId: remoteAgent?.agentId ?? agent.id };
+      const scope = panelScopeFor(agent.projectId, agent.id, useAnnexClientStore.getState().satellites);
+      if (!scope) return;
       const store = useAgentPanelStore.getState();
       const panel = store.panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
       const tabs = panel.innerTabs.terminal;
@@ -734,6 +708,14 @@ export function ChromeSidebar() {
 
   const selectNeedsYou = useCallback((item: NeedsAttentionItem) => {
     const { agent, reason, requestId, chatRequestId, requestSource, unlinkedQueueSource, controllerHelper, runId } = item;
+    const openItsAgent = () => {
+      openAgent(agent);
+      reportChromeFeature(hostOf(agent.projectId) !== null ? 'needs_you_remote_select' : 'needs_you_select');
+    };
+    const openInDispatcher = (target: Parameters<typeof openDispatcher>[0], remote = false) => {
+      openDispatcher(target);
+      reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
+    };
     // Route only the chosen dialog/card for this specific Needs you item (#5261).
     if (reason === 'grant_request') {
       const asking = grantRequestsByAgent(
@@ -741,30 +723,20 @@ export function ChromeSidebar() {
         (id) => visibleRequestAgentId(id, useDispatcherStore.getState().state),
       )[agent.id]?.[0];
       if (asking) useGrantRequestStore.getState().review(asking.agentId);
-      if (isDispatcherAgent(agent)) {
-        openDispatcher({ approvalsOnly: true });
-        reportChromeFeature('needs_you_select');
-        return;
-      }
-      const remote = hostOf(agent.projectId) !== null;
-      openAgent(agent);
-      reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
+      if (isDispatcherAgent(agent)) openInDispatcher({ approvalsOnly: true });
+      else openItsAgent();
       return;
     }
     if (reason === 'dispose_request') {
-      const remote = hostOf(agent.projectId) !== null;
       useHelperDisposeRequestStore.getState().review(agent.id);
-      openAgent(agent);
-      reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
+      openItsAgent();
       return;
     }
     if (reason === 'start_request') {
-      const remote = hostOf(agent.projectId) !== null;
-      openAgent(agent);
+      openItsAgent();
       if (Object.values(useHelperStartRequestStore.getState().requests).some((r) => r.orchestratorId === agent.id)) {
         useAgentDetailsStore.getState().reveal({ agentId: agent.id, card: 'helpers' });
       }
-      reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
       return;
     }
     if ((reason === 'permission' || reason === 'question') && (requestId || chatRequestId)) {
@@ -778,25 +750,16 @@ export function ChromeSidebar() {
         unlinkedQueueSource,
       });
     }
-    if (controllerHelper || (agent.projectId === DISPATCHER_PROJECT_ID && dispatcherHelpers.some((h) => h.agentId === agent.id))) {
-      openDispatcher({ helper: agent.id });
-      reportChromeFeature('needs_you_select');
-      return;
-    }
-    if (isDispatcherAgent(agent)) {
-      openDispatcher({ approvalsOnly: true });
-      reportChromeFeature('needs_you_select');
-      return;
-    }
     const dispatcherHost = satellites.find((sat) => agent.projectId === `${satellitePrefix(sat.id)}${DISPATCHER_PROJECT_ID}`);
-    if (dispatcherHost) {
-      openDispatcher({ remoteMachine: dispatcherHost.fingerprint });
-      reportChromeFeature('needs_you_remote_select');
-      return;
+    if (controllerHelper || (agent.projectId === DISPATCHER_PROJECT_ID && dispatcherHelpers.some((h) => h.agentId === agent.id))) {
+      openInDispatcher({ helper: agent.id });
+    } else if (isDispatcherAgent(agent)) {
+      openInDispatcher({ approvalsOnly: true });
+    } else if (dispatcherHost) {
+      openInDispatcher({ remoteMachine: dispatcherHost.fingerprint }, true);
+    } else {
+      openItsAgent();
     }
-    const remote = hostOf(agent.projectId) !== null;
-    openAgent(agent);
-    reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
   }, [openAgent, satellites, dispatcherHelpers]);
 
   const openDispatcherRow = useCallback(() => {
@@ -816,10 +779,7 @@ export function ChromeSidebar() {
     reportChromeFeature('host_retry');
   }, []);
   const openAnnexSettings = useCallback(() => {
-    const ui = useUIStore.getState();
-    ui.setSettingsContext('app');
-    ui.setSettingsSubPage('annex');
-    if (ui.explorerTab !== 'settings') ui.toggleSettings();
+    openSettingsPage('annex');
     useSettingsHostStore.getState().setHostId(null);
     reportChromeFeature('host_settings_open');
   }, []);
@@ -970,7 +930,7 @@ export function ChromeSidebar() {
       </div>
 
       <PluginTabRows />
-      <AppRow inline={inlineItems} overflow={overflowItems} explorerTab={explorerTab === `plugin:app:${CANVAS_HUB_VIEW_ID}` ? `plugin:app:${CANVAS_VIEW_ID}` : explorerTab} onOpen={openAppItem} />
+      <AppRow overflow={overflowItems} explorerTab={explorerTab === `plugin:app:${CANVAS_HUB_VIEW_ID}` ? `plugin:app:${CANVAS_VIEW_ID}` : explorerTab} onOpen={openAppItem} />
 
       <div data-testid="dispatcher-group">
       {dispatcherAgentId && (
@@ -1166,7 +1126,7 @@ export function ChromeSidebar() {
             </Tooltip>
           );
         })}
-        <FeedbackButton variant="sidebar" />
+        <FeedbackButton />
         <Tooltip content="Help" side="top" shortcutAction="toggle-help">
         <button
           type="button"

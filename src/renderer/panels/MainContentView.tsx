@@ -53,7 +53,13 @@ export function MainContentView() {
   const activeSatellite = remoteParsed
     ? satellites.find((s) => s.id === remoteParsed.satelliteId || s.fingerprint === remoteParsed.satelliteId)
     : null;
-  const isSatelliteDisconnected = activeSatellite ? activeSatellite.state !== 'connected' : false;
+  const disconnectedOverlay = activeSatellite && activeSatellite.state !== 'connected' && (
+    <SatelliteDisconnectedOverlay
+      satelliteId={activeSatellite.fingerprint}
+      satelliteAlias={activeSatellite.alias}
+      satelliteState={activeSatellite.state}
+    />
+  );
 
   // Track whether the agent terminal should receive focus.
   // Must transition false→true to trigger AgentTerminal's focus useEffect,
@@ -156,13 +162,7 @@ export function MainContentView() {
             <p className="text-lg mb-2">No active agent</p>
             <p className="text-sm">Add an agent from the sidebar to get started</p>
           </div>
-          {isSatelliteDisconnected && activeSatellite && (
-            <SatelliteDisconnectedOverlay
-              satelliteId={activeSatellite.fingerprint}
-              satelliteAlias={activeSatellite.alias}
-              satelliteState={activeSatellite.state}
-            />
-          )}
+          {disconnectedOverlay}
         </div>
       );
     }
@@ -173,13 +173,7 @@ export function MainContentView() {
       return (
         <div className="relative h-full">
           <HeadlessAgentView key={activeAgent.id} agent={activeAgent} />
-          {isSatelliteDisconnected && activeSatellite && (
-            <SatelliteDisconnectedOverlay
-              satelliteId={activeSatellite.fingerprint}
-              satelliteAlias={activeSatellite.alias}
-              satelliteState={activeSatellite.state}
-            />
-          )}
+          {disconnectedOverlay}
         </div>
       );
     }
@@ -188,13 +182,7 @@ export function MainContentView() {
       return (
         <div className="relative h-full">
           <SleepingAgent agent={activeAgent} details />
-          {isSatelliteDisconnected && activeSatellite && (
-            <SatelliteDisconnectedOverlay
-              satelliteId={activeSatellite.fingerprint}
-              satelliteAlias={activeSatellite.alias}
-              satelliteState={activeSatellite.state}
-            />
-          )}
+          {disconnectedOverlay}
         </div>
       );
     }
@@ -204,13 +192,7 @@ export function MainContentView() {
       return (
         <div className="relative h-full">
           <HeadlessAgentView agent={activeAgent} />
-          {isSatelliteDisconnected && activeSatellite && (
-            <SatelliteDisconnectedOverlay
-              satelliteId={activeSatellite.fingerprint}
-              satelliteAlias={activeSatellite.alias}
-              satelliteState={activeSatellite.state}
-            />
-          )}
+          {disconnectedOverlay}
         </div>
       );
     }
@@ -240,13 +222,7 @@ export function MainContentView() {
             </div>
           </div>
         )}
-        {isSatelliteDisconnected && activeSatellite && (
-          <SatelliteDisconnectedOverlay
-            satelliteId={activeSatellite.fingerprint}
-            satelliteAlias={activeSatellite.alias}
-            satelliteState={activeSatellite.state}
-          />
-        )}
+        {disconnectedOverlay}
       </div>
     );
   }
@@ -293,13 +269,7 @@ export function MainContentView() {
     return (
       <div className="relative h-full">
         <PluginContentView pluginId={pluginId} mode="project" />
-        {isSatelliteDisconnected && activeSatellite && (
-          <SatelliteDisconnectedOverlay
-            satelliteId={activeSatellite.fingerprint}
-            satelliteAlias={activeSatellite.alias}
-            satelliteState={activeSatellite.state}
-          />
-        )}
+        {disconnectedOverlay}
       </div>
     );
   }

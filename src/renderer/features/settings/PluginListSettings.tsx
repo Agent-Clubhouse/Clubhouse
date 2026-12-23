@@ -29,6 +29,27 @@ export function pluginMetaText(entry: PluginRegistryEntry): string {
   return [source, entry.manifest.version].filter(Boolean).join(' · ');
 }
 
+/** Saves one of the app's own plugin settings, best effort: the change already applies in this window. */
+async function saveSystemValue(key: string, value: unknown): Promise<void> {
+  try {
+    await window.clubhouse.plugin.storageWrite({ pluginId: '_system', scope: 'global', key, value });
+  } catch { /* telemetry-exempt: the choice isn't remembered, and works until restart */ }
+}
+
+/** Turns a plugin off, cleans up what it added to every known project, and deletes it from disk. */
+async function uninstallPlugin(pluginId: string): Promise<void> {
+  await deactivatePlugin(pluginId);
+  usePluginStore.getState().disableApp(pluginId);
+  for (const project of useProjectStore.getState().projects) {
+    if (!project.path) continue;
+    try {
+      await window.clubhouse.plugin.cleanupProjectInjections(pluginId, project.path);
+    } catch { /* telemetry-exempt: best effort; the plugin is removed either way */ }
+  }
+  await window.clubhouse.plugin.uninstall(pluginId);
+  usePluginStore.getState().removePlugin(pluginId);
+}
+
 /**
  * Enable/disable logic shared by the plugin list and the plugin detail page.
  * Scope follows the settings context: app-wide in app settings, per project
@@ -55,6 +76,8 @@ export function usePluginEnableToggle() {
     return projectId ? (projectEnabled[projectId] || []).includes(pluginId) : false;
   };
 
+  const enabledKey = isAppContext ? 'app-enabled' : `project-enabled-${projectId}`;
+
   const toggle = async (pluginId: string) => {
     const enabled = isEnabled(pluginId);
     if (enabled) {
@@ -71,45 +94,26 @@ export function usePluginEnableToggle() {
           disableForProject(projectId, id);
         }
       }
-      // Persist
-      try {
-        const key = isAppContext ? 'app-enabled' : `project-enabled-${projectId}`;
-        const currentList = isAppContext
-          ? appEnabled.filter((id) => !idsToDisable.includes(id))
-          : (projectEnabled[projectId!] || []).filter((id) => !idsToDisable.includes(id));
-        await window.clubhouse.plugin.storageWrite({
-          pluginId: '_system',
-          scope: 'global',
-          key,
-          value: currentList,
-        });
-      } catch { /* ignore */ }
+      await saveSystemValue(enabledKey, isAppContext
+        ? appEnabled.filter((id) => !idsToDisable.includes(id))
+        : (projectEnabled[projectId!] || []).filter((id) => !idsToDisable.includes(id)));
     } else {
       if (isAppContext) {
-        const entry = usePluginStore.getState().plugins[pluginId];
-        if (entry?.status === 'disabled' || entry?.status === 'errored') {
-          usePluginStore.getState().setPluginStatus(pluginId, 'registered');
-        }
-        enableApp(pluginId);
-        // Only activate app/dual plugins immediately — project-scoped plugins
-        // need a project context and will be activated by handleProjectSwitch.
-        if (entry && entry.manifest.scope !== 'project') {
-          await activatePlugin(pluginId);
-        }
-        // When enabling canvas, also cascade-enable its sub-plugins
-        // (symmetric with cascade-disable on canvas off)
-        if (pluginId === 'canvas') {
-          for (const subId of CANVAS_SUB_PLUGIN_IDS) {
-            if (!isEnabled(subId)) {
-              const subEntry = usePluginStore.getState().plugins[subId];
-              if (subEntry?.status === 'disabled') {
-                usePluginStore.getState().setPluginStatus(subId, 'registered');
-              }
-              enableApp(subId);
-              if (subEntry && subEntry.manifest.scope !== 'project') {
-                await activatePlugin(subId);
-              }
-            }
+        // Turning canvas on also turns on its sub-plugins (symmetric with
+        // cascade-disable on canvas off)
+        const idsToEnable = pluginId === 'canvas'
+          ? [pluginId, ...Array.from(CANVAS_SUB_PLUGIN_IDS).filter((id) => !isEnabled(id))]
+          : [pluginId];
+        for (const id of idsToEnable) {
+          const entry = usePluginStore.getState().plugins[id];
+          if (entry?.status === 'disabled' || (entry?.status === 'errored' && id === pluginId)) {
+            usePluginStore.getState().setPluginStatus(id, 'registered');
+          }
+          enableApp(id);
+          // Only activate app/dual plugins immediately — project-scoped plugins
+          // need a project context and will be activated by handleProjectSwitch.
+          if (entry && entry.manifest.scope !== 'project') {
+            await activatePlugin(id);
           }
         }
       } else if (projectId) {
@@ -121,19 +125,10 @@ export function usePluginEnableToggle() {
         const projectPath = project?.path;
         await activatePlugin(pluginId, projectId, projectPath);
       }
-      // Persist — read current state to capture any cascade-enabled sub-plugins
-      try {
-        const key = isAppContext ? 'app-enabled' : `project-enabled-${projectId}`;
-        const currentList = isAppContext
-          ? usePluginStore.getState().appEnabled
-          : [...(projectEnabled[projectId!] || []), pluginId];
-        await window.clubhouse.plugin.storageWrite({
-          pluginId: '_system',
-          scope: 'global',
-          key,
-          value: currentList,
-        });
-      } catch { /* ignore */ }
+      // Read current state to capture any cascade-enabled sub-plugins
+      await saveSystemValue(enabledKey, isAppContext
+        ? usePluginStore.getState().appEnabled
+        : [...(projectEnabled[projectId!] || []), pluginId]);
     }
   };
 
@@ -557,7 +552,6 @@ export function PluginListSettings() {
   const externalPluginsEnabled = usePluginStore((s) => s.externalPluginsEnabled);
   const showBetaPlugins = usePluginStore((s) => s.showBetaPlugins);
   const setShowBetaPlugins = usePluginStore((s) => s.setShowBetaPlugins);
-  const disableApp = usePluginStore((s) => s.disableApp);
   const setExternalPluginsEnabled = usePluginStore((s) => s.setExternalPluginsEnabled);
   const openPluginSettings = useUIStore((s) => s.openPluginSettings);
   const settingsContext = useUIStore((s) => s.settingsContext);
@@ -579,19 +573,19 @@ export function PluginListSettings() {
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<string | null>(null);
 
+  /** The project whose plugins activate again on a refresh. */
+  const activeProject = () => ({
+    activeProjectId: activeProjectId ?? undefined,
+    activeProjectPath: projects.find((p) => p.id === activeProjectId)?.path,
+  });
+
   // Auto-refresh community plugins on mount so the list is always current.
   // Pass active project context so project-scoped plugins re-activate
   // for the current project (Mission 69). Mount-only effect — capturing
   // initial activeProjectId is intentional.
   useEffect(() => {
     if (externalPluginsEnabled) {
-      const activeProj = activeProjectId
-        ? projects.find((p) => p.id === activeProjectId)
-        : undefined;
-      refreshCommunityPlugins({
-        activeProjectId: activeProjectId ?? undefined,
-        activeProjectPath: activeProj?.path,
-      }).catch(() => {});
+      refreshCommunityPlugins(activeProject()).catch(() => {});
     }
   }, []);
 
@@ -623,28 +617,15 @@ export function PluginListSettings() {
     const newValue = !externalPluginsEnabled;
     setExternalPluginsEnabled(newValue);
     setRestartHint(true);
-    try {
-      await window.clubhouse.plugin.storageWrite({
-        pluginId: '_system',
-        scope: 'global',
-        key: 'external-plugins-enabled',
-        value: newValue,
-      });
-    } catch { /* ignore */ }
+    await saveSystemValue('external-plugins-enabled', newValue);
     // Mission 69: When enabling the external master flag, immediately
     // discover and re-activate any previously-enabled external plugins
     // (including project-scope ones for the current project). Without
     // this, users had to manually click "Reload Local Plugins" and then
     // navigate away/back to a project to see their plugins return.
     if (newValue) {
-      const activeProj = activeProjectId
-        ? projects.find((p) => p.id === activeProjectId)
-        : undefined;
       try {
-        await refreshCommunityPlugins({
-          activeProjectId: activeProjectId ?? undefined,
-          activeProjectPath: activeProj?.path,
-        });
+        await refreshCommunityPlugins(activeProject());
       } catch { /* best effort */ }
     }
   };
@@ -663,32 +644,8 @@ export function PluginListSettings() {
     const { promise } = showConfirmDialog(`Uninstall "${entry.manifest.name}"? This will delete the plugin and clean up all its project injections.`);
     const confirmed = await promise;
     if (!confirmed) return;
-    // Deactivate first if active
-    await deactivatePlugin(pluginId);
-    disableApp(pluginId);
-    // Clean up project-level injections across all known projects (best-effort)
-    const allProjects = useProjectStore.getState().projects;
-    for (const proj of allProjects) {
-      if (proj.path) {
-        try {
-          await window.clubhouse.plugin.cleanupProjectInjections(pluginId, proj.path);
-        } catch { /* ignore */ }
-      }
-    }
-    // Delete plugin from disk
-    await window.clubhouse.plugin.uninstall(pluginId);
-    // Remove from store
-    usePluginStore.getState().removePlugin(pluginId);
-    // Persist updated app-enabled list
-    try {
-      const updatedAppEnabled = usePluginStore.getState().appEnabled;
-      await window.clubhouse.plugin.storageWrite({
-        pluginId: '_system',
-        scope: 'global',
-        key: 'app-enabled',
-        value: updatedAppEnabled,
-      });
-    } catch { /* ignore */ }
+    await uninstallPlugin(pluginId);
+    await saveSystemValue('app-enabled', usePluginStore.getState().appEnabled);
   };
 
   const handleUninstallAll = async () => {
@@ -696,44 +653,15 @@ export function PluginListSettings() {
     const { promise } = showConfirmDialog(`Uninstall all ${externalPlugins.length} external plugin(s)? This will delete them from disk and clean up their project injections.`);
     const confirmed = await promise;
     if (!confirmed) return;
-    const allProjects = useProjectStore.getState().projects;
-    for (const entry of externalPlugins) {
-      await deactivatePlugin(entry.manifest.id);
-      disableApp(entry.manifest.id);
-      // Clean up project-level injections across all known projects (best-effort)
-      for (const proj of allProjects) {
-        if (proj.path) {
-          try {
-            await window.clubhouse.plugin.cleanupProjectInjections(entry.manifest.id, proj.path);
-          } catch { /* ignore */ }
-        }
-      }
-      await window.clubhouse.plugin.uninstall(entry.manifest.id);
-      usePluginStore.getState().removePlugin(entry.manifest.id);
-    }
-    try {
-      const updatedAppEnabled = usePluginStore.getState().appEnabled;
-      await window.clubhouse.plugin.storageWrite({
-        pluginId: '_system',
-        scope: 'global',
-        key: 'app-enabled',
-        value: updatedAppEnabled,
-      });
-    } catch { /* ignore */ }
+    for (const entry of externalPlugins) await uninstallPlugin(entry.manifest.id);
+    await saveSystemValue('app-enabled', usePluginStore.getState().appEnabled);
   };
 
   const handleScanNewPlugins = async () => {
     setScanning(true);
     setScanResult(null);
     try {
-      const activeProj = activeProjectId
-        ? projects.find((p) => p.id === activeProjectId)
-        : undefined;
-      const result = await refreshCommunityPlugins({
-        activeProjectId: activeProjectId ?? undefined,
-        activeProjectPath: activeProj?.path,
-        reloadActive: true,
-      });
+      const result = await refreshCommunityPlugins({ ...activeProject(), reloadActive: true });
       const parts: string[] = [];
       if (result.discovered.length > 0) {
         parts.push(`${result.discovered.length} new plugin(s) found`);

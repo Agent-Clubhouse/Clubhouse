@@ -20,6 +20,7 @@ import {
 import { useAgentStore } from '../../../stores/agentStore';
 import { useProjectStore } from '../../../stores/projectStore';
 import { useUIStore } from '../../../stores/uiStore';
+import { openSettingsPage } from '../../../stores/openSettingsPage';
 import { startRequestsFor, useHelperStartRequestStore } from '../../../stores/helperStartRequestStore';
 import { sameProjectPath } from '../../../utils/project-path';
 import { isDispatcherProjectId } from '../../dispatcher/dispatcherStore';
@@ -57,10 +58,7 @@ export function parseHelperCount(raw: string, ceiling: number): { value: number 
 
 /** Open Settings → Helpers, where the app-wide cap is set. */
 export function openHelpersSettings(): void {
-  const ui = useUIStore.getState();
-  if (ui.explorerTab !== 'settings') ui.toggleSettings();
-  ui.setSettingsContext('app');
-  ui.setSettingsSubPage('helpers');
+  openSettingsPage('helpers');
 }
 
 // ── Project agent configs ───────────────────────────────────────────────

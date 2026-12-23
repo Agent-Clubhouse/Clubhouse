@@ -1,5 +1,5 @@
 /**
- * The Helpers card in Agent details (#2232): the orchestrator's direct
+ * The helpers inside Agent details' Orchestration card (#2232): the orchestrator's direct
  * helpers with their state, branch and unsaved work, and what you can do
  * with each (open, sleep or wake, dispose). Disposed helpers keep their row
  * until removed; they're under "Disposed" at the end, collapsed. Helpers can
@@ -25,7 +25,7 @@ import { sameProjectPath } from '../../../utils/project-path';
 import { useAgentStatuses } from '../agent-status-store';
 import { agentDot, StatusDot } from '../agent-status';
 import { wakeDurableAgent } from '../wake-durable-agent';
-import { CardNote, DetailsCard } from '../details/DetailsCard';
+import { CardNote } from '../details/DetailsCard';
 import { HELPER_STATE_LABEL, checkFailureReason, helperDot, helperState, plainFailure, splitHelpers, workSummary, type HelperState } from './helper-model';
 import { openAgent } from './orchestration-hooks';
 import { DisposeHelperDialog, type DisposeHelperTarget } from './DisposeHelperDialog';
@@ -54,20 +54,18 @@ type DisposeTarget = DisposeHelperTarget & { projectPath: string };
 
 const LINK = 'text-xs text-ctp-overlay1 hover:text-ctp-text disabled:opacity-50 cursor-pointer';
 
-export function HelpersCard({ agent, projectPath, helpers, maxHelpers, orchestrating, open, onToggle, approvals, onRemoved, embedded = false }: {
+export function HelpersCard({ agent, projectPath, helpers, maxHelpers, orchestrating, open, approvals, onRemoved }: {
   agent: Agent;
   projectPath: string;
   /** The agent's direct helpers in every project (useHelpersEverywhere), disposed ones included. */
   helpers: HelperInProject[];
   maxHelpers?: number;
   orchestrating: boolean;
+  /** Whether the containing card is open. */
   open: boolean;
-  onToggle: () => void;
   approvals?: HelperApprovals;
   /** A disposed row was removed or a helper disposed: re-read the configs. */
   onRemoved: () => void;
-  /** The helper list inside Orchestration, without a second accordion. */
-  embedded?: boolean;
 }) {
   const rail = useAgentStore((s) => s.agents);
   const killAgent = useAgentStore((s) => s.killAgent);
@@ -164,8 +162,10 @@ export function HelpersCard({ agent, projectPath, helpers, maxHelpers, orchestra
   };
 
   const summary = helpersSummary(live.length, orchestrating ? maxHelpers : undefined, starting, waiting.length);
-  const content = (
+  return (
     <>
+      <section aria-label="Clubhouse helpers" data-testid="orchestration-helpers">
+        <h3 className="pr-3.5 pl-[33px] pt-2 pb-1 text-xs font-semibold text-ctp-subtext1">Clubhouse helpers <span className="font-normal text-ctp-overlay1">{summary}</span></h3>
         {live.length === 0 && waiting.length === 0 && (
           <CardNote>
             {orchestrating
@@ -298,18 +298,7 @@ export function HelpersCard({ agent, projectPath, helpers, maxHelpers, orchestra
           </div>
         )}
         {error && <p className="pr-3.5 pl-[33px] pt-1 pb-1.5 text-xs text-ctp-error" role="alert" data-testid="helpers-error">{error}</p>}
-    </>
-  );
-  return (
-    <>
-      {embedded ? (
-        <section aria-label="Clubhouse helpers" data-testid="orchestration-helpers">
-          <h3 className="pr-3.5 pl-[33px] pt-2 pb-1 text-xs font-semibold text-ctp-subtext1">Clubhouse helpers <span className="font-normal text-ctp-overlay1">{summary}</span></h3>
-          {content}
-        </section>
-      ) : (
-        <DetailsCard id="helpers" title="Helpers" summary={summary} open={open} onToggle={onToggle}>{content}</DetailsCard>
-      )}
+      </section>
       {disposing && (
         <DisposeHelperDialog
           helper={disposing}

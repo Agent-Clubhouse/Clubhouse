@@ -6,6 +6,7 @@ import type { OrchestratorId } from '../../../shared/types';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useUIStore } from '../../stores/uiStore';
+import { openSettingsPage } from '../../stores/openSettingsPage';
 import { useKeyboardShortcutsStore } from '../../stores/keyboardShortcutsStore';
 import { formatShortcut } from '../../components/Tooltip';
 import { reportChromeActionFailed, reportChromeFeature } from '../telemetry';
@@ -117,10 +118,7 @@ export function FirstRun({ embedded = false, onProjectAdded }: { embedded?: bool
   };
 
   const openAnnex = () => {
-    const ui = useUIStore.getState();
-    ui.setSettingsContext('app');
-    ui.setSettingsSubPage('annex-control');
-    if (ui.explorerTab !== 'settings') ui.toggleSettings();
+    openSettingsPage('annex-control');
     reportChromeFeature('host_settings_open');
   };
 

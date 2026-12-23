@@ -8,7 +8,7 @@
  */
 import React, { useCallback } from 'react';
 import { useAnnexClientStore, type SatelliteState } from '../stores/annexClientStore';
-import { useUIStore } from '../stores/uiStore';
+import { openSettingsPage } from '../stores/openSettingsPage';
 import { useSettingsHostStore } from '../features/settings/settingsHostStore';
 import { describeHostAvailability } from '../../shared/annex-host-availability';
 
@@ -30,10 +30,7 @@ export const SatelliteDisconnectedOverlay = React.memo(function SatelliteDisconn
     retry(satelliteId);
   }, [retry, satelliteId]);
   const openAnnexSettings = useCallback(() => {
-    const ui = useUIStore.getState();
-    ui.setSettingsContext('app');
-    ui.setSettingsSubPage('annex');
-    if (ui.explorerTab !== 'settings') ui.toggleSettings();
+    openSettingsPage('annex');
     useSettingsHostStore.getState().setHostId(null);
   }, []);
 

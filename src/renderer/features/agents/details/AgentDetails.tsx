@@ -438,10 +438,8 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
           spawnedAt={spawnedAt}
           refreshKey={refreshKey}
           open={open('skills-mcp')}
-          onToggle={() => toggleCard('skills-mcp')}
-          embedded
         />}
-        {chat && <ProviderSkillsCard agent={agent} chat={chat} open={open('skills-mcp')} onToggle={() => toggleCard('skills-mcp')} embedded />}
+        {chat && <ProviderSkillsCard agent={agent} chat={chat} />}
       </DetailsCard>}
 
       {asleep && !dispatcher && (
