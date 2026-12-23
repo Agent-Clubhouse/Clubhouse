@@ -317,7 +317,7 @@ describe('Clubhouse MCP', () => {
   });
 
   it('passes stdio servers with their declared strings only, and leaves the others to the workspace config with a notice', async () => {
-    const agent = new ScriptedAcpAgent();
+    const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: OPTIONS });
     const log = vi.fn();
     const driver = createAntigravityAcpDriver({ connect: () => agent.connector, log });
     await driver.start({ ...START, mcpServers: {
