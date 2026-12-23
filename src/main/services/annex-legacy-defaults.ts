@@ -23,17 +23,14 @@ import {
   isSafeRemoteConfigId,
   isValidLegacyDefaultsNewAgentName,
   isValidLegacyDefaultsOrchestratorId,
-  type RemoteLegacyDefaultsCopyPreviewResponse,
-  type RemoteLegacyDefaultsCopyResponse,
-  type RemoteLegacyDefaultsDescribeResponse,
-  type RemoteLegacyDefaultsImportPreviewResponse,
-  type RemoteLegacyDefaultsImportResponse,
-  type RemoteLegacyDefaultsNewAgentCopyPreviewResponse,
 } from '../../shared/remote-legacy-defaults';
 import type { DurableAgentConfig } from '../../shared/types';
 import { getAllProviders } from '../orchestrators';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import { redactMcpServerValueJson } from './annex-agent-config-parity';
+import { answerWith, refuse, whileAuthorized } from './annex-parity-access';
+import { invalidId } from './annex-parity-input';
+import type { ParityReply } from './annex-parity-routes';
 import { getDurableConfig } from './agent-config';
 import { AgentTransitionError, withAgentTransition } from './agent-transition';
 import {
@@ -45,16 +42,7 @@ import {
   previewImportAsParts,
 } from './legacy-defaults';
 
-export interface LegacyDefaultsReply {
-  status: number;
-  body: unknown;
-}
-
-export class LegacyDefaultsParityError extends Error {
-  constructor(readonly code: string, readonly statusCode: number) {
-    super(code);
-  }
-}
+export type LegacyDefaultsReply = ParityReply;
 
 export interface LegacyDefaultsProjectRef {
   id: string;
@@ -73,25 +61,19 @@ export interface AnnexLegacyDefaultsHostDeps {
   getRegisteredProviderIds: () => ReadonlySet<string>;
 }
 
-function getDefaultDeps(): AnnexLegacyDefaultsHostDeps {
-  return {
-    describeLegacyDefaults: (projectPath) => describeLegacyDefaults(projectPath),
-    previewImportAsParts: (projectPath) => previewImportAsParts(projectPath),
-    importAsParts: (projectPath) => importAsParts(projectPath),
-    previewCopyIntoAgent: (projectPath, agentId) => previewCopyIntoAgent(projectPath, agentId),
-    copyIntoAgent: (projectPath, agentId) => copyIntoAgent(projectPath, agentId),
-    previewCopyIntoNewAgent: (projectPath, name, orchestrator) => (
-      orchestrator === undefined
-        ? previewCopyIntoNewAgent(projectPath, name)
-        : previewCopyIntoNewAgent(projectPath, name, orchestrator)
-    ),
-    getDurableConfig: (projectPath, agentId) => getDurableConfig(projectPath, agentId),
-    withAgentTransition: (agentId, fn) => withAgentTransition(agentId, fn),
-    getRegisteredProviderIds: () => new Set(getAllProviders().map((p) => p.id)),
-  };
-}
+const getDefaultDeps = (): AnnexLegacyDefaultsHostDeps => ({
+  describeLegacyDefaults,
+  previewImportAsParts,
+  importAsParts,
+  previewCopyIntoAgent,
+  copyIntoAgent,
+  previewCopyIntoNewAgent,
+  getDurableConfig,
+  withAgentTransition,
+  getRegisteredProviderIds: () => new Set(getAllProviders().map((p) => p.id)),
+});
 
-export function sanitizeLegacyDefaultsSummaryForRemote(summary: LegacyDefaultsSummary): LegacyDefaultsSummary {
+function sanitizeLegacyDefaultsSummaryForRemote(summary: LegacyDefaultsSummary): LegacyDefaultsSummary {
   return {
     hasValues: summary.hasValues,
     instructions: redactSecretValues(summary.instructions),
@@ -120,7 +102,7 @@ export function sanitizeLegacyDefaultsSummaryForRemote(summary: LegacyDefaultsSu
   };
 }
 
-export function sanitizeLegacyImportPreviewForRemote(preview: LegacyImportPreview): LegacyImportPreview {
+function sanitizeLegacyImportPreviewForRemote(preview: LegacyImportPreview): LegacyImportPreview {
   return {
     parts: preview.parts.map((part) => ({
       kind: part.kind,
@@ -132,7 +114,7 @@ export function sanitizeLegacyImportPreviewForRemote(preview: LegacyImportPrevie
   };
 }
 
-export function sanitizeLegacyImportResultForRemote(result: LegacyImportResult): LegacyImportResult {
+function sanitizeLegacyImportResultForRemote(result: LegacyImportResult): LegacyImportResult {
   return {
     created: result.created.map((p) => ({ id: p.id, kind: p.kind, name: redactSecretValues(p.name) })),
     ...(result.pluginParts !== undefined && { pluginParts: result.pluginParts.map((n) => redactSecretValues(n)) }),
@@ -141,7 +123,7 @@ export function sanitizeLegacyImportResultForRemote(result: LegacyImportResult):
   };
 }
 
-export function sanitizeLegacyCopyPreviewForRemote(preview: LegacyCopyPreview): LegacyCopyPreview {
+function sanitizeLegacyCopyPreviewForRemote(preview: LegacyCopyPreview): LegacyCopyPreview {
   return {
     agentName: preview.agentName,
     cli: preview.cli,
@@ -155,160 +137,62 @@ export function sanitizeLegacyCopyPreviewForRemote(preview: LegacyCopyPreview): 
   };
 }
 
-const refuse = (status: number, error: string): LegacyDefaultsReply => ({ status, body: { error } });
-const revoked = (): LegacyDefaultsReply => refuse(403, 'authorization_revoked');
+const COMMITTED_CHANGED: ParityReply = { status: 409, body: { error: 'legacy_defaults_committed_connection_changed', committed: true } };
 
-function isPlainAgent(agent: DurableAgentConfig): boolean {
-  return !agent.managed && !isDisposedAgent(agent);
+/** An agent that has its own files, or the answer why nothing can be copied into it. */
+function plainAgent(agent: DurableAgentConfig | null): DurableAgentConfig {
+  if (!agent) return answerWith(refuse(404, 'agent_not_found'));
+  return agent.managed || isDisposedAgent(agent) ? answerWith(refuse(409, 'agent_not_plain')) : agent;
 }
 
+const safeId = (agentId: string): string => (isSafeRemoteConfigId(agentId) ? agentId : invalidId());
+
+type Authorized = () => boolean;
+
 export function createAnnexLegacyDefaultsHost(deps: AnnexLegacyDefaultsHostDeps = getDefaultDeps()) {
-  async function describeForRemote(
-    project: LegacyDefaultsProjectRef,
-    authorized: () => boolean,
-  ): Promise<LegacyDefaultsReply> {
-    if (!authorized()) return revoked();
-    const raw = await deps.describeLegacyDefaults(project.path);
-    if (!authorized()) return revoked();
-    const body: RemoteLegacyDefaultsDescribeResponse = {
-      projectId: project.id,
-      summary: sanitizeLegacyDefaultsSummaryForRemote(raw),
-    };
-    return { status: 200, body };
+  function registeredCli(id: unknown): string {
+    if (!isValidLegacyDefaultsOrchestratorId(id)) return answerWith(refuse(400, 'invalid_orchestrator'));
+    return deps.getRegisteredProviderIds().has(id) ? id : answerWith(refuse(400, 'unknown_orchestrator'));
   }
-
-  async function previewImportForRemote(
-    project: LegacyDefaultsProjectRef,
-    authorized: () => boolean,
-  ): Promise<LegacyDefaultsReply> {
-    if (!authorized()) return revoked();
-    const raw = await deps.previewImportAsParts(project.path);
-    if (!authorized()) return revoked();
-    const body: RemoteLegacyDefaultsImportPreviewResponse = {
-      projectId: project.id,
-      preview: sanitizeLegacyImportPreviewForRemote(raw),
-    };
-    return { status: 200, body };
-  }
-
-  async function importForRemote(
-    project: LegacyDefaultsProjectRef,
-    authorized: () => boolean,
-  ): Promise<LegacyDefaultsReply> {
-    if (!authorized()) return revoked();
-    const raw = await deps.importAsParts(project.path);
-    if (!authorized()) {
-      return { status: 409, body: { error: 'legacy_defaults_committed_connection_changed', committed: true } };
-    }
-    const body: RemoteLegacyDefaultsImportResponse = {
-      projectId: project.id,
-      result: sanitizeLegacyImportResultForRemote(raw),
-    };
-    return { status: 200, body };
-  }
-
-  async function previewCopyForRemote(
-    project: LegacyDefaultsProjectRef,
-    agentId: string,
-    authorized: () => boolean,
-  ): Promise<LegacyDefaultsReply> {
-    if (!authorized()) return revoked();
-    if (!isSafeRemoteConfigId(agentId)) return refuse(400, 'invalid_id');
-    const agent = await deps.getDurableConfig(project.path, agentId);
-    if (!authorized()) return revoked();
-    if (!agent) return refuse(404, 'agent_not_found');
-    if (!isPlainAgent(agent)) return refuse(409, 'agent_not_plain');
-    const raw = await deps.previewCopyIntoAgent(project.path, agentId);
-    if (!authorized()) return revoked();
-    const body: RemoteLegacyDefaultsCopyPreviewResponse = {
-      projectId: project.id,
-      agentId,
-      preview: sanitizeLegacyCopyPreviewForRemote(raw),
-    };
-    return { status: 200, body };
-  }
-
-  async function copyForRemote(
-    project: LegacyDefaultsProjectRef,
-    agentId: string,
-    authorized: () => boolean,
-  ): Promise<LegacyDefaultsReply> {
-    if (!authorized()) return revoked();
-    if (!isSafeRemoteConfigId(agentId)) return refuse(400, 'invalid_id');
-    let committed = false;
-    try {
-      const raw = await deps.withAgentTransition(agentId, async () => {
-        if (!authorized()) throw new LegacyDefaultsParityError('authorization_revoked', 403);
-        const agent = await deps.getDurableConfig(project.path, agentId);
-        if (!authorized()) throw new LegacyDefaultsParityError('authorization_revoked', 403);
-        if (!agent) throw new LegacyDefaultsParityError('agent_not_found', 404);
-        if (!isPlainAgent(agent)) throw new LegacyDefaultsParityError('agent_not_plain', 409);
-        if (agent.creation || !agent.worktreePath) throw new LegacyDefaultsParityError('agent_copy_blocked', 409);
-        const done = await deps.copyIntoAgent(project.path, agentId);
-        committed = true;
-        return done;
-      });
-      if (!authorized()) {
-        return { status: 409, body: { error: 'legacy_defaults_committed_connection_changed', committed: true } };
-      }
-      const body: RemoteLegacyDefaultsCopyResponse = {
-        projectId: project.id,
-        agentId,
-        result: sanitizeLegacyCopyPreviewForRemote(raw),
-      };
-      return { status: 200, body };
-    } catch (err) {
-      if (err instanceof LegacyDefaultsParityError) {
-        return refuse(err.statusCode, err.code);
-      }
-      if (err instanceof AgentTransitionError || (err as { code?: unknown } | null)?.code === 'agent_transition_busy') {
-        return refuse(409, 'agent_transition_busy');
-      }
-      if (committed && !authorized()) {
-        return { status: 409, body: { error: 'legacy_defaults_committed_connection_changed', committed: true } };
-      }
-      throw err;
-    }
-  }
-
-  async function previewCopyNewForRemote(
-    project: LegacyDefaultsProjectRef,
-    name: unknown,
-    orchestrator: unknown,
-    authorized: () => boolean,
-  ): Promise<LegacyDefaultsReply> {
-    if (!authorized()) return revoked();
-    if (!isValidLegacyDefaultsNewAgentName(name)) return refuse(400, 'invalid_name');
-    let validatedOrchestrator: string | undefined;
-    if (orchestrator !== undefined) {
-      if (!isValidLegacyDefaultsOrchestratorId(orchestrator)) return refuse(400, 'invalid_orchestrator');
-      const registered = deps.getRegisteredProviderIds();
-      if (!registered.has(orchestrator)) {
-        return refuse(400, 'unknown_orchestrator');
-      }
-      validatedOrchestrator = orchestrator;
-    }
-    const raw = validatedOrchestrator === undefined
-      ? await deps.previewCopyIntoNewAgent(project.path, name)
-      : await deps.previewCopyIntoNewAgent(project.path, name, validatedOrchestrator);
-    if (!authorized()) return revoked();
-    const body: RemoteLegacyDefaultsNewAgentCopyPreviewResponse = {
-      projectId: project.id,
-      preview: sanitizeLegacyCopyPreviewForRemote(raw),
-    };
-    return { status: 200, body };
-  }
-
   return {
-    describeForRemote,
-    previewImportForRemote,
-    importForRemote,
-    previewCopyForRemote,
-    copyForRemote,
-    previewCopyNewForRemote,
+    describeForRemote: ({ id: projectId, path }: LegacyDefaultsProjectRef, authorized: Authorized) => whileAuthorized(authorized, async ({ step }) => {
+      const summary = await step(() => deps.describeLegacyDefaults(path));
+      return { status: 200, body: { projectId, summary: sanitizeLegacyDefaultsSummaryForRemote(summary) } };
+    }),
+    previewImportForRemote: ({ id: projectId, path }: LegacyDefaultsProjectRef, authorized: Authorized) => whileAuthorized(authorized, async ({ step }) => {
+      const preview = await step(() => deps.previewImportAsParts(path));
+      return { status: 200, body: { projectId, preview: sanitizeLegacyImportPreviewForRemote(preview) } };
+    }),
+    importForRemote: ({ id: projectId, path }: LegacyDefaultsProjectRef, authorized: Authorized) => whileAuthorized(authorized, async ({ step }) => {
+      const result = await step(() => deps.importAsParts(path), undefined, (succeeded) => (succeeded ? COMMITTED_CHANGED : undefined));
+      return { status: 200, body: { projectId, result: sanitizeLegacyImportResultForRemote(result) } };
+    }),
+    previewCopyForRemote: ({ id: projectId, path }: LegacyDefaultsProjectRef, agentId: string, authorized: Authorized) => whileAuthorized(authorized, async ({ step }) => {
+      safeId(agentId);
+      plainAgent(await step(() => deps.getDurableConfig(path, agentId)));
+      const preview = await step(() => deps.previewCopyIntoAgent(path, agentId));
+      return { status: 200, body: { projectId, agentId, preview: sanitizeLegacyCopyPreviewForRemote(preview) } };
+    }),
+    copyForRemote: ({ id: projectId, path }: LegacyDefaultsProjectRef, agentId: string, authorized: Authorized) => whileAuthorized(authorized, async ({ step, check }) => {
+      safeId(agentId);
+      let copied = false;
+      const result = await step(() => deps.withAgentTransition(agentId, async () => {
+        check();
+        const agent = plainAgent(await step(() => deps.getDurableConfig(path, agentId)));
+        if (agent.creation || !agent.worktreePath) answerWith(refuse(409, 'agent_copy_blocked'));
+        const done = await deps.copyIntoAgent(path, agentId);
+        copied = true;
+        return done;
+      }), (error) => (error instanceof AgentTransitionError ? refuse(409, error.code) : undefined), () => (copied ? COMMITTED_CHANGED : undefined));
+      return { status: 200, body: { projectId, agentId, result: sanitizeLegacyCopyPreviewForRemote(result) } };
+    }),
+    previewCopyNewForRemote: ({ id: projectId, path }: LegacyDefaultsProjectRef, name: unknown, orchestrator: unknown, authorized: Authorized) => whileAuthorized(authorized, async ({ step }) => {
+      if (!isValidLegacyDefaultsNewAgentName(name)) return refuse(400, 'invalid_name');
+      const cli = orchestrator === undefined ? [] as const : [registeredCli(orchestrator)] as const;
+      const preview = await step(() => deps.previewCopyIntoNewAgent(path, name, ...cli));
+      return { status: 200, body: { projectId, preview: sanitizeLegacyCopyPreviewForRemote(preview) } };
+    }),
   };
 }
 
-export function createDefaultAnnexLegacyDefaultsHost() {
-  return createAnnexLegacyDefaultsHost(getDefaultDeps());
-}
+export const createDefaultAnnexLegacyDefaultsHost = () => createAnnexLegacyDefaultsHost();

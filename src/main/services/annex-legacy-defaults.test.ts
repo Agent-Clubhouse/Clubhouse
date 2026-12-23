@@ -256,4 +256,96 @@ describe('annex-legacy-defaults host handlers', () => {
     expect(okExplicit.status).toBe(200);
     expect(deps.previewCopyIntoNewAgent).toHaveBeenLastCalledWith('/abs/proj-1', 'keen-heron', 'codex-cli');
   });
+
+  const REVOKED = { status: 403, body: { error: 'authorization_revoked' } };
+  const COMMITTED = { status: 409, body: { error: 'legacy_defaults_committed_connection_changed', committed: true } };
+  type Host = ReturnType<typeof createAnnexLegacyDefaultsHost>;
+  const ROUTES: Array<[route: keyof Host, service: keyof AnnexLegacyDefaultsHostDeps, ask: (host: Host, authorized: () => boolean) => Promise<unknown>]> = [
+    ['describeForRemote', 'describeLegacyDefaults', (host, authorized) => host.describeForRemote(PROJECT, authorized)],
+    ['previewImportForRemote', 'previewImportAsParts', (host, authorized) => host.previewImportForRemote(PROJECT, authorized)],
+    ['importForRemote', 'importAsParts', (host, authorized) => host.importForRemote(PROJECT, authorized)],
+    ['previewCopyForRemote', 'previewCopyIntoAgent', (host, authorized) => host.previewCopyForRemote(PROJECT, 'durable-1', authorized)],
+    ['copyForRemote', 'copyIntoAgent', (host, authorized) => host.copyForRemote(PROJECT, 'durable-1', authorized)],
+    ['previewCopyNewForRemote', 'previewCopyIntoNewAgent', (host, authorized) => host.previewCopyNewForRemote(PROJECT, 'keen-heron', undefined, authorized)],
+  ];
+
+  it.each(ROUTES)('%s tells a caller whose access ends what became of it', async (_route, service, ask) => {
+    const deps = makeDeps();
+    expect(await ask(createAnnexLegacyDefaultsHost(deps), () => false)).toEqual(REVOKED);
+    expect(deps[service]).not.toHaveBeenCalled();
+    const changes = service === 'importAsParts' || service === 'copyIntoAgent';
+    for (const fails of [false, true]) {
+      let still = true;
+      const work = makeDeps()[service] as (...args: unknown[]) => Promise<unknown>;
+      const host = createAnnexLegacyDefaultsHost(makeDeps({ [service]: async (...args: unknown[]) => {
+        still = false;
+        if (fails) throw new Error('EIO');
+        return work(...args);
+      } }));
+      expect(await ask(host, () => still)).toEqual(changes && !fails ? COMMITTED : REVOKED);
+    }
+    const failing = createAnnexLegacyDefaultsHost(makeDeps({ [service]: async () => { throw new Error('EIO'); } }));
+    await expect(ask(failing, () => true)).rejects.toThrow('EIO');
+  });
+
+  it('takes secrets out of every text, and passes on nothing it does not know', async () => {
+    const dirty = (text: string) => `${text} --token=sk-secret1234567890123456`;
+    const clean = (text: string) => `${text} --token=<redacted>`;
+    const more = { path: '/abs/secret' };
+    const texts = (t: (text: string) => string, extra = {}) => ({
+      summary: {
+        hasValues: true, instructions: t('Rule'), pluginInstructions: [{ pluginId: 'p', label: t('Label'), ...extra }], permissions: { allow: [t('Allow')], deny: [t('Deny')] },
+        mcpServers: [{ key: 'a', pluginId: 'p', ...extra }, { key: 'b' }], mcpJsonValid: true, mcpJson: '', commands: { buildCommand: t('build'), testCommand: t('test'), lintCommand: t('lint') },
+        inheritingMcp: [{ id: 'a1', name: 'A', ...extra }], pluginsWithParts: ['p'], plainAgents: [{ id: 'a1', name: 'A', cli: 'c', ...extra }], ...extra,
+      },
+      preview: { parts: [{ kind: 'block', name: t('Part'), status: 'new', pluginId: 'p', ...extra }, { kind: 'mcp', name: 'Plain', status: 'new' }], notes: [t('Note')], ...extra },
+      result: { created: [{ id: 'i1', kind: 'block', name: t('Created'), ...extra }], pluginParts: [t('Plugin')], existing: [{ id: 'i2', kind: 'mcp', name: t('Existing'), ...extra }], notes: [t('Note')], ...extra },
+      copy: { agentName: 'A', cli: 'c', changes: [{ item: 'instructions', target: 'CLAUDE.md', action: 'write', detail: t('Detail'), ...extra }], blocked: t('Blocked'), ...extra },
+    });
+    const [from, to] = [texts(dirty, more), texts(clean)];
+    const host = createAnnexLegacyDefaultsHost(makeDeps({
+      describeLegacyDefaults: async () => from.summary as never, previewImportAsParts: async () => from.preview as never, importAsParts: async () => from.result as never,
+      previewCopyIntoAgent: async () => from.copy as never, copyIntoAgent: async () => from.copy as never, previewCopyIntoNewAgent: async () => from.copy as never,
+    }));
+    const answers: unknown[] = [];
+    for (const [, , ask] of ROUTES) answers.push(((await ask(host, () => true)) as { body: unknown }).body);
+    expect(answers).toStrictEqual([
+      { projectId: 'proj-1', summary: to.summary }, { projectId: 'proj-1', preview: to.preview }, { projectId: 'proj-1', result: to.result },
+      { projectId: 'proj-1', agentId: 'durable-1', preview: to.copy }, { projectId: 'proj-1', agentId: 'durable-1', result: to.copy }, { projectId: 'proj-1', preview: to.copy },
+    ]);
+    const empty = createAnnexLegacyDefaultsHost(makeDeps({ describeLegacyDefaults: async () => ({ ...from.summary, commands: {} }) as never }));
+    expect((await empty.describeForRemote(PROJECT, () => true)).body).toStrictEqual({ projectId: 'proj-1', summary: { ...to.summary, commands: {} } });
+  });
+
+  it('copies nothing into an agent that changed or was lost while it waited', async () => {
+    const copy = async (deps: Partial<AnnexLegacyDefaultsHostDeps>, authorized = () => true, id = 'durable-1') => {
+      const all = makeDeps(deps);
+      const reply = await createAnnexLegacyDefaultsHost(all).copyForRemote(PROJECT, id, authorized);
+      expect(all.copyIntoAgent).not.toHaveBeenCalled();
+      return reply;
+    };
+    expect(await copy({}, undefined, '../bad')).toEqual({ status: 400, body: { error: 'invalid_id' } });
+    expect(await copy({}, undefined, 'missing')).toEqual({ status: 404, body: { error: 'agent_not_found' } });
+    expect(await copy({ getDurableConfig: async () => plainAgent({ managed: { parts: [] } as never }) })).toEqual({ status: 409, body: { error: 'agent_not_plain' } });
+    expect(await copy({ getDurableConfig: async () => plainAgent({ creation: { state: 'failed' } as never }) })).toEqual({ status: 409, body: { error: 'agent_copy_blocked' } });
+    for (const found of [plainAgent(), null]) {
+      let still = true;
+      expect(await copy({ getDurableConfig: async () => { still = false; return found; } }, () => still)).toEqual(REVOKED);
+      still = true;
+      const reply = await createAnnexLegacyDefaultsHost(makeDeps({ getDurableConfig: async () => { still = false; return found; } })).previewCopyForRemote(PROJECT, 'durable-1', () => still);
+      expect(reply).toEqual(REVOKED);
+    }
+    let still = true;
+    const getDurableConfig = vi.fn(async () => plainAgent());
+    expect(await copy({ getDurableConfig, withAgentTransition: async (_id, run) => { still = false; return run(); } }, () => still)).toEqual(REVOKED);
+    expect(getDurableConfig).not.toHaveBeenCalled();
+  });
+
+  it('says a copy was made when only what follows it failed', async () => {
+    let still = true;
+    const withAgentTransition: AnnexLegacyDefaultsHostDeps['withAgentTransition'] = async (_id, run) => { await run(); throw new Error('EIO'); };
+    const copyIntoAgent = vi.fn(async () => { still = false; return { agentName: '', cli: '', changes: [], blocked: null as string | null }; });
+    expect(await createAnnexLegacyDefaultsHost(makeDeps({ withAgentTransition, copyIntoAgent })).copyForRemote(PROJECT, 'durable-1', () => still)).toEqual(COMMITTED);
+    await expect(createAnnexLegacyDefaultsHost(makeDeps({ withAgentTransition })).copyForRemote(PROJECT, 'durable-1', () => true)).rejects.toThrow('EIO');
+  });
 });

@@ -9,9 +9,13 @@
 import * as os from 'os';
 import * as path from 'path';
 import type { CliConfigProvider, CliConfigScope, CliConfigScopes } from '../../shared/cli-config-scopes';
+import { isPlainRecord } from '../../shared/records';
 import type { DurableAgentConfig, Project } from '../../shared/types';
 import { isValidParityId } from '../../shared/remote-agent-parity';
 import { redactSecretValues } from '../telemetry/diag-redaction';
+import { answerWith, refuse, whileAuthorized } from './annex-parity-access';
+import { idFrom, jsonBytes } from './annex-parity-input';
+import type { ParityReply } from './annex-parity-routes';
 
 export const ANNEX_AGENT_READS_LIMITS = {
   cliConfigScopesMaxResponseBytes: 256 * 1024,
@@ -19,10 +23,7 @@ export const ANNEX_AGENT_READS_LIMITS = {
   maxValueBytes: 256,
 } as const;
 
-export interface AgentReadsParityReply {
-  status: number;
-  body: unknown;
-}
+export type AgentReadsParityReply = ParityReply;
 
 export interface CliConfigEnvRoots {
   claudeConfigDir?: string;
@@ -45,29 +46,9 @@ export interface AnnexAgentReadsParityDeps {
 }
 
 const SUPPORTED_PROVIDERS = new Set<CliConfigProvider>(['claude-code', 'codex-cli', 'copilot-cli']);
-const UNAVAILABLE_SCOPES: CliConfigScopes = { status: 'unavailable', scopes: [] };
-const UNSUPPORTED_SCOPES: CliConfigScopes = { status: 'unsupported', scopes: [] };
-
-const refuse = (status: number, error: string): AgentReadsParityReply => ({ status, body: { error } });
-const revoked = (): AgentReadsParityReply => refuse(403, 'authorization_revoked');
-
-function boundedReply(status: number, body: unknown, maxBytes: number): AgentReadsParityReply {
-  const encoded = JSON.stringify(body);
-  if (Buffer.byteLength(encoded, 'utf8') > maxBytes) {
-    return refuse(500, 'response_too_large');
-  }
-  return { status, body };
-}
-
-function decodeStrictParityId(raw: string): string | null {
-  try {
-    const decoded = decodeURIComponent(raw);
-    return isValidParityId(decoded) && !decoded.includes('..') ? decoded : null;
-  } catch {
-    // telemetry-exempt: malformed percent-encoding is answered as invalid_id.
-    return null;
-  }
-}
+const UNSUPPORTED: ParityReply = { status: 200, body: { status: 'unsupported', scopes: [] } };
+const UNAVAILABLE: ParityReply = { status: 200, body: { status: 'unavailable', scopes: [] } };
+const unavailable = (): never => answerWith(UNAVAILABLE);
 
 function escapeRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -195,7 +176,6 @@ function sanitizeCliConfigValue(
 
 export function sanitizeCliConfigScopesForRemote(
   raw: CliConfigScopes,
-  provider: CliConfigProvider,
   allowedKeys: ReadonlySet<string>,
   homeDir: string,
   envRoots: CliConfigEnvRoots,
@@ -217,113 +197,67 @@ export function sanitizeCliConfigScopesForRemote(
         value: sanitizeCliConfigValue(entry.value, homeDir, envRoots),
       })),
   }));
-  // Keep provider referenced for type clarity without mutating the local CliConfigScopes shape.
-  void provider;
   return { status: 'ok', scopes };
 }
 
+/** The one item with this id, when exactly one has it. */
+function only<Item extends { id: string }>(items: readonly Item[], id: string): Item {
+  const found = items.filter((item) => item.id === id);
+  return found.length === 1 ? found[0] : unavailable();
+}
+
+const isStrictId = (id: string): boolean => isValidParityId(id) && !id.includes('..');
+
 export function createAnnexAgentReadsParityHost(deps: AnnexAgentReadsParityDeps) {
-  async function readCliConfigScopesForAgent(
-    rawProjectId: string,
-    rawAgentId: string,
-    authorized: () => boolean,
-  ): Promise<AgentReadsParityReply> {
-    if (!authorized()) return revoked();
-    const projectId = decodeStrictParityId(rawProjectId);
-    const agentId = decodeStrictParityId(rawAgentId);
-    if (!projectId || !agentId) return refuse(400, 'invalid_id');
-
-    try {
-      const generation = await deps.projectRegistryMutationState();
-      if (!authorized()) return revoked();
-      if (generation.pending) return { status: 200, body: UNAVAILABLE_SCOPES };
-
-      const registry = await deps.peekProjectsChecked({ strict: true });
-      if (!authorized()) return revoked();
-      const projects = registry.projects.filter((project) => project.id === projectId);
-      if (!registry.readable || projects.length !== 1) {
-        return { status: 200, body: UNAVAILABLE_SCOPES };
-      }
-      const project = projects[0];
-
-      const primary = await deps.peekDurableConfigsChecked(project.path, { strict: true });
-      if (!authorized()) return revoked();
-      const agents = primary.agents.filter((agent) => agent.id === agentId);
-      if (!primary.readable || agents.length !== 1 || agents[0].creation || agents[0].disposedAt || !agents[0].createdAt) {
-        return { status: 200, body: UNAVAILABLE_SCOPES };
-      }
-      const agent = agents[0];
-
-      const witness = await deps.captureReadOnlyAgentTargetWitness({ project, agent });
-      const stillCurrent = async (): Promise<boolean> => {
-        const latest = await deps.projectRegistryMutationState();
-        return !latest.pending && latest.generation === generation.generation && witness.current();
-      };
-      if (!authorized()) return revoked();
-      if (!(await stillCurrent())) return { status: 200, body: UNAVAILABLE_SCOPES };
-
-      // Mirror src/main/ipc/cli-config-scopes-handlers.ts: resolve saved agent/project/legacy provider passively.
-      let provider: string | undefined = agent.orchestrator || project.orchestrator;
-      const legacyChoice = async (): Promise<{ signature: string; provider: string }> => {
-        const source = await deps.readOnlyWorktreeFile(
-          project.path,
-          '.clubhouse/settings.json',
-          ANNEX_AGENT_READS_LIMITS.legacySettingsMaxBytes,
-        );
-        if (source.state === 'missing') return { signature: 'missing', provider: 'claude-code' };
-        if (source.state !== 'ok' || !('bytes' in source)) throw new Error('unavailable');
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(source.bytes);
-        const value: unknown = JSON.parse(text);
-        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('unavailable');
-        const chosen = (value as { orchestrator?: unknown }).orchestrator;
-        if (chosen && typeof chosen !== 'string') throw new Error('unavailable');
-        return { signature: text, provider: typeof chosen === 'string' && chosen ? chosen : 'claude-code' };
-      };
-
-      const legacy = provider ? undefined : await legacyChoice();
-      if (!authorized()) return revoked();
-      if (!(await stillCurrent())) return { status: 200, body: UNAVAILABLE_SCOPES };
-
-      provider = provider || legacy?.provider;
-      if (!provider || !SUPPORTED_PROVIDERS.has(provider as CliConfigProvider)) {
-        return { status: 200, body: UNSUPPORTED_SCOPES };
-      }
-
-      const typedProvider = provider as CliConfigProvider;
-      const raw = await deps.readCliConfigScopes(typedProvider);
-      if (!authorized()) return revoked();
-      if (!(await stillCurrent())) return { status: 200, body: UNAVAILABLE_SCOPES };
-
-      if (legacy) {
-        const after = await legacyChoice();
-        if (!authorized()) return revoked();
-        if (after.signature !== legacy.signature || !(await stillCurrent())) {
-          return { status: 200, body: UNAVAILABLE_SCOPES };
-        }
-      }
-
-      const allowedKeys = new Set(await deps.allowedCliConfigKeys(typedProvider));
-      const envRoots = raw.status === 'ok' ? await deps.envRoots() : {};
-      if (!authorized()) return revoked();
-      if (!(await stillCurrent())) return { status: 200, body: UNAVAILABLE_SCOPES };
-
-      const sanitized = sanitizeCliConfigScopesForRemote(
-        raw,
-        typedProvider,
-        allowedKeys,
-        deps.homeDir(),
-        envRoots,
-      );
-      return boundedReply(200, sanitized, ANNEX_AGENT_READS_LIMITS.cliConfigScopesMaxResponseBytes);
-    } catch {
-      // telemetry-exempt: bounded unavailable state mirrors local IPC; native paths/values/errors are never logged.
-      if (!authorized()) return revoked();
-      return { status: 200, body: UNAVAILABLE_SCOPES };
-    }
+  /** The CLI a project's old settings file names, and the text it was read from. */
+  async function legacyChoice(projectPath: string): Promise<{ signature: string; provider: string }> {
+    const source = await deps.readOnlyWorktreeFile(projectPath, '.clubhouse/settings.json', ANNEX_AGENT_READS_LIMITS.legacySettingsMaxBytes);
+    if (source.state === 'missing') return { signature: 'missing', provider: 'claude-code' };
+    if (source.state !== 'ok' || !('bytes' in source)) return unavailable();
+    const signature = new TextDecoder('utf-8', { fatal: true }).decode(source.bytes);
+    const settings: unknown = JSON.parse(signature);
+    const chosen = isPlainRecord(settings) ? settings.orchestrator || 'claude-code' : undefined;
+    return typeof chosen === 'string' ? { signature, provider: chosen } : unavailable();
   }
 
   return {
-    readCliConfigScopes: readCliConfigScopesForAgent,
+    readCliConfigScopes: (rawProjectId: string, rawAgentId: string, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, ({ step }) => {
+      const projectId = idFrom(rawProjectId, isStrictId);
+      const agentId = idFrom(rawAgentId, isStrictId);
+      // Any failure is answered as unavailable, as for the app itself. Paths, values and errors are never logged.
+      return step(async () => {
+        const { generation, pending } = await step(() => deps.projectRegistryMutationState());
+        if (pending) return UNAVAILABLE;
+        const registry = await step(() => deps.peekProjectsChecked({ strict: true }));
+        const project = registry.readable ? only(registry.projects, projectId) : unavailable();
+        const saved = await step(() => deps.peekDurableConfigsChecked(project.path, { strict: true }));
+        const agent = saved.readable ? only(saved.agents, agentId) : unavailable();
+        if (agent.creation || agent.disposedAt || !agent.createdAt) return UNAVAILABLE;
+        const witness = await step(() => deps.captureReadOnlyAgentTargetWitness({ project, agent }));
+
+        /** Reads something, and ends the route if the project or the agent changed meanwhile. */
+        const readCurrent = async <T>(read: () => Promise<T>): Promise<T> => {
+          const result = await step(read);
+          const latest = await step(() => deps.projectRegistryMutationState());
+          return !latest.pending && latest.generation === generation && witness.current() ? result : unavailable();
+        };
+
+        // As cli-config-scopes-handlers.ts finds it: the agent's own CLI, its project's, or the old settings file's.
+        const chosen = agent.orchestrator || project.orchestrator;
+        const legacy = await readCurrent(async () => (chosen ? undefined : legacyChoice(project.path)));
+        const provider = (chosen || legacy?.provider) as CliConfigProvider;
+        if (!SUPPORTED_PROVIDERS.has(provider)) return UNSUPPORTED;
+
+        const raw = await readCurrent(() => deps.readCliConfigScopes(provider));
+        if (legacy && (await readCurrent(() => legacyChoice(project.path))).signature !== legacy.signature) return UNAVAILABLE;
+        const [allowedKeys, envRoots] = await readCurrent(async () => [
+          new Set(await deps.allowedCliConfigKeys(provider)),
+          raw.status === 'ok' ? await deps.envRoots() : {},
+        ] as const);
+        const body = sanitizeCliConfigScopesForRemote(raw, allowedKeys, deps.homeDir(), envRoots);
+        return jsonBytes(body) > ANNEX_AGENT_READS_LIMITS.cliConfigScopesMaxResponseBytes ? refuse(500, 'response_too_large') : { status: 200, body };
+      }, () => UNAVAILABLE);
+    }),
   };
 }
 
