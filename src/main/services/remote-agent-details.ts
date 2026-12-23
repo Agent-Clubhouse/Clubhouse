@@ -210,33 +210,28 @@ export async function readRemoteAgentDetails(agentId: string, authorized: () => 
     const argumentsQuery = query;
     await read('connections', async (c) => {
       const query = argumentsQuery?.card === 'connections' ? argumentsQuery : undefined;
+      const page = { authorized, receipts: connectionReceipts, projectOffset: query?.projectOffset, offset: query?.offset };
+      const selectedFor = (chosen: AgentConfigTarget) => {
+        const receipt = captureReadOnlyConfigTargetWitness(chosen); connectionReceipts.push(receipt);
+        return { agentId: chosen.agent.id, projectId: chosen.project.id, projectPath: chosen.project.path, receipt };
+      };
       const groupsFor = (chosen: AgentConfigTarget) => {
         if (query?.source !== 'group-records') return undefined;
         const fields = projectConnectionEndpointFieldsForDisplay(chosen.agent.id, chosen.agent); if (fields.state !== 'ok') return undefined;
-        const receipt = captureReadOnlyConfigTargetWitness(chosen); connectionReceipts.push(receipt);
-        return readSavedGroupConnectionsForDisplay({ agentId: chosen.agent.id, projectId: chosen.project.id, projectPath: chosen.project.path, receipt, fields: fields.value },
-          { authorized, receipts: connectionReceipts, projectOffset: query.projectOffset, offset: query.offset });
+        return readSavedGroupConnectionsForDisplay({ ...selectedFor(chosen), fields: fields.value }, page);
       };
       const canvasFor = (chosen: AgentConfigTarget) => {
         if (query?.source !== 'canvas-records' && query?.source !== 'zone-records') return undefined;
-        const receipt = captureReadOnlyConfigTargetWitness(chosen); connectionReceipts.push(receipt);
-        return readSavedCanvasConnectionsForDisplay({ agentId: chosen.agent.id, projectId: chosen.project.id, projectPath: chosen.project.path, receipt }, query.source === 'canvas-records' ? 'canvas' : 'zone',
-          { authorized, receipts: connectionReceipts, projectOffset: query.projectOffset, offset: query.offset });
+        return readSavedCanvasConnectionsForDisplay(selectedFor(chosen), query.source === 'canvas-records' ? 'canvas' : 'zone', page);
       };
-      const toolsFor = (chosen: AgentConfigTarget) => {
-        if (query?.source !== 'tool-records') return undefined;
-        const receipt = captureReadOnlyConfigTargetWitness(chosen); connectionReceipts.push(receipt);
-        return readSavedToolConnectionsForDisplay({ agentId: chosen.agent.id, projectId: chosen.project.id, projectPath: chosen.project.path, receipt },
-          { authorized, receipts: connectionReceipts, projectOffset: query.projectOffset, offset: query.offset });
-      };
+      const toolsFor = (chosen: AgentConfigTarget) => query?.source === 'tool-records' ? readSavedToolConnectionsForDisplay(selectedFor(chosen), page) : undefined;
       const registeredFor = (chosen: AgentConfigTarget): ReturnType<typeof readConfiguredRegisteredConnectionsForDisplay> | undefined => {
         if (query?.source !== 'helpers' && query?.source !== 'dispatcher-auto' && query?.source !== 'helper-parent') return undefined;
         const fields = projectConnectionEndpointFieldsForDisplay(chosen.agent.id, chosen.agent);
         if (fields.state !== 'ok' || (query.source === 'dispatcher-auto') !== dispatcher) return undefined;
-        const receipt = captureReadOnlyConfigTargetWitness(chosen); connectionReceipts.push(receipt);
-        if (query.source === 'helper-parent') return readHelperParentConnectionForDisplay({ agentId: chosen.agent.id, projectId: chosen.project.id, projectPath: chosen.project.path, receipt, fields: fields.value, parentAgentId: chosen.agent.parentAgentId, parentProjectPath: chosen.agent.parentProjectPath },
-          { authorized, receipts: connectionReceipts, projectOffset: query.projectOffset, offset: query.offset });
-        return readConfiguredRegisteredConnectionsForDisplay({ agentId: chosen.agent.id, projectId: chosen.project.id, projectPath: chosen.project.path, receipt, fields: fields.value },
+        const selected = { ...selectedFor(chosen), fields: fields.value };
+        if (query.source === 'helper-parent') return readHelperParentConnectionForDisplay({ ...selected, parentAgentId: chosen.agent.parentAgentId, parentProjectPath: chosen.agent.parentProjectPath }, page);
+        return readConfiguredRegisteredConnectionsForDisplay(selected,
           query.source === 'helpers' ? 'helper-children' : 'dispatcher-auto', { authorized, receipts: connectionReceipts, projectOffset: query.projectOffset, matchOffset: query.offset, readLoadedCache: readAgentConnectionCacheForDisplay });
       };
       if (!dispatcher) {

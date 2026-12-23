@@ -255,7 +255,6 @@ export async function readPassiveConnectionCard(c: RemoteDetailsCard, selected: 
     c.summary = remoteCount ? `${[...pairs.values()].filter((p) => !p.machine).length} local directions · ${remoteCount} remote connections` : `${pairs.size} known ${pairs.size === 1 ? 'direction' : 'directions'}`;
     for (const pair of pairs.values()) {
       const outgoingPair = pair.from === selected, other = outgoingPair ? pair.to : pair.from;
-      if (pair.kind === 'agent' && !pair.machine) { const address = parseAgentAddress(other); if (address.machine) { pair.machine = address.machine; pair.remoteAgent = address.agentId; } }
       const makers = pair.saved?.makers;
       const makerField = makers && (makers.state !== 'ok' || !!makers.value.length);
       const fields = 3 + (pair.machine ? 3 + (options.dispatcher ? 1 : 0) : 0) + (makerField ? 1 : 0) + (pair.manual ? 3 : 0) + (pair.manual && pair.identityGroup ? 1 : 0) + (pair.automatic ? 1 : 0) + (pair.manualFields ? 1 + (pair.manualFields.memory ? 1 : 0) : 0);
