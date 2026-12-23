@@ -378,10 +378,6 @@ export interface TopicPage {
   body: string;
 }
 
-export function topicPagePath(topic: string, root?: string): string {
-  return path.join(memoryPaths(root).topics, `${memorySlug(topic)}.md`);
-}
-
 const TOPIC_KEYS = ['Status', 'Source', 'Created', 'Updated'] as const;
 
 /** Header lines, a blank line, then the body exactly as given. */
@@ -463,18 +459,6 @@ export function boundConflictNotes(text: string): string {
     if (!CONFLICT_NOTE.test(line)) return [line];
     return kept.has(index) ? [[...line].slice(0, 500).join('')] : [];
   }).join('\n');
-}
-
-export async function readTopic(topic: string, root?: string): Promise<TopicPage | null> {
-  const text = await readIfExists(topicPagePath(topic, root));
-  return text === null ? null : parseTopicPage(text);
-}
-
-export async function writeTopic(topic: string, page: TopicPage, root?: string): Promise<string> {
-  await ensureMemoryLayout(root);
-  const file = topicPagePath(topic, root);
-  await memoryWrite(relativeMemoryPage(file, root), renderTopicPage(page), 'topic', root);
-  return file;
 }
 
 // ── Access and versions ────────────────────────────────────────────────────
