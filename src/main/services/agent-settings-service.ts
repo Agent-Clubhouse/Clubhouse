@@ -7,7 +7,7 @@ import { auditChanges, projectAuditTarget, type AuditKeyFormat } from './setting
 import { noteRoutingPolicyChanged } from './helper-routing-changes';
 import { randomUUID } from 'crypto';
 import * as fsp from 'fs/promises';
-import { constants as fsConstants, realpathSync, statSync } from 'fs';
+import { constants as fsConstants, realpathSync, statSync, type BigIntStats } from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { McpServerEntry, SkillEntry, AgentTemplateEntry, PermissionsConfig, ProjectAgentDefaults, LaunchWrapperConfig, McpCatalogEntry, WrapperCatalogSnapshot } from '../../shared/types';
@@ -22,7 +22,9 @@ const LOG_NS = 'core:agent-settings';
 import { UnsupportedPermissionRulesError } from './permission-rules-error';
 import { skillsFolderOf } from '../../shared/skills-folder';
 import { isRecord } from '../../shared/records';
+import { hasAsciiControl } from '../../shared/ascii-control';
 import { fillBuffer } from '../util/fill-buffer';
+import { keyedSerialQueue } from '../util/serial-queue';
 export { UnsupportedPermissionRulesError } from './permission-rules-error';
 
 /** Check whether an error is a filesystem "file not found" (ENOENT). */
@@ -133,14 +135,6 @@ interface DirWitnessEntry {
 const WINDOWS_DRIVE_RE = /^[a-zA-Z]:/;
 const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
-function hasControlChars(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
-
 function errCode(err: unknown): string {
   return (err as NodeJS.ErrnoException)?.code ?? 'UNKNOWN';
 }
@@ -170,7 +164,7 @@ function assertSafeEntryName(name: unknown, kind: SafeEntryKind): asserts name i
 }
 
 export function splitSafeEntrySubdir(subdir: string, kind: SafeEntryKind): string[] {
-  if (typeof subdir !== 'string' || !subdir || hasControlChars(subdir)) {
+  if (typeof subdir !== 'string' || !subdir || hasAsciiControl(subdir)) {
     throw invalidEntryPath(kind);
   }
   if (subdir.startsWith('/') || subdir.startsWith('\\') || WINDOWS_DRIVE_RE.test(subdir) || path.isAbsolute(subdir)) {
@@ -217,58 +211,51 @@ async function isRegularFileNoFollow(filePath: string): Promise<boolean> {
   }
 }
 
-async function assertDirWitnessUnchanged(witness: readonly DirWitnessEntry[], kind: SafeEntryKind): Promise<void> {
-  for (const entry of witness) {
-    let now: import('fs').BigIntStats;
-    try {
-      now = await fsp.lstat(entry.dirPath, { bigint: true });
-    } catch {
-      // telemetry-exempt: generic error avoids exposing raw filesystem paths.
-      throw invalidEntryPath(kind);
-    }
-    if (now.isSymbolicLink() || !now.isDirectory() || now.dev !== entry.dev || now.ino !== entry.ino) {
-      throw invalidEntryPath(kind);
-    }
+/** What is at a path, without following a link; null when nothing is. A failed look never exposes the raw path. */
+async function entryAt(entryPath: string, kind: SafeEntryKind): Promise<BigIntStats | null> {
+  try {
+    return await fsp.lstat(entryPath, { bigint: true });
+  } catch (err) {
+    if (isEnoent(err)) return null;
+    throw invalidEntryPath(kind);
   }
 }
 
-/** Where a path really is, once it is known to be a real directory: the first entry of a witness. */
-async function canonicalDirWitness(dirPath: string, kind: SafeEntryKind): Promise<DirWitnessEntry> {
-  let canonical: string;
-  let st: import('fs').BigIntStats;
+/** Refuse anything but a real directory, and with `same`, any but that one. */
+function assertRealDir(st: BigIntStats | null, kind: SafeEntryKind, same?: Pick<DirWitnessEntry, 'dev' | 'ino'>): void {
+  if (!st || st.isSymbolicLink() || !st.isDirectory() || (same && (st.dev !== same.dev || st.ino !== same.ino))) {
+    throw invalidEntryPath(kind);
+  }
+}
+
+async function realPathOf(entryPath: string, kind: SafeEntryKind): Promise<string> {
   try {
-    canonical = await fsp.realpath(dirPath);
-    st = await fsp.lstat(canonical, { bigint: true });
+    return await fsp.realpath(entryPath);
   } catch {
     // telemetry-exempt: generic error avoids exposing raw filesystem paths.
     throw invalidEntryPath(kind);
   }
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    throw invalidEntryPath(kind);
-  }
+}
+
+async function assertDirWitnessUnchanged(witness: readonly DirWitnessEntry[], kind: SafeEntryKind): Promise<void> {
+  for (const entry of witness) assertRealDir(await entryAt(entry.dirPath, kind), kind, entry);
+}
+
+/** Where a path really is, once it is known to be a real directory: the first entry of a witness. */
+async function canonicalDirWitness(dirPath: string, kind: SafeEntryKind): Promise<DirWitnessEntry> {
+  const canonical = await realPathOf(dirPath, kind);
+  const st = await entryAt(canonical, kind);
+  assertRealDir(st, kind);
   return { dirPath: canonical, dev: st.dev, ino: st.ino };
 }
 
 /** A directory under `canonicalRoot` that is neither a link nor reached through one. Null when it's missing. */
 async function containedDirWitness(canonicalRoot: string, dirPath: string, kind: SafeEntryKind): Promise<DirWitnessEntry | null> {
   if (!isContainedPath(canonicalRoot, dirPath)) throw invalidEntryPath(kind);
-  let st: import('fs').BigIntStats;
-  try {
-    st = await fsp.lstat(dirPath, { bigint: true });
-  } catch (err) {
-    if (isEnoent(err)) return null;
-    throw invalidEntryPath(kind);
-  }
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    throw invalidEntryPath(kind);
-  }
-  let real: string;
-  try {
-    real = await fsp.realpath(dirPath);
-  } catch {
-    // telemetry-exempt: generic error avoids exposing raw filesystem paths.
-    throw invalidEntryPath(kind);
-  }
+  const st = await entryAt(dirPath, kind);
+  if (!st) return null;
+  assertRealDir(st, kind);
+  const real = await realPathOf(dirPath, kind);
   if (real !== dirPath || !isContainedPath(canonicalRoot, real)) {
     throw invalidEntryPath(kind);
   }
@@ -277,13 +264,8 @@ async function containedDirWitness(canonicalRoot: string, dirPath: string, kind:
 
 /** Refuse anything there that isn't a regular file. Returns whether one is there. */
 async function checkRegularFile(filePath: string, kind: SafeEntryKind): Promise<boolean> {
-  let st: import('fs').BigIntStats;
-  try {
-    st = await fsp.lstat(filePath, { bigint: true });
-  } catch (err) {
-    if (isEnoent(err)) return false;
-    throw invalidEntryPath(kind);
-  }
+  const st = await entryAt(filePath, kind);
+  if (!st) return false;
   if (st.isSymbolicLink() || !st.isFile()) {
     throw invalidEntryPath(kind);
   }
@@ -295,36 +277,22 @@ async function resolveExistingRoot(
   rootSegments: readonly string[],
   kind: SafeEntryKind,
 ): Promise<{ canonicalBase: string; canonicalRoot: string; witness: DirWitnessEntry[] } | null> {
-  if (typeof baseDir !== 'string' || !baseDir || hasControlChars(baseDir)) {
+  if (typeof baseDir !== 'string' || !baseDir || hasAsciiControl(baseDir)) {
     throw invalidEntryPath(kind);
   }
   const resolvedBase = path.resolve(baseDir);
-  let baseStat: import('fs').BigIntStats;
-  try {
-    baseStat = await fsp.lstat(resolvedBase, { bigint: true });
-  } catch (err) {
-    if (isEnoent(err)) {
-      let ancestor = path.dirname(resolvedBase);
-      while (ancestor && ancestor !== path.dirname(ancestor)) {
-        try {
-          const ancStat = await fsp.lstat(ancestor, { bigint: true });
-          if (ancStat.isSymbolicLink() || !ancStat.isDirectory()) throw invalidEntryPath(kind);
-          break;
-        } catch (ancErr) {
-          if (isEnoent(ancErr)) {
-            ancestor = path.dirname(ancestor);
-            continue;
-          }
-          throw invalidEntryPath(kind);
-        }
-      }
-      return null;
+  const baseStat = await entryAt(resolvedBase, kind);
+  if (!baseStat) {
+    // Absent is fine, unless the nearest folder above it isn't a real one.
+    for (let ancestor = path.dirname(resolvedBase); ancestor !== path.dirname(ancestor); ancestor = path.dirname(ancestor)) {
+      const st = await entryAt(ancestor, kind);
+      if (!st) continue;
+      assertRealDir(st, kind);
+      break;
     }
-    throw invalidEntryPath(kind);
+    return null;
   }
-  if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) {
-    throw invalidEntryPath(kind);
-  }
+  assertRealDir(baseStat, kind);
 
   const base = await canonicalDirWitness(resolvedBase, kind);
   const canonicalBase = base.dirPath;
@@ -351,7 +319,7 @@ async function readSafeLeafFile(
   if (!isContainedPath(canonicalRoot, leafPath)) {
     throw invalidEntryPath(kind);
   }
-  let before: import('fs').BigIntStats;
+  let before: BigIntStats;
   try {
     before = await fsp.lstat(leafPath, { bigint: true });
   } catch (err) {
@@ -408,33 +376,24 @@ async function writeSafeEntryContent(
   kind: SafeEntryKind,
 ): Promise<void> {
   assertSafeEntryName(entryName, kind);
-  if (typeof baseDir !== 'string' || !baseDir || hasControlChars(baseDir)) {
+  if (typeof baseDir !== 'string' || !baseDir || hasAsciiControl(baseDir)) {
     throw invalidEntryPath(kind);
   }
 
   const resolvedBase = path.resolve(baseDir);
   const missingBaseSegments: string[] = [];
   let existingAncestor = resolvedBase;
-  let existingAncestorStat: import('fs').BigIntStats | undefined;
-
-  while (true) {
-    try {
-      existingAncestorStat = await fsp.lstat(existingAncestor, { bigint: true });
-      break;
-    } catch (err) {
-      if (!isEnoent(err)) throw invalidEntryPath(kind);
-      const parent = path.dirname(existingAncestor);
-      if (parent === existingAncestor) throw invalidEntryPath(kind);
-      const seg = path.basename(existingAncestor);
-      if (!seg || seg === '.' || seg === '..') throw invalidEntryPath(kind);
-      missingBaseSegments.unshift(seg);
-      existingAncestor = parent;
-    }
+  let existingAncestorStat = await entryAt(existingAncestor, kind);
+  while (!existingAncestorStat) {
+    const parent = path.dirname(existingAncestor);
+    if (parent === existingAncestor) throw invalidEntryPath(kind);
+    const seg = path.basename(existingAncestor);
+    if (!seg || seg === '.' || seg === '..') throw invalidEntryPath(kind);
+    missingBaseSegments.unshift(seg);
+    existingAncestor = parent;
+    existingAncestorStat = await entryAt(existingAncestor, kind);
   }
-
-  if (existingAncestorStat.isSymbolicLink() || !existingAncestorStat.isDirectory()) {
-    throw invalidEntryPath(kind);
-  }
+  assertRealDir(existingAncestorStat, kind);
 
   const ancestor = await canonicalDirWitness(existingAncestor, kind);
   const canonicalAncestor = ancestor.dirPath;
@@ -534,15 +493,7 @@ async function deleteSafeEntryDir(
   if (!target) return;
 
   await assertDirWitnessUnchanged(root.witness, kind);
-  const finalStat = await fsp.lstat(targetDir, { bigint: true });
-  if (
-    finalStat.isSymbolicLink()
-    || !finalStat.isDirectory()
-    || finalStat.dev !== target.dev
-    || finalStat.ino !== target.ino
-  ) {
-    throw invalidEntryPath(kind);
-  }
+  assertRealDir(await fsp.lstat(targetDir, { bigint: true }), kind, target);
 
   await fsp.rm(targetDir, { recursive: true, force: true });
 }
@@ -660,33 +611,22 @@ async function settingsMutation<T>(projectPath: string, run: () => Promise<T>): 
 }
 
 // Every read-modify-write shares this queue, including source-folder discovery.
-const settingsWrites = new Map<string, Promise<void>>();
+const queueSettingsWrite = keyedSerialQueue();
 function updateSettings<T>(
   projectPath: string,
   update: (settings: ProjectSettings) => T | Promise<T>,
   precondition?: () => void,
 ): Promise<T> {
   const key = projectSettingsKey(projectPath);
-  return settingsMutation(projectPath, () => {
-    const previous = settingsWrites.get(key);
-    const run = async () => {
-      precondition?.();
-      const settings = await readSettings(projectPath);
-      precondition?.();
-      const value = await update(settings);
-      // null means the caller found nothing to change.
-      if (value !== null) {
-        if (precondition) await writeSettings(projectPath, settings, precondition);
-        else await writeSettings(projectPath, settings);
-      }
-      return value;
-    };
-    const result = previous ? previous.then(run) : run();
-    const settled = result.then((): void => undefined, (): void => undefined);
-    settingsWrites.set(key, settled);
-    void settled.then(() => { if (settingsWrites.get(key) === settled) settingsWrites.delete(key); });
-    return result;
-  });
+  return settingsMutation(projectPath, () => queueSettingsWrite(key, async () => {
+    precondition?.();
+    const settings = await readSettings(projectPath);
+    precondition?.();
+    const value = await update(settings);
+    // null means the caller found nothing to change.
+    if (value !== null) await writeSettings(projectPath, settings, precondition);
+    return value;
+  }));
 }
 
 async function writeSettings(projectPath: string, settings: ProjectSettings, precondition?: () => void): Promise<void> {
@@ -768,18 +708,13 @@ export async function assertSafeExistingEntryTarget(
   }
   try {
     const st = await fsp.lstat(targetDir, { bigint: true });
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw invalidEntryPath(kind);
-    }
+    assertRealDir(st, kind);
     const realTarget = await fsp.realpath(targetDir);
     if (realTarget !== targetDir || !isContainedPath(root.canonicalRoot, realTarget)) {
       throw invalidEntryPath(kind);
     }
     await assertDirWitnessUnchanged(root.witness, kind);
-    const recheck = await fsp.lstat(targetDir, { bigint: true });
-    if (recheck.isSymbolicLink() || !recheck.isDirectory() || recheck.dev !== st.dev || recheck.ino !== st.ino) {
-      throw invalidEntryPath(kind);
-    }
+    assertRealDir(await fsp.lstat(targetDir, { bigint: true }), kind, st);
   } catch (err) {
     if (isEnoent(err)) return root.canonicalRoot;
     const code = errCode(err);
