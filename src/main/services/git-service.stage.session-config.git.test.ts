@@ -8,7 +8,7 @@ import { removeTestTempDirSync } from '../../../test/temp-dir';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
-import { getGitInfo, stage, stageAll } from './git-service';
+import { getBranchChanges, getDiffNumstat, getGitInfo, stage, stageAll } from './git-service';
 
 const MINE = { command: 'npx', args: ['-y', '@example/user-mcp'] };
 const GENERATED = {
@@ -162,17 +162,6 @@ describe('Stage all in less usual repositories', () => {
     expect(read('.mcp.json')).toBe(BOTH);
   });
 
-  it.skipIf(process.platform === 'win32').each([false, true])('keeps a committed link when only a generated file took its place (staged before: %s)', async (before) => {
-    write('shared.json', ONLY_MINE); fs.symlinkSync('shared.json', path.join(repo, '.mcp.json')); commit('Link');
-    const link = git('ls-files', '--stage', '.mcp.json');
-    fs.rmSync(path.join(repo, '.mcp.json')); write('.mcp.json', ONLY_GENERATED); write('work.txt', 'work\n');
-    if (before) git('add', '.mcp.json');
-    expect(await stageAll(repo)).toMatchObject({ ok: true });
-    expect(staged()).toEqual(['work.txt']);
-    expect(git('ls-files', '--stage', '.mcp.json')).toBe(link);
-    expect(read('.mcp.json')).toBe(ONLY_GENERATED);
-  });
-
   it('passes over tracked config outside a sparse checkout, as git add -A does, and says so for one file', async () => {
     write('in/a.txt', 'a\n'); write('out/.mcp.json', ONLY_MINE); write('out/.github/mcp.json', ONLY_MINE); commit('Folders');
     git('sparse-checkout', 'set', '--cone', 'in');
@@ -272,6 +261,107 @@ describe('Stage all in less usual repositories', () => {
     write('.codex/config.toml', `${own.replace('o3', 'o4')}\n${generated}`.replace(/\n/g, '\r\n'));
     expect(await stageAll(repo)).toMatchObject({ ok: true });
     expect(execFileSync('git', ['cat-file', 'blob', ':.codex/config.toml'], { cwd: repo, encoding: 'utf-8' })).toBe(own.replace('o3', 'o4'));
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('a link at a config path', () => {
+  type Content = 'link' | 'other' | 'own' | 'mixed' | 'generated' | 'none';
+  const FILES = { own: ONLY_MINE, mixed: BOTH, generated: ONLY_GENERATED };
+  const put = (content: Content) => {
+    fs.rmSync(path.join(repo, '.mcp.json'), { force: true });
+    if (content === 'link') fs.symlinkSync('shared.json', path.join(repo, '.mcp.json'));
+    else if (content === 'other') fs.symlinkSync('other.json', path.join(repo, '.mcp.json'));
+    else if (content !== 'none') write('.mcp.json', FILES[content]);
+  };
+  const shown = async () => (await getGitInfo(repo)).status.map((file) => `${file.status} ${file.path}`);
+  const uncommitted = async () => (await getBranchChanges(repo, 'work', true)).uncommitted;
+  /** What the index holds at the path. */
+  const indexed = (): string => {
+    const mode = git('ls-files', '--stage', '.mcp.json').split(' ')[0];
+    if (!mode) return 'none';
+    return mode === '120000' ? git('show', ':.mcp.json') : Object.keys(servers(':.mcp.json')).join();
+  };
+
+  // HEAD, index, worktree | what the status shows, what Stage all leaves in the index, what the status shows then
+  it.each<[Content, Content, Content, string[], string, string[]]>([
+    ['link', 'link', 'none', ['D'], 'none', ['D']],
+    ['link', 'none', 'none', ['D'], 'none', ['D']],
+    ['link', 'link', 'other', ['M'], 'other.json', ['M']],
+    ['link', 'link', 'own', ['T'], 'mine', ['T']],
+    ['link', 'link', 'mixed', ['T'], 'mine', ['TM']],
+    ['link', 'link', 'generated', ['T'], 'none', ['D']],
+    ['link', 'none', 'generated', ['D'], 'none', ['D']],
+    ['link', 'none', 'own', ['D', '??'], 'mine', ['T']],
+    ['link', 'none', 'link', ['D', '??'], 'shared.json', []],
+    ['link', 'other', 'other', ['M'], 'other.json', ['M']],
+    ['link', 'other', 'none', ['MD'], 'none', ['D']],
+    ['link', 'own', 'own', ['T'], 'mine', ['T']],
+    ['link', 'own', 'none', ['TD'], 'none', ['D']],
+    ['link', 'own', 'link', ['TT'], 'shared.json', []],
+    ['link', 'generated', 'generated', ['T'], 'none', ['D']],
+    ['own', 'own', 'link', ['T'], 'shared.json', ['T']],
+    ['own', 'link', 'link', ['T'], 'shared.json', ['T']],
+    ['own', 'link', 'none', ['TD'], 'none', ['D']],
+    ['own', 'link', 'own', ['TT'], 'mine', []],
+    ['own', 'none', 'link', ['D', '??'], 'shared.json', ['T']],
+    ['none', 'none', 'link', ['??'], 'shared.json', ['A']],
+    ['none', 'link', 'link', ['A'], 'shared.json', ['A']],
+    ['none', 'link', 'none', ['AD'], 'none', []],
+    ['none', 'link', 'other', ['AM'], 'other.json', ['A']],
+    ['none', 'link', 'own', ['AT'], 'mine', ['A']],
+    ['none', 'link', 'generated', ['AT'], 'none', []],
+    ['none', 'own', 'link', ['AT'], 'shared.json', ['A']],
+  ])('HEAD %s, index %s, worktree %s', async (head, index, work, before, staysStaged, after) => {
+    const rows = (codes: string[]) => codes.map((code) => `${code} .mcp.json`);
+    write('shared.json', ONLY_MINE); write('other.json', ONLY_MINE); put(head); commit('Start');
+    if (index !== head) { put(index); if (index === 'none') git('rm', '-q', '--cached', '.mcp.json'); else git('add', '.mcp.json'); }
+    put(work);
+    expect(await shown()).toEqual(rows(before));
+    expect(await uncommitted()).toBe(before.length);
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(indexed()).toBe(staysStaged);
+    expect(await shown()).toEqual(rows(after));
+    expect(await uncommitted()).toBe(after.length);
+    if (work === 'generated') expect(read('.mcp.json')).toBe(ONLY_GENERATED);
+  });
+
+  it('counts the lines of a link like git, and a file whose folder became a link as deleted', async () => {
+    write('shared.json', ONLY_MINE); put('link'); write('.codex/config.toml', 'model = "o3"\n'); commit('Start');
+    put('none');
+    expect(await getDiffNumstat(repo)).toEqual([{ path: '.mcp.json', added: 0, removed: 1, binary: false }]);
+    put('other');
+    expect(await getDiffNumstat(repo)).toEqual([{ path: '.mcp.json', added: 1, removed: 1, binary: false }]);
+    put('generated');
+    expect(await getDiffNumstat(repo)).toEqual([{ path: '.mcp.json', added: 0, removed: 1, binary: false }]);
+    put('link'); fs.symlinkSync('../shared.json', path.join(repo, '.codex/hooks.json'));
+    expect(await getDiffNumstat(repo)).toEqual([{ path: '.codex/hooks.json', added: 0, removed: 0, binary: false }]);
+    fs.renameSync(path.join(repo, '.codex'), path.join(base, 'codex')); fs.symlinkSync(path.join(base, 'codex'), path.join(repo, '.codex'));
+    expect(await shown()).toEqual(['D .codex/config.toml', '?? .codex']);
+    expect(await uncommitted()).toBe(2);
+    expect(await getDiffNumstat(repo)).toEqual([
+      { path: '.codex/config.toml', added: 0, removed: 1, binary: false },
+      { path: '.codex', added: 0, removed: 0, binary: false },
+    ]);
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(git('diff', '--cached', '--name-status', '--no-renames')).toBe('A\t.codex\nD\t.codex/config.toml');
+  });
+
+  it('refuses a file it can’t read in the link’s place, in the status as in Stage all', async () => {
+    write('shared.json', ONLY_MINE); put('link'); commit('Link');
+    fs.rmSync(path.join(repo, '.mcp.json')); write('.mcp.json', '{ "mcpServers": ');
+    const index = git('ls-files', '--stage');
+    await expect(getGitInfo(repo)).rejects.toThrow('JSON syntax');
+    expect(await stageAll(repo)).toMatchObject({ ok: false, message: expect.stringContaining('JSON syntax') });
+    expect(git('ls-files', '--stage')).toBe(index);
+  });
+
+  it('shows a link moved to another config path', async () => {
+    write('shared.json', ONLY_MINE); fs.symlinkSync('../shared.json', path.join(repo, 'link')); fs.mkdirSync(path.join(repo, '.github'));
+    fs.renameSync(path.join(repo, 'link'), path.join(repo, '.github/mcp.json')); commit('Link');
+    fs.mkdirSync(path.join(repo, 'app')); git('mv', '.github/mcp.json', 'app/.mcp.json');
+    expect(await shown()).toEqual(['R app/.mcp.json']);
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(await shown()).toEqual(['R app/.mcp.json']);
   });
 });
 
