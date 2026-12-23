@@ -338,14 +338,24 @@ const MAC_VERIFY_AND_REPLACE = [
   'rm -rf "$BACKUP"',
 ];
 
-function macScriptVars(appBundlePath: string, tmpExtract: string, downloadPath: string, scriptPath: string): string[] {
+/** A macOS script that waits for the app to exit, runs `find` to have the new bundle in NEW_APP, replaces the old one and cleans up. */
+function macUpdateScript(appBundlePath: string, tmpExtract: string, downloadPath: string, scriptPath: string, find: string[], after: string[] = []): string {
   return [
+    '#!/bin/bash',
+    'sleep 1',
     `APP=${shellEscape(appBundlePath)}`,
     'BACKUP="$APP.update-backup"',
     `EXTRACT=${shellEscape(tmpExtract)}`,
     `DOWNLOAD=${shellEscape(downloadPath)}`,
     `SCRIPT=${shellEscape(scriptPath)}`,
-  ];
+    ...find,
+    ...MAC_VERIFY_AND_REPLACE,
+    ...after,
+    'rm -rf "$EXTRACT"',
+    'rm -f "$DOWNLOAD"',
+    'rm -f "$SCRIPT"',
+    'exit 0',
+  ].join('\n');
 }
 
 /**
@@ -359,20 +369,8 @@ export function buildMacUpdateScript(
   downloadPath: string,
   scriptPath: string,
 ): string {
-  return [
-    '#!/bin/bash',
-    'sleep 1',
-    ...macScriptVars(appBundlePath, tmpExtract, downloadPath, scriptPath),
-    `NEW_APP=${shellEscape(newAppPath)}`,
-    ...MAC_FAIL_FN,
-    ...MAC_VERIFY_AND_REPLACE,
-    // A failed relaunch is not an update failure — the new bundle is in place
-    'open "$APP"',
-    'rm -rf "$EXTRACT"',
-    'rm -f "$DOWNLOAD"',
-    'rm -f "$SCRIPT"',
-    'exit 0',
-  ].join('\n');
+  // A failed relaunch is not an update failure — the new bundle is in place
+  return macUpdateScript(appBundlePath, tmpExtract, downloadPath, scriptPath, [`NEW_APP=${shellEscape(newAppPath)}`, ...MAC_FAIL_FN], ['open "$APP"']);
 }
 
 /**
@@ -388,10 +386,7 @@ export function buildMacQuitUpdateScript(
   tmpExtract: string,
   scriptPath: string,
 ): string {
-  return [
-    '#!/bin/bash',
-    'sleep 1',
-    ...macScriptVars(appBundlePath, tmpExtract, downloadPath, scriptPath),
+  return macUpdateScript(appBundlePath, tmpExtract, downloadPath, scriptPath, [
     ...MAC_FAIL_FN,
     // Extract the update archive; a failed or partial extraction aborts
     'rm -rf "$EXTRACT"',
@@ -399,12 +394,7 @@ export function buildMacQuitUpdateScript(
     'unzip -o -q "$DOWNLOAD" -d "$EXTRACT" || fail "could not extract update archive"',
     'NEW_APP=$(find "$EXTRACT" -maxdepth 1 -name "*.app" -print -quit)',
     'if [ -z "$NEW_APP" ]; then fail "no .app bundle in update archive"; fi',
-    ...MAC_VERIFY_AND_REPLACE,
-    'rm -rf "$EXTRACT"',
-    'rm -f "$DOWNLOAD"',
-    'rm -f "$SCRIPT"',
-    'exit 0',
-  ].join('\n');
+  ]);
 }
 
 function broadcastStatus(): void {
