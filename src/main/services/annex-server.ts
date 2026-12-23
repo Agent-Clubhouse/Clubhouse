@@ -3826,8 +3826,7 @@ function endShellClaim(id: string, exitCode: number): boolean {
   }
   const shellOwner = shellOwners.get(id);
   if (!shellOwner) return false;
-  shellOwners.delete(id);
-  shellReservations.delete(id);
+  releaseShell(id);
   safeSend(shellOwner, JSON.stringify({ type: 'pty:exit', payload: { agentId: id, exitCode } }));
   return true;
 }
@@ -3884,6 +3883,17 @@ function undetachShell(sessionId: string): DetachedShell | undefined {
   return detached;
 }
 
+/** The shell is no controller's any more. */
+function releaseShell(sessionId: string): void {
+  shellOwners.delete(sessionId);
+  shellReservations.delete(sessionId);
+}
+
+function endOwnedShell(sessionId: string): void {
+  releaseShell(sessionId);
+  ptyManager.killShell(sessionId);
+}
+
 function endDetachedShell(sessionId: string): void {
   if (undetachShell(sessionId)) ptyManager.killShell(sessionId);
 }
@@ -3897,9 +3907,7 @@ function endShellsOfPeer(fingerprint: string, incarnation?: string): void {
   }
   for (const [sessionId, owner] of [...shellOwners]) {
     if (!under(deviceOf(owner))) continue;
-    shellOwners.delete(sessionId);
-    shellReservations.delete(sessionId);
-    ptyManager.killShell(sessionId);
+    endOwnedShell(sessionId);
   }
   for (const [key, tombstone] of [...shellTombstones]) {
     if (under(tombstone.device)) shellTombstones.delete(key);
@@ -3937,8 +3945,7 @@ function detachShellsFor(ws: WebSocket, code?: number): void {
   const keep = !!device && !!wss && code !== PEER_REVOKED_CLOSE_CODE && deviceStillAllowed(device);
   for (const [sessionId, owner] of [...shellOwners]) {
     if (owner !== ws) continue;
-    shellOwners.delete(sessionId);
-    shellReservations.delete(sessionId);
+    releaseShell(sessionId);
     if (keep && ptyManager.isRunning(sessionId)) detachShell(sessionId, device!);
     else ptyManager.killShell(sessionId);
   }
@@ -4072,9 +4079,7 @@ async function handleReattachShellWs(ws: WebSocket, payload: Record<string, unkn
       const held = shellOwners.get(sessionId);
       if (sameDevice(detachedShells.get(sessionId)?.device ?? null, device)) endDetachedShell(sessionId);
       else if (held && sameDevice(deviceOf(held), device)) {
-        shellOwners.delete(sessionId);
-        shellReservations.delete(sessionId);
-        ptyManager.killShell(sessionId);
+        endOwnedShell(sessionId);
       }
     }
     sendReattachError(ws, 'authorization_revoked', sessionId);
@@ -4122,9 +4127,7 @@ async function handleReattachShellWs(ws: WebSocket, payload: Record<string, unkn
   if (!controlStillAllowed(ws)) {
     // Revoked after the claim: the shell ends, as every shell of a removed pairing does.
     if (current) {
-      shellOwners.delete(sessionId);
-      shellReservations.delete(sessionId);
-      ptyManager.killShell(sessionId);
+      endOwnedShell(sessionId);
     }
     sendReattachError(ws, 'authorization_revoked', sessionId);
     return;
@@ -4138,8 +4141,7 @@ async function handleReattachShellWs(ws: WebSocket, payload: Record<string, unkn
   if (ws.readyState !== WebSocket.OPEN) return;
   if (!snapshot) {
     // Back to waiting for its device, with the time it had left.
-    shellOwners.delete(sessionId);
-    shellReservations.delete(sessionId);
+    releaseShell(sessionId);
     detachShell(sessionId, device, deadline);
     sendReattachError(ws, failure, sessionId);
     return;
@@ -4297,8 +4299,7 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
     if (namesAgentNow() || projectsNow.pending || projectsNow.generation !== projects.generation) throw new Error('session_in_use');
     // A terminal started under the id while this one waited (a local one, say) is left alone, and not claimed.
     if (!wasRunning && ptyManager.isRunning(sessionId)) {
-      shellOwners.delete(sessionId);
-      shellReservations.delete(sessionId);
+      releaseShell(sessionId);
       throw new Error('session_in_use');
     }
   };
@@ -4306,8 +4307,7 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
     await ptyManager.spawnShell(sessionId, cwd, { beforeSpawn });
   } catch (err) {
     if (shellOwners.get(sessionId) === ws && shellReservations.get(sessionId) === reservation && !ptyManager.isRunning(sessionId)) {
-      shellOwners.delete(sessionId);
-      shellReservations.delete(sessionId);
+      releaseShell(sessionId);
     }
     sendPtyError(ws, op, err instanceof Error ? err.message : 'spawn_failed', { sessionId });
     return;
@@ -4316,8 +4316,7 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
     // The controller left while the shell started; its close handler ran too early to end it.
     const current = shellOwners.get(sessionId);
     if (current === undefined || current === ws) {
-      shellOwners.delete(sessionId);
-      shellReservations.delete(sessionId);
+      releaseShell(sessionId);
       // Its close handler may have detached it: never acked, it isn't the phone's to reattach.
       undetachShell(sessionId);
       ptyManager.killShell(sessionId);
@@ -4342,9 +4341,7 @@ function handleCloseShellWs(ws: WebSocket, payload: Record<string, unknown>): vo
     sendPtyError(ws, 'pty:close', 'session_not_found', typeof sessionId === 'string' ? { sessionId } : {});
     return;
   }
-  shellOwners.delete(sessionId);
-  shellReservations.delete(sessionId);
-  ptyManager.killShell(sessionId);
+  endOwnedShell(sessionId);
   safeSend(ws, JSON.stringify({ type: 'pty:close:ack', payload: { sessionId } }));
 }
 
@@ -11484,9 +11481,7 @@ export function stop(): void {
   for (const sessionId of [...detachedShells.keys()]) endDetachedShell(sessionId);
   shellTombstones.clear();
   for (const sessionId of [...shellOwners.keys()]) {
-    shellOwners.delete(sessionId);
-    shellReservations.delete(sessionId);
-    ptyManager.killShell(sessionId);
+    endOwnedShell(sessionId);
   }
 
   // Close all WebSocket clients
@@ -12364,6 +12359,14 @@ export function disconnectPeer(fingerprint: string): void {
 /** Close code for a peer whose pairing was removed; reconnecting gets 401 peer_not_paired. */
 export const PEER_REVOKED_CLOSE_CODE = 4401;
 
+/** Ends the voice calls, shells and connections of a device no longer paired. */
+function cutOffPeer(fingerprint: string): void {
+  voiceDeviceEnded(fingerprint);
+  endShellsOfPeer(fingerprint);
+  closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
+  networkChannel.closeFor(fingerprint);
+}
+
 /**
  * Remove a pairing. The entry goes first, so any reconnect (REST or WebSocket)
  * is refused with 401 peer_not_paired, then its open sockets close.
@@ -12380,10 +12383,7 @@ export function revokePeer(fingerprint: string): boolean {
   loggedRefusals.delete(fingerprint);
   // What it fetched whole was for this pairing: pairing again starts over (#2731).
   forgetReviewedBy(fingerprint);
-  voiceDeviceEnded(fingerprint);
-  endShellsOfPeer(fingerprint);
-  closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
-  networkChannel.closeFor(fingerprint);
+  cutOffPeer(fingerprint);
   appLog('core:annex', 'info', 'Peer pairing removed', { meta: { fingerprint, removed } });
   return removed;
 }
@@ -12410,10 +12410,7 @@ export function endConnectionsOfEndedPairing(fingerprint: string, incarnation: s
   }
   if (mobileSessionPeers.has(fingerprint)) return;
   awaitingFirstConnection.delete(fingerprint);
-  voiceDeviceEnded(fingerprint);
-  endShellsOfPeer(fingerprint);
-  closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
-  networkChannel.closeFor(fingerprint);
+  cutOffPeer(fingerprint);
 }
 onPairingRetired((ended) => {
   // Only Reset Annex says every pairing ended, and it stops this server first: no connection is left to end.
@@ -12445,10 +12442,7 @@ export function revokeAllPeers(): void {
     awaitingFirstConnection.clear();
     loggedRefusals.clear();
     for (const fingerprint of fingerprints) {
-      voiceDeviceEnded(fingerprint);
-      endShellsOfPeer(fingerprint);
-      closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
-      networkChannel.closeFor(fingerprint);
+      cutOffPeer(fingerprint);
     }
   }
 }
