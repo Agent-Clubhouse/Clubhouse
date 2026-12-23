@@ -2,17 +2,10 @@
  * This seam accepts refs or bytes only; it never accepts a filesystem path or URL. */
 import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_TYPES, CHAT_MEDIA_TYPES, isMediaRef, sentFileName, sniffMediaType } from '../../shared/chat';
 import { MOBILE_CONTENT_MAX_BASE64, MOBILE_CONTENT_MAX_BYTES } from '../../shared/annex-binary-limits';
+import type { ChatFilesTransport } from './annex-chat-files';
 
-export interface ChatImageRequest {
-  method: 'GET' | 'POST';
-  path: string;
-  body?: Buffer;
-  headers?: Record<string, string>;
-  timeoutMs: number;
-  maxResponseBytes: number;
-}
-export interface ChatImageResponse { status: number; body: Buffer }
-export type ChatImageTransport = (machine: string, input: ChatImageRequest) => Promise<ChatImageResponse>;
+export type ChatImageTransport = ChatFilesTransport;
+type ChatImageResponse = Awaited<ReturnType<ChatFilesTransport>>;
 export interface RemoteImageUpload { attachmentId: string; mimeType: string; bytes: number }
 export interface RemoteFileUpload { attachmentId: string; kind: 'file'; name: string; mimeType: string; bytes: number }
 const METADATA_MAX_BYTES = 64 * 1024;
