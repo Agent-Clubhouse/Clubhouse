@@ -53,6 +53,20 @@ afterEach(() => {
 });
 
 describe('killStructuredChild', () => {
+  it.each([
+    ["can't start", () => { mockExecFile.mockImplementationOnce(() => { throw new Error('spawn taskkill ENOENT'); }); }],
+    ['fails', () => taskkillFinishes(new Error('access denied'))],
+  ])('on win32 kills the child itself at once when taskkill %s', async (_case, arrange) => {
+    setPlatform('win32');
+    arrange();
+    const child = fakeChild();
+    const stopping = killStructuredChild(asChild(child));
+    // Before any await: a caller that is quitting doesn't wait for the promise.
+    expect(child.kill.mock.calls).toEqual([['SIGTERM']]);
+    await stopping;
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
   it('on POSIX kills the owned group and finishes descendant cleanup on parent exit', async () => {
     setPlatform('darwin');
     const signal = vi.spyOn(process, 'kill').mockReturnValue(true);

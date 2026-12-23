@@ -249,6 +249,16 @@ export function ownStructuredChildTree(child: ChildProcess, startedAt: number): 
   });
 }
 
+/** `done` runs at once when taskkill can't start, so a caller's fallback isn't delayed. */
+function runTaskkill(pid: number, timeout: number, done: (error?: unknown) => void): void {
+  try {
+    childProcess.execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout }, (error) => done(error ?? undefined));
+  } catch (error) {
+    // telemetry-exempt: the caller handles a taskkill that can't start like one that fails.
+    done(error);
+  }
+}
+
 function taskkillTree(pid: number, timeout = TASKKILL_TIMEOUT_MS, context?: { attempt?: number; nodeIndex?: number }): Promise<void> {
   const startedAt = performance.now();
   const details = (): WindowsTreeCleanupDetails => ({
@@ -257,13 +267,7 @@ function taskkillTree(pid: number, timeout = TASKKILL_TIMEOUT_MS, context?: { at
     nodeIndex: context?.nodeIndex ?? 0,
   });
   return new Promise((resolve, reject) => {
-    try {
-      childProcess.execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout },
-        (error) => error ? reject(windowsCleanupError('taskkill', error, details())) : resolve());
-    } catch (error) {
-      // telemetry-exempt: taskkill failures reject the returned cleanup promise.
-      reject(windowsCleanupError('taskkill', error, details()));
-    }
+    runTaskkill(pid, timeout, (error) => error ? reject(windowsCleanupError('taskkill', error, details())) : resolve());
   });
 }
 
@@ -535,6 +539,11 @@ export function killStructuredChild(child: ChildProcess, opts: { endStdin?: bool
     return Promise.resolve();
   }
 
-  // telemetry-exempt: a failed or unavailable taskkill falls back to killing the child itself.
-  return taskkillTree(child.pid).catch(() => { if (!hasExited(child)) child.kill('SIGTERM'); });
+  const pid = child.pid;
+  return new Promise((resolve) => {
+    runTaskkill(pid, TASKKILL_TIMEOUT_MS, (error) => {
+      if (error && !hasExited(child)) child.kill('SIGTERM');
+      resolve();
+    });
+  });
 }
