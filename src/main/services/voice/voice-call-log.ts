@@ -437,22 +437,17 @@ export class CallTranscriptRecorder {
  * The voice service's whole hook: follow a session, and at its end hand the
  * call to the listeners on a later tick, so the end path does no work for
  * it. Storage redacts the call once (redactCallLog) before it is written or
- * shown to the summary helper. Neither callback throws. `startedAt` is the
- * start the log will carry, so the call's memory page can be named before it
- * ends.
+ * shown to the summary helper. Neither callback throws.
  */
 export function followCall(callId: string): {
-  startedAt: string;
   onEvent: (event: VoiceEvent) => void;
   onEnded: (reason: string) => void;
   setUnspokenUpdates: (count: number) => void;
   setHandoffContext: (context: { openRequestIds?: readonly string[]; unspokenTellUserUpdates?: readonly string[] } | undefined) => void;
 } {
-  const now = deps.now();
-  const recorder = deps.enabled() ? new CallTranscriptRecorder(callId, now) : null;
+  const recorder = deps.enabled() ? new CallTranscriptRecorder(callId) : null;
   if (recorder) live.set(callId, recorder);
   return {
-    startedAt: now.toISOString(),
     onEvent: (event) => { recorder?.onEvent(event); },
     setUnspokenUpdates: (count) => { recorder?.setUnspokenUpdates(count); },
     setHandoffContext: (context) => { recorder?.setHandoffContext(context); },

@@ -40,7 +40,7 @@
 import type { ChatEvent, ToolKind } from '../../../shared/chat';
 import { appLog } from '../log-service';
 import { VOICE_ANSWER_MAX_CHARS, type VoiceAnswerKind, type VoiceBackendSession, type VoiceEvent } from './backend';
-import type { DispatcherRole, PersonWaitingItem, PersonWaitingSnapshot, VoiceCallRef, VoiceChannelUpdate, VoiceDispatcherPort, VoiceSendOutcome } from './dispatcher-port';
+import type { DispatcherRole, PersonWaitingItem, PersonWaitingSnapshot, VoiceChannelUpdate, VoiceDispatcherPort, VoiceSendOutcome } from './dispatcher-port';
 import type { ConsentArbiter } from './consent-arbiter';
 
 const NS = 'voice:bridge';
@@ -170,8 +170,6 @@ export interface VoiceBridgeOptions {
   clearTimer?: (handle: unknown) => void;
   /** Monotonic milliseconds, for spacing progress lines. */
   now?: () => number;
-  /** The call, as its log names it: the transcript header points at its memory page. */
-  call?: VoiceCallRef;
   /**
    * Voice approvals (consent-arbiter.ts): its question is said at the end of
    * the next line, in place of NEEDS_YOU_LINE, or at once when it can be. The
@@ -305,9 +303,9 @@ function outcomeLine(kind: Exclude<VoiceSendOutcome['kind'], 'sent'>): string {
 }
 
 export class VoiceDispatcherBridge {
+  /** What the person said since the last delegation, or since the voice last spoke. */
   private heard = '';
   private heardComplete = false;
-  private said = '';
   private readonly queue: Delegation[] = [];
   private readonly offs: Array<() => void> = [];
   private stopped = false;
@@ -360,7 +358,6 @@ export class VoiceDispatcherBridge {
   private readonly log: typeof appLog;
   private readonly endCall?: (delegationId: string, request: string) => boolean | string;
   private readonly screen?: (delegationId: string, words: string) => boolean | Promise<boolean>;
-  private readonly call: VoiceCallRef | undefined;
   private readonly consent: VoiceBridgeOptions['consent'];
   private readonly consentDelivery: VoiceBridgeOptions['consentDelivery'];
   private readonly onPendingUpdates: VoiceBridgeOptions['onPendingUpdates'];
@@ -379,7 +376,6 @@ export class VoiceDispatcherBridge {
     this.log = options.log ?? appLog;
     this.endCall = options.endCall;
     this.screen = options.screen;
-    this.call = options.call;
     this.consent = options.consent;
     this.consentDelivery = options.consentDelivery;
     this.onPendingUpdates = options.onPendingUpdates;
@@ -495,10 +491,6 @@ export class VoiceDispatcherBridge {
     this.askedTurns.clear();
     this.coordinatorAsking = false;
     this.announcedWaitingKeys.clear();
-    // In the order spoken: the person's words came before the model's reply when heardComplete.
-    if (this.heardComplete) await this.flushHeard();
-    await this.flushSaid();
-    await this.flushHeard();
   }
 
   private onVoiceEvent(event: VoiceEvent): void {
@@ -506,15 +498,11 @@ export class VoiceDispatcherBridge {
     switch (event.type) {
       case 'transcript':
         if (event.speaker === 'person') {
-          // The person starts again after the voice model spoke: earlier words
-          // that went to nobody are noted, then what the model said, in the
-          // order they were spoken (the words came first when heardComplete).
-          if (this.heardComplete) void this.flushHeard();
-          if (this.said) void this.flushSaid();
+          // The person starts again after the voice model spoke: earlier words went to nobody.
+          if (this.heardComplete) this.takeHeard();
           this.heard += event.delta;
         } else {
           if (this.heard) this.heardComplete = true;
-          this.said += event.delta;
           this.outputForDelivery = `${this.outputForDelivery}${event.delta}`.slice(-32_000);
           this.outputChars += event.delta.length;
           const plain = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -542,14 +530,11 @@ export class VoiceDispatcherBridge {
   private delegate(delegationId: string): void {
     // The words were the person's answer to a voice-approval question: never passed on as a request.
     if (this.consent?.takeAnsweredDelegation()) {
-      this.heard = '';
-      this.heardComplete = false;
+      this.takeHeard();
       this.answerTaken(delegationId);
       return;
     }
-    const heard = this.heard.trim();
-    this.heard = '';
-    this.heardComplete = false;
+    const heard = this.takeHeard();
     // Hanging up by voice: a consumed delegation is dropped here; nothing is sent, queued or answered for it.
     const handled = this.endCall?.(delegationId, heard);
     if (handled === true) return;
@@ -580,13 +565,11 @@ export class VoiceDispatcherBridge {
       for (const id of checking.deliveryIds) this.unspokenDeliveries.delete(id);
     }
     d.timer = this.setTimer(() => this.finish(d, NO_ANSWER_LINE), this.timeoutMs);
-    // What the voice model said so far is noted before the words go, and each send waits for the one before it.
-    const said = this.takeSaid();
-    this.sendChain = this.sendChain.then(() => this.send(d, said));
+    // Each send waits for the one before it.
+    this.sendChain = this.sendChain.then(() => this.send(d));
   }
 
-  private async send(d: Delegation, said: string): Promise<void> {
-    if (said) await this.note('said', said);
+  private async send(d: Delegation): Promise<void> {
     if (this.stopped || !this.queue.includes(d)) return;
     if (!d.request) { this.finish(d, NOT_HEARD_LINE); return; }
     let outcome: VoiceSendOutcome;
@@ -1154,30 +1137,10 @@ export class VoiceDispatcherBridge {
     }
   }
 
-  private takeSaid(): string {
-    const text = this.said.trim();
-    this.said = '';
-    return text;
-  }
-
-  private async flushSaid(): Promise<void> {
-    const text = this.takeSaid();
-    if (text) await this.note('said', text);
-  }
-
-  private async flushHeard(): Promise<void> {
+  private takeHeard(): string {
     const text = this.heard.trim();
     this.heard = '';
     this.heardComplete = false;
-    if (text) await this.note('heard', text);
-  }
-
-  private async note(kind: 'said' | 'heard', text: string): Promise<void> {
-    try {
-      await this.port.addVoiceNote(kind, text, this.call);
-    } catch (err) {
-      // telemetry-exempt: a lost transcript note is logged by kind; the conversation goes on.
-      this.log(NS, 'warn', 'Voice note could not be added to the Dispatcher chat', { meta: { kind: err instanceof Error ? err.name : typeof err } });
-    }
+    return text;
   }
 }

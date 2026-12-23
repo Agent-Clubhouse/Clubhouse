@@ -141,22 +141,24 @@ export function voiceSettingsState(): VoiceSettingsState {
     disclosureAccepted: isVoiceDisclosureAccepted(disclosureContextForBackend(selected.info)),
     provider: selected.info.id,
     providers: available.map(({ info }) => {
-      const pricingMode = resolveVoicePricingMode(info);
+      const common = {
+        id: info.id,
+        label: info.label,
+        provider: info.provider,
+        pricingMode: resolveVoicePricingMode(info),
+        activePerMin: info.activePerMin,
+        keySource: { ...info.keySource },
+        voices: info.voices,
+        defaultVoice: info.defaultVoice,
+        voice: selectedVoice(info),
+      };
       if (info.id === AZURE_VOICE_LIVE_PROVIDER_ID) {
         const authStatus: VoiceAzureAuthStatus = lastAzureSignInCheck ?? getObservedAzureAuthStatus() ?? 'ready';
         return {
-          id: info.id,
-          label: info.label,
-          provider: info.provider,
-          pricingMode,
-          activePerMin: info.activePerMin,
-          keySource: { ...info.keySource },
+          ...common,
           // Entra auth is verified at call start (or on explicit check); endpoint must be valid first.
           key: azureHostValid && authStatus === 'ready' ? 'found' : 'missing',
-          voices: info.voices,
-          defaultVoice: info.defaultVoice,
           supportsPreview: false,
-          voice: selectedVoice(info),
           azureEndpoint,
           ...(choices.azureTenantId ? { azureTenantId: choices.azureTenantId } : {}),
           azureAuthStatus: authStatus,
@@ -166,20 +168,12 @@ export function voiceSettingsState(): VoiceSettingsState {
         };
       }
       return {
-        id: info.id,
-        label: info.label,
-        provider: info.provider,
-        pricingMode,
-        activePerMin: info.activePerMin,
-        keySource: { ...info.keySource },
+        ...common,
         // Only the variable the credentials module reads is known; any other reads as missing.
         key: info.keySource.source === 'env' && keyStatus.keySource.source === 'env' && keyStatus.keySource.name === info.keySource.name
           ? keyStatus.key
           : 'missing',
-        voices: info.voices,
-        defaultVoice: info.defaultVoice,
         supportsPreview: info.supportsOpeningPrompt === true,
-        voice: selectedVoice(info),
         supportsSample: info.supportsOpeningPrompt === true,
         pairedDevicesUnavailable: false,
       };

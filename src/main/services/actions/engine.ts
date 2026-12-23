@@ -339,16 +339,17 @@ const BOARD_DETAILS: ReadonlySet<string> = new Set((['group_project.message_post
 /** State kept per action, dropped with the action. */
 const PER_ACTION_STATE = ['lastFiredDate', 'throttleStarts', 'hourlyStarts', 'idleFiredAt'] as const;
 
-function copyState(state: EngineState): EngineState {
-  return {
-    ...state, nextAt: { ...state.nextAt }, waits: state.waits.map((wait) => ({ ...wait })),
-    ...(state.offlineDevices && { offlineDevices: Object.fromEntries(Object.entries(state.offlineDevices).map(([id, stretch]) => [id, { ...stretch, notifiedActionIds: [...stretch.notifiedActionIds] }])) }),
-    ...(state.lastFiredDate && { lastFiredDate: { ...state.lastFiredDate } }),
-    ...(state.throttleStarts && { throttleStarts: Object.fromEntries(Object.entries(state.throttleStarts).map(([id, times]) => [id, [...times]])) }),
-    ...(state.hourlyStarts && { hourlyStarts: Object.fromEntries(Object.entries(state.hourlyStarts).map(([id, times]) => [id, [...times]])) }),
-    ...(state.idleFiredAt && { idleFiredAt: { ...state.idleFiredAt } }),
-  };
-}
+/** How a message that didn't arrive ends its run. Of several, the one with the highest rank does. */
+interface DeliveryLoss { outcome: 'uncertain' | 'expired' | 'cancelled'; code: RunReasonCode; rank: number }
+
+/** What a queued message's settlement says on its step, and for one that didn't arrive, what it does to the run. */
+const SETTLED_DELIVERY: Record<ActionQueueSettlement, { detail: string; loss?: DeliveryLoss }> = {
+  delivered: { detail: 'Delivered the queued message' },
+  uncertain: { detail: 'Delivery could not be confirmed', loss: { outcome: 'uncertain', code: 'delivery_uncertain', rank: 3 } },
+  expired: { detail: 'Queued message expired before delivery', loss: { outcome: 'expired', code: 'delivery_expired', rank: 2 } },
+  replaced: { detail: 'Queued message replaced by a newer message from this action', loss: { outcome: 'cancelled', code: 'delivery_replaced', rank: 1 } },
+  dropped: { detail: 'Queued message dropped before delivery', loss: { outcome: 'cancelled', code: 'delivery_dropped', rank: 1 } },
+};
 
 // ── Event matching ──────────────────────────────────────────────────────────
 
@@ -515,7 +516,7 @@ export class ActionsEngine {
     this.suspendedAt = null;
     const loaded = this.deps.storage.load();
     for (const a of loaded.actions) this.actions.set(a.id, a);
-    this.state = copyState(loaded.state);
+    this.state = structuredClone(loaded.state);
     for (const field of PER_ACTION_STATE) {
       const byAction = this.state[field];
       for (const id of Object.keys(byAction ?? {})) {
@@ -1142,7 +1143,7 @@ export class ActionsEngine {
   /** The state as it is now, detached from later changes. */
   private snapshotState(): EngineState {
     this.trimHourlyStarts();
-    return copyState(this.state);
+    return structuredClone(this.state);
   }
 
   /** Drop starts the hourly limit no longer counts, so the saved file doesn't grow. */
@@ -2211,7 +2212,12 @@ export class ActionsEngine {
 
     let failure: string | undefined;
     let failureCode: RunReasonCode | undefined;
-    let deliveryLoss: { outcome: 'uncertain' | 'expired' | 'cancelled'; reason: string; code: RunReasonCode } | undefined;
+    let deliveryLoss: DeliveryLoss & { reason: string } | undefined;
+    const observeRun = (endedAt: number, why: { reason?: string; reasonCode?: RunReasonCode }) => this.observe(action, {
+      type: 'run', outcome: run.outcome, trigger: trigger.kind, steps: run.steps.length,
+      stepResults: run.steps.map((s) => ({ kind: s.kind, outcome: s.outcome })),
+      chainDepth: chain.length, durationMs: endedAt - run.startedAt, ...why,
+    });
     // What it watches is checked again on every run too: a mechanical failure, like a step.
     const sourceRefused = this.deps.rights.checkSource(action.owner, action.trigger, this.deletionWitnessFor(trigger));
     if (sourceRefused) {
@@ -2255,34 +2261,15 @@ export class ActionsEngine {
         if (!receipt) return;
         receipt.delivery = delivery;
         if (meta?.attemptId && !receipt.attemptId) receipt.attemptId = meta.attemptId;
-        receipt.detail = delivery === 'delivered' ? 'Delivered the queued message'
-          : delivery === 'uncertain' ? 'Delivery could not be confirmed'
-            : delivery === 'expired' ? 'Queued message expired before delivery'
-              : delivery === 'replaced' ? 'Queued message replaced by a newer message from this action'
-                : 'Queued message dropped before delivery';
+        const { detail, loss } = SETTLED_DELIVERY[delivery];
+        receipt.detail = detail;
         run.deliveryUpdatedAt = this.now();
-        if (delivery !== 'delivered') {
-          const nextLoss: { outcome: 'uncertain' | 'expired' | 'cancelled'; reason: string; code: RunReasonCode } = delivery === 'uncertain'
-            ? { outcome: 'uncertain', reason: receipt.detail, code: 'delivery_uncertain' }
-            : delivery === 'expired'
-              ? { outcome: 'expired', reason: receipt.detail, code: 'delivery_expired' }
-              : {
-                outcome: 'cancelled',
-                reason: receipt.detail,
-                code: delivery === 'replaced' ? 'delivery_replaced' : 'delivery_dropped',
-              };
-          const rank = (outcome: 'uncertain' | 'expired' | 'cancelled') => (outcome === 'uncertain' ? 3 : outcome === 'expired' ? 2 : 1);
-          if (!deliveryLoss || rank(nextLoss.outcome) > rank(deliveryLoss.outcome)) {
-            deliveryLoss = nextLoss;
-          }
+        if (loss) {
+          if (!deliveryLoss || loss.rank > deliveryLoss.rank) deliveryLoss = { ...loss, reason: detail };
           if (run.outcome !== 'running' && run.outcome !== 'failed') {
             run.outcome = deliveryLoss.outcome;
             run.reason = deliveryLoss.reason;
-            this.observe(action, {
-              type: 'run', outcome: run.outcome, trigger: trigger.kind, steps: run.steps.length,
-              stepResults: run.steps.map((s) => ({ kind: s.kind, outcome: s.outcome })),
-              chainDepth: chain.length, durationMs: this.now() - run.startedAt, reasonCode: deliveryLoss.code,
-            });
+            observeRun(this.now(), { reasonCode: deliveryLoss.code });
           }
         }
         if (!hidden) this.deps.history.put({ ...run, steps: [...run.steps] });
@@ -2317,14 +2304,7 @@ export class ActionsEngine {
     if (failure) run.reason = failure;
     else if (deliveryLoss) run.reason = deliveryLoss.reason;
     if (!hidden) this.deps.history.put({ ...run, steps: [...run.steps] });
-    this.observe(action, {
-      type: 'run',
-      outcome: run.outcome,
-      trigger: trigger.kind,
-      steps: run.steps.length,
-      stepResults: run.steps.map((s) => ({ kind: s.kind, outcome: s.outcome })),
-      chainDepth: chain.length,
-      durationMs: run.endedAt - run.startedAt,
+    observeRun(run.endedAt, {
       ...(failure && { reason: failure }),
       ...((failureCode ?? deliveryLoss?.code) && { reasonCode: failureCode ?? deliveryLoss?.code }),
     });

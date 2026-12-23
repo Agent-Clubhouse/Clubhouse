@@ -69,7 +69,6 @@ vi.mock('../annex-client', () => ({ answerRemoteGrantRequest: grantAnswers.answe
 
 import { createDispatcherPort } from './dispatcher-port';
 import { requestVoiceCallContext, VOICE_CONTEXT_WAIT_MS } from './voice-call-context';
-import { callLogPage } from '../dispatcher/dispatcher-memory-calls';
 import {
   CHECKING_LINE, DELEGATION_TIMEOUT_MS, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE,
   NEWS_INTRO, NEWS_ITEM_MAX_CHARS, NEWS_MAX_ITEMS,
@@ -550,17 +549,6 @@ describe('the Dispatcher round trip', () => {
     await bridge.stop();
     expect(coordinator.sendMessage).toHaveBeenCalledTimes(1);
     expectNothingAnswered();
-  });
-
-  it('does not queue call context from live talk even when the call page is known', async () => {
-    const call = { callId: 'live_9', startedAt: new Date(2026, 11, 7, 18, 10).toISOString() };
-    const bridge = startBridge({ call });
-    live.hear('hi there');
-    live.say('Hello.');
-    await bridge.stop();
-    const page = callLogPage(call);
-    expect(page).toMatch(/^calls\/2026-12-07-1810-live.9\.md$/);
-    expect(chat.addVoiceCallContext).not.toHaveBeenCalled();
   });
 
   it('on stop, queues no live talk in chat and listens no more', async () => {
@@ -1313,7 +1301,7 @@ describe('speakable', () => {
 
 describe('the port voice holds', () => {
   it('has only the reviewed members (the interface is pinned in voice-approval-boundary.test.ts)', () => {
-    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'chatAgentId', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'registerVoiceCallSink', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
+    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['available', 'chatAgentId', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'registerVoiceCallSink', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
   });
 
   it("says the Dispatcher's configured name, read from the Dispatcher service", () => {

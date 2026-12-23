@@ -49,8 +49,18 @@ export interface VoiceUsageStore {
   save(usage: VoiceDayUsage): void;
 }
 
+/** Whose usage this is, and at which price; what is left out is GPT-Live's. */
+export interface VoicePricing {
+  /** Which provider this usage belongs to (defaults to 'gpt-live'). */
+  providerId?: string;
+  /** Explicit pricing mode for display. Non-per-minute modes never compute $0 or use GPT-Live rates. */
+  pricingMode?: VoicePricingMode;
+  activePerMin?: number | null;
+  standbyPerMin?: number | null;
+}
+
 /** What a meter needs; tests give fake clocks and an in-memory store. */
-export interface VoiceUsageDeps {
+export interface VoiceUsageDeps extends VoicePricing {
   /** Monotonic milliseconds, for every duration. */
   elapsed?: () => number;
   /** Wall-clock milliseconds, only for which local day it is. */
@@ -66,12 +76,6 @@ export interface VoiceUsageDeps {
    * Reset via noteActivity() whenever speech, transcript, or delegation occurs.
    */
   inactivityEndMinutes?: number;
-  /** Which provider this usage belongs to (defaults to 'gpt-live'). */
-  providerId?: string;
-  /** Explicit pricing mode for display. Non-per-minute modes never compute $0 or use GPT-Live rates. */
-  pricingMode?: VoicePricingMode;
-  activePerMin?: number | null;
-  standbyPerMin?: number | null;
 }
 
 /** Counts are saved at least this often while a session runs. */
@@ -123,17 +127,17 @@ export function secondsForProvider(usage: VoiceDayUsage, providerId: string = DE
 
 export function usageForDisplay(
   usage: VoiceDayUsage,
-  pricing?: { providerId?: string; pricingMode?: VoicePricingMode; activePerMin?: number | null; standbyPerMin?: number | null },
+  pricing: VoicePricing = {},
 ): VoiceUsageToday {
-  const providerId = pricing?.providerId ?? DEFAULT_PROVIDER_ID;
+  const providerId = pricing.providerId ?? DEFAULT_PROVIDER_ID;
   const bucket = secondsForProvider(usage, providerId);
   const minutes = (bucket.activeSeconds + bucket.standbySeconds) / 60;
-  const mode = pricing?.pricingMode;
+  const mode = pricing.pricingMode;
   if (mode === 'token' || mode === 'unknown') {
     return { minutes, dollars: null, pricingMode: mode };
   }
-  const activeRate = pricing?.activePerMin !== undefined ? pricing.activePerMin : VOICE_BACKEND.activePerMin;
-  const standbyRate = pricing?.standbyPerMin !== undefined ? pricing.standbyPerMin : VOICE_BACKEND.standbyPerMin;
+  const activeRate = pricing.activePerMin !== undefined ? pricing.activePerMin : VOICE_BACKEND.activePerMin;
+  const standbyRate = pricing.standbyPerMin !== undefined ? pricing.standbyPerMin : VOICE_BACKEND.standbyPerMin;
   if (typeof activeRate !== 'number' || !Number.isFinite(activeRate) || typeof standbyRate !== 'number' || !Number.isFinite(standbyRate)) {
     return { minutes, dollars: null, pricingMode: 'unknown' };
   }
@@ -219,10 +223,7 @@ function cloneDay(usage: VoiceDayUsage): VoiceDayUsage {
 
 /** Today's stored use for a provider (defaults to GPT-Live), when no call is running. */
 export function readVoiceUsageToday(deps: VoiceUsageDeps = {}): VoiceUsageToday {
-  const pricing = deps.providerId !== undefined || deps.pricingMode !== undefined || deps.activePerMin !== undefined || deps.standbyPerMin !== undefined
-    ? { providerId: deps.providerId, pricingMode: deps.pricingMode, activePerMin: deps.activePerMin, standbyPerMin: deps.standbyPerMin }
-    : undefined;
-  return usageForDisplay(storedDay(deps.store ?? usageStore(), (deps.now ?? Date.now)()), pricing);
+  return usageForDisplay(storedDay(deps.store ?? usageStore(), (deps.now ?? Date.now)()), deps);
 }
 
 /**
@@ -239,7 +240,7 @@ export class VoiceUsageMeter {
   private readonly standbyEndMs: number;
   private readonly inactivityEndMs: number | null;
   private readonly providerId: string;
-  private readonly pricing?: { providerId?: string; pricingMode?: VoicePricingMode; activePerMin?: number | null; standbyPerMin?: number | null };
+  private readonly pricing: VoicePricing;
   private mode: 'active' | 'standby' = 'active';
   /** Monotonic time the seconds were last counted up to. */
   private since = 0;
@@ -267,14 +268,7 @@ export class VoiceUsageMeter {
       ? deps.inactivityEndMinutes * 60_000
       : null;
     this.providerId = deps.providerId && PROVIDER_ID_RE.test(deps.providerId) ? deps.providerId : DEFAULT_PROVIDER_ID;
-    if (deps.providerId !== undefined || deps.pricingMode !== undefined || deps.activePerMin !== undefined || deps.standbyPerMin !== undefined) {
-      this.pricing = {
-        providerId: this.providerId,
-        pricingMode: deps.pricingMode,
-        activePerMin: deps.activePerMin,
-        standbyPerMin: deps.standbyPerMin,
-      };
-    }
+    this.pricing = { providerId: this.providerId, pricingMode: deps.pricingMode, activePerMin: deps.activePerMin, standbyPerMin: deps.standbyPerMin };
   }
 
   start(): void {

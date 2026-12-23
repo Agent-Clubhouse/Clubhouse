@@ -89,7 +89,7 @@ import { GROUP_DELEGATION_DECLINED, groupCueInstruction, groupLegInstructions, g
 import { GroupOfferWatch, setGroupOfferSource, type GroupOfferLeg } from './voice/group/group-offer';
 import type { VoiceCallLog, VoiceCallRecord } from '../../shared/voice-call-log';
 import { redactSecretValues } from '../telemetry/diag-redaction';
-import type { VoiceAnswerKind, VoiceAnswerOptions, VoiceBackend, VoiceBackendSession } from './voice/backend';
+import { cutText, type VoiceAnswerKind, type VoiceAnswerOptions, type VoiceBackend, type VoiceBackendSession } from './voice/backend';
 import { selectedVoice, selectedVoiceBackend } from './voice/voice-backends';
 import { isRemoteVoiceCallsAllowed, isVoiceEnabled, resolveVoiceKey } from './voice/voice-credentials';
 import { createDispatcherPort, type PersonAsk, type VoiceDispatcherPort } from './voice/dispatcher-port';
@@ -582,7 +582,7 @@ function isIsoTime(value: unknown): value is string {
  * text ends with "…", which counts toward `max`.
  */
 function cutMarked(text: string, max: number): string {
-  return text.length <= max ? text : `${cut(text, max - 1)}…`;
+  return text.length <= max ? text : `${cutText(text, max - 1)}…`;
 }
 
 /** A stored turn as it may be sent: checked, redacted again and bounded; null if malformed. */
@@ -591,12 +591,6 @@ function cleanTurn(turn: unknown, redact: (text: string) => string): VoiceBroker
   if (!t || !isIsoTime(t.at) || (t.speaker !== 'person' && t.speaker !== 'voice') || typeof t.text !== 'string') return null;
   const text = cutMarked(redact(t.text), VOICE_BROKER_TURN_MAX_CHARS);
   return text ? { at: t.at, speaker: t.speaker, text } : null;
-}
-
-function cut(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const high = text.charCodeAt(max - 1);
-  return text.slice(0, high >= 0xd800 && high <= 0xdbff ? max - 1 : max);
 }
 
 export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBroker {
@@ -740,8 +734,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
           log(NS, 'warn', 'Voice call cleanup failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
         },
       );
-    // The bridge stops first (it unsubscribes at once; only its last chat notes are awaited) and the
-    // backend closes at the same time, each bounded on its own: stalled notes never keep the backend
+    // The bridge stops first (it unsubscribes at once) and the
+    // backend closes at the same time, each bounded on its own: a stalled bridge never keeps the backend
     // open, and neither can hold up a resume waiting on this ending, nor dispose.
     const bridge = call.bridge;
     const session = call.session;
@@ -1210,7 +1204,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
         call.lastMedia = now();
         call.quiet.heard(event);
         if (event.type === 'transcript') {
-          const delta = cut(event.delta, VOICE_BROKER_DELTA_MAX_CHARS);
+          const delta = cutText(event.delta, VOICE_BROKER_DELTA_MAX_CHARS);
           const speaker = event.speaker === 'voice' ? 'voice' : 'person';
           if (delta) {
             hear(call, speaker, delta);
@@ -1357,8 +1351,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (!call || !call.group || call.groupCallId !== relay.callId) return voiceBrokerRefusal('session_gone');
     const session = call.session;
     if (call.state !== 'live' || !session || session.isClosed || typeof session.relayContext !== 'function') return { status: 200, body: { applied: false } };
-    const text = cut(redact(relay.text).trim(), GROUP_CALL_RELAY_MAX_CHARS);
-    const from = cut(redact(relay.from).trim(), GROUP_CALL_RELAY_FROM_MAX_CHARS);
+    const text = cutText(redact(relay.text).trim(), GROUP_CALL_RELAY_MAX_CHARS);
+    const from = cutText(redact(relay.from).trim(), GROUP_CALL_RELAY_FROM_MAX_CHARS);
     if (!text || !from) return { status: 200, body: { applied: false } };
     let applied = false;
     try {
@@ -1402,7 +1396,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     const session = call.session;
     if (call.state !== 'live' || !session || session.isClosed || typeof session.cueContext !== 'function') return refuse('no_session');
     if (call.offerWatch.speaking) return refuse('speaking');
-    const from = cut(redact(cue.from).trim(), GROUP_CALL_RELAY_FROM_MAX_CHARS);
+    const from = cutText(redact(cue.from).trim(), GROUP_CALL_RELAY_FROM_MAX_CHARS);
     if (!from) return refuse('no_label');
     let applied = false;
     try {

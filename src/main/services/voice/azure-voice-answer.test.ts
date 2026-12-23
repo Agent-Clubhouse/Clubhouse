@@ -54,7 +54,6 @@ async function call() {
     turnCarries: () => true,
     turnIsNews: () => false,
     waitingOnPerson: () => null,
-    addVoiceNote: async () => undefined,
   } as unknown as VoiceDispatcherPort;
   const timers: Array<{ at: number; fn: () => void; live: boolean }> = [];
   let now = 0;

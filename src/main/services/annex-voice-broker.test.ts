@@ -89,7 +89,6 @@ function fakePort() {
     personality: vi.fn(() => ({ preset: 'friendly', text: '' })),
     sendVoiceMessage: vi.fn(async () => ({ kind: 'sent' as const, messageId: 'm1' })),
     sendCallContextRequest: vi.fn(() => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel: vi.fn() })),
-    addVoiceNote: vi.fn(async () => undefined),
     waitingOnPerson: vi.fn(() => null),
     waitingItems: vi.fn(() => ({ status: 'fresh' as const, capturedAt: 0, items: [] })),
     turnCarries: vi.fn(() => false),
@@ -343,7 +342,7 @@ describe('approvals: voice tells, a person answers', () => {
       { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'other-agent', requestId: 'r2', cardKind: 'grant' },
     ]);
     expect(JSON.stringify(env.events)).not.toContain('secret-line');
-    expect(Object.keys(env.port.port).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
+    expect(Object.keys(env.port.port).sort()).toEqual(['available', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
   });
 
   it('repoints the banner when its card is resolved, and clears only once nothing waits', async () => {
@@ -1482,7 +1481,7 @@ describe('cleanup that never settles is bounded', () => {
     const resuming = watch(env.broker.start(PHONE, startBody({ resumeOf: old.sessionId })));
     await flush();
     expect(resuming.done).toBe(false);
-    // The backend closes at once, while the notes are still stalled.
+    // The backend closes at once, while the bridge is still stalled.
     expect(env.sessions[0].isClosed).toBe(true);
     await advance(CLEANUP);
     expect(resuming.done).toBe(true);

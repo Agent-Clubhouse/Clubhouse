@@ -74,8 +74,9 @@ import {
   VOICE_OFFER_MAX_CHARS, isVoiceMediaOffer, resolveVoice,
   type VoiceBackendEnd, type VoiceBackendInfo, type VoiceMediaOffer, type VoiceOption,
 } from '../../../shared/voice';
-import type {
-  VoiceAnswerKind, VoiceBackend, VoiceBackendClosed, VoiceBackendSession, VoiceEvent, VoiceSessionSettings,
+import {
+  cutText,
+  type VoiceAnswerKind, type VoiceBackend, type VoiceBackendClosed, type VoiceBackendSession, type VoiceEvent, type VoiceSessionSettings,
 } from './backend';
 import { delegationToolInstruction, voiceDelegationTool } from './voice-delegation';
 
@@ -482,13 +483,6 @@ function parse(raw: Buffer | ArrayBuffer | Buffer[] | string): Parsed {
       // Other audio and response lifecycle events, rate limits, warnings and anything new: not acted on.
       return { type: 'ignored' };
   }
-}
-
-/** Cut to at most `max` UTF-16 units without splitting a surrogate pair. */
-function cutText(value: string, max: number): string {
-  if (value.length <= max) return value;
-  const high = value.charCodeAt(max - 1);
-  return value.slice(0, high >= 0xd800 && high <= 0xdbff ? max - 1 : max);
 }
 
 // ---------------------------------------------------------------------------

@@ -50,7 +50,7 @@ import { _resetSettingsAuditForTesting, currentSettingsOrigin, enableSettingsAud
 import { captureAuditEvents } from '../../../telemetry/__test-utils__/audit-capture';
 import { appLog } from '../../log-service';
 import { getSettings, saveSettings } from '../../experimental-settings';
-import { readVoiceChoices, saveAzureVoiceEndpoint } from '../../voice/voice-settings';
+import { readVoiceChoices, saveVoiceChoices } from '../../voice/voice-settings';
 import { _resetGrantRequestsForTesting, listGrantRequests, takeGrantRequest } from '../../grant-requests';
 import { updateAgentGrantChanges } from '../../agent-grants-store';
 import { IPC } from '../../../../shared/ipc-channels';
@@ -165,7 +165,7 @@ describe('get_voice_settings', () => {
 
   it('never returns a key, token or endpoint, and takes no arguments', async () => {
     await voiceOn({ voiceAzureLive: true });
-    await saveAzureVoiceEndpoint(ENDPOINT);
+    await saveVoiceChoices({ azureEndpoint: ENDPOINT });
     const out = JSON.stringify(await get());
     for (const secret of [SECRET_KEY, 'OPENAI_API_KEY', ENDPOINT, 'private-resource']) expect(out).not.toContain(secret);
     const refused = await get('dispatcher', { agent: 'a@other-computer' });
@@ -309,7 +309,7 @@ describe('update_voice_settings', () => {
 
   it('never reads or writes credentials or exposes saved endpoint values, starts a call or opens the microphone', async () => {
     await voiceOn({ voiceAzureLive: true });
-    await saveAzureVoiceEndpoint(ENDPOINT);
+    await saveVoiceChoices({ azureEndpoint: ENDPOINT });
     await allowWrite();
     const outputs = [
       JSON.stringify(await update({ provider: 'azure-voice-live', voice: 'en-US-Harper:MAI-Voice-2-Flash' })),

@@ -314,7 +314,6 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     const consent = spokenApprovals ? new ConsentArbiter(session) : undefined;
     const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, {
       endCall: (id: string, request: string): boolean | string => endCall.delegated(id, request),
-      call: { callId: session.id, startedAt: callLog.startedAt },
       ...(consent ? { consent, consentDelivery: consent } : {}),
       onPendingUpdates: callLog.setUnspokenUpdates,
     });

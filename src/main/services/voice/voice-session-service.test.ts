@@ -254,12 +254,10 @@ describe('startVoiceSession', () => {
     expect(gptLive.create).not.toHaveBeenCalled();
   });
 
-  it('gives the bridge the call and its hang-up, and nothing that answers', async () => {
+  it('gives the bridge its hang-up, and nothing that answers', async () => {
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
-    // And the call as its log names it, so the transcript header can point at the call's memory page.
     expect(bridges[0].options).toEqual({
-      call: { callId: 'live_1', startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) },
       endCall: expect.any(Function),
       // Spoken approvals off (the default): no consent arbiter.
       onPendingUpdates: expect.any(Function),

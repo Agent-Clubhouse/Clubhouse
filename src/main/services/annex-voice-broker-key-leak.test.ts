@@ -110,7 +110,6 @@ function broker(events: VoiceBrokerEvent[]) {
       personality: () => ({ preset: 'friendly', text: '' }),
       sendVoiceMessage: async () => ({ kind: 'sent' }),
       sendCallContextRequest: () => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel() {} }),
-      addVoiceNote: async () => undefined,
       waitingOnPerson: () => null,
       waitingItems: () => ({ status: 'fresh', capturedAt: 0, items: [] }),
       listAsks: () => [],
