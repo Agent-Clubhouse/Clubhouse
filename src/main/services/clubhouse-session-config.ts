@@ -365,7 +365,7 @@ function stripHooksMapStrict(hooksMap: Record<string, unknown>): HookStripOutcom
     const kept: unknown[] = [];
 
     for (const entry of entries) {
-      const group = isRecord(entry) && Array.isArray(entry.hooks) ? { ...entry, hooks: entry.hooks as unknown[] } : null;
+      const group: { hooks: unknown[]; matcher?: unknown } | null = isRecord(entry) && Array.isArray(entry.hooks) ? { ...entry, hooks: entry.hooks as unknown[] } : null;
       const hooks = group ? group.hooks : [entry];
       const userHooks = hooks.filter((hook) => !isStrictClubhouseHookEntry(hook));
       if (userHooks.some(hookHasUnrecognizedCallback)) return { kind: 'refuse', reason: 'unrecognized_hook_callback' };

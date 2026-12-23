@@ -65,7 +65,7 @@ export function pushEvent(type: string, payload: unknown, context?: string, byte
   // Each live frame still needs a fresh cursor. Keep just the end of a run
   // so a cursor anywhere inside it still encounters a gap.
   if (type === 'chat:event' && payload === null) {
-    const last = buffer.at(-1);
+    const last = buffer[buffer.length - 1];
     if (last?.type === type && last.payload === null && last.audience === audience && last.seq === globalSeq - 1) {
       buffer[buffer.length - 1] = { ...last, gapStartSeq: last.gapStartSeq ?? last.seq, seq: globalSeq, timestamp: Date.now() };
       return globalSeq;
@@ -123,7 +123,7 @@ export function getEventsKeptSince(sinceSeq: number): BufferedEvent[] | null {
 
 /** Get the oldest available sequence number, or 0 if buffer is empty. */
 export function getOldestSeq(): number {
-  const oldest = buffer.at(0);
+  const oldest = buffer[0];
   return oldest?.gapStartSeq ?? oldest?.seq ?? 0;
 }
 
