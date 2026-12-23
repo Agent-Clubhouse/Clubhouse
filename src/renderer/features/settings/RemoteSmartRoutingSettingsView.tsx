@@ -5,14 +5,13 @@ import { autoOptimizeCells } from '../../../shared/helper-benchmarks';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
 import { Button } from '../../components/Button';
-import { Toggle } from '../../components/Toggle';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { RemoteHelperQuota, useHelperQuotaObservation } from '../annex/RemoteHelperQuota';
 import { RemoteHelperRules } from '../annex/RemoteHelperRules';
 import { RemoteAutoBudget } from '../annex/RemoteAutoBudget';
 import { AUTO_OPTIMIZE_PENDING, AutoOptimizeControls, focusHelperPreset, HelperParetoChart, useAutoOptimize } from './HelperParetoChart';
 import { orderedProviders } from './helper-auto-pick';
-import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
+import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, SettingsToggleField, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
 import { remoteControlReason } from './remoteCapabilityReasons';
 import { errorText } from '../../../shared/error-text';
 
@@ -215,31 +214,25 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
             title="Smart routing"
             actions={<Button disabled={locked || !routingDirty} onClick={() => void saveRouting('options')}>Save helper options</Button>}
           >
-            <SettingsField label="Allow automatic CLI selection" help="Let orchestrators use Smart routing for helpers.">
-              <Toggle
-                aria-label="Allow automatic CLI selection"
-                checked={auto}
-                disabled={locked || !routing.auto.scopes.app.editable}
+            <SettingsToggleField label="Allow automatic CLI selection" help="Let orchestrators use Smart routing for helpers."
+              checked={auto}
+              disabled={locked || !routing.auto.scopes.app.editable}
+              onChange={(checked) => {
+                setAuto(checked);
+                setRoutingDirty(true);
+                setRoutingChanges((prev) => ({ ...prev, auto: true }));
+              }}
+            />
+            {routing.copilotAuto !== undefined && (
+              <SettingsToggleField label="Allow Copilot as a last resort" help="Used when other eligible CLIs cannot take the work."
+                checked={copilotAuto}
+                disabled={locked}
                 onChange={(checked) => {
-                  setAuto(checked);
+                  setCopilotAuto(checked);
                   setRoutingDirty(true);
-                  setRoutingChanges((prev) => ({ ...prev, auto: true }));
+                  setRoutingChanges((prev) => ({ ...prev, copilotAuto: true }));
                 }}
               />
-            </SettingsField>
-            {routing.copilotAuto !== undefined && (
-              <SettingsField label="Allow Copilot as a last resort" help="Used when other eligible CLIs cannot take the work.">
-                <Toggle
-                  aria-label="Allow Copilot as a last resort"
-                  checked={copilotAuto}
-                  disabled={locked}
-                  onChange={(checked) => {
-                    setCopilotAuto(checked);
-                    setRoutingDirty(true);
-                    setRoutingChanges((prev) => ({ ...prev, copilotAuto: true }));
-                  }}
-                />
-              </SettingsField>
             )}
           </SettingsSection>
 

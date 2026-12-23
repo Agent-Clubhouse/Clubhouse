@@ -7,8 +7,7 @@ import { groupThemes, themeSource, type ThemeKindFilter } from './theme-picker';
 import { useChromeStore, SIDEBAR_SORTS, type SidebarSort } from '../../chrome/chromeStore';
 import { IDLE_DAY_CHOICES } from '../../chrome/projectActivity';
 import { Button } from '../../components/Button';
-import { Toggle } from '../../components/Toggle';
-import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, settingsInput, settingsError, settingsHelp, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, SettingsToggleField, settingsInput, settingsError, settingsHelp, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
 
 /** The sidebar's idle window (docs/chrome-redesign-spec.md §2 idle rule). */
 function IdleProjectsSetting() {
@@ -222,13 +221,13 @@ export function DisplaySettingsView() {
       </SettingsSection>
 
       <SettingsSection title="Color theme">
-        <SettingsField
+        <SettingsToggleField
           label="Theme gradients & fonts"
           help="Let themes use their own font families and background gradients. Themes that don't define any look the same either way."
           testId="theme-gradients-row"
-        >
-          <Toggle aria-label="Theme gradients & fonts" checked={gradientsEnabled} onChange={(on) => { void changeGradients(on); }} />
-        </SettingsField>
+          checked={gradientsEnabled}
+          onChange={(on) => { void changeGradients(on); }}
+        />
         {gradientsSaveFailed && (
           <SettingsBlock>
             <p className={settingsError} role="alert">{SETTING_NOT_SAVED_TEXT}</p>

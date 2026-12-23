@@ -11,10 +11,9 @@ import { NEVER_SENT, SENT } from '../../../shared/telemetry/consent-copy';
  * masked forms only.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Toggle } from '../../components/Toggle';
 import { Modal } from '../../components/Modal';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
-import { SettingsSection, SettingsField, settingsInput } from './SettingsLayout';
+import { SettingsSection, SettingsToggleField, settingsInput } from './SettingsLayout';
 import { useUIStore } from '../../stores/uiStore';
 import type { TelemetryLevel } from '../../../shared/telemetry/attributes';
 import type {
@@ -279,14 +278,12 @@ export function TelemetrySettingsSection() {
         defaultOpen={azureOn || error?.panel === 'azure'}
         forceOpen={error?.panel === 'azure'}
       >
-        <SettingsField label="Send telemetry">
-          <Toggle
-            aria-label="Send telemetry to Application Insights"
-            checked={azureOn}
-            disabled={!status.azure.configured && !azureOn}
-            onChange={(v) => void handleResult('azure', 'azure', (ack) => api().setEnabled('azure', v, ack))}
-          />
-        </SettingsField>
+        <SettingsToggleField label="Send telemetry"
+          aria-label="Send telemetry to Application Insights"
+          checked={azureOn}
+          disabled={!status.azure.configured && !azureOn}
+          onChange={(v) => void handleResult('azure', 'azure', (ack) => api().setEnabled('azure', v, ack))}
+        />
         <div>
           <label className="block text-xs text-ctp-overlay1 mb-1" htmlFor="telemetry-cs">Connection string</label>
           {status.azure.configured && !replacingCs ? (
@@ -351,14 +348,12 @@ export function TelemetrySettingsSection() {
         forceOpen={error?.panel === 'otlp'}
       >
         <div className="text-xs text-ctp-overlay1">Send to an OpenTelemetry (OTLP) backend, on its own or alongside Application Insights.</div>
-        <SettingsField label="Send to OTLP">
-          <Toggle
-            aria-label="Send telemetry to OTLP"
-            checked={otlpOn}
-            disabled={!status.otlp.configured && !otlpOn}
-            onChange={(v) => void handleResult('otlp', 'otlp', (ack) => api().setEnabled('otlp', v, ack))}
-          />
-        </SettingsField>
+        <SettingsToggleField label="Send to OTLP"
+          aria-label="Send telemetry to OTLP"
+          checked={otlpOn}
+          disabled={!status.otlp.configured && !otlpOn}
+          onChange={(v) => void handleResult('otlp', 'otlp', (ack) => api().setEnabled('otlp', v, ack))}
+        />
         <div>
           <label className="block text-xs text-ctp-overlay1 mb-1" htmlFor="telemetry-otlp-endpoint">Endpoint</label>
           <input

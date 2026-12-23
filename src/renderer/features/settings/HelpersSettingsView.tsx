@@ -13,12 +13,11 @@ import { isListed } from '../../../shared/managed-agents-types';
 import { useProjectStore } from '../../stores/projectStore';
 import { isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { Button } from '../../components/Button';
-import { Toggle } from '../../components/Toggle';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { orphanedDisposed } from '../agents/helpers/helper-model';
 import { sameProjectPath } from '../../utils/project-path';
 import { parseHelperCount, useGlobalHelperCap } from '../agents/helpers/orchestration-hooks';
-import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, settingsHelp, settingsInput } from './SettingsLayout';
+import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, SettingsToggleField, settingsHelp, settingsInput } from './SettingsLayout';
 import { errorText, managed, unwrap, useManagedTemplates } from '../managed/managedApi';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
@@ -116,23 +115,19 @@ function DefaultHelperTemplateSection() {
           {(templates ?? []).filter((t) => isListed(t) || t.id === current).map((t) => <option key={t.id} value={t.id}>{t.name}{t.builtin ? '' : ' (yours)'}</option>)}
         </select>
       </SettingsField>
-      <SettingsField
+      <SettingsToggleField
         label="Let orchestrators choose helper templates"
         help={choiceError
           ? <span className="text-ctp-error" role="alert" data-testid="helpers-template-choice-error">{choiceError}</span>
           : <span id="helpers-template-choice-help">{choice
             ? 'An orchestrator can name any template, and add or leave out parts, for one helper. Nothing it picks is saved.'
             : 'Every helper gets the default helper template. An orchestrator that names another template or changes parts is told to ask you.'}</span>}
-      >
-        <Toggle
-          aria-label="Let orchestrators choose helper templates"
-          aria-describedby={choiceError ? undefined : 'helpers-template-choice-help'}
-          checked={choice === true}
-          disabled={choice === null || choiceSaving}
-          onChange={(on) => void turnChoice(on)}
-          data-testid="helpers-template-choice"
-        />
-      </SettingsField>
+        aria-describedby={choiceError ? undefined : 'helpers-template-choice-help'}
+        checked={choice === true}
+        disabled={choice === null || choiceSaving}
+        onChange={(on) => void turnChoice(on)}
+        data-testid="helpers-template-choice"
+      />
     </SettingsSection>
   );
 }

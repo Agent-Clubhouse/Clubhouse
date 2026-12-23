@@ -27,9 +27,8 @@ import {
   type VoiceUsageToday,
 } from '../../../shared/voice';
 import { Button } from '../../components/Button';
-import { Toggle } from '../../components/Toggle';
 import { VoiceDisclosure } from '../dispatcher/voice/VoiceDisclosure';
-import { SETTING_NOT_SAVED_TEXT, SettingsField, SettingsSection, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
+import { SETTING_NOT_SAVED_TEXT, SettingsField, SettingsSection, SettingsToggleField, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
 import { SetupSteps } from './VoiceKeySection';
 import { browserSampleDeps, startVoiceSample, type PlayingSample, type VoiceSampleDeps } from './voice-sample';
 
@@ -186,14 +185,11 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   };
 
   const voiceSwitch = (
-    <SettingsField label={VOICE_SWITCH_LABEL} help={VOICE_SWITCH_HELP}>
-      <Toggle
-        aria-label={VOICE_SWITCH_LABEL}
-        checked={state.enabled}
-        disabled={flagSaving}
-        onChange={(on) => void saveFlag(VOICE_DISPATCHER_FLAG, on)}
-      />
-    </SettingsField>
+    <SettingsToggleField label={VOICE_SWITCH_LABEL} help={VOICE_SWITCH_HELP}
+      checked={state.enabled}
+      disabled={flagSaving}
+      onChange={(on) => void saveFlag(VOICE_DISPATCHER_FLAG, on)}
+    />
   );
   const flagError = flagSaveFailed && <p className={`${settingsError} mt-1.5`} role="alert" data-testid="voice-switch-error">{SETTING_NOT_SAVED_TEXT}</p>;
 
@@ -490,22 +486,16 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
           <audio ref={audio} hidden />
         </div>
       </SettingsField>
-      <SettingsField label={REMOTE_CALLS_LABEL} help={REMOTE_CALLS_HELP}>
-        <Toggle
-          aria-label={REMOTE_CALLS_LABEL}
-          checked={remoteCalls}
-          disabled={flagSaving}
-          onChange={(on) => void saveFlag(VOICE_REMOTE_CALLS_FLAG, on)}
-        />
-      </SettingsField>
-      <SettingsField label={SPOKEN_APPROVALS_LABEL} help={SPOKEN_APPROVALS_HELP}>
-        <Toggle
-          aria-label={SPOKEN_APPROVALS_LABEL}
-          checked={spokenApprovals}
-          disabled={flagSaving}
-          onChange={(on) => void saveFlag(VOICE_SPOKEN_APPROVALS_FLAG, on)}
-        />
-      </SettingsField>
+      <SettingsToggleField label={REMOTE_CALLS_LABEL} help={REMOTE_CALLS_HELP}
+        checked={remoteCalls}
+        disabled={flagSaving}
+        onChange={(on) => void saveFlag(VOICE_REMOTE_CALLS_FLAG, on)}
+      />
+      <SettingsToggleField label={SPOKEN_APPROVALS_LABEL} help={SPOKEN_APPROVALS_HELP}
+        checked={spokenApprovals}
+        disabled={flagSaving}
+        onChange={(on) => void saveFlag(VOICE_SPOKEN_APPROVALS_FLAG, on)}
+      />
       {usage && (
         <SettingsField label="Usage today" help="Voice calls on this computer, at the provider's list prices. An estimate.">
           <p className="text-xs text-ctp-subtext1 tabular-nums" data-testid="voice-usage-today">{formatVoiceUsage(usage)}</p>

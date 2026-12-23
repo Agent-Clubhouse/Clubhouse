@@ -8,7 +8,7 @@ import { AnnexDeviceList } from './AnnexDeviceList';
 import { AnnexIdentitySection } from './AnnexIdentitySection';
 import { AnnexPairingQr } from './AnnexPairingQr';
 import { PairingWizard, type RepairTarget } from './PairingWizard';
-import { SettingsPage, SettingsSection, SettingsField, settingsInput, settingsError } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsField, SettingsToggleField, settingsInput, settingsError } from './SettingsLayout';
 import type { AnnexSettings } from '../../../shared/types';
 import { AnnexStatusSection } from './AnnexStatusSection';
 import { useAnnexStatusRead } from './useAnnexStatusRead';
@@ -141,20 +141,20 @@ export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { stat
             <Toggle aria-label="Annex Network on this computer" checked={on} onChange={(value) => { void setOn(value); }} />
           </div>
         </SettingsField>
-        <SettingsField
+        <SettingsToggleField
           label="Only accept connections from this computer"
           help={reverseInbound
             ? "Listen only on this computer and turn off local discovery. Computers shown as reachable through this computer's connection don't need a forward here. Other computers and your phone still need a forward you set up."
             : 'Listen only on this computer and turn off local discovery. Other computers on your network and your phone can reach this computer only through a forward you set up.'}
-        >
-          <Toggle aria-label="Only accept connections from this computer" checked={settings.loopbackOnly === true}
-            onChange={(value) => { void saveCurrentSettings({ loopbackOnly: value }); }} />
-        </SettingsField>
-        <SettingsField label="Accept handoffs from other computers"
-          help="Allow agents on this Annex Network to offer work here. Handoff permissions and receiver agreement are still required.">
-          <Toggle aria-label="Accept handoffs from other computers" checked={settings.acceptHandoffs !== false}
-            onChange={(value) => { void saveCurrentSettings({ acceptHandoffs: value }); }} />
-        </SettingsField>
+          checked={settings.loopbackOnly === true}
+          onChange={(value) => { void saveCurrentSettings({ loopbackOnly: value }); }}
+        />
+        <SettingsToggleField
+          label="Accept handoffs from other computers"
+          help="Allow agents on this Annex Network to offer work here. Handoff permissions and receiver agreement are still required."
+          checked={settings.acceptHandoffs !== false}
+          onChange={(value) => { void saveCurrentSettings({ acceptHandoffs: value }); }}
+        />
         {status.peerStoreProblem && <p className={settingsError} role="alert" data-testid="annex-peer-store-notice">
           {status.peerStoreProblem.message} {status.peerStoreProblem.action}
         </p>}

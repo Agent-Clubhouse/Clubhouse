@@ -3,8 +3,7 @@ import { useEffect, useId, useRef, useState, useCallback, useMemo, type ReactNod
 import type { SourceControlProvider, ProjectAgentDefaults, ProjectAgentDefaultsPatch, ProjectConfigBreakdown } from '../../../shared/types';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { usePluginStore } from '../../plugins/plugin-store';
-import { Toggle } from '../../components/Toggle';
-import { SettingsSection, SettingsField, settingsInput, settingsHelp } from './SettingsLayout';
+import { SettingsSection, SettingsField, SettingsToggleField, settingsInput, settingsHelp } from './SettingsLayout';
 import { Button } from '../../components/Button';
 
 const CODE_CLASS = 'font-mono text-ctp-subtext1';
@@ -284,17 +283,14 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
           />
         </SettingsField>
 
-        <SettingsField
+        <SettingsToggleField
           label="Turn off Smart routing here"
           help="Orchestrators here can’t let Clubhouse pick a helper’s provider. A project can turn this off, but not on."
-        >
-          <Toggle
-            aria-label="Turn off Smart routing in this project"
-            checked={values.helperAutoOff}
-            onChange={(v) => setValue('helperAutoOff', v)}
-            data-testid="project-helper-auto-off"
-          />
-        </SettingsField>
+          aria-label="Turn off Smart routing in this project"
+          checked={values.helperAutoOff}
+          onChange={(v) => setValue('helperAutoOff', v)}
+          data-testid="project-helper-auto-off"
+        />
       </SettingsSection>
 
       {orphanedPluginIds.length > 0 && (

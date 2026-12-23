@@ -59,6 +59,7 @@ import {
   SettingsField,
   SettingsPage,
   SettingsSection,
+  SettingsToggleField,
   settingsError,
   settingsHelp,
   settingsInput,
@@ -1027,12 +1028,13 @@ export function RemoteLoggingSettingsView(page: RemotePageProps) {
 
         {settings && (
           <>
-            <SettingsField
+            <SettingsToggleField
               label="Record locally"
               help={`Write the diagnostic log and local telemetry to the log folder on ${hostName}.`}
-            >
-              <Toggle aria-label="Record locally" checked={settings.enabled} disabled={locked} onChange={(enabled) => apply({ enabled })} />
-            </SettingsField>
+              checked={settings.enabled}
+              disabled={locked}
+              onChange={(enabled) => apply({ enabled })}
+            />
 
             <SettingsField label="Retention" help={describeLogRetention(settings.retention)}>
               <select
@@ -1065,14 +1067,12 @@ export function RemoteLoggingSettingsView(page: RemotePageProps) {
             {logging.value!.known.length > 0 && (
               <SettingsSection title="Namespaces" meta="Turn one off to stop writing its diagnostic lines.">
                 {logging.value!.known.map((ns) => (
-                  <SettingsField key={ns} label={<span className="font-mono text-xs text-ctp-subtext1">{ns}</span>}>
-                    <Toggle
-                      aria-label={ns}
-                      checked={settings.namespaces[ns] !== false}
-                      disabled={locked || !settings.enabled}
-                      onChange={(v) => apply({ namespaces: { [ns]: v } })}
-                    />
-                  </SettingsField>
+                  <SettingsToggleField key={ns} label={<span className="font-mono text-xs text-ctp-subtext1">{ns}</span>}
+                    aria-label={ns}
+                    checked={settings.namespaces[ns] !== false}
+                    disabled={locked || !settings.enabled}
+                    onChange={(v) => apply({ namespaces: { [ns]: v } })}
+                  />
                 ))}
               </SettingsSection>
             )}

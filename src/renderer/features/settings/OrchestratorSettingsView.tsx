@@ -10,7 +10,7 @@ import { RICH_CHAT_CONTENT_FLAG, resetRichChatContentFlag } from '../agents/chat
 import { ProjectAgentDefaultsSection } from './ProjectAgentDefaultsSection';
 import { effectiveOrchestratorOf } from '../agents/effective-orchestrator';
 import { ManagedGitExcludesSection } from '../managed/ManagedGitExcludesSection';
-import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, settingsInput, settingsHelp, settingsError, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, SettingsToggleField, settingsInput, settingsHelp, settingsError, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
 import { ACCESS_DESCRIPTIONS, ACCESS_LEVELS, accessLabel, type AccessLevel } from '../../../shared/agent-access';
 import { type AgentRuntimeMode, type ChatRuntimeSettings } from '../../../shared/chat';
 import { isGraduatedFlagOn } from '../../../shared/graduated-flags';
@@ -313,20 +313,22 @@ function AppAgentSettings() {
 
       {chatResolved && (
         <SettingsSection title="Chat">
-          <SettingsField
+          <SettingsToggleField
             label="Chat view"
             help="Off shows every agent in Terminal view."
             testId="chat-view-row"
-          >
-            <Toggle aria-label="Chat view" checked={chatEnabled} disabled={flagSaving} onChange={(on) => { void setChatFlag(on); }} />
-          </SettingsField>
-          <SettingsField
+            checked={chatEnabled}
+            disabled={flagSaving}
+            onChange={(on) => { void setChatFlag(on); }}
+          />
+          <SettingsToggleField
             label="Rich chat content"
             help="Images, links, file previews and GitHub references. While on, paired phones can read any file you can."
             testId="rich-chat-content-row"
-          >
-            <Toggle aria-label="Rich chat content" checked={richChatEnabled} disabled={flagSaving} onChange={(on) => { void setRichChatFlag(on); }} />
-          </SettingsField>
+            checked={richChatEnabled}
+            disabled={flagSaving}
+            onChange={(on) => { void setRichChatFlag(on); }}
+          />
           {flagSaveFailed && (
             <SettingsBlock>
               <p className={settingsError} role="alert">{SETTING_NOT_SAVED_TEXT}</p>
@@ -414,17 +416,14 @@ function AppAgentSettings() {
                     </div>
                   )}
                   {hookCapable && (
-                    <SettingsField
+                    <SettingsToggleField
                       label="Hook server"
                       help={'Permission requests and tool events from Terminal agents. Restart running agents to apply.'
                         + (providerDescriptor(o.id)?.hookEnableHint ? ` ${providerDescriptor(o.id)?.hookEnableHint}` : '')}
-                    >
-                      <Toggle
-                        aria-label={`Hook server for ${o.displayName}`}
-                        checked={hookServerOn}
-                        onChange={(v) => setHookServerEnabled(o.id, v)}
-                      />
-                    </SettingsField>
+                      aria-label={`Hook server for ${o.displayName}`}
+                      checked={hookServerOn}
+                      onChange={(v) => setHookServerEnabled(o.id, v)}
+                    />
                   )}
                 </div>
               )}

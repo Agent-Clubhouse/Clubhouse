@@ -3,7 +3,6 @@ import type { MobileDispatcherSettings } from '../../../main/services/mobile-dis
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
 import { Button } from '../../components/Button';
-import { Toggle } from '../../components/Toggle';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { RemoteDispatcherUsage } from '../annex/RemoteDispatcherUsage';
 import {
@@ -11,6 +10,7 @@ import {
   SettingsField,
   SettingsPage,
   SettingsSection,
+  SettingsToggleField,
   settingsError,
   settingsHelp,
   settingsInput,
@@ -234,17 +234,13 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
       {readError && <p role="status" className={`${settingsHelp} mt-3`}>{readError}</p>}
 
       <div className="mt-[22px]">
-        <SettingsField
+        <SettingsToggleField
           label="Dispatcher"
           help={`Controls whether the Dispatcher is turned on for ${hostName}.`}
-        >
-          <Toggle
-            aria-label="Dispatcher"
-            checked={enabled}
-            disabled={locked}
-            onChange={(next) => switchEnabled(next)}
-          />
-        </SettingsField>
+          checked={enabled}
+          disabled={locked}
+          onChange={(next) => switchEnabled(next)}
+        />
       </div>
 
       {enabled && settings && draft && (
@@ -321,14 +317,11 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
                 ))}
               </select>
             </SettingsField>
-            <SettingsField label="Choose models yourself" help={settings.models.note}>
-              <Toggle
-                aria-label="Choose models yourself"
-                checked={byHand}
-                disabled={locked}
-                onChange={(checked) => { setByHand(checked); setModelDirty(true); }}
-              />
-            </SettingsField>
+            <SettingsToggleField label="Choose models yourself" help={settings.models.note}
+              checked={byHand}
+              disabled={locked}
+              onChange={(checked) => { setByHand(checked); setModelDirty(true); }}
+            />
             {byHand && settings.models.byHand && (
               <>
                 <SettingsField label="Job" htmlFor="remote-dispatcher-job">
