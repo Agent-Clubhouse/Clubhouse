@@ -5,7 +5,6 @@ import { randomUUID } from 'node:crypto';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { fileURLToPath } from 'url';
 import type { CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationResult, ExitPlanModeRequest, ExitPlanModeResult, MCPServerConfig, MessageOptions, PermissionRequest, PermissionRequestResult, SessionOptionsBase, SessionEvent } from '@microsoft/copilot-sdk';
 import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type PermissionLevel } from '../../../shared/chat/capabilities';
 import { COMPACTION_STARTED, type ChatEventDraft, type ChatMcpServerStatus, type ChatQuestionAnswers, type ContentBlock, type MessageDelivery, type TokenUsage } from '../../../shared/chat/events';
@@ -21,6 +20,7 @@ import {
   type PermissionResponseExtras,
 } from '../../../shared/chat/runtime';
 import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
+import { imageData, textAndImages, type ImageBlock } from '../message-input';
 import { copilotChildEnv } from './child-env';
 import { elicitationContent, elicitationQuestions } from './elicitation';
 import { CopilotLaunchError, launchCopilotServer, type CopilotServer } from './launch';
@@ -296,12 +296,8 @@ function mcpStatus(status: string | undefined): ChatMcpServerStatus {
   }
 }
 
-async function imageAttachment(block: Extract<ContentBlock, { type: 'image' }>): Promise<NonNullable<MessageOptions['attachments']>[number]> {
-  const mimeType = block.mimeType;
-  if (block.data) return { type: 'blob', data: block.data, mimeType };
-  const file = block.path ?? (block.uri?.startsWith('file:') ? fileURLToPath(block.uri) : undefined);
-  if (!file) throw new Error(`Copilot chat can't attach an image from ${block.uri ?? 'nowhere'}: only inline data or local files`);
-  return { type: 'blob', data: (await fsp.readFile(file)).toString('base64'), mimeType };
+async function imageAttachment(block: ImageBlock): Promise<NonNullable<MessageOptions['attachments']>[number]> {
+  return { type: 'blob', data: await imageData(block, 'Copilot'), mimeType: block.mimeType };
 }
 
 /** The model's own status line to the CLI, not a step of the work. */
@@ -688,17 +684,8 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       void this.runCommand(command.info, command.input, ownsTurn);
       return ownsTurn ? 'prompt' : delivery;
     }
-    const body = content
-      .map((b) => (b.type === 'text' ? b.text : b.type === 'file' ? b.path : b.type === 'resource' ? b.text ?? b.uri : ''))
-      .filter(Boolean)
-      .join('\n');
-    const prompt = this.heldPreamble ? `${this.heldPreamble}\n${body}` : body;
-    let images: NonNullable<MessageOptions['attachments']>;
-    try {
-      images = await Promise.all(content.filter((b): b is Extract<ContentBlock, { type: 'image' }> => b.type === 'image').map(imageAttachment));
-    } catch (err) {
-      throw toPreWriteError(err, 'invalid_image', attemptId);
-    }
+    const { text, images } = await textAndImages(content, imageAttachment, attemptId);
+    const prompt = this.heldPreamble ? `${this.heldPreamble}\n${text}` : text;
     const attachments = images.length ? { attachments: images } : {};
     // A turn about to start waits for a fit under way, ahead of the input fence below.
     if (!this.turnRunning) await this.fitSettled(this.ceilingWork);

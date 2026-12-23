@@ -4,14 +4,13 @@ import { randomUUID } from 'crypto';
 import { carryInstallation, installationDelivery, installationOf } from '../../services/mcp-installations/launch-plan';
 import { LogRedactor } from '../../../shared/log-redaction';
 import { CLAUDE_WORKING_WINDOW_NOTE, type ContextLimits } from '../../../shared/context-window';
-import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { fileURLToPath } from 'url';
 import { MINIMAL_CHAT_CAPABILITIES, PERMISSION_LEVEL_LABELS, type ChatCapabilities, type PermissionLevel } from '../../../shared/chat/capabilities';
 import { levelFromClaudeMode } from './permission-mode';
 import type {
   ChatErrorCode,
+  ChatEventDataMap,
   ChatEventDraft,
   ChatMcpServer,
   ChatMcpServerStatus,
@@ -31,7 +30,6 @@ import { COMPACTION_STARTED } from '../../../shared/chat/events';
 import { claudeMcpToolPrefix, type ChatProviderInventory } from '../../../shared/chat/provider-inventory';
 import {
   refusedBeforeWrite,
-  toPreWriteError,
   type ChatDriver,
   type ChatDriverProbe,
   type ChatDriverSendOptions,
@@ -40,12 +38,14 @@ import {
   type PermissionResponseExtras,
 } from '../../../shared/chat/runtime';
 import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
+import { sendAttempt } from '../../orchestrators/adapters/send-attempt';
 import { throwIfStartAborted, untilStartAborted } from '../../orchestrators/adapters/start-abort';
+import { imageData, textAndImages, type ImageBlock } from '../message-input';
 import type { ClaudeChatEvent, ClaudeCommand, ClaudePermissionMode, ClaudePermissionUpdate, ClaudeUsage } from './events';
 import { lookupClaudeCliVersion, type ClaudeVersionLookup } from './cli-version';
 import { ClaudeSdkTransport } from './sdk-transport';
 import { claudePermissionReason, loggableReasonType, permissionReasonText } from './permission-reason';
-import { CLAUDE_EFFORTS, ClaudeStartupTimeoutError, type ClaudeEffort, type ClaudeImageInput, type ClaudeTransport, type ClaudeTransportLog, type ClaudeTransportOptions } from './transport';
+import { CLAUDE_EFFORTS, ClaudeStartupTimeoutError, type ClaudeEffort, type ClaudeImageInput, type ClaudePermissionDecision, type ClaudeTransport, type ClaudeTransportLog, type ClaudeTransportOptions } from './transport';
 import { safeMcpErrorLine } from '../../services/mcp-error-text';
 import { isTelemetryExportTool } from '../../services/agent-runtime/telemetry-export-tool-display';
 import { isRecord } from '../../../shared/records';
@@ -320,14 +320,10 @@ const TURN_OPENING_KINDS: ReadonlySet<ClaudeChatEvent['kind']> = new Set([
 
 const IMAGE_TYPES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
-/** An image block as Claude input: inline data, or a local file read from `path` or a file: `uri`. */
-export async function claudeImageInput(block: Extract<ContentBlock, { type: 'image' }>): Promise<ClaudeImageInput> {
+/** An image block as Claude input. */
+export async function claudeImageInput(block: ImageBlock): Promise<ClaudeImageInput> {
   if (!IMAGE_TYPES.has(block.mimeType)) throw new Error(`Claude doesn't accept ${block.mimeType} images`);
-  const mediaType = block.mimeType as ClaudeImageInput['mediaType'];
-  if (block.data) return { mediaType, data: block.data };
-  const file = block.path ?? (block.uri?.startsWith('file:') ? fileURLToPath(block.uri) : undefined);
-  if (!file) throw new Error(`Claude chat can't attach an image from ${block.uri ?? 'nowhere'}: only inline data or local files`);
-  return { mediaType, data: (await fsp.readFile(file)).toString('base64') };
+  return { mediaType: block.mimeType as ClaudeImageInput['mediaType'], data: await imageData(block, 'Claude') };
 }
 
 const LIMIT_STATUS: Record<string, 'ok' | 'warning' | 'exceeded'> = {
@@ -355,17 +351,12 @@ function tokens(u: ClaudeUsage | undefined) {
 /** Sum the CLI's cumulative per-model usage (main loop, subagents, compaction) into session tokens. */
 function sessionTokens(modelUsage: Record<string, unknown> | undefined) {
   if (!modelUsage) return undefined;
-  let input = 0, output = 0, cachedInput = 0, cacheWrite = 0;
+  const total: ClaudeUsage = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 };
   for (const m of Object.values(modelUsage)) {
     if (!isRecord(m)) continue;
-    input += typeof m.inputTokens === 'number' ? m.inputTokens : 0;
-    output += typeof m.outputTokens === 'number' ? m.outputTokens : 0;
-    cachedInput += typeof m.cacheReadInputTokens === 'number' ? m.cacheReadInputTokens : 0;
-    cacheWrite += typeof m.cacheCreationInputTokens === 'number' ? m.cacheCreationInputTokens : 0;
+    for (const key of Object.keys(total) as Array<keyof ClaudeUsage>) total[key] += typeof m[key] === 'number' ? m[key] : 0;
   }
-  // Total input, as in tokens(): uncached input plus cache reads and writes.
-  const totalInput = input + cachedInput + cacheWrite;
-  return { input: totalInput, output, cachedInput, cacheWrite, total: totalInput + output };
+  return tokens(total);
 }
 
 /** Every plan window the CLI reports (rate_limit_event's rateLimitType, get_usage's rate_limits keys). */
@@ -786,41 +777,25 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   async send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions): Promise<MessageDelivery> {
     const attemptId = options?.attemptId;
     this.logRedactor.remember(content);
-    const text = content
-      .map((b) => (b.type === 'text' ? b.text : b.type === 'file' ? b.path : b.type === 'resource' ? b.text ?? b.uri : ''))
-      .filter(Boolean)
-      .join('\n');
-    let images: ClaudeImageInput[];
-    try {
-      images = await Promise.all(
-        content.filter((b): b is Extract<ContentBlock, { type: 'image' }> => b.type === 'image').map(claudeImageInput),
-      );
-    } catch (err) {
-      throw toPreWriteError(err, 'invalid_image', attemptId);
-    }
-    try {
-      beforeInput?.();
-    } catch (err) {
-      throw toPreWriteError(err, 'before_input_refused', attemptId);
-    }
-    if (this.transportEnded) {
-      throw refusedBeforeWrite('Claude session is not running', 'session_not_open', attemptId);
-    }
-    // Idle: whatever was asked, the message starts a turn.
-    const actual: MessageDelivery = this.turnRunning ? delivery : 'prompt';
+    const { text, images } = await textAndImages(content, claudeImageInput, attemptId);
     const inputId = options?.inputId ?? randomUUID();
-    let handoffEntered = false;
-    const markHandoff = () => {
-      if (handoffEntered) return;
-      handoffEntered = true;
-      this.sentInputIds.add(inputId);
-      while (this.sentInputIds.size > 4096) {
-        const oldest = this.sentInputIds.values().next().value!;
-        this.sentInputIds.delete(oldest); this.inputTurnOwners.delete(oldest);
-      }
-      options?.onHandoffEntered?.();
-    };
+    const attempt = sendAttempt({
+      attemptId,
+      onHandoffEntered: () => {
+        this.sentInputIds.add(inputId);
+        while (this.sentInputIds.size > 4096) {
+          const oldest = this.sentInputIds.values().next().value!;
+          this.sentInputIds.delete(oldest); this.inputTurnOwners.delete(oldest);
+        }
+        options?.onHandoffEntered?.();
+      },
+    }, beforeInput);
+    let actual: MessageDelivery;
     try {
+      attempt.beforeInput();
+      if (this.transportEnded) throw refusedBeforeWrite('Claude session is not running', 'session_not_open', attemptId);
+      // Idle: whatever was asked, the message starts a turn.
+      actual = this.turnRunning ? delivery : 'prompt';
       this.transport.send(
         {
           text,
@@ -830,15 +805,12 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
           // 'now' would make the CLI cut (interrupt) the turn and run the message alone.
           priority: actual === 'steer' ? 'next' : actual === 'queued' ? 'later' : undefined,
         },
-        markHandoff,
+        attempt.handOff,
       );
     } catch (err) {
-      if (!handoffEntered) {
-        throw toPreWriteError(err, 'session_not_open', attemptId);
-      }
-      throw err;
+      throw attempt.failure(err, 'session_not_open');
     }
-    markHandoff();
+    attempt.handOff();
     if (!this.turnRunning) this.beginTurn('prompt');
     if (/(^|\s)\/(model|effort)\b/.test(text)) this.slashThisTurn = true;
     // Built-ins only run at the start of a message (#2135), and only a known argument changes anything.
@@ -903,25 +875,23 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   }
 
   async answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void> {
-    const input = this.pendingQuestions.get(requestId);
-    if (!input) throw new Error(`No pending Claude question ${requestId}`);
-    this.pendingQuestions.delete(requestId);
-    if (!this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput: claudeQuestionInput(input, answers) })) {
-      this.pendingQuestions.set(requestId, input);
-      throw new Error(`Claude question ${requestId} is no longer open`);
-    }
-    this.push({ type: 'question_resolved', data: { requestId, answers } }, true);
+    this.closeQuestion({ requestId, answers }, (input) => ({ behavior: 'allow', updatedInput: claudeQuestionInput(input, answers) }));
   }
 
   async declineQuestion(requestId: string, reason?: string): Promise<void> {
+    this.closeQuestion({ requestId, answers: {}, cancelled: true }, () => ({ behavior: 'deny', message: reason ?? 'No interactive user available to answer.' }));
+  }
+
+  private closeQuestion(resolved: ChatEventDataMap['question_resolved'], decide: (input: Obj) => ClaudePermissionDecision): void {
+    const { requestId } = resolved;
     const input = this.pendingQuestions.get(requestId);
     if (!input) throw new Error(`No pending Claude question ${requestId}`);
     this.pendingQuestions.delete(requestId);
-    if (!this.transport.respondToPermission(requestId, { behavior: 'deny', message: reason ?? 'No interactive user available to answer.' })) {
+    if (!this.transport.respondToPermission(requestId, decide(input))) {
       this.pendingQuestions.set(requestId, input);
       throw new Error(`Claude question ${requestId} is no longer open`);
     }
-    this.push({ type: 'question_resolved', data: { requestId, answers: {}, cancelled: true } }, true);
+    this.push({ type: 'question_resolved', data: resolved }, true);
   }
 
   async setLevel(level: PermissionLevel): Promise<PermissionLevel | void> {

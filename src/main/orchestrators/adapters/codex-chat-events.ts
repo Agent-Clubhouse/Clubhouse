@@ -884,16 +884,8 @@ function commandKind(item: Item<'commandExecution'>): ToolKind {
 }
 
 function commandStatus(status: Item<'commandExecution'>['status']): ToolCallStatus {
-  switch (status) {
-    case 'completed':
-      return 'completed';
-    case 'failed':
-      return 'failed';
-    case 'declined':
-      return 'cancelled';
-    default:
-      return 'in_progress';
-  }
+  if (status === 'declined') return 'cancelled';
+  return status === 'completed' || status === 'failed' ? status : 'in_progress';
 }
 
 function commandToolCall(item: Item<'commandExecution'>, status: ToolCallStatus) {
