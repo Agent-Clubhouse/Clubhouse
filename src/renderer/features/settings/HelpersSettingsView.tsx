@@ -10,6 +10,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { readThen } from '../../hooks/useRead';
 import { useBusy } from '../../hooks/useSaving';
 import type { DurableAgentConfig } from '../../../shared/types';
+import { errorText } from '../../../shared/error-text';
 import { MAX_HELPER_LIMIT } from '../../../shared/orchestration-policy';
 import { isListed, type ManagedResult } from '../../../shared/managed-agents-types';
 import { useProjectStore } from '../../stores/projectStore';
@@ -20,7 +21,7 @@ import { orphanedDisposed } from '../agents/helpers/helper-model';
 import { sameProjectPath } from '../../utils/project-path';
 import { parseHelperCount, useGlobalHelperCap } from '../agents/helpers/orchestration-hooks';
 import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, SettingsToggleField, settingsHelp, settingsInput } from './SettingsLayout';
-import { errorText, managed, unwrap, useManagedTemplates } from '../managed/managedApi';
+import { errorText as managedErrorText, managed, unwrap, useManagedTemplates } from '../managed/managedApi';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { reportChromeActionFailed, type ChromeAction } from '../../chrome/telemetry';
 import { OrchestrationIntro } from './OrchestrationIntro';
@@ -43,7 +44,7 @@ function useManagedChoice<T>(read: () => Promise<ManagedResult<T>>, write: (valu
   const [value, setValue] = useState<T | null>(null);
   const { busy: saving, error, setError, run } = useBusy();
   // A failure is shown under the field.
-  useEffect(() => readThen(() => unwrap(read()), setValue, (err) => setError(errorText(err))), []);
+  useEffect(() => readThen(() => unwrap(read()), setValue, (err) => setError(managedErrorText(err))), []);
 
   const choose = async (next: T) => {
     const previous = value;
@@ -51,7 +52,7 @@ function useManagedChoice<T>(read: () => Promise<ManagedResult<T>>, write: (valu
     await run(() => unwrap(write(next)), (err) => {
       reportChromeActionFailed(action, err);
       setValue(previous);
-      return errorText(err);
+      return managedErrorText(err);
     });
   };
   return { value, error, saving, choose };
