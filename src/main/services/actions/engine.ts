@@ -429,7 +429,6 @@ interface QueuedRun {
   trigger: ActionRunTrigger;
   chain: string[];
   runId: string;
-  stopEpoch: number;
 }
 
 interface EventBatch {
@@ -449,7 +448,6 @@ export class ActionsEngine {
   private lastClockAt = 0;
   private timerExpectedWakeAt: number | null = null;
   private suspendedAt: number | null = null;
-  private stopEpoch = 0;
   /** Actions with a run going, and what waits behind it. */
   private running = new Map<string, QueuedRun[]>();
   /** When each agent last started a turn, for the idle re-check. */
@@ -554,7 +552,6 @@ export class ActionsEngine {
     this.timerExpectedWakeAt = null;
     this.suspendedAt = null;
     this.started = false;
-    this.stopEpoch++;
     this.turnBatches.clear();
     this.branchChecks.clear();
     this.waitingSummaries.clear();
@@ -562,11 +559,7 @@ export class ActionsEngine {
     for (const id of this.running.keys()) {
       this.cancelQueued(id, 'shutdown', 'Clubhouse closed before it started');
     }
-    this.flushHistory();
-  }
-
-  /** Start persistence now rather than leaving shutdown records on the history debounce. */
-  private flushHistory(): void {
+    // Start persistence now rather than leaving shutdown records on the history debounce.
     void this.deps.history.flush?.().catch(() => {
       // telemetry-exempt: the history store reports persistence failures
     });
@@ -2056,9 +2049,12 @@ export class ActionsEngine {
     return run.id;
   }
 
-  private underHourlyLimit(actionId: string): boolean {
+  /** Records the run as skipped when the action is at its hourly limit. Null: it may start. */
+  private skipAtHourlyLimit(action: Action, { trigger, chain, runId }: QueuedRun): string | null {
     const now = this.now();
-    return (this.state.hourlyStarts?.[actionId] ?? []).filter((t) => now - t < HOUR_MS).length < MAX_RUNS_PER_HOUR;
+    if ((this.state.hourlyStarts?.[action.id] ?? []).filter((t) => now - t < HOUR_MS).length < MAX_RUNS_PER_HOUR) return null;
+    this.observe(action, { type: 'limit', what: 'hourly', chainDepth: chain.length });
+    return this.recordOnly(action, trigger, chain, 'skipped', 'hourly_limit', `Ran ${MAX_RUNS_PER_HOUR} times in the last hour`, runId);
   }
 
   private recordHourlyStart(actionId: string): void {
@@ -2104,81 +2100,84 @@ export class ActionsEngine {
     if (ended) return this.recordOnly(action, trigger, chain, 'skipped', 'lifetime_limit', ended);
     const filtered = this.eventFilterReason(action);
     if (filtered) return this.recordOnly(action, trigger, chain, 'skipped', 'event_filter', filtered);
-    const runId = this.newId('run');
+    const run: QueuedRun = { trigger, chain, runId: this.newId('run') };
     const queue = this.running.get(action.id);
     if (queue) {
       if ((action.overlap === 'queue' || opts.forceQueue) && queue.length < MAX_QUEUED_RUNS) {
-        queue.push({ trigger, chain, runId, stopEpoch: this.stopEpoch });
+        queue.push(run);
         this.observe(action, { type: 'overlap', what: 'queued', trigger: trigger.kind });
-        return runId;
+        return run.runId;
       }
       this.observe(action, { type: 'overlap', what: 'skipped', trigger: trigger.kind });
       return this.recordOnly(action, trigger, chain, 'skipped', 'overlap', 'The last run was still going');
     }
-    if (!this.underHourlyLimit(action.id)) {
-      this.observe(action, { type: 'limit', what: 'hourly', chainDepth: chain.length });
-      return this.recordOnly(action, trigger, chain, 'skipped', 'hourly_limit', `Ran ${MAX_RUNS_PER_HOUR} times in the last hour`);
-    }
-    this.running.set(action.id, []);
-    this.execute(action, trigger, chain, runId, this.stopEpoch).catch(() => {
+    const limited = this.skipAtHourlyLimit(action, run);
+    if (limited) return limited;
+    this.execute(action, run).catch(() => {
       // telemetry-exempt: execute settles its own run; this only keeps a rejection from going unhandled
     });
-    return runId;
+    return run.runId;
   }
 
-  /** Run, then the next queued run. Whatever happens, the action never stays marked as running. */
-  private async execute(action: Action, trigger: ActionRunTrigger, chain: string[], runId: string, runEpoch: number, queued = false): Promise<void> {
-    let next: { action: Action; run: QueuedRun } | null = null;
+  /**
+   * Run, then each run queued behind it. A queued run is taken, checked and started in one go, so
+   * nothing changes in between; until then a stop, an edit or a deletion finds it in the queue.
+   * Whatever happens, the action never stays marked as running.
+   */
+  private async execute(action: Action, first: QueuedRun): Promise<void> {
+    const queue: QueuedRun[] = [];
+    this.running.set(action.id, queue);
     try {
-      next = await this.runOnce(action, trigger, chain, runId, runEpoch, queued);
-      // Recheck synchronously before finally deletes running so a microtask
-      // enqueued while settling runOnce — or a synchronous observer re-entry
-      // during a non-recursive nextQueued branch — cannot be dropped.
-      let rechecks = 0;
-      while (!next && (this.running.get(action.id)?.length ?? 0) > 0 && rechecks++ < MAX_QUEUED_RUNS) {
-        next = this.nextQueued(action.id);
+      await this.runOnce(action, first);
+      // Bounded, because an observer can queue another run as each one is refused.
+      for (let refused = 0; queue.length > 0 && refused <= MAX_QUEUED_RUNS; refused++) {
+        const next = queue.shift()!;
+        const latest = this.actions.get(action.id);
+        const trigger = latest && this.queuedStart(latest, next);
+        if (!trigger) continue;
+        await this.runOnce(latest, { ...next, trigger });
+        refused = -1;
       }
     } finally {
-      if (!next) this.running.delete(action.id);
+      this.running.delete(action.id);
     }
-    if (next) await this.execute(next.action, next.run.trigger, next.run.chain, next.run.runId, next.run.stopEpoch, true);
   }
 
-  /** One run. Returns the queued run to start next, if any. */
-  private async runOnce(action: Action, trigger: ActionRunTrigger, chain: string[], runId: string, runEpoch: number, queued: boolean): Promise<{ action: Action; run: QueuedRun } | null> {
-    const actionId = action.id;
-    // A queued handoff can cross an await just before stop() drains the queue.
-    if (queued && this.stopEpoch !== runEpoch) {
-      this.recordOnly(action, trigger, chain, 'cancelled', 'shutdown', 'Clubhouse closed before it started', runId);
-      this.flushHistory();
-      return this.nextQueued(actionId);
+  /** What a queued run starts with, or null once it is recorded as not started: edits, limits and expiry can come while it waits. */
+  private queuedStart(action: Action, run: QueuedRun): ActionRunTrigger | null {
+    const drop = (outcome: 'cancelled' | 'throttled', code: RunReasonCode, reason: string): null => {
+      this.recordOnly(action, run.trigger, run.chain, outcome, code, reason, run.runId);
+      return null;
+    };
+    const throttled = this.throttleReason(action);
+    if (throttled) return drop('throttled', 'throttled', throttled);
+    const ended = this.enforceLifetime(action);
+    if (ended) return drop('cancelled', 'lifetime_limit', ended);
+    if (!action.enabled && run.trigger.kind !== 'manual') {
+      const off = 'The action was turned off before this run started';
+      drop('cancelled', 'turned_off', off);
+      this.cancelQueued(action.id, 'turned_off', off);
+      return null;
     }
-    action = this.actions.get(actionId) ?? action;
-    const readable = this.readableTurnTrigger(action, trigger);
+    if (this.skipAtHourlyLimit(action, run)) return null;
+    const readable = this.readableTurnTrigger(action, run.trigger);
     if (!readable) {
-      this.recordOnly(action, this.redactedTrigger(trigger), [], 'cancelled', 'rights_refused', SOURCE_UNREADABLE);
-      return this.nextQueued(actionId);
+      this.recordOnly(action, this.redactedTrigger(run.trigger), [], 'cancelled', 'rights_refused', SOURCE_UNREADABLE);
+      return null;
     }
-    trigger = readable;
+    const filtered = this.eventFilterReason(action);
+    if (filtered) {
+      drop('cancelled', 'event_filter', filtered);
+      this.cancelQueued(action.id, 'event_filter', filtered);
+      return null;
+    }
+    return readable;
+  }
+
+  /** One run that may start: fire or queuedStart checked it just now. */
+  private async runOnce(action: Action, { trigger, chain, runId }: QueuedRun): Promise<void> {
+    const actionId = action.id;
     if (action.trigger.kind !== 'once' && this.actions.has(actionId)) {
-      // A queued handoff crosses an await: edits and expiry can happen before it starts.
-      action = this.require(actionId);
-      const throttled = this.throttleReason(action);
-      if (throttled) {
-        this.recordOnly(action, trigger, chain, 'throttled', 'throttled', throttled);
-        return this.nextQueued(actionId);
-      }
-      const ended = this.enforceLifetime(action);
-      if (ended) {
-        this.recordOnly(action, trigger, chain, 'cancelled', 'lifetime_limit', ended);
-        return null;
-      }
-      const filtered = this.eventFilterReason(action);
-      if (filtered) {
-        this.recordOnly(action, trigger, chain, 'cancelled', 'event_filter', filtered);
-        this.cancelQueued(actionId, 'event_filter', filtered);
-        return null;
-      }
       if (action.trigger.kind === 'event') {
         const date = this.localDate();
         const dates = this.state.lastFiredDate ??= {};
@@ -2315,44 +2314,5 @@ export class ActionsEngine {
     } else {
       this.deps.hooks?.changed?.();
     }
-
-    return this.nextQueued(actionId);
-  }
-
-  private nextQueued(actionId: string): { action: Action; run: QueuedRun } | null {
-    const queue = this.running.get(actionId);
-    const nextRun = queue?.shift();
-    const latest = this.actions.get(actionId);
-    if (!nextRun || !latest) return null;
-    if (nextRun.stopEpoch !== this.stopEpoch) {
-      this.recordOnly(latest, nextRun.trigger, nextRun.chain, 'cancelled', 'shutdown', 'Clubhouse closed before it started', nextRun.runId);
-      this.flushHistory();
-      return this.nextQueued(actionId);
-    }
-    const throttled = this.throttleReason(latest);
-    if (throttled) {
-      this.recordOnly(latest, nextRun.trigger, nextRun.chain, 'throttled', 'throttled', throttled);
-      return this.nextQueued(actionId);
-    }
-    const ended = this.enforceLifetime(latest);
-    if (ended) {
-      this.recordOnly(latest, nextRun.trigger, nextRun.chain, 'cancelled', 'lifetime_limit', ended);
-      return null;
-    }
-    if (!latest.enabled && nextRun.trigger.kind !== 'manual') {
-      for (const dropped of [nextRun, ...(queue?.splice(0) ?? [])]) {
-        this.recordOnly(latest, dropped.trigger, dropped.chain, 'cancelled', 'turned_off', 'The action was turned off before this run started');
-      }
-      return null;
-    }
-    if (!this.underHourlyLimit(actionId)) {
-      const reason = `Ran ${MAX_RUNS_PER_HOUR} times in the last hour`;
-      for (const dropped of [nextRun, ...(queue?.splice(0) ?? [])]) {
-        this.observe(latest, { type: 'limit', what: 'hourly', chainDepth: dropped.chain.length });
-        this.recordOnly(latest, dropped.trigger, dropped.chain, 'skipped', 'hourly_limit', reason);
-      }
-      return null;
-    }
-    return { action: latest, run: nextRun };
   }
 }
