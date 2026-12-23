@@ -36,7 +36,7 @@ import type { QuickManagedLaunch } from './managed-agents/delivery';
 import { isDisposedAgent, isEffortValue } from '../../shared/agent-helpers';
 import { cleanupStaleJsonInTomlConfigs, stripLegacyClubhouseBridgeToml } from './toml-config-cleanup';
 import { readProjectAgentDefaults, readLaunchWrapper, readDefaultMcps, readMcpConfigs } from './agent-settings-service';
-import { applyLaunchWrapper, validateWrapperConfig } from '../orchestrators/shared';
+import { applyLaunchWrapper, wrapperProblem } from '../orchestrators/shared';
 import type { DurableAgentConfig, LaunchWrapperConfig, FreeAgentPermissionMode, QuickTemplateChoice } from '../../shared/types';
 import { resolveLaunchRuntimePreference } from './agent-runtime/launch-runtime-preference';
 import type { AgentRuntime, AgentRuntimeMode, RoutedMessagePart } from '../../shared/chat';
@@ -1473,14 +1473,12 @@ function wrapLaunch(
   mcpConfigs?: Record<string, Record<string, string>>,
 ): { binary: string; args: string[]; env?: Record<string, string>; applied: boolean } {
   if (!wrapperConfig) return { binary, args, applied: false };
-  // Plugin-enabled lookup is treated as always-true: plugins live renderer-side,
-  // main has no real-time view. Binary-on-PATH check still catches the common case.
-  const v = validateWrapperConfig(wrapperConfig, provider.id, { isPluginEnabled: () => true });
-  if (v.ok === false) {
-    appLog('core:agent', 'warn', `Skipping wrapper: ${v.reason}`, { meta: { agentId } });
+  const problem = wrapperProblem(wrapperConfig, provider.id);
+  if (problem !== undefined) {
+    appLog('core:agent', 'warn', `Skipping wrapper: ${problem}`, { meta: { agentId } });
     return { binary, args, applied: false };
   }
-  const wrapped = applyLaunchWrapper(wrapperConfig, provider.id, binary, args, mcpIds, mcpConfigs);
+  const wrapped = applyLaunchWrapper(wrapperConfig, provider.id, args, mcpIds, mcpConfigs);
   return { binary: wrapped.binary, args: wrapped.args, env: wrapperConfig.env, applied: true };
 }
 

@@ -167,17 +167,13 @@ async function submitAfterPasteSteps(
   beforeInput: (() => void) | undefined,
   confirm: { watch: ReturnType<typeof watchPromptSubmitted>; firstWaitMs: number; finalWaitMs: number } | undefined,
 ): Promise<void> {
+  const { quiescenceMs, quiescencePollMs: pollMs } = timing;
+  /** Until the screen is quiet, for at most `maxWaitMs`; all of it for a CLI with no quiescence timing. */
+  const settle = (maxWaitMs: number): Promise<unknown> =>
+    quiescenceMs ? waitForBufferQuiescence(agentId, { quiescenceMs, maxWaitMs, pollMs }) : sleep(maxWaitMs);
   const bufferBefore = ptyManager.getBuffer(agentId)?.length ?? 0;
 
-  if (timing.quiescenceMs) {
-    await waitForBufferQuiescence(agentId, {
-      quiescenceMs: timing.quiescenceMs,
-      maxWaitMs: timing.initialDelayMs,
-      pollMs: timing.quiescencePollMs,
-    });
-  } else {
-    await sleep(timing.initialDelayMs);
-  }
+  await settle(timing.initialDelayMs);
   beforeInput?.();
   ptyManager.write(agentId, '\r');
 
@@ -199,15 +195,7 @@ async function submitAfterPasteSteps(
     return;
   }
 
-  if (timing.quiescenceMs) {
-    await waitForBufferQuiescence(agentId, {
-      quiescenceMs: timing.quiescenceMs,
-      maxWaitMs: timing.retryDelayMs,
-      pollMs: timing.quiescencePollMs,
-    });
-  } else {
-    await sleep(timing.retryDelayMs);
-  }
+  await settle(timing.retryDelayMs);
   const bufferAfterFirst = ptyManager.getBuffer(agentId)?.length ?? 0;
   if (bufferAfterFirst > bufferBefore) return; // First Enter worked
 
@@ -242,13 +230,8 @@ export async function injectPtyText(
   if (ptyManager.isStopping(agentId)) throw new AgentStoppingError(agentId);
   timing = withoutSubmitConfirmation(timing, text);
   if (text.includes('\n')) {
-    if (beforeInput) {
-      await writeChunkedBracketedPaste(agentId, text, timing.chunkSize, timing.chunkDelayMs, DEFAULT_POST_END_MARKER_DELAY_MS, beforeInput);
-      await submitAfterPaste(agentId, timing, beforeInput);
-    } else {
-      await writeChunkedBracketedPaste(agentId, text, timing.chunkSize, timing.chunkDelayMs);
-      await submitAfterPaste(agentId, timing);
-    }
+    await writeChunkedBracketedPaste(agentId, text, timing.chunkSize, timing.chunkDelayMs, DEFAULT_POST_END_MARKER_DELAY_MS, beforeInput);
+    await submitAfterPaste(agentId, timing, beforeInput);
   } else {
     beforeInput?.();
     ptyManager.write(agentId, text);

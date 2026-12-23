@@ -19,8 +19,7 @@ import type {
   TurnStopReason,
 } from '../../../shared/chat/events';
 import type { ChatDriverId } from '../../../shared/chat/capabilities';
-import type { McpHttpEndpoint } from '../../../shared/chat/runtime';
-import { selectOption, type AcpNegotiated } from './capabilities';
+import { flatOptions, selectOption, type AcpNegotiated } from './capabilities';
 import {
   ACP_SESSION_UPDATE_KINDS,
   ACP_TOOL_CALL_STATUSES,
@@ -32,7 +31,6 @@ import {
   type McpServer,
   type PermissionOption,
   type SessionConfigOption,
-  type SessionConfigSelectOption,
   type SessionUpdate,
   type StopReason,
   type ToolCallContent,
@@ -74,37 +72,15 @@ function link(target: string, name?: string, mimeType?: string): ContentBlock {
 // ── MCP servers ────────────────────────────────────────────────────────────
 
 /**
- * `ChatDriverStartOptions.mcpServers` as ACP McpServer entries. Stdio is
- * baseline. An entry with an HTTP endpoint goes as HTTP only when the agent
- * advertised `mcpCapabilities.http`; header values are read from `env` by
- * name, so secrets never sit in the options object. Entries that fit neither
- * come back in `skipped`.
+ * `ChatDriverStartOptions.mcpServers` as ACP McpServer entries. Every one is a
+ * stdio server: the transport each agent must take, and all the provider
+ * driver passes (../antigravity/driver.ts).
  */
-export function toAcpMcpServers(
-  servers: Record<string, unknown> | undefined,
-  env: Record<string, string | undefined> | undefined,
-  endpoints: Record<string, McpHttpEndpoint> | undefined,
-  mcp: AcpNegotiated['mcp'],
-): { servers: McpServer[]; skipped: string[] } {
-  const out: McpServer[] = [];
-  const skipped: string[] = [];
-  for (const [name, raw] of Object.entries(servers ?? {})) {
-    const s = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
-    const endpoint = endpoints?.[name];
-    if (endpoint && mcp.http) {
-      const headers = Object.entries(endpoint.headersFromEnv ?? {})
-        .map(([header, varName]) => ({ name: header, value: env?.[varName] }))
-        .filter((h): h is { name: string; value: string } => typeof h.value === 'string');
-      out.push({ type: 'http', name, url: endpoint.url, headers });
-    } else if (typeof s.command === 'string') {
-      out.push({ name, command: s.command, args: Array.isArray(s.args) ? s.args.map(String) : [], env: pairs(s.env) });
-    } else if (typeof s.url === 'string' && (s.type === 'sse' ? mcp.sse : mcp.http)) {
-      out.push({ type: s.type === 'sse' ? 'sse' : 'http', name, url: s.url, headers: pairs(s.headers) });
-    } else {
-      skipped.push(name);
-    }
-  }
-  return { servers: out, skipped };
+export function toAcpMcpServers(servers: Record<string, unknown> | undefined): McpServer[] {
+  return Object.entries(servers ?? {}).map(([name, raw]) => {
+    const s = raw as { command: string; args: string[]; env?: unknown };
+    return { name, command: s.command, args: s.args, env: pairs(s.env) };
+  });
 }
 
 function pairs(v: unknown): Array<{ name: string; value: string }> {
@@ -178,10 +154,6 @@ export function locations(fields: ToolCallFields) {
     : undefined;
 }
 
-function flatOptions(option: Extract<SessionConfigOption, { type: 'select' }>): SessionConfigSelectOption[] {
-  return option.options.flatMap((o) => ('group' in o ? o.options : [o]));
-}
-
 /** Picker lists from the session's config options (`session_info.models` / `efforts`). */
 export function configChoices(options: readonly SessionConfigOption[]): { models: ChatModelOption[]; efforts: string[] } {
   const model = selectOption(options, 'model');
@@ -206,6 +178,10 @@ export interface UpdateEffects {
   usage?: boolean;
 }
 
+interface MappedUpdate { drafts: ChatEventDraft[]; effects: UpdateEffects }
+
+const mapped = (drafts: ChatEventDraft[], effects: UpdateEffects = {}): MappedUpdate => ({ drafts, effects });
+
 /**
  * Maps `session/update` payloads to drafts. Keeps only what message grouping
  * needs: chunks of one kind in a row belong to one message unless the agent
@@ -226,111 +202,101 @@ export class AcpUpdateMapper {
     this.run = undefined;
   }
 
-  map(raw: unknown): { drafts: ChatEventDraft[]; effects: UpdateEffects } {
+  map(raw: unknown): MappedUpdate {
     const update = raw as SessionUpdate | { sessionUpdate?: unknown } | null;
     const kind = update && typeof update === 'object' && typeof update.sessionUpdate === 'string' ? update.sessionUpdate : undefined;
     if (!kind || !KNOWN_KINDS.has(kind)) {
-      return { drafts: [{ type: 'protocol_unknown', data: { driver: this.driverId, kind: 'field', name: `session/update:${kind ?? '(missing)'}` } }], effects: {} };
+      return this.unmapped(kind ?? '(missing)');
     }
     const u = update as SessionUpdate;
     switch (u.sessionUpdate) {
       case 'agent_message_chunk':
       case 'agent_thought_chunk': {
-        if (u.content?.type !== 'text' || typeof u.content.text !== 'string') return { drafts: [], effects: {} };
+        if (u.content?.type !== 'text' || typeof u.content.text !== 'string') return mapped([]);
         const messageId = this.messageId(u.sessionUpdate, u.messageId);
-        return {
-          drafts: [u.sessionUpdate === 'agent_message_chunk'
-            ? { type: 'agent_message_chunk', data: { messageId, text: u.content.text } }
-            : { type: 'agent_thought_chunk', data: { messageId, text: u.content.text } }],
-          effects: {},
-        };
+        return mapped([{ type: u.sessionUpdate, data: { messageId, text: u.content.text } } as ChatEventDraft]);
       }
       case 'tool_call': {
-        if (typeof u.toolCallId !== 'string') return { drafts: [], effects: {} };
+        if (typeof u.toolCallId !== 'string') return mapped([]);
         this.reportedToolCalls.set(u.toolCallId, true);
         this.breakRun();
         const content = toToolContent(u.content);
         const locs = locations(u);
-        return {
-          drafts: [{
-            type: 'tool_call',
-            data: {
-              toolCallId: u.toolCallId,
-              kind: toolKind(u.kind),
-              title: typeof u.title === 'string' && u.title ? u.title : u.name ?? 'Tool call',
-              status: toolStatus(u.status) ?? 'pending',
-              ...(typeof u.name === 'string' && { toolName: u.name }),
-              ...(u.rawInput !== undefined && { rawInput: u.rawInput }),
-              ...(locs?.length && { locations: locs }),
-              ...(content?.length && { content }),
-              ...(hasUnshownToolContent(u.content) && { contentUnavailable: true }),
-            },
-          }],
-          effects: {},
-        };
+        return mapped([{
+          type: 'tool_call',
+          data: {
+            toolCallId: u.toolCallId,
+            kind: toolKind(u.kind),
+            title: typeof u.title === 'string' && u.title ? u.title : u.name ?? 'Tool call',
+            status: toolStatus(u.status) ?? 'pending',
+            ...(typeof u.name === 'string' && { toolName: u.name }),
+            ...(u.rawInput !== undefined && { rawInput: u.rawInput }),
+            ...(locs?.length && { locations: locs }),
+            ...(content?.length && { content }),
+            ...(hasUnshownToolContent(u.content) && { contentUnavailable: true }),
+          },
+        }]);
       }
       case 'tool_call_update': {
-        if (typeof u.toolCallId !== 'string') return { drafts: [], effects: {} };
+        if (typeof u.toolCallId !== 'string') return mapped([]);
         if (!this.reportedToolCalls.has(u.toolCallId)) this.reportedToolCalls.set(u.toolCallId, 'update');
         const status = toolStatus(u.status);
         const content = toToolContent(u.content);
-        return {
-          drafts: [{
-            type: 'tool_call_update',
-            data: {
-              toolCallId: u.toolCallId,
-              ...(status && { status }),
-              ...(typeof u.title === 'string' && { title: u.title }),
-              ...(content && { content }),
-              ...(hasUnshownToolContent(u.content) && { contentUnavailable: true }),
-              ...(u.rawOutput !== undefined && { rawOutput: u.rawOutput }),
-            },
-          }],
-          effects: {},
-        };
+        return mapped([{
+          type: 'tool_call_update',
+          data: {
+            toolCallId: u.toolCallId,
+            ...(status && { status }),
+            ...(typeof u.title === 'string' && { title: u.title }),
+            ...(content && { content }),
+            ...(hasUnshownToolContent(u.content) && { contentUnavailable: true }),
+            ...(u.rawOutput !== undefined && { rawOutput: u.rawOutput }),
+          },
+        }]);
       }
       case 'plan': {
-        if (!Array.isArray(u.entries)) return { drafts: [], effects: {} };
+        if (!Array.isArray(u.entries)) return mapped([]);
         const entries: ChatPlanEntry[] = u.entries
           .filter((e) => typeof e?.content === 'string')
           .map((e) => ({ content: e.content, status: e.status, ...(e.priority && { priority: e.priority }) }));
-        return { drafts: [{ type: 'plan', data: { entries } }], effects: {} };
+        return mapped([{ type: 'plan', data: { entries } }]);
       }
       case 'available_commands_update': {
-        if (!Array.isArray(u.availableCommands)) return { drafts: [], effects: {} };
+        if (!Array.isArray(u.availableCommands)) return mapped([]);
         const commands: ChatCommand[] = u.availableCommands
           .filter((c) => typeof c?.name === 'string')
           .map((c) => ({ name: c.name, ...(c.description && { description: c.description }), ...(c.input?.hint && { inputHint: c.input.hint }) }));
-        return { drafts: [{ type: 'commands_available', data: { commands } }], effects: { commands: commands.length > 0 } };
+        return mapped([{ type: 'commands_available', data: { commands } }], { commands: commands.length > 0 });
       }
       case 'config_option_update':
-        return Array.isArray(u.configOptions) ? { drafts: [], effects: { configOptions: u.configOptions } } : { drafts: [], effects: {} };
+        return mapped([], Array.isArray(u.configOptions) ? { configOptions: u.configOptions } : {});
       case 'session_info_update':
-        return typeof u.title === 'string' ? { drafts: [{ type: 'session_info', data: { title: u.title } }], effects: {} } : { drafts: [], effects: {} };
+        return mapped(typeof u.title === 'string' ? [{ type: 'session_info', data: { title: u.title } }] : []);
       case 'usage_update': {
-        if (typeof u.used !== 'number' || typeof u.size !== 'number') return { drafts: [], effects: {} };
-        return {
-          drafts: [{
-            type: 'usage',
-            data: {
-              scope: 'session',
-              context: { used: u.used, size: u.size },
-              ...(u.cost?.currency === 'USD' && typeof u.cost.amount === 'number' && { costUsd: u.cost.amount }),
-            },
-          }],
-          effects: { usage: true },
-        };
+        if (typeof u.used !== 'number' || typeof u.size !== 'number') return mapped([]);
+        return mapped([{
+          type: 'usage',
+          data: {
+            scope: 'session',
+            context: { used: u.used, size: u.size },
+            ...(u.cost?.currency === 'USD' && typeof u.cost.amount === 'number' && { costUsd: u.cost.amount }),
+          },
+        }], { usage: true });
       }
       case 'user_message_chunk':
         // The agent echoing the user's own words; the runtime already wrote them.
-        return { drafts: [], effects: {} };
+        return mapped([]);
       default:
         // Known to the pinned schema but not mapped: mode changes (levels are
         // provider policy), and kinds gated on client capabilities Clubhouse
         // doesn't advertise (plan edits, notices, compaction, subagents,
         // session messages). Reported rather than dropped silently.
-        return { drafts: [{ type: 'protocol_unknown', data: { driver: this.driverId, kind: 'field', name: `session/update:${kind}` } }], effects: {} };
+        return this.unmapped(kind);
     }
+  }
+
+  private unmapped(kind: string): MappedUpdate {
+    return mapped([{ type: 'protocol_unknown', data: { driver: this.driverId, kind: 'field', name: `session/update:${kind}` } }]);
   }
 
   private messageId(kind: string, native: string | null | undefined): string {

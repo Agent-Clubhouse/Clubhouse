@@ -49,34 +49,20 @@ import {
 
 type Item<T extends ThreadItem['type']> = Extract<ThreadItem, { type: T }>;
 
+type Reply<M extends ServerRequest['method']> = { id: RequestId; method: M; result: CodexServerRequestResult<M> };
+
 /** The JSON-RPC answer to send back to Codex for a resolved permission. */
 export type CodexPermissionReply =
-  | {
-      id: RequestId;
-      method: 'item/commandExecution/requestApproval';
-      result: CodexServerRequestResult<'item/commandExecution/requestApproval'>;
-    }
-  | {
-      id: RequestId;
-      method: 'item/fileChange/requestApproval';
-      result: CodexServerRequestResult<'item/fileChange/requestApproval'>;
-    }
-  | {
-      id: RequestId;
-      method: 'item/permissions/requestApproval';
-      result: CodexServerRequestResult<'item/permissions/requestApproval'>;
-    };
+  | Reply<'item/commandExecution/requestApproval'>
+  | Reply<'item/fileChange/requestApproval'>
+  | Reply<'item/permissions/requestApproval'>;
+
+export type CodexQuestionReply = Reply<'item/tool/requestUserInput'>;
 
 type PermissionOutcome = 'allow' | 'deny' | 'cancelled';
 
-export interface CodexQuestionReply {
-  id: RequestId;
-  method: 'item/tool/requestUserInput';
-  result: CodexServerRequestResult<'item/tool/requestUserInput'>;
-}
-
-/** An open permission request: the native reply and outcome behind each option id. */
-type OpenPermission = Map<string, { reply: CodexPermissionReply; outcome: PermissionOutcome }>;
+/** One option of a permission request, with the native reply and outcome behind it. */
+interface PermissionChoice { option: PermissionOption; reply: CodexPermissionReply; outcome: PermissionOutcome }
 
 function decisionOutcome(decision: CommandExecutionApprovalDecision | FileChangeApprovalDecision): PermissionOutcome {
   return decision === 'decline' ? 'deny' : decision === 'cancel' ? 'cancelled' : 'allow';
@@ -167,7 +153,7 @@ export class CodexChatEventMapper {
   }
 
   private readonly planText = new Map<string, string>();
-  private readonly openPermissions = new Map<string, OpenPermission>();
+  private readonly openPermissions = new Map<string, PermissionChoice[]>();
   private readonly openQuestions = new Map<string, RequestId>();
   /** Turns whose terminal error already went out via an `error` notification. */
   private readonly erroredTurns = new Set<string>();
@@ -344,18 +330,16 @@ export class CodexChatEventMapper {
     switch (request.method) {
       case 'item/commandExecution/requestApproval': {
         const { params } = request;
-        const open: OpenPermission = new Map();
         let networkIndex = 0;
-        const options = commandApprovalDecisions(params).map((decision) => {
+        const choices = commandApprovalDecisions(params).map((decision): PermissionChoice => {
           const isNetwork = typeof decision === 'object' && 'applyNetworkPolicyAmendment' in decision;
-          const option = commandOption(decision, isNetwork ? networkIndex++ : 0);
-          open.set(option.optionId, {
+          return {
+            option: commandOption(decision, isNetwork ? networkIndex++ : 0),
             reply: { id: request.id, method: request.method, result: { decision } },
             outcome: decisionOutcome(decision),
-          });
-          return option;
+          };
         });
-        return this.askPermission(request, open, {
+        return this.askPermission(request, choices, {
           title: params.networkApprovalContext
             ? `Allow ${params.networkApprovalContext.protocol} network access to ${params.networkApprovalContext.host}`
             : params.command ? `Run ${params.command}` : 'Run a command',
@@ -363,24 +347,19 @@ export class CodexChatEventMapper {
           // Keep the complete provider scope visible on desktop and Annex.
           // This does not opt in to experimental permissions or invent an escalation.
           rawInput: params,
-          options,
         });
       }
       case 'item/fileChange/requestApproval': {
         const { params } = request;
-        const open: OpenPermission = new Map();
-        const options = FILE_CHANGE_APPROVAL_DECISIONS.map((decision) => {
-          open.set(decision, {
-            reply: { id: request.id, method: request.method, result: { decision } },
-            outcome: decisionOutcome(decision),
-          });
-          return fileChangeOption(decision);
-        });
-        return this.askPermission(request, open, {
+        const choices = FILE_CHANGE_APPROVAL_DECISIONS.map((decision): PermissionChoice => ({
+          option: fileChangeOption(decision),
+          reply: { id: request.id, method: request.method, result: { decision } },
+          outcome: decisionOutcome(decision),
+        }));
+        return this.askPermission(request, choices, {
           title: 'Apply file changes',
           toolName: 'fileChange',
           ...(params.grantRoot && { rawInput: { grantRoot: params.grantRoot } }),
-          options,
         });
       }
       case 'item/permissions/requestApproval': {
@@ -392,27 +371,21 @@ export class CodexChatEventMapper {
         };
         const reply = (result: CodexServerRequestResult<'item/permissions/requestApproval'>): CodexPermissionReply =>
           ({ id: request.id, method: request.method, result });
-        const open: OpenPermission = new Map([
-          ['grantForTurn', { reply: reply({ permissions: granted, scope: 'turn' }), outcome: 'allow' }],
-          ['grantForSession', { reply: reply({ permissions: granted, scope: 'session' }), outcome: 'allow' }],
-          // Granting nothing is how a client declines.
-          ['decline', { reply: reply({ permissions: {}, scope: 'turn' }), outcome: 'deny' }],
-        ]);
         const asks = [
           ...(network?.enabled ? ['network access'] : []),
           ...(fileSystem?.write?.length ? [`write access to ${fileSystem.write.join(', ')}`] : []),
           ...(fileSystem?.read?.length ? [`read access to ${fileSystem.read.join(', ')}`] : []),
           ...(fileSystem?.entries?.length ? ['additional filesystem access'] : []),
         ];
-        return this.askPermission(request, open, {
+        return this.askPermission(request, [
+          { option: { optionId: 'grantForTurn', kind: 'allow_once', label: 'Allow for this turn' }, reply: reply({ permissions: granted, scope: 'turn' }), outcome: 'allow' },
+          { option: { optionId: 'grantForSession', kind: 'allow_session', label: 'Allow for this session' }, reply: reply({ permissions: granted, scope: 'session' }), outcome: 'allow' },
+          // Granting nothing is how a client declines.
+          { option: { optionId: 'decline', kind: 'reject_once', label: 'Deny' }, reply: reply({ permissions: {}, scope: 'turn' }), outcome: 'deny' },
+        ], {
           title: asks.length > 0 ? `Allow ${asks.join(' and ')}` : 'Grant additional permissions',
           toolName: 'permissions',
           rawInput: { ...params.permissions, cwd: params.cwd, environmentId: params.environmentId },
-          options: [
-            { optionId: 'grantForTurn', kind: 'allow_once', label: 'Allow for this turn' },
-            { optionId: 'grantForSession', kind: 'allow_session', label: 'Allow for this session' },
-            { optionId: 'decline', kind: 'reject_once', label: 'Deny' },
-          ],
         });
       }
       case 'item/tool/requestUserInput': {
@@ -445,14 +418,14 @@ export class CodexChatEventMapper {
   /** Remember what each option answers, and ask. */
   private askPermission(
     { id, params }: { id: RequestId; params: { reason?: string | null; itemId: string } },
-    open: OpenPermission,
-    { title, ...rest }: Omit<DataOf<'permission_request'>, 'requestId' | 'description' | 'toolCallId'>,
+    choices: PermissionChoice[],
+    { title, ...rest }: Omit<DataOf<'permission_request'>, 'requestId' | 'description' | 'toolCallId' | 'options'>,
   ): ChatEventDraft[] {
     const requestId = this.chatRequestId(id);
-    this.openPermissions.set(requestId, open);
+    this.openPermissions.set(requestId, choices);
     return [{
       type: 'permission_request',
-      data: { requestId, title, ...(params.reason && { description: params.reason }), toolCallId: params.itemId, ...rest },
+      data: { requestId, title, ...(params.reason && { description: params.reason }), toolCallId: params.itemId, ...rest, options: choices.map((c) => c.option) },
     }];
   }
 
@@ -488,13 +461,13 @@ export class CodexChatEventMapper {
     optionId: string,
     by: DataOf<'permission_resolved'>['by'] = 'user',
   ): { reply: CodexPermissionReply; event: ChatEventDraft } | undefined {
-    const option = this.openPermissions.get(requestId)?.get(optionId);
-    if (!option) return undefined;
+    const choice = this.openPermissions.get(requestId)?.find((c) => c.option.optionId === optionId);
+    if (!choice) return undefined;
     this.openPermissions.delete(requestId);
     this.forgetRequest(requestId);
     return {
-      reply: option.reply,
-      event: { type: 'permission_resolved', data: { requestId, optionId, decision: option.outcome, by } },
+      reply: choice.reply,
+      event: { type: 'permission_resolved', data: { requestId, optionId, decision: choice.outcome, by } },
     };
   }
 

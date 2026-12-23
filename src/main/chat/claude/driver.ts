@@ -535,11 +535,8 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   private readonly queue = new AsyncQueue<ChatEventDraft>();
   /** The tool calls still waiting for their result. */
   private readonly tools = new Map<string, ToolInfo>();
-  private readonly pendingPermissions = new Map<string, ClaudePermissionUpdate[]>();
-  /** The tool call each pending permission is for: requestId → toolCallId. */
-  private readonly permissionTools = new Map<string, string>();
-  /** The CLI's own words for each pending permission, uncut: requestId → decision_reason. */
-  private readonly permissionReasons = new Map<string, string>();
+  /** By requestId. `toolCallId` is the call it's for, `reason` the CLI's own words (decision_reason), uncut. */
+  private readonly pendingPermissions = new Map<string, { suggestions: ClaudePermissionUpdate[]; toolCallId?: string; reason?: string }>();
   /** AskUserQuestion requests, surfaced as `question`: requestId → tool input. */
   private readonly pendingQuestions = new Map<string, Obj>();
   /** Subagent names from task_started; later task_* messages don't repeat them. */
@@ -753,17 +750,12 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     // The list is capped by the CLI at 64, so a full-cap list cannot prove
     // completeness. Scalar echoes do not account for coalesced siblings.
     const previous = this.inputReceiptHistory.get(turnId)?.inputIds;
-    const valid = Array.isArray(value) && value.length > 0 && value.length < 64
-      && value.every(id => typeof id === 'string' && this.sentInputIds.has(id)
-        && (!this.inputTurnOwners.has(id) || this.inputTurnOwners.get(id) === turnId))
-      && new Set(value).size === value.length
-      && (!previous || previous.every((id, index) => value[index] === id));
-    const contradiction = Array.isArray(value) && value.length > 0 && value.length < 64
-      && value.every(id => typeof id === 'string')
-      && (value.some(id => !this.sentInputIds.has(id) || this.inputTurnOwners.has(id) && this.inputTurnOwners.get(id) !== turnId)
-        || !!previous && !previous.every((id, index) => value[index] === id));
-    if (!valid) this.invalidReceiptTurns.add(turnId);
-    const inputIds = valid && !this.invalidReceiptTurns.has(turnId) ? [...value] as string[] : undefined;
+    const listed = Array.isArray(value) && value.length > 0 && value.length < 64
+      && value.every((id): id is string => typeof id === 'string') ? value : undefined;
+    const contradiction = !!listed && (listed.some(id => !this.sentInputIds.has(id) || (this.inputTurnOwners.get(id) ?? turnId) !== turnId)
+      || !!previous?.some((id, index) => listed[index] !== id));
+    if (!listed || contradiction || new Set(listed).size !== listed.length) this.invalidReceiptTurns.add(turnId);
+    const inputIds = listed && !this.invalidReceiptTurns.has(turnId) ? [...listed] : undefined;
     if (inputIds) for (const id of inputIds) this.inputTurnOwners.set(id, turnId);
     const receipt = { turnId, ...(inputIds ? { inputIds } : { invalid: true, ...(contradiction && { contradiction: true }) }) };
     this.inputReceiptHistory.set(turnId, receipt);
@@ -830,23 +822,15 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   }
 
   permissionReasonText(requestId: string): string | undefined {
-    return this.permissionReasons.get(requestId);
+    return this.pendingPermissions.get(requestId)?.reason;
   }
 
   async respondPermission(requestId: string, optionId: string, extras?: PermissionResponseExtras): Promise<void> {
-    const suggestions = this.pendingPermissions.get(requestId);
-    if (!suggestions) throw new Error(`No pending Claude permission request ${requestId}`);
-    this.pendingPermissions.delete(requestId);
-    const toolCallId = this.permissionTools.get(requestId);
-    this.permissionTools.delete(requestId);
+    const pending = this.pendingPermissions.get(requestId);
+    if (!pending) throw new Error(`No pending Claude permission request ${requestId}`);
+    const { suggestions, toolCallId } = pending;
     // e.g. a revised plan for ExitPlanMode
     const updatedInput = isRecord(extras?.updatedInput) ? extras.updatedInput : undefined;
-    // Nothing was answered: hold the request again, so a queued permission_cancelled is still recorded.
-    const reopen = (message: string): never => {
-      this.pendingPermissions.set(requestId, suggestions);
-      if (toolCallId) this.permissionTools.set(requestId, toolCallId);
-      throw new Error(message);
-    };
     let sent: boolean;
     if (optionId === CLAUDE_OPTION_ALLOW) {
       sent = this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput });
@@ -856,10 +840,11 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       // A denial message tells Claude what to do instead.
       sent = this.transport.respondToPermission(requestId, { behavior: 'deny', message: extras?.message || 'The user denied this request.' });
     } else {
-      return reopen(`Unknown Claude permission option ${optionId}`);
+      throw new Error(`Unknown Claude permission option ${optionId}`);
     }
-    if (!sent) reopen(`Claude permission request ${requestId} is no longer open`);
-    this.permissionReasons.delete(requestId);
+    // Not answered: the request stays held, so a queued permission_cancelled is still recorded.
+    if (!sent) throw new Error(`Claude permission request ${requestId} is no longer open`);
+    this.pendingPermissions.delete(requestId);
     // An approved, edited plan replaces the one shown for review, so the
     // transcript matches what Claude was told to implement.
     const tool = toolCallId ? this.tools.get(toolCallId) : undefined;
@@ -886,11 +871,8 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     const { requestId } = resolved;
     const input = this.pendingQuestions.get(requestId);
     if (!input) throw new Error(`No pending Claude question ${requestId}`);
+    if (!this.transport.respondToPermission(requestId, decide(input))) throw new Error(`Claude question ${requestId} is no longer open`);
     this.pendingQuestions.delete(requestId);
-    if (!this.transport.respondToPermission(requestId, decide(input))) {
-      this.pendingQuestions.set(requestId, input);
-      throw new Error(`Claude question ${requestId} is no longer open`);
-    }
     this.push({ type: 'question_resolved', data: resolved }, true);
   }
 
@@ -1216,9 +1198,9 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
           this.push({ type: 'question', data: { requestId: ev.requestId, questions, toolCallId: ev.toolCallId, subagentId: this.subagentOf(ev.toolCallId) } }, true);
           return;
         }
-        this.pendingPermissions.set(ev.requestId, ev.suggestions);
-        if (ev.toolCallId) this.permissionTools.set(ev.requestId, ev.toolCallId);
-        if (ev.decisionReason?.trim()) this.permissionReasons.set(ev.requestId, ev.decisionReason);
+        this.pendingPermissions.set(ev.requestId, {
+          suggestions: ev.suggestions, toolCallId: ev.toolCallId, ...(ev.decisionReason?.trim() && { reason: ev.decisionReason }),
+        });
         // For a check Claude Code keeps in every mode, why it asked matters more than what the tool does (#4791).
         const reason = claudePermissionReason(ev);
         const reasonText = reason && permissionReasonText(reason);
@@ -1246,8 +1228,6 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
           return;
         }
         if (!this.pendingPermissions.delete(ev.requestId)) return;
-        this.permissionTools.delete(ev.requestId);
-        this.permissionReasons.delete(ev.requestId);
         this.push({ type: 'permission_resolved', data: { requestId: ev.requestId, decision: 'cancelled', by: 'agent' } }, true);
         return;
       case 'permission_denied': {
@@ -1419,7 +1399,6 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
           this.push({ type: 'question_resolved', data: { requestId, answers: {}, cancelled: true } }, true);
         }
         this.pendingPermissions.clear();
-        this.permissionReasons.clear();
         this.pendingQuestions.clear();
         this.push({
           type: 'session_ended',

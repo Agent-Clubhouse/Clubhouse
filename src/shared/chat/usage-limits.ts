@@ -49,6 +49,11 @@ type ParsedLimit =
   | ClassifiedLimit
   | { kind: 'unknown'; trimmed: string; limit: UsageLimit };
 
+/** The distinct quota groups named by pool and `week:<group>` entries, in order. */
+function groupsOf(items: readonly ParsedLimit[]): string[] {
+  return [...new Set(items.flatMap((item) => item.kind === 'pool' || item.kind === 'week_colon' ? [item.group] : []))];
+}
+
 /** First concrete (non-empty, non-'default') model id from session or agent fallback. */
 export function resolveActiveChatModel(
   sessionModel?: string | null,
@@ -99,31 +104,18 @@ function classifyLimits(limits: readonly UsageLimit[]): ClassifiedLimit[] {
   // suffixes (`week:Group (Bucket)`) and custom group windows (`Group custom`)
   // map to the same group.
   const baseGroupsByLower = new Map<string, string>();
-  for (const item of initial) {
-    if (item.kind === 'pool' || item.kind === 'week_colon') {
-      const lower = item.group.toLowerCase();
-      if (!baseGroupsByLower.has(lower)) baseGroupsByLower.set(lower, item.group);
-    }
+  for (const group of groupsOf(initial)) {
+    if (!baseGroupsByLower.has(group.toLowerCase())) baseGroupsByLower.set(group.toLowerCase(), group);
   }
 
   const normalized: ParsedLimit[] = initial.map((item) => {
-    if (item.kind === 'week_colon') {
-      const dedup = DEDUP_SUFFIX_RE.exec(item.group);
-      const base = dedup ? baseGroupsByLower.get(dedup[1].trim().toLowerCase()) : undefined;
-      if (base) return { ...item, group: base };
-      return { ...item, group: baseGroupsByLower.get(item.group.toLowerCase()) ?? item.group };
-    }
-    if (item.kind === 'pool') {
-      return { ...item, group: baseGroupsByLower.get(item.group.toLowerCase()) ?? item.group };
-    }
-    return item;
+    if (item.kind !== 'pool' && item.kind !== 'week_colon') return item;
+    const dedup = item.kind === 'week_colon' ? DEDUP_SUFFIX_RE.exec(item.group) : null;
+    const base = dedup ? baseGroupsByLower.get(dedup[1].trim().toLowerCase()) : undefined;
+    return { ...item, group: base ?? baseGroupsByLower.get(item.group.toLowerCase()) ?? item.group };
   });
 
-  const knownGroups = [...new Set(
-    normalized
-      .filter((item): item is Extract<ParsedLimit, { kind: 'pool' | 'week_colon' }> => item.kind === 'pool' || item.kind === 'week_colon')
-      .map((item) => item.group),
-  )].sort((a, b) => b.length - a.length);
+  const knownGroups = groupsOf(normalized).sort((a, b) => b.length - a.length);
 
   return normalized.map((item): ClassifiedLimit => {
     if (item.kind !== 'unknown') return item;
@@ -151,11 +143,7 @@ export function scopeUsageLimits(
 
   const parsed = classifyLimits(limits);
   const hasPoolEntries = parsed.some((item) => item.kind === 'pool');
-  const scopedGroups = [...new Set(
-    parsed
-      .filter((item): item is Extract<ClassifiedLimit, { kind: 'pool' | 'week_colon' }> => item.kind === 'pool' || item.kind === 'week_colon')
-      .map((item) => item.group),
-  )];
+  const scopedGroups = groupsOf(parsed);
 
   const descriptor = providerDescriptor(options.provider);
   const suppressesPools = descriptor?.suppressesScopedUsagePools === true;
@@ -189,32 +177,16 @@ export function scopeUsageLimits(
     return { relevant: [...limits], other: [] };
   }
 
+  const governs = (item: ClassifiedLimit): boolean => {
+    if (item.kind === 'general') return true;
+    if (item.kind === 'model') return matchesModelTag(activeModel, item.tag);
+    if (matchedGroup) return item.group === matchedGroup;
+    // No pool-group match: treat `week:<name>` as a model-specific window (e.g. Claude `week:Fable`).
+    return item.kind === 'pool' || matchesModelTag(activeModel, item.group);
+  };
   const relevant: UsageLimit[] = [];
   const other: UsageLimit[] = [];
-
-  for (const item of parsed) {
-    if (item.kind === 'general') {
-      relevant.push(item.limit);
-      continue;
-    }
-    if (item.kind === 'model') {
-      if (matchesModelTag(activeModel, item.tag)) relevant.push(item.limit);
-      else other.push(item.limit);
-      continue;
-    }
-    if (matchedGroup) {
-      if (item.group === matchedGroup) relevant.push(item.limit);
-      else other.push(item.limit);
-      continue;
-    }
-    // No pool-group match: treat `week:<name>` as a model-specific window (e.g. Claude `week:Fable`).
-    if (item.kind === 'week_colon') {
-      if (matchesModelTag(activeModel, item.group)) relevant.push(item.limit);
-      else other.push(item.limit);
-      continue;
-    }
-    relevant.push(item.limit);
-  }
+  for (const item of parsed) (governs(item) ? relevant : other).push(item.limit);
 
   if (relevant.length === 0) return { relevant: [...limits], other: [] };
   return { relevant, other };

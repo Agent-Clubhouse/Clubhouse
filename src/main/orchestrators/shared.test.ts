@@ -33,7 +33,7 @@ import { execSync, execFileSync } from 'child_process';
 import { app } from 'electron';
 import { getShellEnvironment } from '../util/shell';
 import { resolveStructuredSpawn } from './adapters/structured-spawn';
-import { findBinaryInPath, testBinaryOverride, homePath, humanizeModelId, parseModelChoicesFromHelp, buildSummaryInstruction, readQuickSummary, applyLaunchWrapper, validateHookUrl, buildHookCurlCommand, mergeHookEntries, writeTerminalHooksConfig, resolveEncodedPathDir, parseJsonlFile, validateWrapperConfig, clearBinaryCache } from './shared';
+import { findBinaryInPath, testBinaryOverride, homePath, humanizeModelId, parseModelChoicesFromHelp, buildSummaryInstruction, readQuickSummary, applyLaunchWrapper, validateHookUrl, buildHookCurlCommand, mergeHookEntries, writeTerminalHooksConfig, resolveEncodedPathDir, parseJsonlFile, wrapperProblem, clearBinaryCache } from './shared';
 import { isClubhouseHookEntry } from '../services/config-pipeline';
 import type { LaunchWrapperConfig } from '../../shared/types';
 import type { TranscriptReadStats } from './types';
@@ -355,7 +355,7 @@ describe('shared orchestrator utilities', () => {
 
     it('transforms binary and inserts subcommand + mcps + separator + original args', () => {
       const result = applyLaunchWrapper(
-        wrapperConfig, 'claude-code', 'claude', ['--model', 'opus', 'do the thing'], ['ado', 'kusto']
+        wrapperConfig, 'claude-code', ['--model', 'opus', 'do the thing'], ['ado', 'kusto']
       );
       expect(result).toEqual({
         binary: 'mywrapper',
@@ -365,7 +365,7 @@ describe('shared orchestrator utilities', () => {
 
     it('works with no MCPs selected', () => {
       const result = applyLaunchWrapper(
-        wrapperConfig, 'claude-code', 'claude', ['--model', 'opus'], []
+        wrapperConfig, 'claude-code', ['--model', 'opus'], []
       );
       expect(result).toEqual({
         binary: 'mywrapper',
@@ -375,7 +375,7 @@ describe('shared orchestrator utilities', () => {
 
     it('works with no original args', () => {
       const result = applyLaunchWrapper(
-        wrapperConfig, 'claude-code', 'claude', [], ['ado']
+        wrapperConfig, 'claude-code', [], ['ado']
       );
       expect(result).toEqual({
         binary: 'mywrapper',
@@ -385,18 +385,12 @@ describe('shared orchestrator utilities', () => {
 
     it('maps different orchestrator IDs to correct subcommands', () => {
       const result = applyLaunchWrapper(
-        wrapperConfig, 'copilot-cli', 'copilot', ['--help'], ['fs']
+        wrapperConfig, 'copilot-cli', ['--help'], ['fs']
       );
       expect(result).toEqual({
         binary: 'mywrapper',
         args: ['copilot', '--mcp', 'fs', '--', '--help'],
       });
-    });
-
-    it('throws when orchestrator has no mapping', () => {
-      expect(() => applyLaunchWrapper(
-        wrapperConfig, 'unknown-cli', 'unknown', [], []
-      )).toThrowError(/no mapping for orchestrator "unknown-cli"/);
     });
 
     it('omits separator when config.separator is empty', () => {
@@ -406,7 +400,7 @@ describe('shared orchestrator utilities', () => {
         orchestratorMap: { 'claude-code': { subcommand: 'claude' } },
       };
       const result = applyLaunchWrapper(
-        noSepConfig, 'claude-code', 'claude', ['--verbose'], ['ado']
+        noSepConfig, 'claude-code', ['--verbose'], ['ado']
       );
       expect(result).toEqual({
         binary: 'wrapper',
@@ -416,7 +410,7 @@ describe('shared orchestrator utilities', () => {
 
     it('handles multiple MCPs in order', () => {
       const result = applyLaunchWrapper(
-        wrapperConfig, 'claude-code', 'claude', [], ['mcp-a', 'mcp-b', 'mcp-c', 'mcp-d']
+        wrapperConfig, 'claude-code', [], ['mcp-a', 'mcp-b', 'mcp-c', 'mcp-d']
       );
       expect(result.args).toEqual([
         'claude', '--mcp', 'mcp-a', '--mcp', 'mcp-b', '--mcp', 'mcp-c', '--mcp', 'mcp-d', '--',
@@ -426,7 +420,7 @@ describe('shared orchestrator utilities', () => {
     it('passes mcpConfigs as args joined with the MCP ID', () => {
       const configs = { 'mcp-a': { '--org': 'myorg' } };
       const result = applyLaunchWrapper(
-        wrapperConfig, 'claude-code', 'claude', ['--model', 'opus'], ['mcp-a', 'mcp-b'], configs
+        wrapperConfig, 'claude-code', ['--model', 'opus'], ['mcp-a', 'mcp-b'], configs
       );
       expect(result.args).toEqual([
         'claude', '--mcp', 'mcp-a --org myorg', '--mcp', 'mcp-b', '--', '--model', 'opus',
@@ -436,7 +430,7 @@ describe('shared orchestrator utilities', () => {
     it('handles boolean flags in mcpConfigs (value "true" emits flag only)', () => {
       const configs = { 'mcp-a': { '--org': 'myorg', '--verbose': 'true' } };
       const result = applyLaunchWrapper(
-        wrapperConfig, 'claude-code', 'claude', [], ['mcp-a'], configs
+        wrapperConfig, 'claude-code', [], ['mcp-a'], configs
       );
       expect(result.args).toEqual([
         'claude', '--mcp', 'mcp-a --org myorg --verbose', '--',
@@ -446,7 +440,7 @@ describe('shared orchestrator utilities', () => {
     it('skips empty-string config values', () => {
       const configs = { 'mcp-a': { '--org': '', '--scope': 'read' } };
       const result = applyLaunchWrapper(
-        wrapperConfig, 'claude-code', 'claude', [], ['mcp-a'], configs
+        wrapperConfig, 'claude-code', [], ['mcp-a'], configs
       );
       expect(result.args).toEqual([
         'claude', '--mcp', 'mcp-a --scope read', '--',
@@ -456,14 +450,14 @@ describe('shared orchestrator utilities', () => {
     it('passes plain ID when MCP has no config entry', () => {
       const configs = { 'mcp-a': { '--org': 'myorg' } };
       const result = applyLaunchWrapper(
-        wrapperConfig, 'claude-code', 'claude', [], ['mcp-a', 'mcp-b'], configs
+        wrapperConfig, 'claude-code', [], ['mcp-a', 'mcp-b'], configs
       );
       expect(result.args[4]).toBe('mcp-b');
     });
 
     it('works with undefined mcpConfigs (backwards compat)', () => {
       const result = applyLaunchWrapper(
-        wrapperConfig, 'claude-code', 'claude', ['--model', 'opus'], ['mcp-a']
+        wrapperConfig, 'claude-code', ['--model', 'opus'], ['mcp-a']
       );
       expect(result.args).toEqual(['claude', '--mcp', 'mcp-a', '--', '--model', 'opus']);
     });
@@ -923,7 +917,7 @@ Options:
     });
   });
 
-  describe('validateWrapperConfig', () => {
+  describe('wrapperProblem', () => {
     const cfg: LaunchWrapperConfig = {
       binary: 'node',
       separator: '--',
@@ -934,31 +928,19 @@ Options:
       clearBinaryCache();
     });
 
-    it('returns ok when binary exists and orchestrator mapped', () => {
+    it('finds none when binary exists and orchestrator mapped', () => {
       vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith('node') || String(p).endsWith('node.exe'));
-      const r = validateWrapperConfig(cfg, 'claude-code', { isPluginEnabled: () => true });
-      expect(r.ok).toBe(true);
+      expect(wrapperProblem(cfg, 'claude-code')).toBeUndefined();
     });
 
     it('fails when orchestrator not in map', () => {
       vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith('node') || String(p).endsWith('node.exe'));
-      const r = validateWrapperConfig(cfg, 'unknown-cli', { isPluginEnabled: () => true });
-      expect(r.ok).toBe(false);
-      if (!r.ok) expect(r.reason).toMatch(/unknown-cli/);
+      expect(wrapperProblem(cfg, 'unknown-cli')).toMatch(/unknown-cli/);
     });
 
     it('fails when binary not on PATH', () => {
       // fs.existsSync default is false; execSync default throws — so binary lookup throws
-      const r = validateWrapperConfig({ ...cfg, binary: 'definitely-not-a-binary-xyz' }, 'claude-code', { isPluginEnabled: () => true });
-      expect(r.ok).toBe(false);
-      if (!r.ok) expect(r.reason).toMatch(/not available/i);
-    });
-
-    it('fails when contributingPluginId set but plugin disabled', () => {
-      vi.mocked(fs.existsSync).mockImplementation((p) => String(p).endsWith('node') || String(p).endsWith('node.exe'));
-      const r = validateWrapperConfig({ ...cfg, contributingPluginId: 'foo' }, 'claude-code', { isPluginEnabled: () => false });
-      expect(r.ok).toBe(false);
-      if (!r.ok) expect(r.reason).toMatch(/foo/);
+      expect(wrapperProblem({ ...cfg, binary: 'definitely-not-a-binary-xyz' }, 'claude-code')).toMatch(/not available/i);
     });
   });
 });

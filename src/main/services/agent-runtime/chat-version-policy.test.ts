@@ -2,10 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import * as chatVersionPolicy from './chat-version-policy';
 import {
+  BUILTIN_CLI_DENYLIST,
   TESTED_CLI_VERSIONS,
   compareCliVersions,
-  getCliDenylist,
-  parseExactVersion,
   evaluateCliVersion,
   parseCliVersion,
   type CliVersionPolicy,
@@ -41,11 +40,7 @@ describe('chat CLI version policy', () => {
 
   it('normalizes versions and drops build metadata', () => {
     expect(parseCliVersion('v02.1.300+build.7 (Claude Code)')).toBe('2.1.300');
-    expect(parseExactVersion(' 2.1.300 ')).toBe('2.1.300');
-    expect(parseExactVersion('2.1.300-rc.1+x')).toBe('2.1.300-rc.1');
-    for (const bad of ['latest', '', '2.1', '2.1.x', '>=2.1.0', 'v2.1.0 beta', 3, null, 'x'.repeat(70)]) {
-      expect(parseExactVersion(bad)).toBeUndefined();
-    }
+    expect(parseCliVersion('2.1.300-rc.1+x')).toBe('2.1.300-rc.1');
   });
 
   it('keeps chat on inside the tested range and for unknown versions', () => {
@@ -129,7 +124,7 @@ describe('chat CLI version policy', () => {
 
 describe('shipped denylist', () => {
   it('is the only source: no remote list is read or saved (#3515)', () => {
-    expect(getCliDenylist()).toEqual([]);
+    expect(BUILTIN_CLI_DENYLIST).toEqual([]);
     expect(chatVersionPolicy).not.toHaveProperty('applyRemoteCliDenylist');
     expect(chatVersionPolicy).not.toHaveProperty('sanitizeDenylist');
   });

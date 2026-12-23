@@ -25,8 +25,7 @@ flag), `claims`, `levels` and `loginHint`. A claim covers a fact ACP v1 can't
 advertise (`questions`: the agent asks with `elicitation/create`;
 `usageContext`: it sends `usage_update`; `steer`: a prompt written during a
 turn joins it). It must come from the provider's public docs. A claim never
-enables something `initialize` left off, and `questions` only counts when
-Clubhouse advertised form elicitation.
+enables something `initialize` left off.
 
 `levels` maps permission levels to the agent's session modes (from a `mode`
 config option, else the `modes` state). A level counts only when the session

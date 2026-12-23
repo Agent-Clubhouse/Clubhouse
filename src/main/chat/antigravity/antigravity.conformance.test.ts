@@ -2,6 +2,9 @@ import { vi } from 'vitest';
 
 vi.mock('../../services/agent-runtime/chat-transcript', () => ({ appendChatEvent: vi.fn(async () => undefined), readChatTranscript: vi.fn(async () => []) }));
 vi.mock('../../services/log-service', () => ({ appLog: vi.fn() }));
+vi.mock('../../services/clubhouse-mcp/injection', () => ({
+  CLUBHOUSE_NONCE_ENV: 'CLUBHOUSE_HOOK_NONCE', getBridgeScriptPath: () => 'bridge.js',
+}));
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 import type { TurnStopReason } from '../../../shared/chat/events';
@@ -10,7 +13,6 @@ import type { ConformanceSubject, NativeControl } from '../../services/agent-run
 import { ACP_ERROR_CODES, type SessionModeState, type StopReason } from '../acp/protocol';
 import { ScriptedAcpAgent, type ScriptedPrompt } from '../acp/testing/scripted-agent';
 import { createAntigravityAcpDriver } from './driver';
-import type { AntigravityAcpMcp } from './mcp';
 
 /**
  * The #3804 suite against the Antigravity driver over the scripted ACP agent.
@@ -33,13 +35,6 @@ const STOP: Partial<Record<TurnStopReason, StopReason>> = {
 };
 
 const MODES: SessionModeState = { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] };
-
-const MCP: AntigravityAcpMcp = {
-  buildAntigravityAcpBridgeServer: ({ agentId, nonce, mcpPort }) => ({ name: 'clubhouse', command: 'node', args: ['bridge.js'], env: [
-    { name: 'CLUBHOUSE_AGENT_ID', value: agentId }, { name: 'CLUBHOUSE_HOOK_NONCE', value: nonce }, { name: 'CLUBHOUSE_MCP_PORT', value: String(mcpPort) },
-  ] }),
-  planAntigravityAcpMcpServers: ({ bridge }) => ({ ok: true, servers: [bridge], notices: [] }),
-};
 
 function control(agent: ScriptedAcpAgent, answers: SteerAnswers): NativeControl {
   /** Prompts in the running turn, oldest first. */
@@ -129,7 +124,6 @@ function subject(answers: SteerAnswers): ConformanceSubject {
     create: async () => {
       let last: NativeControl | undefined;
       const driver = createAntigravityAcpDriver({
-        mcp: MCP,
         connect: () => { const agent = new ScriptedAcpAgent({ modes: MODES, confirmModeChanges: true }); last = control(agent, answers); return agent.connector; },
       });
       // The suite's runtime starts the driver with its own options; the bridge env is added here.
