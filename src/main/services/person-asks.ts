@@ -7,6 +7,7 @@
  * option or a button label.
  */
 import * as path from 'path';
+import type { ChatEvent } from '../../shared/chat';
 import type { VoiceBrokerCardKind } from '../../shared/voice-broker';
 import { GRANT_ACTION_LABELS } from '../../shared/agent-grants';
 import { redactSecretValues } from '../telemetry/diag-redaction';
@@ -178,23 +179,11 @@ function chatRuntimes(): ChatAgentRuntime[] {
   return listChatRuntimes().filter((r): r is ChatAgentRuntime => r instanceof ChatAgentRuntime);
 }
 
-/** Told when anything listPersonAsks reads may have changed. */
-export function onPersonAsksChanged(listener: () => void): () => void {
-  const offChat = onChatEvent((event) => {
-    switch (event.type) {
-      case 'permission_request':
-      case 'permission_resolved':
-      case 'question':
-      case 'question_resolved':
-      case 'turn_ended':
-      case 'session_state':
-      case 'session_ended':
-        listener();
-        break;
-      default:
-        break;
-    }
-  });
+const ASK_CHAT_EVENTS: readonly ChatEvent['type'][] = ['permission_request', 'permission_resolved', 'question', 'question_resolved', 'turn_ended', 'session_state', 'session_ended'];
+
+/** Told when anything listPersonAsks reads may have changed. Of the chat events, only `chatEvents` count. */
+export function onPersonAsksChanged(listener: () => void, chatEvents = ASK_CHAT_EVENTS): () => void {
+  const offChat = onChatEvent((event) => { if (chatEvents.includes(event.type)) listener(); });
   const offGrants = onGrantRequestsChanged(() => listener());
   const offTerminal = onChange(listener);
   const offDispose = onDisposeRequestsChanged(() => listener());
