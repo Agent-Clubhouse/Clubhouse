@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   },
   records: new Map<string, ActionRun>(), record: vi.fn(), ready: true,
   settingsRead: vi.fn(async () => ({ targets: [{ model: 'safe-model' }] })),
-  permissionHash: 'approved', member: true, peerPending: false, controller: 'controller', controllerEnabled: true, published: true, dispatcherCaller: false, noDirection: false, namesController: true, hostOff: false, observeChanges: undefined as AgentGrantChanges | undefined, configRead: vi.fn(async () => ({ instructions: { text: 'Rules' } })),
+  permissionHash: 'approved', member: true, controller: 'controller', controllerEnabled: true, published: true, dispatcherCaller: false, noDirection: false, namesController: true, hostOff: false, configRead: vi.fn(async () => ({ instructions: { text: 'Rules' } })),
 }));
 vi.mock('./agent-grants-service', () => ({ effectiveAgentGrants: async () => mocks.grants }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => undefined } }));
@@ -39,10 +39,10 @@ vi.mock('./dispatcher-remote-permissions', () => ({ remoteDispatcherPermissionHa
 vi.mock('./dispatcher-federation-runtime', () => ({ federatedRequests: () => ({ namesController: () => mocks.namesController }) }));
 
 vi.mock('./annex-agent-calls', () => ({ isNetworkComputer: () => mocks.member }));
-vi.mock('./annex-peers', () => ({ listPeers: () => mocks.member ? [{ fingerprint: 'peer', role: 'member', kind: 'desktop', networkPending: mocks.peerPending }] : [] }));
+vi.mock('./annex-peers', () => ({ listPeers: () => mocks.member ? [{ fingerprint: 'peer', role: 'member', kind: 'desktop' }] : [] }));
 vi.mock('./dispatcher-federation', () => ({ remoteFederationController: () => mocks.published ? ({ enabled: mocks.controllerEnabled, agentId: mocks.controller }) : undefined }));
 vi.mock('./agent-config-reader', () => ({ readAgentConfig: mocks.configRead }));
-vi.mock('./agent-grants-store', () => ({ getAgentGrantRevision: () => 'fixture-revision', getAgentGrantChanges: (address: string) => address === 'reader@peer' ? mocks.projectChanges : mocks.observeChanges !== undefined ? mocks.observeChanges : mocks.hostOff ? { changes: [{ action: 'agent.read', target: { kind: 'any' }, mode: 'off' }, { action: 'agent.read', target: { kind: 'connected' }, mode: 'off' }] } : undefined }));
+vi.mock('./agent-grants-store', () => ({ getAgentGrantRevision: () => 'fixture-revision', getAgentGrantChanges: (address: string) => address === 'reader@peer' ? mocks.projectChanges : mocks.hostOff ? { changes: [{ action: 'agent.read', target: { kind: 'any' }, mode: 'off' }, { action: 'agent.read', target: { kind: 'connected' }, mode: 'off' }] } : undefined }));
 
 vi.mock('./remote-settings-reader', () => ({ readRemoteSettings: mocks.settingsRead }));
 vi.mock('./git-service', () => ({ getDefaultBranch: mocks.branch }));
@@ -51,9 +51,7 @@ vi.mock('./annex-settings', () => ({ peekStatusSettings: () => ({ alias: 'Recipi
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { readHeldAgentIdentity } from './held-agent-identity';
 import { peekProjects, peekProjectsChecked } from './project-store';
-import { isConfigDispatcher, decideRemoteObserveGrant, readObservedEventsForRemoteCaller, readConfigForRemoteCaller, readProjectsForRemoteCaller, authorizeQueuedAnnexCall, reportAnnexDeliveryFailure } from './annex-agent-call-host';
-import { _resetScribeEventCollectorForTesting, readObservedEventsForCaller, registerScribeTargets } from './scribe/event-collector';
-import { publishAppEvent } from './app-event-bus';
+import { isConfigDispatcher, readConfigForRemoteCaller, readProjectsForRemoteCaller, authorizeQueuedAnnexCall, reportAnnexDeliveryFailure } from './annex-agent-call-host';
 
 const item: DeliveryOutboxItem = {
   id: 'call', machine: 'peer', queuedAt: new Date().toISOString(),
@@ -68,7 +66,7 @@ beforeEach(() => {
   vi.clearAllMocks(); mocks.records.clear(); mocks.runtime = undefined; mocks.ready = true;
   mocks.savedDispatcher = false; mocks.dispatcherEnabled = true;
   mocks.link = true; mocks.disabled = []; mocks.disposed = false;
-  mocks.permissionHash = 'approved'; mocks.member = true; mocks.peerPending = false; mocks.controller = 'controller'; mocks.controllerEnabled = true; mocks.published = true; mocks.dispatcherCaller = false; mocks.noDirection = false; mocks.namesController = true; mocks.hostOff = false; mocks.observeChanges = undefined;
+  mocks.permissionHash = 'approved'; mocks.member = true; mocks.controller = 'controller'; mocks.controllerEnabled = true; mocks.published = true; mocks.dispatcherCaller = false; mocks.noDirection = false; mocks.namesController = true; mocks.hostOff = false;
   mocks.projects = [{ id: 'visible', name: 'Visible', path: '/visible' }, { id: 'hidden', name: 'HIDDEN-NAME', path: '/PRIVATE-HIDDEN-PATH' }];
   mocks.projectChanges = undefined; mocks.branch.mockResolvedValue('main');
   mocks.grants = [{ action: 'agent.message', target: { kind: 'connected' }, mode: 'allow' }];
@@ -414,72 +412,5 @@ describe('recipient catalog with actual strict primary reader and temporary regi
       expect(JSON.stringify(result)).not.toMatch(/REMOVED-PRIVATE|visible|"projects"/);
       expect(mocks.branch).toHaveBeenCalledOnce();
     } finally { await fs.rm(dir, { recursive: true, force: true }); }
-  });
-});
-
-describe('cross-computer host agent.observe grant checks (#4750)', () => {
-  const targetAgent = { kind: 'agent' as const, agentId: 'receiver', projectPath: '/visible' };
-
-  it('allows an authenticated remote federated Dispatcher by default and respects host saved Ask/Off overrides', () => {
-    expect(decideRemoteObserveGrant('peer', 'controller', targetAgent).outcome).toBe('allow');
-    expect(decideRemoteObserveGrant('peer', 'controller', { kind: 'app' }).outcome).toBe('allow');
-    mocks.observeChanges = { changes: [{ action: 'agent.observe', target: { kind: 'any' }, mode: 'ask' }] };
-    expect(decideRemoteObserveGrant('peer', 'controller', targetAgent).outcome).toBe('ask');
-    mocks.observeChanges = { changes: [{ action: 'agent.observe', target: { kind: 'any' }, mode: 'off' }] };
-    expect(decideRemoteObserveGrant('peer', 'controller', targetAgent)).toEqual({ outcome: 'refuse', reason: 'no_grant' });
-  });
-
-  it('defaults ordinary remote callers to refuse, enforces host-saved target scopes, and ignores spoofed connected relations', () => {
-    expect(decideRemoteObserveGrant('peer', 'sender', targetAgent)).toEqual({ outcome: 'refuse', reason: 'no_grant' });
-    mocks.observeChanges = { changes: [{ action: 'agent.observe', target: { kind: 'connected' }, mode: 'allow' }] };
-    expect(decideRemoteObserveGrant('peer', 'sender', targetAgent).outcome).toBe('allow');
-    // Without a real host connection, caller-supplied relations: ['connected'] must not grant access.
-    mocks.link = false;
-    expect(decideRemoteObserveGrant('peer', 'sender', { ...targetAgent, relations: ['connected'] })).toEqual({ outcome: 'refuse', reason: 'no_grant' });
-    // Project-scoped grant matches only that project.
-    mocks.observeChanges = { changes: [{ action: 'agent.observe', target: { kind: 'project', project: { path: '/visible' } }, mode: 'allow' }] };
-    expect(decideRemoteObserveGrant('peer', 'sender', targetAgent).outcome).toBe('allow');
-    expect(decideRemoteObserveGrant('peer', 'sender', { kind: 'agent', agentId: 'other', projectPath: '/other' })).toEqual({ outcome: 'refuse', reason: 'no_grant' });
-  });
-
-  it('refuses unpaired, revoked, or pending peers even when saved host grants exist', () => {
-    mocks.observeChanges = { changes: [{ action: 'agent.observe', target: { kind: 'any' }, mode: 'allow' }] };
-    // Revoked / unpaired machine
-    mocks.member = false;
-    expect(decideRemoteObserveGrant('peer', 'controller', targetAgent)).toEqual({ outcome: 'refuse', reason: 'no_grant' });
-    expect(decideRemoteObserveGrant('peer', 'sender', { kind: 'app' })).toEqual({ outcome: 'refuse', reason: 'no_grant' });
-    // Pending network membership
-    mocks.member = true;
-    mocks.peerPending = true;
-    expect(decideRemoteObserveGrant('peer', 'controller', targetAgent)).toEqual({ outcome: 'refuse', reason: 'no_grant' });
-    expect(decideRemoteObserveGrant('peer', 'sender', { kind: 'app' })).toEqual({ outcome: 'refuse', reason: 'no_grant' });
-  });
-
-  it('readObservedEventsForRemoteCaller enforces agent.observe parity with local readObservedEventsForCaller (read-only, no remote-only gates)', () => {
-    try {
-      registerScribeTargets('host-obs-test', [{ kind: 'agent', agentId: 'receiver' }]);
-      publishAppEvent({ type: 'agent.awake', agentId: 'receiver', at: 1000 });
-      publishAppEvent({ type: 'turn.ended', agentId: 'receiver', via: 'chat', outcome: 'completed', at: 2000 });
-
-      const remoteRes = readObservedEventsForRemoteCaller('peer', 'controller', targetAgent, { agentId: 'receiver' });
-      const localRes = readObservedEventsForCaller('controller', targetAgent, { agentId: 'receiver', isDispatcher: true });
-      expect(remoteRes.isError).toBeUndefined();
-      expect(localRes.isError).toBeUndefined();
-      expect(JSON.parse(remoteRes.content[0].text)).toEqual(JSON.parse(localRes.content[0].text));
-      expect(JSON.parse(remoteRes.content[0].text).events.map((e: { type: string }) => e.type)).toEqual(['agent.awake', 'turn.ended']);
-
-      // Unconnected ordinary remote caller with no grant is refused identically to local.
-      const deniedRemote = readObservedEventsForRemoteCaller('peer', 'sender', targetAgent, { agentId: 'receiver' });
-      expect(deniedRemote.isError).toBe(true);
-      expect(deniedRemote.content[0].text).not.toContain('turn.ended');
-
-      // Revoked peer is refused even if saved host grants allow.
-      mocks.observeChanges = { changes: [{ action: 'agent.observe', target: { kind: 'any' }, mode: 'allow' }] };
-      mocks.member = false;
-      const revoked = readObservedEventsForRemoteCaller('peer', 'controller', targetAgent, { agentId: 'receiver' });
-      expect(revoked.isError).toBe(true);
-    } finally {
-      _resetScribeEventCollectorForTesting();
-    }
   });
 });

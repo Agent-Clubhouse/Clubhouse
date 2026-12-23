@@ -176,6 +176,8 @@ const MAIN_TO_RENDERER_ONLY_CHANNELS = new Set([
   'IPC.DISPATCHER.CHANGED',
   // Actions changes and notices are broadcast main→renderer from services/actions.
   'IPC.ACTIONS.CHANGED',
+  // Scribe starts, ends and notes are broadcast main→renderer from services/scribe and scribe-tools.ts.
+  'IPC.SCRIBE.CHANGED',
 ]);
 
 /**

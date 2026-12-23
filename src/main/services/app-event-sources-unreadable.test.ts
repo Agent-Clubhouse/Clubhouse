@@ -48,7 +48,7 @@ import {
   AGENTS_FILE_CHECK_INTERVAL_MS, clearAgentConfigCache, flushAgentConfig, renameDurable, settleAgentsFileChecksForTests,
 } from './agent-config';
 import { onAppEvent, publishAppEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
-import { diffProjectAgents, knownAgent, settleAgentDiffsForTests, startAppEventSources, stopAppEventSources } from './app-event-sources';
+import { diffProjectAgents, knownAgent, settleAgentDiffs, startAppEventSources, stopAppEventSources } from './app-event-sources';
 import { appLog } from './log-service';
 import { ActionsEngine, type EngineState } from './actions/engine';
 
@@ -67,7 +67,7 @@ async function check(): Promise<void> {
   await settleAgentsFileChecksForTests();
   vi.advanceTimersByTime(AGENTS_FILE_CHECK_INTERVAL_MS);
   await settleAgentsFileChecksForTests();
-  await settleAgentDiffsForTests();
+  await settleAgentDiffs();
   // For a change the backstop had already seen, which queues nothing.
   await diffProjectAgents(project);
 }
@@ -128,7 +128,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await settleAgentDiffsForTests();
+  await settleAgentDiffs();
   await settleAgentsFileChecksForTests();
   stopAppEventSources();
   resetAppEventBus();

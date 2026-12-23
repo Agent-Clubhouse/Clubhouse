@@ -4,10 +4,9 @@ import type { McpToolResult } from './clubhouse-mcp/types';
 import { callerGrants, checkIncomingConfigurationRead, decideGrant, remoteDirectionPermits } from './clubhouse-mcp/grant-check';
 import { remoteFederationController } from './dispatcher-federation';
 import { isNetworkComputer, type AuthorizedProjectCatalog, type ProjectCatalogReadContext } from './annex-agent-calls';
-import * as annexPeers from './annex-peers';
 import { readAgentConfig } from './agent-config-reader';
 import { activeAgentLinks } from '../../shared/connection-grants';
-import { evaluateGrant, type GrantCallTarget, type GrantDecision } from '../../shared/agent-grants';
+import { evaluateGrant } from '../../shared/agent-grants';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import type { DeliveryOutboxItem } from './annex-delivery-store';
 import { effectiveAgentGrants } from './agent-grants-service';
@@ -32,7 +31,6 @@ import { authorizeRemoteGrant } from './remote-grant-approval';
 import { readHeldAgentIdentity } from './held-agent-identity';
 import { heldMessageApprovalMatches } from './held-message-approval';
 import { canonical } from '../../shared/canonical';
-import { readScopedObservedEvents, type ReadScribeEventsOptions } from './scribe/event-collector';
 import { compactResult, errorResult } from './clubhouse-mcp/tool-result';
 
 /** Recovered work uses saved grants too: a sleeping sender is not revoked. */
@@ -180,50 +178,6 @@ export async function reportAnnexDeliveryFailure(notice: AnnexDeliveryFailure): 
 export function isConfigDispatcher(machine: string, agentId: string): boolean {
   const controller = remoteFederationController(machine);
   return isNetworkComputer(machine) && controller?.enabled === true && controller.agentId === agentId;
-}
-
-/**
- * Host-side cross-computer authorization for `agent.observe` (#4750):
- * enforces the host's grants identically to local checks while refusing
- * unpaired, revoked, or pending peers before consulting any saved grants.
- */
-export function decideRemoteObserveGrant(
-  machine: string,
-  agentId: string,
-  target: GrantCallTarget,
-): GrantDecision {
-  const fp = machine.toLowerCase();
-  const peer = annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === fp);
-  if (!isNetworkComputer(machine) || peer?.networkPending) return { outcome: 'refuse', reason: 'no_grant' };
-  const address = formatAgentAddress({ agentId, machine });
-  const dispatcher = isConfigDispatcher(machine, agentId);
-  let resolvedTarget = target;
-  if (target.kind === 'agent' && target.agentId) {
-    const direction = connectionAuthority({ agentId, machineId: machine }, { agentId: target.agentId });
-    const connected = !!(direction?.link || direction?.cardLink || activeAgentLinks(direction).length);
-    const relations = (target.relations ?? []).filter((r) => r !== 'connected');
-    resolvedTarget = { ...target, relations: connected ? [...relations, 'connected'] : relations };
-  }
-  return decideGrant(address, 'agent.observe', resolvedTarget, dispatcher);
-}
-
-/**
- * Strictly read-only remote observation under host-side `agent.observe` checks (#4752).
- * Uses the exact same scoped reader and grant semantics as local `readObservedEventsForCaller`
- * (no remote-only gates, never triggers token-spending work or state mutations).
- */
-export function readObservedEventsForRemoteCaller(
-  machine: string,
-  agentId: string,
-  target: GrantCallTarget,
-  options: ReadScribeEventsOptions = {},
-): McpToolResult {
-  const refused = (): McpToolResult => errorResult('This host does not allow agent.observe on that target.');
-  if (decideRemoteObserveGrant(machine, agentId, target).outcome !== 'allow') return refused();
-  const result = readScopedObservedEvents(target, options);
-  return decideRemoteObserveGrant(machine, agentId, target).outcome === 'allow'
-    ? compactResult(result)
-    : refused();
 }
 
 /** Recheck the host's own permission immediately before returning any configuration bytes. */

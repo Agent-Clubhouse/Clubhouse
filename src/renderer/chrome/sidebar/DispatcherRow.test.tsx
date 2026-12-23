@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, within, act } from '@testing-library/react';
-import { DispatcherDebugChildRows, DispatcherHelpersRows, DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './DispatcherRow';
+import { DispatcherHelpersRows, DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './DispatcherRow';
 import type { InspectorControllerHelper } from '../../../shared/dispatcher-inspector';
 import type { DispatcherHelperSummary } from '../../../shared/helper-ownership';
 import type { RemoteDispatcherPresence } from '../../../shared/dispatcher-presence';
@@ -176,8 +176,6 @@ describe('the controller helper rows (helper ownership)', () => {
   it('shows nothing without helpers', () => {
     const { container } = render(<DispatcherHelpersRows helpers={[]} activeId={null} onSelect={() => {}} />);
     expect(container.firstChild).toBeNull();
-    render(<DispatcherDebugChildRows scribes={[]} activeTarget={null} onSelect={() => {}} />);
-    expect(screen.queryByTestId('dispatcher-debug-children')).toBeNull();
   });
 
   it('lists each helper with its task, state and time in it, and waiting taps; a click opens it', () => {

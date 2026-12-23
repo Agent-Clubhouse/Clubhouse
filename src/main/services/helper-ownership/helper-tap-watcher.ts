@@ -22,7 +22,7 @@
  * constants, not settings.
  *
  * It never answers a prompt and never sleeps, disposes or deletes anything.
- * Scribes are left out: their passes are managed by the scribe service.
+ * Scribes are left out: scribe-service.ts wakes and ends them.
  */
 
 import { isUnattendedDenial, type ChatEvent } from '../../../shared/chat';

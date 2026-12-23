@@ -33,6 +33,7 @@ import { isInsideGitRepo } from './git-service';
 import { stepUnderFlow } from '../telemetry/workspace';
 import { persist } from '../telemetry/persist';
 import { normalizeIdleSleep } from '../../shared/idle-sleep';
+import type { ScribeRun } from '../../shared/scribe';
 import { setAgentIdleSleep } from './chat-idle-settings';
 import { validateAgentGitName } from '../../shared/agent-name';
 import { helperAccessRequest, helperRequestedAccessFor, type HelperRequestedAccess, type OrchestrationPolicyConfig } from '../../shared/orchestration-policy';
@@ -3072,8 +3073,7 @@ export async function beginDurableCreation(
     ...(isControllerHelper ? { controllerHelper: true as const } : {}),
     ...(isControllerHelper && params.targetProjectPath ? { targetProjectPath: params.targetProjectPath } : {}),
     ...(params.scribe ? { scribe: true as const } : {}),
-    ...(params.scribeJudge ? { scribeJudge: true as const } : {}),
-    ...(params.scribe && params.scribeTargets ? { scribeTargets: [...params.scribeTargets] } : {}),
+    ...(params.scribe && params.scribeRun ? { scribeRun: structuredClone(params.scribeRun) } : {}),
     creation: {
       ...(params.creationRequestId && { requestId: params.creationRequestId }),
       state: 'creating',
@@ -4531,6 +4531,8 @@ export interface HelperStartFields {
   requestedAccess?: HelperRequestedAccess | null;
   /** What became of a context choice at the start, recorded on the helper's `routing`. */
   routingContext?: HelperContextStatus;
+  /** A Scribe's changed watch list, brief or end time. */
+  scribeRun?: ScribeRun;
   /**
    * Auto re-routing on wake: switches an Auto helper's CLI/model/effort and
    * saves the new routing decision while keeping its worktree, branch and identity.
@@ -4563,6 +4565,7 @@ async function setHelperStartFieldsInner(projectPath: string, agentId: string, f
   const agent = fields.reroute ? cloneAgent(existing) : existing;
   const nextAgents = fields.reroute ? agents.map((entry) => (entry === existing ? agent : entry)) : agents;
   const before = `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}`;
+  if (fields.scribeRun) agent.scribeRun = structuredClone(fields.scribeRun);
   if (fields.pendingTask !== undefined) setOrDrop(agent, 'pendingTask', fields.pendingTask);
   if (fields.requestedAccess !== undefined) setOrDrop(agent, 'requestedAccess', fields.requestedAccess);
   let reroutedCli: OrchestratorId | undefined;
@@ -4578,7 +4581,7 @@ async function setHelperStartFieldsInner(projectPath: string, agentId: string, f
     agent.routing = structuredClone(routing);
   }
   if (fields.routingContext && agent.routing) agent.routing = { ...agent.routing, context: { status: fields.routingContext } };
-  if (!fields.reroute && `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}` === before) return true;
+  if (!fields.reroute && !fields.scribeRun && `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}` === before) return true;
   await writeAgents(projectPath, nextAgents);
   if (reroutedCli) noteProviderSelection(agentId, reroutedCli);
   return true;
@@ -4784,12 +4787,6 @@ export async function disposeHelper(
     };
   }
   try {
-    try {
-      const { captureHelperSnapshotBeforeDispose } = await import('./scribe/event-collector');
-      await captureHelperSnapshotBeforeDispose(projectPath, agent, checks);
-    } catch {
-      // telemetry-exempt: snapshot module load or capture failure must never block helper disposal
-    }
     await disposeAgent(projectPath, agentId, { expectedParentId: options.expectedParentId, admitted });
   } catch (err) {
     // telemetry-exempt: returned to the caller as a failed result

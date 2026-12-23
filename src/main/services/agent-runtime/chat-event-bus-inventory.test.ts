@@ -18,9 +18,6 @@ const classified = {
   'main/services/helper-ownership/helper-tap-watcher.ts': [excluded],
   'main/services/person-asks.ts': [excluded],
   'main/services/provider-quota.ts': [excluded],
-  'main/services/scribe/inactivity-alerts.ts': [excluded],
-  'main/services/scribe/scribe-judge.ts': [excluded],
-  'main/services/scribe/scribe-runtime.ts': [excluded],
   'main/services/turn-tracking.ts': [excluded],
   'main/services/voice-approval-gate.ts': [excluded],
   'main/services/voice/dispatcher-port.ts': [excluded],
@@ -46,8 +43,6 @@ it('classifies every production chat subscription and its installation capture',
         const parent = node.parent;
         if ((ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent)) && !parent.propertyName) return;
         if (ts.isFunctionDeclaration(parent) || ts.isMethodSignature(parent) || ts.isPropertySignature(parent)) return;
-        // Scribe passes the bus through its dependency objects. Classify the calls on those objects below.
-        if (ts.isShorthandPropertyAssignment(parent) && file.startsWith('main/services/scribe/')) return;
         const callee = ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent) ? parent : node;
         const call = callee.parent;
         // Aliasing or forwarding the subscription would hide call sites. Require explicit review.

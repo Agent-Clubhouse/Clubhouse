@@ -14,7 +14,7 @@ import { useDispatcherDebug, useDispatcherDebugTarget, useDispatcherWorkOpen } f
 import { useSelectedDispatcherHelper } from './dispatcherHelpers';
 import { TabList, tabPanelProps } from '../../components/TabList';
 import { DispatcherInspector } from './inspector/DispatcherInspector';
-import { DispatcherHelperDebugView, DispatcherHelperView, DispatcherScribeDebugView, DispatcherWorkView } from './DispatcherWorkView';
+import { DispatcherHelperDebugView, DispatcherHelperView, DispatcherWorkView } from './DispatcherWorkView';
 import { usePopouts } from '../../hooks/usePopouts';
 import { PoppedOutPlaceholder } from '../popout/PoppedOutPlaceholder';
 import { useRemoteDispatcherSelection } from './remoteDispatcherSelection';
@@ -118,8 +118,7 @@ export function DispatcherView() {
   }
 
   if (selectedHelper) return <DispatcherHelperView key={selectedHelper} agentId={selectedHelper} />;
-  if (debugTarget?.kind === 'helper') return <DispatcherHelperDebugView key={debugTarget.agentId} agentId={debugTarget.agentId} />;
-  if (debugTarget?.kind === 'scribe') return <DispatcherScribeDebugView key={debugTarget.scribeId} scribeId={debugTarget.scribeId} fallbackAgentId={debugTarget.agentId} />;
+  if (debugTarget) return <DispatcherHelperDebugView key={debugTarget.agentId} agentId={debugTarget.agentId} />;
   if (workOpen && state?.agentId) return <DispatcherWorkView agentId={state.agentId} />;
 
   const setupStatus = state?.setup?.status;

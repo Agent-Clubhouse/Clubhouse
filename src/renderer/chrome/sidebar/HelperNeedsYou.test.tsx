@@ -142,7 +142,7 @@ beforeEach(() => {
   useAnnexClientStore.setState({ satellites: [], satellitePaused: {} });
   useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {}, remoteAgentDetailedStatus: {}, remoteProjectIcons: {}, pluginMatchState: {} });
   useDispatcherStore.getState().setState(DISPATCHER_OFF);
-  useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [], scribes: [] });
+  useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [] });
   useDispatcherHelpersStore.setState({ helpers: [], selected: null });
   useRemoteDispatcherSelection.getState().select(null);
   useChatStore.setState({ agents: {}, live: {} } as never);
@@ -158,7 +158,7 @@ afterEach(() => {
   useHelperDisposeRequestStore.setState({ requests: {}, reviewing: null } as never);
   useHelperStartRequestStore.setState({ requests: {} } as never);
   useDispatcherStore.getState().setState(DISPATCHER_OFF);
-  useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [], scribes: [] });
+  useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [] });
   useDispatcherHelpersStore.setState({ helpers: [], selected: null });
   useRemoteDispatcherSelection.getState().select(null);
   useChatStore.setState({ agents: {}, live: {} } as never);

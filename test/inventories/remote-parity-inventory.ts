@@ -731,9 +731,8 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "dispatcher:inspect-memory-index": { kind: 'host-only', reason: 'Dispatcher debug inspector: maintainer decision on #3912 (Q2) limits it to this computer’s Dispatcher; its private instruction, skill and memory evidence has no Annex route.' },
   "dispatcher:inspect-memory-page": { kind: 'host-only', reason: 'Dispatcher debug inspector: maintainer decision on #3912 (Q2) limits it to this computer’s Dispatcher; its private instruction, skill and memory evidence has no Annex route.' },
   "dispatcher:inspect-memory-access": { kind: 'host-only', reason: 'Dispatcher debug inspector: maintainer decision on #3912 (Q2) limits it to this computer’s Dispatcher; its private instruction, skill and memory evidence has no Annex route.' },
-  "dispatcher:inspect-helpers": { kind: 'host-only', reason: 'Dispatcher debug inspector: local preview-only inspection of controller generic helpers and scribes (#4757), strictly gated by assertDispatcherDebugOn() with no Annex route.' },
+  "dispatcher:inspect-helpers": { kind: 'host-only', reason: 'Dispatcher debug inspector: local preview-only inspection of controller helpers, Scribes included (#4757), strictly gated by assertDispatcherDebugOn() with no Annex route.' },
   "dispatcher:helper-summaries": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/projects/project/agents/agent/helpers' } }, reason: 'Helper ownership: the Dispatcher controller\u2019s helpers are listed through the same helper route on its folder project, each live helper carrying the same ownership state fields (state, since, taps, pendingTaps) from helperOwnershipStatus that the desktop Helpers row shows.' },
-  "dispatcher:inspect-scribe-detail": { kind: 'host-only', reason: 'Dispatcher debug inspector: local preview-only inspection of one scribe’s brief, cursor, working notes, episodes and spend (#4757), strictly gated by assertDispatcherDebugOn() with no Annex route.' },
   // HOOK_SERVER
   // TELEMETRY_SETTINGS
   "telemetry-settings:get-status": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/app/telemetry/status"}},"reason":"Returns the redacted telemetry status (destination switches, levels, presets, health, sample rate, temporality, consent, queue count, and configured booleans) without endpoints, headers, key fragments, hash salt or host paths."},
@@ -864,19 +863,9 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:delete-patch-save": { kind: 'host-only', reason: 'Explicit native Save on the requesting original focused desktop window using only host-resolved retained bytes; cancellation/write outcome is independent of artifact and deletion disposition. Phone export is separate.' },
   // SCRIBE (#4756, Part of #4748)
   "scribe:get-overview": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
-  "scribe:update-settings": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
-  "scribe:prune-storage": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
-  "scribe:clear-storage": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
-  "scribe:start": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
-  "scribe:update": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
-  "scribe:extend": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:set-enabled": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
   "scribe:stop": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
-  "scribe:update-finding": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
-  "scribe:create-brief": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
-  "scribe:update-brief": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
-  "scribe:duplicate-brief": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
-  "scribe:delete-brief": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
-  "scribe:reset-briefs": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
+  "scribe:open-notes": { kind: 'host-only', reason: 'Scribe management is a host-only Dispatcher surface; remote parity not yet built (Part of #4748).' },
   "scribe:changed": { kind: 'host-only', reason: 'Main-to-renderer invalidation of Scribe UI state; this IPC is not a mutation request (Part of #4748).' },
 };
 

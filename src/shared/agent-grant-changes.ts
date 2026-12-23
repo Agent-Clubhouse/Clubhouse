@@ -90,17 +90,14 @@ export function isHelperControlRow(g: { action: GrantAction; target: GrantTarget
 /**
  * Grants nobody can turn off: a helper always reaches its orchestrator to
  * report (#2921, "agent.message on parent (fixed)"). Shown greyed.
- * Scribes are exempt (#4750): they report findings exclusively through
- * host-validated Scribe MCP tools and never hold `agent.message` on `parent`.
  */
-export function isFixedGrant(g: { action: GrantAction; target: GrantTarget }, facts?: { scribe?: boolean }): boolean {
-  if (facts?.scribe) return false;
+export function isFixedGrant(g: { action: GrantAction; target: GrantTarget }): boolean {
   return g.action === 'agent.message' && g.target.kind === 'parent';
 }
 
 function overlay(base: readonly Grant[], layer: readonly GrantChange[] | undefined, sourceOf: (c: GrantChange) => Grant['source'], facts?: { scribe?: boolean }): Grant[] {
   if (!layer?.length) return [...base];
-  const changed = new Map(layer.filter((c) => !isFixedGrant(c, facts)).map((c) => [grantKey(c), c]));
+  const changed = new Map(layer.filter((c) => !isFixedGrant(c)).map((c) => [grantKey(c), c]));
   const out = base.filter((g) => !changed.has(grantKey(g)));
   for (const c of changed.values()) {
     if (c.mode === 'off') continue;
@@ -505,11 +502,11 @@ export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges |
     ...[...changes.values()].map((c) => ({ action: c.action, target: c.target })),
   ];
   for (const e of entries) {
-    if (facts?.scribe && !SCRIBE_ALLOWED_ACTIONS.has(e.action)) continue;
+    if (facts?.scribe && !SCRIBE_ALLOWED_ACTIONS.has(e.action) && !isFixedGrant(e)) continue;
     const key = grantKey(e);
     if (seen.has(key)) continue;
     seen.add(key);
-    const fixed = isFixedGrant(e, facts);
+    const fixed = isFixedGrant(e);
     if (fixed && !e.base) continue;
     const t = fixed ? undefined : template.get(key);
     const change = fixed ? undefined : changes.get(key);
