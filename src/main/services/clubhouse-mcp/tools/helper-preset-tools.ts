@@ -17,6 +17,7 @@ import { registerGlobalTool } from '../tool-registry';
 import { HelperRoutingError, readHelperRouting, updateHelperPresets } from '../../helper-routing';
 import { PRESET_PROVIDERS, type HelperRoutingUpdate } from '../../../../shared/helper-routing';
 import { compactResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 
 /** Presets and provider-rule CRUD share this existing app-settings write tool. */
 function parseUpdate(args: Record<string, unknown>): HelperRoutingUpdate | string {
@@ -48,7 +49,7 @@ export function registerHelperPresetTools(): void {
         + 'Levels are easy, medium and hard (the difficulties start_helper takes), plus minimum and maximum, the cheapest and strongest choices. '
         + 'An unset minimum or maximum uses easy or hard, shown by `follows`. '
         + 'A model whose `efforts` is empty takes effort null. `autoCandidate` says whether provider "auto" can choose that CLI. Copilot is a last resort with unknown quota if allowed in Settings. App-wide. Changes nothing.',
-      inputSchema: { type: 'object', properties: {} },
+      inputSchema: objectSchema({}),
     },
     async () => {
       const settings = await readHelperRouting();
@@ -70,20 +71,16 @@ export function registerHelperPresetTools(): void {
         + '{ operation: update, id, provider, startMs, endMs, zone }, or { operation: delete, id }. '
         + 'Read IDs and revision from read_helper_auto_rules. UTC [startMs, endMs) bounds, IANA display zone only. '
         + 'Server assigns ID/creation time; edits preserve them. No model override. All eligibility, quota, reserve and pressure guards and explicit choices still apply.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          revision: { type: 'string' },
-          cells: { type: 'array', items: { type: 'object' } },
-          reset: { type: 'object' },
-          autoRule: { type: 'object', description: 'Create: operation, provider, startMs, endMs, zone. Update: same plus id. Delete: operation and id only.',
-            properties: { operation: { type: 'string', enum: ['create', 'update', 'delete'] }, id: { type: 'string' },
-              provider: { type: 'string', enum: ['claude-code', 'codex-cli', 'copilot-cli'] },
-              startMs: { type: 'number' }, endMs: { type: 'number' }, zone: { type: 'string' } },
-            required: ['operation'], additionalProperties: false },
-        },
-        required: ['revision'],
-      },
+      inputSchema: objectSchema({
+        revision: { type: 'string' },
+        cells: { type: 'array', items: { type: 'object' } },
+        reset: { type: 'object' },
+        autoRule: { type: 'object', description: 'Create: operation, provider, startMs, endMs, zone. Update: same plus id. Delete: operation and id only.',
+          properties: { operation: { type: 'string', enum: ['create', 'update', 'delete'] }, id: { type: 'string' },
+            provider: { type: 'string', enum: ['claude-code', 'codex-cli', 'copilot-cli'] },
+            startMs: { type: 'number' }, endMs: { type: 'number' }, zone: { type: 'string' } },
+          required: ['operation'], additionalProperties: false },
+      }, ['revision']),
     },
     async (_agentId, args) => {
       const update = parseUpdate(args);
@@ -106,7 +103,7 @@ export function registerHelperPresetTools(): void {
 function registerHelperAutoRuleTools(): void {
   registerGlobalTool('read_helper_auto_rules', {
     description: 'Read helper Auto provider preference rules, revision, UTC windows, IANA display zones and Scheduled/Active/Expired status. Newest active creation wins, then greatest stable ID. An ineligible preferred provider is ignored. Does not change settings.',
-    inputSchema: { type: 'object', properties: {} },
+    inputSchema: objectSchema({}),
   }, async () => {
     const settings = await readHelperRouting();
     return compactResult({ revision: settings.revision, serverTime: settings.serverTime,

@@ -83,6 +83,7 @@ import { hasPendingDisposeRequest } from '../../helper-dispose-requests';
 import { findParent, listHelpersEverywhere } from '../../helper-index';
 import { deliverToOwner } from '../../helper-ownership/owner-delivery';
 import { HELPER_WIRE_SOURCE_ID } from '../../helper-wire-source';
+import { logFailure } from '../../log-failure';
 import { appLog } from '../../log-service';
 import {
   getOrchestrationPolicy,
@@ -102,6 +103,7 @@ import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { errorText } from '../../../../shared/error-text';
 import { guardedAnswer } from '../guarded-answer';
 import { jsonResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 import { samePath } from '../../../util/same-path';
 
 /** Maximum transfer note length kept for notifications and result payload. */
@@ -546,9 +548,7 @@ async function rewireHelperBindings(
     await rebuildPersistedBindings();
   } catch (err) {
     // telemetry-exempt: logged; live bindings were already updated above
-    appLog('core:orchestration', 'warn', 'transfer_helper: persisted binding rebuild failed after rewire', {
-      meta: { helperId: helper.id, oldParentId, newParentId: target.id, error: errorText(err) },
-    });
+    logFailure('core:orchestration', 'transfer_helper: persisted binding rebuild failed after rewire', err, { helperId: helper.id, oldParentId, newParentId: target.id });
   }
 }
 
@@ -613,9 +613,7 @@ function sendTransferNotifications(opts: {
       `Your worktree and current work are unchanged; message_parent now reports to ${target.name}.${notePart}`;
     void deliverHelperUpdate(helper.id, helperText, { fromClubhouse: true, text: helperText }).catch((err: unknown) => {
       // telemetry-exempt: logged; transfer already succeeded
-      appLog('core:orchestration', 'warn', 'transfer_helper: could not notify running helper', {
-        meta: { helperId: helper.id, error: errorText(err) },
-      });
+      logFailure('core:orchestration', 'transfer_helper: could not notify running helper', err, { helperId: helper.id });
     });
   }
 }
@@ -948,16 +946,12 @@ export function registerHelperTransferTools(): void {
         'Callable by the helper\'s current managing orchestrator (which must be connected to the receiving orchestrator) or by the Dispatcher. ' +
         'Enforces the receiving orchestrator\'s orchestration policy, helper limit, cross-project rule, access ceiling, execution policy and permission ceiling, ' +
         'rewires automatic parent-helper connections immediately, and re-routes any open helper questions to the new manager.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          helper: { type: 'string', description: 'The helper\'s agent id or name.' },
-          to: { type: 'string', description: 'The receiving managing orchestrator\'s agent id or name.' },
-          project: { type: 'string', description: 'Optional project name or path to disambiguate the receiving orchestrator when given by name.' },
-          note: { type: 'string', description: `Optional handoff note for the receiving orchestrator. Up to ${TRANSFER_NOTE_MAX_LENGTH} characters.` },
-        },
-        required: ['helper', 'to'],
-      },
+      inputSchema: objectSchema({
+        helper: { type: 'string', description: 'The helper\'s agent id or name.' },
+        to: { type: 'string', description: 'The receiving managing orchestrator\'s agent id or name.' },
+        project: { type: 'string', description: 'Optional project name or path to disambiguate the receiving orchestrator when given by name.' },
+        note: { type: 'string', description: `Optional handoff note for the receiving orchestrator. Up to ${TRANSFER_NOTE_MAX_LENGTH} characters.` },
+      }, ['helper', 'to']),
     },
     transferHelperTool,
     {

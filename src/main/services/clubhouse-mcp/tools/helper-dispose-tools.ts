@@ -26,6 +26,7 @@
 import * as path from 'path';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
+import { objectSchema } from '../input-schema';
 import { agentRegistry } from '../../agent-registry';
 import * as agentConfig from '../../agent-config';
 import { LANDING_COMMIT_PATTERN } from '../../agent-loss-checks';
@@ -418,30 +419,26 @@ export function registerHelperDisposeTools(): void {
         '"merged" (you merged its branch) or "copied" (you copied its changes). ' +
         'A helper in another project can\'t be "merged": hand it off as "pushed" or "copied". ' +
         'This does not dispose the helper; call dispose_helper afterwards.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          helper: { type: 'string', description: 'The helper\'s agent id or name. Only your own direct helpers.' },
-          how: { type: 'string', enum: [...HELPER_HANDOFF_HOWS], description: 'How you took the work.' },
-          note: { type: 'string', description: `Short note on what you took (PR, commit, files). Up to ${HANDOFF_NOTE_MAX_LENGTH} characters.` },
-          landingCommit: {
-            type: 'string',
-            description: 'Optional commit SHA where the work landed on the default branch (e.g. squash-merge or cherry-pick SHA). Recorded as a hint for dispose_helper; never proof on its own.',
-          },
-          reviewRounds: {
-            type: 'number',
-            minimum: 0,
-            maximum: HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS,
-            description: 'Optional: how many review rounds the work took (0 if it passed without changes). Leave it out if you don\'t know.',
-          },
-          verdict: {
-            type: 'string',
-            enum: [...HELPER_VERDICTS],
-            description: 'Optional: your final verdict on the work. "accepted" as delivered, "accepted_with_changes" when you or another agent had to change it, or "rejected".',
-          },
+      inputSchema: objectSchema({
+        helper: { type: 'string', description: 'The helper\'s agent id or name. Only your own direct helpers.' },
+        how: { type: 'string', enum: [...HELPER_HANDOFF_HOWS], description: 'How you took the work.' },
+        note: { type: 'string', description: `Short note on what you took (PR, commit, files). Up to ${HANDOFF_NOTE_MAX_LENGTH} characters.` },
+        landingCommit: {
+          type: 'string',
+          description: 'Optional commit SHA where the work landed on the default branch (e.g. squash-merge or cherry-pick SHA). Recorded as a hint for dispose_helper; never proof on its own.',
         },
-        required: ['helper', 'how'],
-      },
+        reviewRounds: {
+          type: 'number',
+          minimum: 0,
+          maximum: HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS,
+          description: 'Optional: how many review rounds the work took (0 if it passed without changes). Leave it out if you don\'t know.',
+        },
+        verdict: {
+          type: 'string',
+          enum: [...HELPER_VERDICTS],
+          description: 'Optional: your final verdict on the work. "accepted" as delivered, "accepted_with_changes" when you or another agent had to change it, or "rejected".',
+        },
+      }, ['helper', 'how']),
     },
     handOff,
     { group: 'orchestration', grant: { actions: ['agent.dispose'], target: 'my_helpers', askHandledByTool: true } },
@@ -457,14 +454,10 @@ export function registerHelperDisposeTools(): void {
         'has status "held" with the facts; decide whether to save the work, ask the user, or call ' +
         'again with force: true. force overrides lost work, never a check that couldn\'t run. ' +
         'If the user asked to approve everything, the request goes to the user and force is refused.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          helper: { type: 'string', description: 'The helper\'s agent id or name. Only your own direct helpers.' },
-          force: { type: 'boolean', description: 'Dispose even though uncommitted or unpushed work would be lost.' },
-        },
-        required: ['helper'],
-      },
+      inputSchema: objectSchema({
+        helper: { type: 'string', description: 'The helper\'s agent id or name. Only your own direct helpers.' },
+        force: { type: 'boolean', description: 'Dispose even though uncommitted or unpushed work would be lost.' },
+      }, ['helper']),
     },
     disposeHelperTool,
     { group: 'orchestration', grant: { actions: ['agent.dispose'], target: 'my_helpers', askHandledByTool: true } },

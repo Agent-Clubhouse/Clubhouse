@@ -37,6 +37,7 @@ import { dispatcherDisplayName, isDispatcherAgentId, isDispatcherEnabled } from 
 import { noteAgentReached } from '../../dispatcher/dispatcher-requests';
 import type { AgentRuntime, MessageDelivery, RoutedMessagePart, RuntimeSendResult } from '../../../../shared/chat';
 import { compactResult, errorResult, jsonResult, textResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 
 /** The Dispatcher messaged or woke an agent: that agent's news is for the request it is working on (#3204). */
 function noteDispatcherReached(callerId: string, targetId: string): void {
@@ -308,37 +309,33 @@ export function registerAgentTools(): void {
       'unrelated content — filter by the marker. Allow time for the agent to process.\n\n' +
       'Use check_connectivity to determine the connection direction if unsure.\n\n' +
       'A sleeping Dispatcher is woken to take the message, if you have permission to wake it.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        message: {
-          type: 'string',
-          description: 'The message to send to the agent.',
-        },
-        task_id: {
-          type: 'string',
-          description:
-            'Optional correlation ID. If provided, the message is prefixed with [TASK:<task_id>] ' +
-            'so the target agent knows to tag its response with TASK_RESULT:<task_id>. ' +
-            'If omitted, one is auto-generated and returned.',
-        },
-        caused_by: {
-          type: 'string', description: 'For Dispatcher federation: select an incoming request/news/reply id delivered into this turn. Omission still inherits this turn’s remote causation.',
-        },
-        idempotency_key: {
-          type: 'string',
-          description: 'For cross-machine delivery: a stable key (up to 200 characters). Retry the exact same content with the same key; task_id is the fallback key. Receipts confirm runtime acceptance, not model execution.',
-        },
-        force_submit: {
-          type: 'boolean',
-          description:
-            'Whether to send a delayed Enter keystroke after the message to force submission. ' +
-            'Defaults to true. Set to false to inject text into the agent\'s input without submitting ' +
-            '(useful for building up multi-part inputs).',
-        },
+    inputSchema: objectSchema({
+      message: {
+        type: 'string',
+        description: 'The message to send to the agent.',
       },
-      required: ['message'],
-    },
+      task_id: {
+        type: 'string',
+        description:
+          'Optional correlation ID. If provided, the message is prefixed with [TASK:<task_id>] ' +
+          'so the target agent knows to tag its response with TASK_RESULT:<task_id>. ' +
+          'If omitted, one is auto-generated and returned.',
+      },
+      caused_by: {
+        type: 'string', description: 'For Dispatcher federation: select an incoming request/news/reply id delivered into this turn. Omission still inherits this turn’s remote causation.',
+      },
+      idempotency_key: {
+        type: 'string',
+        description: 'For cross-machine delivery: a stable key (up to 200 characters). Retry the exact same content with the same key; task_id is the fallback key. Receipts confirm runtime acceptance, not model execution.',
+      },
+      force_submit: {
+        type: 'boolean',
+        description:
+          'Whether to send a delayed Enter keystroke after the message to force submission. ' +
+          'Defaults to true. Set to false to inject text into the agent\'s input without submitting ' +
+          '(useful for building up multi-part inputs).',
+      },
+    }, ['message']),
   }, async (targetId, agentId, args): Promise<McpToolResult> => {
     const message = requireString(args, 'message');
     if (!message) {
@@ -431,10 +428,7 @@ export function registerAgentTools(): void {
         'its turn is doing: idle, running (mid-turn), starting, waiting_permission, waiting_input, ' +
         'error or unknown. Treat unknown as possibly still working: an agent in the Terminal view ' +
         'reports only what its CLI\'s hooks and screen show.',
-    inputSchema: {
-      type: 'object',
-      properties: {},
-    },
+    inputSchema: objectSchema({}),
   }, async (targetId, agentId, _args): Promise<McpToolResult> => {
     const reg = agentRegistry.get(targetId);
     const running = !!reg;
@@ -527,15 +521,12 @@ export function registerAgentTools(): void {
         'depending on task complexity.\n\n' +
         'Tip: start with fewer lines (50) and increase if needed. The buffer is circular so very ' +
         'old output may have been evicted.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        lines: {
-          type: 'number',
-          description: 'Number of lines to read (default 50, max 500).',
-        },
+    inputSchema: objectSchema({
+      lines: {
+        type: 'number',
+        description: 'Number of lines to read (default 50, max 500).',
       },
-    },
+    }),
   }, async (targetId, agentId, args): Promise<McpToolResult> => {
     const reg = agentRegistry.get(targetId);
     if (!reg) {
@@ -587,10 +578,7 @@ export function registerAgentTools(): void {
         'read_output to find responses. Always include a task_id in your send_message and instruct ' +
         'the target to output "TASK_RESULT:<task_id>: <response>" so you can locate it in the ' +
         'output buffer. The buffer contains all terminal output so filter carefully by the marker.',
-    inputSchema: {
-      type: 'object',
-      properties: {},
-    },
+    inputSchema: objectSchema({}),
   }, async (targetId, agentId, _args): Promise<McpToolResult> => {
     const reg = agentRegistry.get(targetId);
     if (!reg) {
@@ -649,34 +637,30 @@ export function registerAgentTools(): void {
         '- send_message paste injection is unreliable for the target CLI\n' +
         '- You want to send structured data (JSON, code, etc.) without terminal mangling\n\n' +
         'Deliveries are retained for 30 days within a 256 MiB budget; oldest files are removed first.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        content: {
-          type: 'string',
-          description: 'The content to write to the file and deliver to the agent.',
-        },
-        task_id: {
-          type: 'string',
-          description:
-            'Optional correlation ID. Works the same as send_message task_id.',
-        },
-        caused_by: {
-          type: 'string', description: 'For Dispatcher federation: select an incoming request/news/reply id delivered into this turn. Omission still inherits this turn’s remote causation.',
-        },
-        idempotency_key: {
-          type: 'string',
-          description: 'For cross-machine delivery: a stable key (up to 200 characters). Retry only the same content with the same key; task_id is the fallback key.',
-        },
-        filename: {
-          type: 'string',
-          description:
-            'Optional filename hint (e.g. "plan.md", "data.json"). ' +
-            'Kept in delivery metadata; Clubhouse generates the private storage name.',
-        },
+    inputSchema: objectSchema({
+      content: {
+        type: 'string',
+        description: 'The content to write to the file and deliver to the agent.',
       },
-      required: ['content'],
-    },
+      task_id: {
+        type: 'string',
+        description:
+          'Optional correlation ID. Works the same as send_message task_id.',
+      },
+      caused_by: {
+        type: 'string', description: 'For Dispatcher federation: select an incoming request/news/reply id delivered into this turn. Omission still inherits this turn’s remote causation.',
+      },
+      idempotency_key: {
+        type: 'string',
+        description: 'For cross-machine delivery: a stable key (up to 200 characters). Retry only the same content with the same key; task_id is the fallback key.',
+      },
+      filename: {
+        type: 'string',
+        description:
+          'Optional filename hint (e.g. "plan.md", "data.json"). ' +
+          'Kept in delivery metadata; Clubhouse generates the private storage name.',
+      },
+    }, ['content']),
   }, async (targetId, agentId, args): Promise<McpToolResult> => {
     const content = requireString(args, 'content');
     if (!content) {
@@ -759,10 +743,7 @@ export function registerAgentTools(): void {
           `Send a /${command} command to the connected agent, ${does}.\n\n` +
           `Injects /${command} directly into the agent's CLI. Use this when the agent's context ${when}.\n\n` +
           'The agent must be running. Use get_status to check first.',
-      inputSchema: {
-        type: 'object',
-        properties: {},
-      },
+      inputSchema: objectSchema({}),
     }, async (targetId, agentId, _args): Promise<McpToolResult> => {
       const reg = agentRegistry.get(targetId);
       if (!reg) return sleepingError(agentId, targetId, doing);
@@ -785,15 +766,12 @@ export function registerAgentTools(): void {
       'An optional message is delivered as its first prompt, tagged like send_message, so include what to do and why. ' +
       'The result says whether it is running, already_running, starting or still stopping, and, ' +
       'when you sent a message, messageDelivered.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        message: {
-          type: 'string',
-          description: 'Optional first prompt for the agent.',
-        },
+    inputSchema: objectSchema({
+      message: {
+        type: 'string',
+        description: 'Optional first prompt for the agent.',
       },
-    },
+    }),
   }, async (targetId, agentId, args): Promise<McpToolResult> => {
     const message = optionalString(args, 'message');
     const targetName = senderOf(agentId, targetId).targetName;
@@ -823,15 +801,12 @@ export function registerAgentTools(): void {
       'Without force, this refuses a chat agent that is mid-turn and any agent in the Terminal view, whose turn state is unknown. ' +
       'Only use force when losing the turn in progress is fine, and ask the user if you are not sure. ' +
       'Running helpers of the agent are listed in the result; they keep running.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        force: {
-          type: 'boolean',
-          description: 'Stop it even if it is mid-turn or its turn state is unknown. The turn in progress is lost. Defaults to false.',
-        },
+    inputSchema: objectSchema({
+      force: {
+        type: 'boolean',
+        description: 'Stop it even if it is mid-turn or its turn state is unknown. The turn in progress is lost. Defaults to false.',
       },
-    },
+    }),
   }, async (targetId, agentId, args): Promise<McpToolResult> => {
     const targetName = senderOf(agentId, targetId).targetName;
     try {
@@ -853,15 +828,11 @@ export function registerAgentTools(): void {
         'keep their initial tool list when a connection is added mid-session, or CLIs that disable per-connection wire ' +
         'tools). Pass target (the connected agent, helper, or group project id), tool (the unprefixed action such as ' +
         'send_message, read_output, get_status, read_topic, or post_bulletin), and arguments. A wrong target lists your connections.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          target: { type: 'string', description: 'The id on the other end of the connection, such as an agent id or helper id.' },
-          tool: { type: 'string', description: 'The tool to call, without its prefix: send_message, read_output, get_status and so on.' },
-          arguments: { type: 'object', description: 'The tool\'s arguments.' },
-        },
-        required: ['target', 'tool'],
-      },
+      inputSchema: objectSchema({
+        target: { type: 'string', description: 'The id on the other end of the connection, such as an agent id or helper id.' },
+        tool: { type: 'string', description: 'The tool to call, without its prefix: send_message, read_output, get_status and so on.' },
+        arguments: { type: 'object', description: 'The tool\'s arguments.' },
+      }, ['target', 'tool']),
     },
     async (agentId, args): Promise<McpToolResult> => {
       const bindings = bindingManager.getBindingsForAgent(agentId);

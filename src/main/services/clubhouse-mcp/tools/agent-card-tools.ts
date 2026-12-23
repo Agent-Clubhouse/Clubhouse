@@ -15,6 +15,7 @@ import { MAX_CARD_FIELD, UPDATE_CARD_TOOL, type AgentCardFields } from '../../di
 import { getAgentCards, isWiredToDispatcher } from '../../dispatcher/dispatcher-agent-cards-watch';
 import { guardedAnswer } from '../guarded-answer';
 import { textResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 
 const ARGS: ReadonlyArray<[string, keyof AgentCardFields]> = [
   ['purpose', 'purpose'],
@@ -48,14 +49,11 @@ export function registerAgentCardTools(): void {
       description:
         'Update your card for the Dispatcher: what you do and when to come to you, a sentence or two per field. ' +
         'Call it when Clubhouse asks and whenever your work changes. Fields you leave out keep their text.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          purpose: { type: 'string', description: 'What you\'re for: your job, in a sentence or two.' },
-          contact_when: { type: 'string', description: 'When to reach you: the questions or requests you should get.' },
-          owns: { type: 'string', description: 'What you own: repositories, areas, features or decisions.' },
-        },
-      },
+      inputSchema: objectSchema({
+        purpose: { type: 'string', description: 'What you\'re for: your job, in a sentence or two.' },
+        contact_when: { type: 'string', description: 'When to reach you: the questions or requests you should get.' },
+        owns: { type: 'string', description: 'What you own: repositories, areas, features or decisions.' },
+      }),
     },
     async (agentId, args) => {
       const fields = readCardArgs(args);

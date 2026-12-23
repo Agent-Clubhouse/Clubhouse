@@ -19,6 +19,7 @@ import { getAgentRuntime, terminalProcessIdentity } from '../../agent-runtime';
 import { isChatAgentBusy } from '../../agent-runtime/chat-busy';
 import * as agentSystem from '../../agent-system';
 import { listHelpersEverywhere } from '../../helper-index';
+import { logFailure } from '../../log-failure';
 import { appLog } from '../../log-service';
 import * as projectStore from '../../project-store';
 import { bindingManager } from '../binding-manager';
@@ -249,9 +250,7 @@ export async function sleepAgent({ callerId, targetId, targetName, force, assert
             }
           } catch (err) {
             // telemetry-exempt: log count/error without message text; refuse stop to keep live queue intact.
-            appLog('core:mcp', 'error', 'sleep_agent: could not persist queued messages before stop', {
-              meta: { callerId, targetId, queuedCount: pending.queuedMessages.length, error: errorText(err) },
-            });
+            logFailure('core:mcp', 'sleep_agent: could not persist queued messages before stop', err, { callerId, targetId, queuedCount: pending.queuedMessages.length }, 'error');
             return compactResult({
               ...target,
               status: 'refused',
@@ -564,9 +563,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         });
       } catch (err) {
         // telemetry-exempt: wake already succeeded; log metadata only.
-        appLog('core:mcp', 'warn', 'wake_agent: could not clear providerMove.bootstrapPending', {
-          meta: { callerId, targetId, error: errorText(err) },
-        });
+        logFailure('core:mcp', 'wake_agent: could not clear providerMove.bootstrapPending', err, { callerId, targetId });
       }
     }
     if (moveHandoff) {
@@ -574,9 +571,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         await clearMoveHandoff(targetId, moveHandoff.handoffId);
       } catch (err) {
         // telemetry-exempt: wake already succeeded; log metadata only.
-        appLog('core:mcp', 'warn', 'wake_agent: could not clear move handoff', {
-          meta: { callerId, targetId, handoffId: moveHandoff.handoffId, error: errorText(err) },
-        });
+        logFailure('core:mcp', 'wake_agent: could not clear move handoff', err, { callerId, targetId, handoffId: moveHandoff.handoffId });
       }
     }
     let deliveredQueuedCount = 0;

@@ -18,6 +18,7 @@ import { McpArgError, optionalBoolean, optionalNumber, optionalString } from './
 import { forwardAgentCall, remoteMachineOf } from '../../annex-agent-calls';
 import { guardedAnswer } from '../guarded-answer';
 import { compactResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 
 function actorFor(agentId: string): SettingsActor {
   if (isDispatcherAgent(agentId)) return { scope: 'all', agentId };
@@ -57,7 +58,7 @@ export function registerSettingsReadTools(): void {
     'list_settings',
     {
       description: 'List readable sections and keys. Names only unless schema_version:1. agent may be agentId@machine for a remote target.',
-      inputSchema: { type: 'object', properties: { agent: { type: 'string' }, schema_version: { type: 'number', enum: [1] } } },
+      inputSchema: objectSchema({ agent: { type: 'string' }, schema_version: { type: 'number', enum: [1] } }),
     },
     (agentId, args) => guarded('list_settings', agentId, async () => {
       if (Object.keys(args).some((key) => !['agent', 'schema_version'].includes(key))) throw new McpArgError('list_settings takes only agent and schema_version.');
@@ -79,21 +80,17 @@ export function registerSettingsReadTools(): void {
     {
       description:
         'Read effective settings and sources by key. No changes. Local scope: self/project/app defaults (Dispatcher: all). One agentId@machine in agent_ids uses host agent.read and read rules.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          select: { type: 'array', items: { type: 'string' }, description: 'Listed sections or keys; Context/Effort.' },
-          agent_ids: { type: 'array', items: { type: 'string' }, description: 'Defaults to you.' },
-          project: { type: 'string', description: 'Name, path or id. Defaults to your own.' },
-          all_agents: { type: 'boolean', description: 'Every agent in project.' },
-          all_projects: { type: 'boolean' },
-          limit: { type: 'number', description: 'Targets per page: up to 25, default 10.' },
-          cursor: { type: 'string', description: 'next_cursor from the last page.' },
-          detail: { type: 'boolean', description: 'Add stored values.' },
-          schema_version: { type: 'number', enum: [1] },
-        },
-        required: ['select'],
-      },
+      inputSchema: objectSchema({
+        select: { type: 'array', items: { type: 'string' }, description: 'Listed sections or keys; Context/Effort.' },
+        agent_ids: { type: 'array', items: { type: 'string' }, description: 'Defaults to you.' },
+        project: { type: 'string', description: 'Name, path or id. Defaults to your own.' },
+        all_agents: { type: 'boolean', description: 'Every agent in project.' },
+        all_projects: { type: 'boolean' },
+        limit: { type: 'number', description: 'Targets per page: up to 25, default 10.' },
+        cursor: { type: 'string', description: 'next_cursor from the last page.' },
+        detail: { type: 'boolean', description: 'Add stored values.' },
+        schema_version: { type: 'number', enum: [1] },
+      }, ['select']),
     },
     async (agentId, args) => {
       const ids = Array.isArray(args.agent_ids) ? args.agent_ids : [];

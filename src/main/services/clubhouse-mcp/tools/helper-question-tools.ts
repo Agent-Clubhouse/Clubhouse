@@ -36,6 +36,7 @@ import * as agentConfig from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
 import { getAgentRuntime } from '../../agent-runtime';
 import { deliverToAgent } from '../../deliver-to-agent';
+import { logFailure } from '../../log-failure';
 import { appLog } from '../../log-service';
 import type { ChatEventDataMap, ChatQuestion, ChatQuestionAnswers } from '../../../../shared/chat';
 import { McpArgError, optionalString } from './validation';
@@ -51,9 +52,9 @@ import {
 } from '../../helper-ownership/owner-inbox';
 import { isDispatcherCoordinatorId as isDispatcherAgentId } from '../dispatcher-gate';
 import { isDispatcherEnabled } from '../../dispatcher/dispatcher-settings';
-import { errorText } from '../../../../shared/error-text';
 import { guardedAnswer } from '../guarded-answer';
 import { textResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 
 type QuestionData = ChatEventDataMap['question'];
 type QuestionRoute = NonNullable<QuestionData['routedTo']>;
@@ -152,9 +153,7 @@ export async function routeHelperQuestion(helperId: string, question: QuestionDa
     return null;
   } catch (err) {
     // telemetry-exempt: logged; the question stays in the helper's chat
-    appLog('core:mcp', 'warn', 'Could not send a helper question to its owner', {
-      meta: { helperId, error: errorText(err) },
-    });
+    logFailure('core:mcp', 'Could not send a helper question to its owner', err, { helperId });
     return null;
   }
 }
@@ -205,9 +204,7 @@ async function passQuestionsUp(ownerId: string, why: string): Promise<void> {
       }
     } catch (err) {
       // telemetry-exempt: logged; the question stays open in the helper's chat
-      appLog('core:mcp', 'warn', 'Could not pass a helper question up', {
-        meta: { helperId: entry.helperId, error: errorText(err) },
-      });
+      logFailure('core:mcp', 'Could not pass a helper question up', err, { helperId: entry.helperId });
     }
   }
 }
@@ -277,9 +274,7 @@ export async function rerouteHelperQuestionsOnTransfer(
       // telemetry-exempt: logged; ownerId is already moved and queued for the new manager
       queueForNewOwner(moved);
       rerouted++;
-      appLog('core:mcp', 'warn', 'Could not immediately deliver transferred helper question; queued for new manager', {
-        meta: { helperId, to: newOwner.ownerId, questionId: entry.id, error: errorText(err) },
-      });
+      logFailure('core:mcp', 'Could not immediately deliver transferred helper question; queued for new manager', err, { helperId, to: newOwner.ownerId, questionId: entry.id });
     }
   }
   return rerouted;
@@ -437,9 +432,7 @@ async function tellPersonThroughDispatcher(entry: RoutedQuestionRecord, ownerNam
     return result.outcome === 'delivered' || result.outcome === 'started';
   } catch (err) {
     // telemetry-exempt: logged; the question is still in the helper's chat for the person
-    appLog('core:mcp', 'warn', 'Could not report an escalated helper question in the Dispatcher chat', {
-      meta: { helperId: entry.helperId, error: errorText(err) },
-    });
+    logFailure('core:mcp', 'Could not report an escalated helper question in the Dispatcher chat', err, { helperId: entry.helperId });
     return false;
   }
 }
@@ -472,20 +465,16 @@ export function registerHelperQuestionTools(): void {
         'waits until you answer. Give answer for a single question, or answers keyed by question number ' +
         'for several. For an option, give its label; for a pick-several question, a list. If the user ' +
         'should decide, set escalate: true and the question goes to them instead.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          requestId: { type: 'string', description: 'The requestId from the question message.' },
-          answer: { type: 'string', description: 'The answer, when there is one question that takes one answer.' },
-          answers: {
-            type: 'object',
-            description:
-              'Answers keyed by question number ("1", "2", ...), each text or, for a pick-several question, a list of text.',
-          },
-          escalate: { type: 'boolean', description: 'Pass the question to the user instead of answering it.' },
+      inputSchema: objectSchema({
+        requestId: { type: 'string', description: 'The requestId from the question message.' },
+        answer: { type: 'string', description: 'The answer, when there is one question that takes one answer.' },
+        answers: {
+          type: 'object',
+          description:
+            'Answers keyed by question number ("1", "2", ...), each text or, for a pick-several question, a list of text.',
         },
-        required: ['requestId'],
-      },
+        escalate: { type: 'boolean', description: 'Pass the question to the user instead of answering it.' },
+      }, ['requestId']),
     },
     (agentId, args) => guardedAnswer('answer_helper_question', agentId, () => answerHelperQuestion(agentId, args), { refusals: [McpArgError, QuestionToolError] }),
     { group: 'orchestration', grant: { actions: ['agent.message'], target: 'my_helpers' } },

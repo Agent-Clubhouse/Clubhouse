@@ -452,9 +452,7 @@ async function readConfigFileIfPresent(filePath: string, uncertain?: () => void)
   if (result.state === 'good') return result.value;
   if (result.state === 'missing') { uncertain?.(); return null; }
   const err = result.error;
-  appLog('core:agent-config', 'error', 'Failed to read agent config file', {
-    meta: { filePath, error: err instanceof Error ? err.message : String(err) },
-  });
+  logFailure('core:agent-config', 'Failed to read agent config file', err, { filePath }, 'error');
   throw err;
 }
 
@@ -516,9 +514,7 @@ async function readAgentsFromDisk(projectPath: string, verified?: VerifiedRecord
       }
     } catch (err) {
       persist.recovery('agents', 'primary_corrupt');
-      appLog('core:agent-config', 'error', 'Failed to parse agents.json — explicit recovery required', {
-        meta: { configPath, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:agent-config', 'Failed to parse agents.json — explicit recovery required', err, { configPath }, 'error');
     }
   }
 
@@ -1134,9 +1130,7 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     .catch((err) => {
       if (!primaryCommitted) retireRefusedAgentChanges(projectPath, entry);
       if (shouldLogFlushError(entry, 'write')) {
-        appLog('core:agent-config', 'error', 'Failed to write agents.json', {
-          meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:agent-config', 'Failed to write agents.json', err, { projectPath }, 'error');
       }
       // A failed deferred write must not strand an acknowledged edit in memory.
       // Never turn a failed creation/policy guard into an unscoped background
@@ -1170,9 +1164,7 @@ function scheduleFlush(projectPath: string, entry: CacheEntry, delay = FLUSH_DEL
     entry.flushTimer = null;
     void flushEntry(projectPath, entry).catch((err) => {
       if (shouldLogFlushError(entry, 'debounced')) {
-        appLog('core:agent-config', 'error', 'Debounced agents.json flush failed', {
-          meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:agent-config', 'Debounced agents.json flush failed', err, { projectPath }, 'error');
       }
     });
   }, delay);
@@ -3648,9 +3640,7 @@ function scheduleCreationRecovery(projectPath: string, agents: DurableAgentConfi
     return;
   }
   creationRecoveries.set(projectPath, recoverInterruptedCreations(projectPath).then((): void => undefined, (err: unknown): void => {
-    appLog('core:agent-config', 'error', 'Failed to clean up an interrupted agent creation', {
-      meta: { projectPath, error: errorText(err) },
-    });
+    logFailure('core:agent-config', 'Failed to clean up an interrupted agent creation', err, { projectPath }, 'error');
   }));
 }
 
@@ -5156,9 +5146,7 @@ export async function resolveHelpersForDelete(
     } catch (err) {
       // telemetry-exempt: logged and returned in `failed`; the delete flow reports it
       failed.push({ agentId: helper.id, name: helper.name, reason: errorText(err) });
-      appLog('core:agent-config', 'error', 'Failed to dispose a helper', {
-        meta: { agentId: helper.id, parentId: agentId, helperProject: helperPath, error: errorText(err) },
-      });
+      logFailure('core:agent-config', 'Failed to dispose a helper', err, { agentId: helper.id, parentId: agentId, helperProject: helperPath }, 'error');
     }
   }
   if (failed.length > 0) {

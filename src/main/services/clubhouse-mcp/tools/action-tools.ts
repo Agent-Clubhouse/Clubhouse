@@ -24,7 +24,7 @@ import { resolveArgTargets } from '../arg-targets';
 import type { GrantCallTarget } from '../../../../shared/agent-grants';
 import { groupProjectRegistry } from '../../group-project-registry';
 import { groupProjectHost } from '../../group-project-host';
-import type { McpToolDefinition, McpToolResult } from '../types';
+import type { McpToolResult } from '../types';
 import { isDispatcherAgent } from '../dispatcher-gate';
 import { mcpCallerKind, mcpCallAccess } from '../mcp-call-gate';
 import { knownAgent } from '../../app-event-sources';
@@ -56,6 +56,7 @@ import {
 } from '../../../../shared/actions';
 import { isRecord } from '../../../../shared/records';
 import { compactResult, jsonResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 
 /** The permission each tool needs in the agent permission model (#2921). */
 export const ACTION_TOOL_PERMISSIONS = {
@@ -553,10 +554,6 @@ const WRITE_ONE = { group: 'actions', grant: [{ actions: ['action.write'], targe
 const UPDATE_ONE = { group: 'actions', grant: [...WRITE_ONE.grant, WATCH_ACTIVITY] } as const;
 const RUN_ONE = { group: 'actions', grant: [{ actions: ['action.run'], target: 'action_arg' }, GROUP_OWNER_ADMIN] } as const;
 
-function schema(properties: Obj, required: string[] = []): McpToolDefinition['inputSchema'] {
-  return { type: 'object', properties, ...(required.length > 0 && { required }) };
-}
-
 /**
  * Who owns the action a call names, for the grant check (#2921): an agent's
  * own action is `self`, anyone else's needs a grant on it. A person's or the
@@ -604,7 +601,7 @@ export function registerActionTools(): void {
         'You own it, and its usage counts toward you. It shows in Settings > Actions with you as owner. Dispatcher changes also show a summary in its chat. ' +
         'An agent may own up to 20 actions, a helper 5 and the Dispatcher 50. ' +
         RESULT_NOTE,
-      inputSchema: schema(ACTION_FIELDS, ['trigger', 'steps']),
+      inputSchema: objectSchema(ACTION_FIELDS, ['trigger', 'steps']),
     },
     (callerId, args) => guarded('create_action', callerId, args, createAction),
     CREATE,
@@ -617,7 +614,7 @@ export function registerActionTools(): void {
         'any problem from its last run, next run time and last run, and optional endsAt, maxRuns and lifetime runsUsed. You see every action; you can change and run only those you made. ' +
         'With machine set, it reads that paired computer\'s actions instead. That read is read-only, and the other computer may ask its owner to approve it; ' +
         'if it does, the result carries an operationId and requestId, and you call list_actions again with both and the same machine once the owner has answered. ' + RESULT_NOTE,
-      inputSchema: schema({ machine: { type: 'string', description: 'Optional paired computer alias or full fingerprint. Follow-ups require the original returned fingerprint.' },
+      inputSchema: objectSchema({ machine: { type: 'string', description: 'Optional paired computer alias or full fingerprint. Follow-ups require the original returned fingerprint.' },
         operationId: { type: 'string', description: 'Opaque original Actions read operation; requires requestId and machine.' },
         requestId: { type: 'string', description: 'Opaque original host approval; requires operationId and machine.' } }),
     },
@@ -637,7 +634,7 @@ export function registerActionTools(): void {
         'Change an action. Pass only the fields to change; the rest keep their current value. trigger and steps replace the whole ' +
         'trigger or step list. Pass just enabled to turn it on or off. The owner never changes, and its rights are checked again. ' +
         'Pass an empty name to get a suggested one. ' + RESULT_NOTE,
-      inputSchema: schema({ ...ID_FIELD, ...ACTION_FIELDS }, ['id']),
+      inputSchema: objectSchema({ ...ID_FIELD, ...ACTION_FIELDS }, ['id']),
     },
     (callerId, args) => guarded('update_action', callerId, args, updateAction),
     UPDATE_ONE,
@@ -648,7 +645,7 @@ export function registerActionTools(): void {
       description:
         'Delete an action. Its run history stays until it ages out. To stop it for now and keep it, use update_action with enabled false. ' +
         RESULT_NOTE,
-      inputSchema: schema(ID_FIELD, ['id']),
+      inputSchema: objectSchema(ID_FIELD, ['id']),
     },
     (callerId, args) => guarded('delete_action', callerId, args, deleteAction),
     WRITE_ONE,
@@ -659,7 +656,7 @@ export function registerActionTools(): void {
       description:
         'Run an action now, as a normal run, to test it. Works on an action that is off. The usual limits apply: a run still going is ' +
         'skipped or queued by its overlap rule, and an action runs at most 60 times an hour. ' + RESULT_NOTE,
-      inputSchema: schema(ID_FIELD, ['id']),
+      inputSchema: objectSchema(ID_FIELD, ['id']),
     },
     (callerId, args) => guarded('run_action', callerId, args, runAction),
     RUN_ONE,
@@ -670,7 +667,7 @@ export function registerActionTools(): void {
       description:
         'Read an action\'s recent runs, newest first: what set it off, the outcome (done, failed, cancelled, skipped, throttled or expired) with one line ' +
         'of reason, and what each step did. History keeps at most the last 10 runs within 72 hours. ' + RESULT_NOTE,
-      inputSchema: schema(ID_FIELD, ['id']),
+      inputSchema: objectSchema(ID_FIELD, ['id']),
     },
     (callerId, args) => guarded('action_history', callerId, args, actionHistory),
     LIST,
@@ -682,7 +679,7 @@ export function registerActionTools(): void {
         'Subscribe to an event. Clubhouse messages you what happened with your note, waking you if needed. ' +
         'Watching any readable agent, including quick agents, is allowed by default for the Dispatcher and can be turned off in its Clubhouse permissions. ' +
         'You own the action in Settings > Actions. Stop it with delete_action, or pause it with update_action and enabled false. ' + RESULT_NOTE,
-      inputSchema: schema({
+      inputSchema: objectSchema({
         event: TRIGGER_SCHEMA.properties.event,
         source: {
           ...TRIGGER_SCHEMA.properties.source,
