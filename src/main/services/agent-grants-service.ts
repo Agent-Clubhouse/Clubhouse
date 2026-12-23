@@ -10,7 +10,7 @@
  */
 
 import { randomUUID } from 'crypto';
-import { applyGrantChanges, connectionReadScope, hasConnectionRead, carriedGrants, isExplicitDefaultGrantChoice, isHelperControlRow, shaped, grantKey, grantRows, grantTargetLabel, isFixedGrant, normalizeGrantChanges, withGrantChange, withoutOwnChanges, withTemplateGrants, type AgentGrantChanges, type AgentGrantsView, type GrantChange, type GrantChangeHistoryEntry, type GrantChangeMode, type GrantRow, type TemplateGrant } from '../../shared/agent-grant-changes';
+import { applyGrantChanges, connectionReadScope, hasConnectionRead, carriedGrants, isExplicitDefaultGrantChoice, isHelperControlRow, shaped, grantKey, grantRows, grantTargetLabel, GRANT_MODE_RANK, isFixedGrant, normalizeGrantChanges, withGrantChange, withoutOwnChanges, withTemplateGrants, type AgentGrantChanges, type AgentGrantsView, type GrantChange, type GrantChangeHistoryEntry, type GrantChangeMode, type GrantRow, type TemplateGrant } from '../../shared/agent-grant-changes';
 import { controlFromGrantModes, controlGrantModes, defaultGrants, type GrantCallerFacts } from '../../shared/default-grants';
 import { resolveOrchestrationPolicy } from '../../shared/orchestration-policy';
 import { SCRIBE_ALLOWED_ACTIONS, widerOrSame, type Grant, type GrantAction } from '../../shared/agent-grants';
@@ -28,8 +28,6 @@ import { agentDisplayInput, type DisplayReceipt, type DisplayValue } from './dis
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { recordGrantChange } from './grant-telemetry';
 import { appendSettingsAudit, currentSettingsOrigin } from './settings-audit';
-
-const MODE_RANK: Readonly<Record<GrantChangeMode, number>> = { off: 0, ask: 1, allow: 2 };
 
 function optionalExport<T extends object, K extends keyof T>(mod: T, key: K): T[K] | undefined {
   return Object.prototype.hasOwnProperty.call(mod, key) ? mod[key] : undefined;
@@ -418,7 +416,7 @@ export async function applySelfGrantChange(
   const { beforeMode, historyEntryId } = await storeOwnChange({
     agentId, projectPath, facts, checked, by: 'self', options,
     guard: (before) => {
-      const raises = MODE_RANK[checked.mode] > MODE_RANK[before];
+      const raises = GRANT_MODE_RANK[checked.mode] > GRANT_MODE_RANK[before];
       if (raises && (checked.action === 'grant.self.write' || checked.action === 'grant.request')) {
         throw new Error('You can\'t raise grant.self.write or grant.request through request_grant.');
       }

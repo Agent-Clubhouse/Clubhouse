@@ -28,6 +28,7 @@ import { ACCESS_LEVELS as FIVE_LEVELS, accessLabel, type AccessLevel } from '../
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import type { Grant } from '../../../../shared/agent-grants';
 import {
+  GRANT_MODE_RANK,
   isFixedGrant,
   type ConnectionReadEvidence,
   type TemplateGrant,
@@ -160,8 +161,6 @@ function higherFiveLevel(a: AccessLevel, b: AccessLevel | undefined): AccessLeve
   if (!b) return a;
   return FIVE_LEVELS.indexOf(a) >= FIVE_LEVELS.indexOf(b) ? a : b;
 }
-
-const GRANT_RANK = { off: 0, ask: 1, allow: 2 } as const;
 
 /** Collect every readable project path to search (caller's project, registered projects, and optionally controller store). */
 async function searchableProjectPaths(callerProjectPath: string, projects: readonly Project[], includeControllerStore: boolean): Promise<string[]> {
@@ -457,7 +456,7 @@ async function assertGrantCeiling(
     for (let i = 0; i < batch.length; i++) {
       const wantedMode = batch[i].mode as 'allow' | 'ask';
       const allowedMode = capped[i]?.mode ?? 'off';
-      if (allowedMode === null || GRANT_RANK[allowedMode] < GRANT_RANK[wantedMode]) {
+      if (allowedMode === null || GRANT_MODE_RANK[allowedMode] < GRANT_MODE_RANK[wantedMode]) {
         exceeding.add(batch[i].action);
       }
     }

@@ -16,7 +16,7 @@
 import { evaluateGrant, GRANT_ACTIONS, GRANT_REFUSAL_MESSAGES, widerOrSame, type GrantAction, type GrantTarget } from '../../../../shared/agent-grants';
 import { isQuestionStatus } from '../../../../shared/chat-agent-status';
 import {
-  GRANT_ACTION_LABELS, connectionReadScope, grantKey, grantTargetLabel,
+  GRANT_ACTION_LABELS, GRANT_MODE_RANK, connectionReadScope, grantKey, grantTargetLabel,
   isExplicitDefaultGrantChoice, isFixedGrant, normalizeGrantChanges,
   type GrantChangeMode,
 } from '../../../../shared/agent-grant-changes';
@@ -51,7 +51,6 @@ import { cachedComputers } from './remote-snapshots';
 import { textResult } from '../tool-result';
 import { samePath } from '../../../util/same-path';
 
-const MODE_RANK: Readonly<Record<GrantChangeMode, number>> = { off: 0, ask: 1, allow: 2 };
 const GROUP_PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 function optionalExport<T extends object, K extends keyof T>(mod: T, key: K): T[K] | undefined {
@@ -424,7 +423,7 @@ export function registerGrantRequestTools(): void {
           : (grants.find((g) => grantKey(g) === key)?.mode ?? 'off');
 
       // No meta-escalation: never raise grant.self.write or grant.request via request_grant.
-      if ((action === 'grant.self.write' || action === 'grant.request') && MODE_RANK[afterMode] > MODE_RANK[beforeMode]) {
+      if ((action === 'grant.self.write' || action === 'grant.request') && GRANT_MODE_RANK[afterMode] > GRANT_MODE_RANK[beforeMode]) {
         return textResult('You can\'t raise grant.self.write or grant.request through request_grant. Only the user can raise self-permission controls on the Clubhouse permissions page.', true);
       }
 
@@ -468,9 +467,9 @@ export function registerGrantRequestTools(): void {
         return textResult(`${action} on ${grantTargetLabel(checked.target)} is already set to ${GRANT_MODE_LABELS[afterMode]} (${afterMode}).`);
       }
 
-      const direction: GrantChangeDirection = MODE_RANK[afterMode] > MODE_RANK[beforeMode]
+      const direction: GrantChangeDirection = GRANT_MODE_RANK[afterMode] > GRANT_MODE_RANK[beforeMode]
         ? 'raise'
-        : MODE_RANK[afterMode] < MODE_RANK[beforeMode]
+        : GRANT_MODE_RANK[afterMode] < GRANT_MODE_RANK[beforeMode]
           ? 'lower'
           : 'pin';
       const targetLabel = grantTargetLabel(checked.target);
