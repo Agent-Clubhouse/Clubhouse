@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AGENT_COLORS } from '../../../shared/name-generator';
 import {
   REMOTE_PROJECT_ICON_MAX_BYTES,
   type ProjectManagementOperation,
@@ -12,6 +11,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { Button } from '../../components/Button';
 import { RemoteProjectMaintenance } from '../projects/RemoteProjectMaintenance';
 import { RemoteHandoffProjectSettings } from './RemoteHandoffProjectSettings';
+import { ProjectColorField } from './ProjectColorField';
 import { ResetProjectDialog } from './ResetProjectDialog';
 import {
   SettingsBlock,
@@ -292,26 +292,7 @@ function RemoteProjectGeneralView({
                   onChange={(e) => setName(e.target.value)}
                 />
               </SettingsField>
-              <SettingsField label="Color">
-                <div className="flex items-center gap-2.5" role="group" aria-label="Project color">
-                  {AGENT_COLORS.map((c) => {
-                    const selected = color === c.id;
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        title={c.label}
-                        aria-label={c.label}
-                        aria-pressed={selected}
-                        disabled={locked}
-                        onClick={() => setColor(c.id)}
-                        className={`w-[18px] h-[18px] rounded-full cursor-pointer focus-ring ${selected ? 'outline outline-2 outline-ctp-text outline-offset-2' : ''}`}
-                        style={{ backgroundColor: c.hex }}
-                      />
-                    );
-                  })}
-                </div>
-              </SettingsField>
+              <ProjectColorField color={color} disabled={locked} onChange={setColor} />
               <SettingsSelectField label="Default CLI"
                 id="remote-project-cli"
                 aria-label="Project CLI"
