@@ -367,7 +367,6 @@ export interface GitWatcherOptions {
   publish?: (event: AppEventInput) => void;
   debounceMs?: number;
   maxRepos?: number;
-  maxDirsPerRepo?: number;
   /** Where an agent's commands run when the tool call didn't say. */
   agentCwd?: (agentId: string) => string | undefined;
   recentCommands?: (now: number) => readonly GitCommandRecord[];
@@ -430,7 +429,6 @@ export class GitWatcher {
   private readonly publish: (event: AppEventInput) => void;
   private readonly debounceMs: number;
   private readonly maxRepos: number;
-  private readonly maxDirs: number;
   private readonly agentCwd: (agentId: string) => string | undefined;
   private readonly recentCommands: (now: number) => readonly GitCommandRecord[];
   private readonly now: () => number;
@@ -454,7 +452,6 @@ export class GitWatcher {
     this.publish = opts.publish ?? publishAppEvent;
     this.debounceMs = opts.debounceMs ?? GIT_WATCH_DEBOUNCE_MS;
     this.maxRepos = opts.maxRepos ?? MAX_WATCHED_REPOS;
-    this.maxDirs = opts.maxDirsPerRepo ?? MAX_DIRS_PER_REPO;
     this.agentCwd = opts.agentCwd ?? (() => undefined);
     this.recentCommands = opts.recentCommands ?? recentGitCommands;
     this.now = opts.now ?? Date.now;
@@ -821,14 +818,14 @@ export class GitWatcher {
       }
     }
     let want = [...new Set(ordered)];
-    if (want.length > this.maxDirs) {
+    if (want.length > MAX_DIRS_PER_REPO) {
       if (!g.dirCapLogged) {
         appLog('core:app-events', 'warn', 'Too many ref directories for the git watcher; some branches may be late', {
-          meta: { commonDir: g.commonDir, dirs: want.length, watched: this.maxDirs },
+          meta: { commonDir: g.commonDir, dirs: want.length, watched: MAX_DIRS_PER_REPO },
         });
         g.dirCapLogged = true;
       }
-      want = want.slice(0, this.maxDirs);
+      want = want.slice(0, MAX_DIRS_PER_REPO);
     }
     const wantSet = new Set(want);
     for (const [dir, w] of g.watchers) {

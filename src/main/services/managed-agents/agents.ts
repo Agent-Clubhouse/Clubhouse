@@ -250,7 +250,6 @@ async function confirmCreationContext(projectPath: string, config: DurableAgentC
 }
 
 export interface ManagedAgentCommitHooks {
-  assertBeforeWrite?: () => void;
   writePrecondition?: agentConfig.AgentConfigWritePrecondition;
   setupPrecondition?: agentConfig.ManagedSetupCommitPrecondition;
   onCommitted?: () => void;
@@ -270,7 +269,6 @@ export async function createManagedAgent(
   const { settings, setup } = prepared ?? await prepareManagedAgentCreation(projectPath, input, checkAccess);
   if (prepared) await validateCreationContext(projectPath, settings);
   if (prepared) checkAccess?.(accessWithResolvedExecutionPolicy(newAgentLevel(projectPath, settings.access ?? settings.freeAgentMode), settings), 'settings');
-  commitHooks?.assertBeforeWrite?.();
   // Managed agents always get their own folder: a worktree in a git project, a plain folder otherwise.
   // Only the setup goes in it, delivered at start: never the project's legacy agent defaults (#3243).
   const config = await createAgentRecord(projectPath, input, settings, commitHooks?.writePrecondition);
@@ -817,14 +815,12 @@ async function switchWith(
   opts: { after?: () => Promise<void>; commitHooks?: ManagedAgentCommitHooks } = {},
 ): Promise<ManagedAgentSetup> {
   const { after, commitHooks } = opts;
-  commitHooks?.assertBeforeWrite?.();
   await removeLeftoverParts(agent);
   const made: string[] = [];
   const pending: PendingSwitch = { startedAt: new Date().toISOString(), parts: made };
   let backup: string | null = null;
   let saved: ManagedAgentSetup;
   try {
-    commitHooks?.assertBeforeWrite?.();
     await writePendingSwitch(agent.id, pending);
     backup = await backupInstructions(agent.id, provider.conventions.legacyInstructionsFile, onDisk);
     await keepMcpFile(projectPath, agent.worktreePath, provider);
