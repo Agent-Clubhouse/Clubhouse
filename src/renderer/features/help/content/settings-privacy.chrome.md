@@ -35,8 +35,6 @@ Diagnostic log lines keep file paths, error messages and session ids as written.
 - Each destination has its own **Level** and **What to send**.
 - **Send test event** checks a destination.
 
-When you turn on a destination and Clubhouse has kept telemetry from before, it offers to send that history too. Pick how far back, then **Send** or **Not now**. Diagnostic log lines are never part of it.
-
 Under **Advanced**, **Reset telemetry ID** gives this install a new id, and **Delete local telemetry data** deletes what's kept and turns telemetry off, keeping your destination settings.
 
 ## Feedback reports

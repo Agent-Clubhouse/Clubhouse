@@ -7,8 +7,8 @@
  * this keeps one in `telemetry-local-salt.json` (0600, next to
  * telemetry-settings.json). It holds the salt only: never an install id.
  *
- * The first install identity adopts it, so local and exported hashes match and
- * a later backfill needs no rehashing. Resetting the install id or deleting
+ * The first install identity adopts it, so local and exported hashes match.
+ * Resetting the install id or deleting
  * local telemetry data removes it.
  */
 
@@ -42,11 +42,6 @@ function peekRecord(): { hashSalt: string; since?: number } | undefined {
 /** The saved local salt, if there is one. Never creates it. */
 export function peekLocalSalt(): string | undefined {
   return peekRecord()?.hashSalt;
-}
-
-/** When the saved local salt was made (#2920: backfill sends nothing hashed before it). */
-export function localSaltSince(): number | undefined {
-  return peekRecord()?.since;
 }
 
 /** The local salt, made and saved on first use. If it can't be saved, a salt for this run only. */

@@ -7,11 +7,7 @@ describe('help-content', () => {
   it('explains write-only Dispatcher telemetry export and human approval', () => {
     const article = HELP_SECTIONS.flatMap(section => section.topics).find(topic => topic.id === 'settings-logging')!.content;
     expect(article).toContain('get_telemetry_export'); expect(article).toContain('update_telemetry_export');
-    expect(article).toContain('write-only'); expect(article).toContain('Needs you'); expect(article).toContain("don't start a history send");
-    expect(article).toContain('Recorded history is sent only for events recorded as exportable.');
-    expect(article).toContain('Each history send stays tied to its approved destination.');
-    expect(article).toContain('Changing or turning off a destination stops any history send to it.');
-    expect(article).toContain('Continuing requires a new **Send**.');
+    expect(article).toContain('write-only'); expect(article).toContain('Needs you');
   });
   it('has 6 sections', () => {
     expect(HELP_SECTIONS).toHaveLength(6);
@@ -324,7 +320,7 @@ describe('1.0 pages (#3902)', () => {
       const content = topic('settings-privacy').content;
       for (const part of [
         '`~/.clubhouse/logs`', '**Record locally**', 'never the value', '**Telemetry export**', 'Every destination is off until you set it up',
-        '**Learn what\'s sent**', '**Preview data**', '**Not now**', '**Reset telemetry ID**', '**Delete local telemetry data**',
+        '**Learn what\'s sent**', '**Preview data**', '**Reset telemetry ID**', '**Delete local telemetry data**',
         '**Include recent diagnostics**', '**Send without screenshot**', '**Held reports**', '**Telemetry for the developer**',
       ]) expect(content, part).toContain(part);
       // Internal service names stay out of user text.

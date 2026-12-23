@@ -48,14 +48,9 @@ export interface TelemetryDestinationEntry {
   otlp?: OtlpDestinationSettings;
   /** Framebriar (the developer's feedback service): no user fields, only the user's Off. */
   framebriar?: FramebriarDestinationSettings;
-  /** Backfill (#2920): history up to this time (ms since the epoch) was sent once, so it's never offered again. */
-  backfilledThrough?: number;
-  /**
-   * A backfill in progress: per kind of line, the time of the last line the
-   * destination confirmed and how many lines at that time were sent. A resume
-   * starts after it. Cleared when the backfill finishes or the destination is turned off.
-   */
-  backfillProgress?: Partial<Record<'span' | 'log' | 'metric', { t: number; n: number }>>;
+  /** How far an earlier version sent recorded history (#2920). Kept in the file, not used. */
+  backfilledThrough?: unknown;
+  backfillProgress?: unknown;
 }
 
 /**
@@ -84,9 +79,9 @@ export interface TelemetrySettingsFile {
   installId?: string;
   hashSalt?: string;
   /**
-   * When the current hash salt came into use (ms since the epoch; #2920). Backfill
-   * never sends history from before it: hashes made with an earlier salt, stamped
-   * with this install id, would link the two. Missing on an identity from before
+   * When the current hash salt came into use (ms since the epoch; #2920).
+   * Hashes made before it used an earlier salt: stamped with this install id, they
+   * would link the two. Missing on an identity from before
    * this was recorded, which then counts from the start of the record.
    */
   hashSaltSince?: number;
@@ -224,40 +219,3 @@ export interface TelemetryPreviewItem {
   attributes: Record<string, string | number | boolean>;
   value?: number;
 }
-
-// ── Backfill on connect (#2920) ─────────────────────────────────────────
-
-export const BACKFILL_DAY_CHOICES = [1, 7, 30] as const;
-/** How much history to send: the last 1, 7 or 30 days before the destination was turned on, or everything kept. */
-export type BackfillRange = (typeof BACKFILL_DAY_CHOICES)[number] | 'all';
-
-export interface BackfillOffer {
-  destinationId: string;
-  /** When the destination was turned on: everything before this is history. */
-  until: number;
-  /** The oldest recorded time not yet sent to it. */
-  oldest: number;
-  /** Whole days between the oldest history and `until`, at least 1. */
-  days: number;
-  /** Bytes of record files holding that history (an upper bound on what's read). */
-  bytes: number;
-  /** A send already started and stopped: sending again resumes in the window chosen then. */
-  resuming?: boolean;
-}
-
-export type BackfillState = 'running' | 'done' | 'failed' | 'cancelled';
-
-export interface BackfillStatus {
-  destinationId: string;
-  state: BackfillState;
-  spans: number;
-  logs: number;
-  metricPoints: number;
-  /** Items the destination's level, filters or limits didn't take. */
-  filtered: number;
-  /** Runs (app sessions) sent so far, of all to send. */
-  runsDone: number;
-  runsTotal: number;
-  reason?: string;
-}
-

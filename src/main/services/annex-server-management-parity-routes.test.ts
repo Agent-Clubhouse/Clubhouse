@@ -926,7 +926,6 @@ describe('annex-server', () => {
   describe('Telemetry settings parity routes (#4665)', () => {
     it('serves redacted telemetry reads/writes, enforces peer/role/size gates, withSettingsSurface, and 403/409 revocation', async () => {
       const telemetryControl = await import('../telemetry/control');
-      const telemetryBackfill = await import('../telemetry/backfill');
       const settingsAudit = await import('./settings-audit');
 
       const rawStatus = {
@@ -1015,25 +1014,6 @@ describe('annex-server', () => {
         preconditions?.onCommitted?.();
         return { ok: true, status: { ...rawStatus, exportPaused: false } };
       });
-      vi.spyOn(telemetryBackfill, 'getBackfillOffer').mockResolvedValue({
-        destinationId: 'azure',
-        until: 1700005000000,
-        oldest: 1700000000000,
-        days: 1,
-        bytes: 1024,
-      });
-      vi.spyOn(telemetryBackfill, 'getBackfillStatus').mockReturnValue({
-        destinationId: 'azure',
-        state: 'done',
-        spans: 5,
-        logs: 1,
-        metricPoints: 0,
-        filtered: 0,
-        runsDone: 1,
-        runsTotal: 1,
-      });
-      vi.spyOn(telemetryBackfill, 'cancelBackfill').mockImplementation(() => {});
-      vi.spyOn(telemetryBackfill, 'dismissBackfill').mockImplementation(() => {});
       vi.spyOn(telemetryControl, 'saveAzureConnectionString').mockImplementation(async (_cs, _ack, preconditions) => {
         preconditions?.secret.check();
         preconditions?.secret.committed?.();
@@ -1054,12 +1034,6 @@ describe('annex-server', () => {
         preconditions?.secret.committed?.();
         return { ok: true, status: { ...rawStatus, otlp: { ...rawStatus.otlp, configured: false, endpoint: '', headers: [] } } };
       });
-      vi.spyOn(telemetryBackfill, 'startBackfill').mockImplementation(async (_dest, _range, _onChange, precondition) => {
-        precondition?.check();
-        precondition?.committed?.();
-        return { ok: true };
-      });
-
       const { port } = await startAndPair();
 
       // Status & preview are served and presence-only/redacted, inside withSettingsSurface.
@@ -1124,16 +1098,11 @@ describe('annex-server', () => {
       expect(testRes.status).toBe(200);
       expect(JSON.parse(testRes.body)).toEqual({ ok: false, message: 'Turn this destination on to send a test event.' });
 
-      const offerRes = await request(port, 'GET', '/api/v1/app/telemetry/destinations/azure/backfill/offer');
-      expect(offerRes.status).toBe(200);
-      const startBackfillRes = await request(port, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/start', { range: 7 });
-      expect(startBackfillRes.status).toBe(200);
-      const bStatusRes = await request(port, 'GET', '/api/v1/app/telemetry/destinations/azure/backfill/status');
-      expect(bStatusRes.status).toBe(200);
-      const cancelRes = await request(port, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/cancel', {});
-      expect(cancelRes.status).toBe(200);
-      const dismissRes = await request(port, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/dismiss', {});
-      expect(dismissRes.status).toBe(200);
+      // A paired computer on an older version still asks for these.
+      for (const [method, action] of [['GET', 'offer'], ['GET', 'status'], ['POST', 'start'], ['POST', 'cancel'], ['POST', 'dismiss']] as const) {
+        const gone = await request(port, method, `/api/v1/app/telemetry/destinations/azure/backfill/${action}`, method === 'POST' ? {} : undefined);
+        expect(gone.status, action).toBe(404);
+      }
 
       // Oversized bodies -> 413 payload_too_large.
       const res413 = await request(port, 'POST', '/api/v1/app/telemetry/filter', {
@@ -1151,7 +1120,7 @@ describe('annex-server', () => {
       expect(azure413.status).toBe(413);
       expect(JSON.parse(azure413.body)).toEqual({ error: 'payload_too_large' });
 
-      // All 18 routes refuse unpaired (401) and satellite (403 peer_role_not_allowed).
+      // All 13 routes refuse unpaired (401) and satellite (403 peer_role_not_allowed).
       const allRoutes: Array<['GET' | 'POST', string, unknown?]> = [
         ['GET', '/api/v1/app/telemetry/status'],
         ['GET', '/api/v1/app/telemetry/preview'],
@@ -1166,11 +1135,6 @@ describe('annex-server', () => {
         ['POST', '/api/v1/app/telemetry/clear-offline', {}],
         ['POST', '/api/v1/app/telemetry/delete-local-data', {}],
         ['POST', '/api/v1/app/telemetry/resume', {}],
-        ['GET', '/api/v1/app/telemetry/destinations/azure/backfill/offer'],
-        ['POST', '/api/v1/app/telemetry/destinations/azure/backfill/start', { range: 7 }],
-        ['GET', '/api/v1/app/telemetry/destinations/azure/backfill/status'],
-        ['POST', '/api/v1/app/telemetry/destinations/azure/backfill/cancel', {}],
-        ['POST', '/api/v1/app/telemetry/destinations/azure/backfill/dismiss', {}],
       ];
       for (const [method, route, body] of allRoutes) {
         asUnpaired();

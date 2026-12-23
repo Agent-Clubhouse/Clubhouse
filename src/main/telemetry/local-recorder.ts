@@ -749,7 +749,7 @@ export function createLocalRecorder(opts: LocalRecorderOptions): LocalRecorder {
       arch: opts.session.arch,
       uiChrome: opts.session.uiChrome,
       level,
-      // v4 (#2920): what replay needs to rebuild OpenTelemetry data without guessing (replay.ts).
+      // v4 (#2920): how to read the metric lines below: whose they are, and that each sum covers one window.
       scope: 'clubhouse',
       temporality: 'delta',
       // #3125: gauges are written on change; a gap means the last value held, up to this long.

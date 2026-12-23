@@ -13,11 +13,6 @@
  * - POST /api/v1/app/telemetry/clear-offline
  * - POST /api/v1/app/telemetry/delete-local-data
  * - POST /api/v1/app/telemetry/resume
- * - GET  /api/v1/app/telemetry/destinations/:id/backfill/offer
- * - POST /api/v1/app/telemetry/destinations/:id/backfill/start
- * - GET  /api/v1/app/telemetry/destinations/:id/backfill/status
- * - POST /api/v1/app/telemetry/destinations/:id/backfill/cancel
- * - POST /api/v1/app/telemetry/destinations/:id/backfill/dismiss
  *
  * Security invariants:
  * - Remote controllers may submit Azure connection strings and OTLP endpoints/headers
@@ -29,15 +24,11 @@
  *   test, and action failure messages are mapped to a closed set of safe
  *   plain-words strings.
  * - Local JSONL diagnostics are never exported or read here; preview returns
- *   only the post-redaction ring buffer of already-exported items, and backfill
- *   start enforces the exact local consent/active/offer preconditions.
+ *   only the post-redaction ring buffer of already-exported items.
  */
 import { TELEMETRY_LEVELS, type TelemetryLevel } from '../../shared/telemetry/attributes';
 import {
   TELEMETRY_FILTER_PRESETS,
-  type BackfillOffer,
-  type BackfillRange,
-  type BackfillStatus,
   type OtlpTemporality,
   type TelemetryAcknowledgements,
   type TelemetryActionResult,
@@ -50,7 +41,6 @@ import {
   type TelemetryTestReport,
 } from '../../shared/telemetry/settings-types';
 import {
-  isValidBackfillRange,
   isValidTelemetryDestinationKind,
   MAX_AZURE_CONNECTION_STRING_BYTES,
   MAX_OTLP_ENDPOINT_BYTES,
@@ -66,7 +56,6 @@ import {
   type RemoteTelemetryOtlpConfigInput,
   type RemoteTelemetryStatus,
 } from '../../shared/remote-telemetry-parity';
-import type { BackfillStartPrecondition } from '../telemetry/backfill';
 import type {
   AdvancedInput,
   OtlpConfigInput,
@@ -76,7 +65,7 @@ import type {
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import type { SettingsCommitPrecondition } from './settings-store';
 import { isRouteAnswer, saving, whileAuthorized, type ParityAccess, type Saving } from './annex-parity-access';
-import { bodyFields, emptyBody, idFrom, invalidBody, isSafeName, okUnlessCut, roomIn } from './annex-parity-input';
+import { bodyFields, emptyBody, invalidBody, isSafeName, okUnlessCut, roomIn } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 
 export { TELEMETRY_PARITY_SAVE_AZURE_MAX_BYTES, TELEMETRY_PARITY_SAVE_OTLP_MAX_BYTES };
@@ -151,7 +140,6 @@ const SAFE_REASON_MESSAGES: Readonly<Record<string, string>> = {
 };
 
 const VALID_CONFIRMATIONS = new Set<TelemetryConfirmation>(['consent', 'destination', 'weak_storage']);
-const SAFE_BACKFILL_START_REASONS = new Set<string>(['no_offer', 'already_running', 'not_reachable']);
 
 export interface AnnexTelemetryParityDeps {
   getStatus: () => Promise<TelemetryStatus>;
@@ -183,21 +171,10 @@ export interface AnnexTelemetryParityDeps {
   clearOfflineQueue: (precondition?: () => void) => Promise<TelemetryActionResult>;
   deleteLocalData: (precondition?: SettingsCommitPrecondition) => Promise<TelemetryActionResult>;
   resumeExport: (preconditions?: TelemetryResumePreconditions) => Promise<TelemetryActionResult>;
-  getBackfillOffer: (destinationId: string) => Promise<BackfillOffer | null>;
-  startBackfill: (
-    destinationId: string,
-    range: BackfillRange,
-    precondition?: BackfillStartPrecondition,
-  ) => Promise<{ ok: boolean; reason?: string }>;
-  getBackfillStatus: (destinationId: string) => BackfillStatus | null | Promise<BackfillStatus | null>;
-  cancelBackfill: (destinationId: string, precondition?: () => void) => void | Promise<void>;
-  dismissBackfill: (destinationId: string, precondition?: () => void) => void | Promise<void>;
   broadcastSnapshotRefresh: () => void;
 }
 
 const ok = (body: unknown): ParityReply => ({ status: 200, body });
-
-const destinationFrom = (raw: string): TelemetryDestinationKind => idFrom(raw, isValidTelemetryDestinationKind) as TelemetryDestinationKind;
 
 /** One of these, or `invalid_body`. */
 const oneOf = <T>(all: readonly T[], value: unknown): T => (all.includes(value as T) ? value as T : invalidBody());
@@ -363,11 +340,6 @@ function testFrom(body: unknown): TelemetryDestinationKind {
   return isValidTelemetryDestinationKind(destination) ? destination : invalidBody();
 }
 
-function rangeFrom(body: unknown): BackfillRange {
-  const { range } = bodyFields(body, ['range']);
-  return isValidBackfillRange(range) ? range : invalidBody();
-}
-
 function projectPreviewItem(raw: TelemetryPreviewItem): TelemetryPreviewItem | null {
   if (!raw || typeof raw !== 'object') return null;
   if (raw.signal !== 'traces' && raw.signal !== 'metrics' && raw.signal !== 'logs') return null;
@@ -407,39 +379,6 @@ function projectTestReport(raw: TelemetryTestReport): TelemetryTestReport {
     ...(typeof raw.latencyMs === 'number' && Number.isFinite(raw.latencyMs) ? { latencyMs: raw.latencyMs } : {}),
     ...(typeof raw.httpStatus === 'number' && Number.isSafeInteger(raw.httpStatus) ? { httpStatus: raw.httpStatus } : {}),
     message: safeRemoteExportMessage(typeof raw.message === 'string' ? raw.message : (raw.ok ? 'Accepted' : 'Export failed.')),
-  };
-}
-
-function projectBackfillOffer(raw: BackfillOffer | null): BackfillOffer | null {
-  if (!raw || !isValidTelemetryDestinationKind(raw.destinationId)) return null;
-  return {
-    destinationId: raw.destinationId,
-    until: raw.until,
-    oldest: raw.oldest,
-    days: raw.days,
-    bytes: raw.bytes,
-    ...(raw.resuming === true ? { resuming: true } : {}),
-  };
-}
-
-function projectBackfillStatus(raw: BackfillStatus | null): BackfillStatus | null {
-  if (!raw || !isValidTelemetryDestinationKind(raw.destinationId)) return null;
-  const state = raw.state === 'running' || raw.state === 'done' || raw.state === 'failed' || raw.state === 'cancelled'
-    ? raw.state
-    : 'failed';
-  const reason = typeof raw.reason === 'string'
-    ? (SAFE_REASON_CODE_RE.test(raw.reason) ? raw.reason : 'unknown')
-    : undefined;
-  return {
-    destinationId: raw.destinationId,
-    state,
-    spans: raw.spans,
-    logs: raw.logs,
-    metricPoints: raw.metricPoints,
-    filtered: raw.filtered,
-    runsDone: raw.runsDone,
-    runsTotal: raw.runsTotal,
-    ...(reason !== undefined ? { reason } : {}),
   };
 }
 
@@ -498,42 +437,6 @@ export function createAnnexTelemetryParityHost(deps: AnnexTelemetryParityDeps) {
     onCommitted: at.made,
   }))), { shown: deps.broadcastSnapshotRefresh }));
 
-  /** A route about the history a destination can be sent. */
-  const aboutBackfill = <Input>(parse: (body: unknown) => Input, run: (access: ParityAccess, destination: TelemetryDestinationKind, input: Input) => Promise<ParityReply>) =>
-    (destinationRaw: string, body: unknown, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => {
-      const destination = destinationFrom(destinationRaw);
-      return run(access, destination, parse(body));
-    });
-
-  const readBackfill = (run: (destination: TelemetryDestinationKind) => Promise<unknown>) => (destinationRaw: string, authorized: () => boolean) =>
-    aboutBackfill(emptyBody, async ({ step }, destination) => ok(await step(() => run(destination))))(destinationRaw, undefined, authorized);
-
-  const readBackfillOffer = readBackfill(async (destination) => ({ offer: projectBackfillOffer(await deps.getBackfillOffer(destination)) }));
-  const readBackfillStatus = readBackfill(async (destination) => ({ status: projectBackfillStatus(await deps.getBackfillStatus(destination)) }));
-
-  const startBackfill = aboutBackfill(rangeFrom, async (access, destination, range) => {
-    const noOffer = ok({ ok: false, reason: 'no_offer' });
-    if (destination === 'framebriar') return noOffer;
-    const status = await access.step(() => deps.getStatus());
-    const entry = status.destinations.find((d) => d.id === destination);
-    if (!status.consentAccepted || status.exportPaused || !entry?.enabled || !entry.active) return noOffer;
-    return saving(access, async ({ check, made }) => {
-      const result = await deps.startBackfill(destination, range, { check, committed: made });
-      if (result.ok) made();
-      const reason = result.reason !== undefined && SAFE_BACKFILL_START_REASONS.has(result.reason) ? result.reason : 'unknown';
-      return ok(result.ok ? { ok: true } : { ok: false, reason });
-    });
-  });
-
-  const endBackfill = (run: (destination: TelemetryDestinationKind, check: () => void) => void | Promise<void>) =>
-    aboutBackfill(emptyBody, (access, destination) => saving(access, async ({ check, made }) => {
-      await run(destination, check);
-      made();
-      return ok({ ok: true });
-    }));
-  const cancelBackfill = endBackfill((destination, check) => deps.cancelBackfill(destination, check));
-  const dismissBackfill = endBackfill((destination, check) => deps.dismissBackfill(destination, check));
-
   return {
     readStatus,
     readPreview,
@@ -548,11 +451,6 @@ export function createAnnexTelemetryParityHost(deps: AnnexTelemetryParityDeps) {
     clearOfflineQueue,
     deleteLocalData,
     resumeExport,
-    readBackfillOffer,
-    startBackfill,
-    readBackfillStatus,
-    cancelBackfill,
-    dismissBackfill,
   };
 }
 
@@ -610,24 +508,6 @@ export function createDefaultAnnexTelemetryParityHost(broadcastSnapshotRefresh: 
     resumeExport: async (preconditions) => {
       const control = await import('../telemetry/control');
       return preconditions ? control.resumeExport(preconditions) : control.resumeExport();
-    },
-    getBackfillOffer: async (destinationId) => (await import('../telemetry/backfill')).getBackfillOffer(destinationId),
-    startBackfill: async (destinationId, range, precondition) => {
-      const backfill = await import('../telemetry/backfill');
-      return precondition
-        ? backfill.startBackfill(destinationId, range, undefined, precondition)
-        : backfill.startBackfill(destinationId, range);
-    },
-    getBackfillStatus: async (destinationId) => (await import('../telemetry/backfill')).getBackfillStatus(destinationId),
-    cancelBackfill: async (destinationId, precondition) => {
-      const backfill = await import('../telemetry/backfill');
-      precondition?.();
-      backfill.cancelBackfill(destinationId);
-    },
-    dismissBackfill: async (destinationId, precondition) => {
-      const backfill = await import('../telemetry/backfill');
-      precondition?.();
-      backfill.dismissBackfill(destinationId);
     },
     broadcastSnapshotRefresh,
   });

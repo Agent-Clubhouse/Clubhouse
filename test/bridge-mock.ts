@@ -765,11 +765,6 @@ export function createBridgeMock() {
           offlineItems: 0,
         },
       })),
-      appGetTelemetryBackfillOffer: vi.fn(async () => null),
-      appGetTelemetryBackfillStatus: vi.fn(async () => null),
-      appStartTelemetryBackfill: vi.fn(async () => ({ ok: true })),
-      appCancelTelemetryBackfill: vi.fn(async () => undefined),
-      appDismissTelemetryBackfill: vi.fn(async () => undefined),
       annexGetSettings: vi.fn(async () => ({
         enableServer: false,
         enableClient: false,
@@ -1307,11 +1302,6 @@ export function createBridgeMock() {
       clearOffline: async () => ({ ok: false }),
       deleteLocalData: async () => ({ ok: false }),
       resume: async () => ({ ok: false }),
-      backfillOffer: async () => null,
-      backfillStart: async () => ({ ok: false }),
-      backfillCancel: async () => {},
-      backfillStatus: async () => null,
-      backfillDismiss: async () => {},
     },
     chat: {
       mountView: () => noop,

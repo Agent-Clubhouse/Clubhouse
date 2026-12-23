@@ -1651,7 +1651,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     fbView.unmount();
   });
 
-  it('manages remote telemetry credentials with password-style inputs, presence-only display, confirmation retry, and backfill controls (#4665)', async () => {
+  it('manages remote telemetry credentials with password-style inputs, presence-only display, and confirmation retry (#4665)', async () => {
     const placeholderCs = 'InstrumentationKey=00000000-0000-4000-8000-000000000000;IngestionEndpoint=https://example.applicationinsights.azure.com/';
     const placeholderOtlp = 'https://collector.example.test:4318';
     const baseStatus = {
@@ -1693,7 +1693,6 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       offlineItems: 0,
     };
 
-    const localBackfillStart = vi.spyOn(window.clubhouse.telemetrySettings, 'backfillStart');
     window.clubhouse.annexClient.appGetLoggingSettings = vi.fn(async () => ({
       settings: { enabled: true, retention: 'medium' as const, minLogLevel: 'info' as const, namespaces: {} },
       revision: rev('l'),
@@ -1715,12 +1714,6 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       ok: true as const,
       status: { ...baseStatus, otlp: { configured: false, temporality: 'cumulative' as const } },
     }));
-    window.clubhouse.annexClient.appGetTelemetryBackfillOffer = vi.fn(async (_fp, dest) => (
-      dest === 'azure' ? { destinationId: 'azure', until: 1_700_000_000_000, oldest: 1_699_000_000_000, days: 12, bytes: 4096 } : null
-    ));
-    window.clubhouse.annexClient.appGetTelemetryBackfillStatus = vi.fn(async () => null);
-    window.clubhouse.annexClient.appStartTelemetryBackfill = vi.fn(async () => ({ ok: true }));
-
     useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'logging' });
     const view = render(<MainContentView />);
 
@@ -1728,12 +1721,6 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     const azureInput = await screen.findByLabelText('Azure connection string') as HTMLInputElement;
     expect(azureInput.type).toBe('password');
     expect(screen.getByTestId('remote-telemetry-otlp-saved')).toHaveTextContent('OTLP destination saved');
-
-    // Backfill offer renders for active Azure destination and calls remote backfillStart (never local).
-    const backfillBox = await screen.findByTestId('telemetry-backfill-azure');
-    fireEvent.click(within(backfillBox).getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(window.clubhouse.annexClient.appStartTelemetryBackfill).toHaveBeenCalledWith('fp-mini', 'azure', 7));
-    expect(localBackfillStart).not.toHaveBeenCalled();
 
     // Save Azure triggers destination confirmation using locally extracted host, then retries with ack and clears input.
     fireEvent.change(azureInput, { target: { value: placeholderCs } });

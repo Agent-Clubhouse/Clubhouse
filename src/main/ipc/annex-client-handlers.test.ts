@@ -82,11 +82,6 @@ vi.mock('../services/annex-client', () => ({
   requestAppTelemetryClearAzure: vi.fn(async () => ({ ok: true, status: { azure: { configured: false } } })),
   requestAppTelemetrySaveOtlp: vi.fn(async () => ({ ok: true, status: { otlp: { configured: true, temporality: 'cumulative' } } })),
   requestAppTelemetryClearOtlp: vi.fn(async () => ({ ok: true, status: { otlp: { configured: false, temporality: 'cumulative' } } })),
-  requestAppTelemetryBackfillOffer: vi.fn(async () => null),
-  requestAppTelemetryBackfillStatus: vi.fn(async () => null),
-  requestAppTelemetryBackfillStart: vi.fn(async () => ({ ok: true })),
-  requestAppTelemetryBackfillCancel: vi.fn(async () => undefined),
-  requestAppTelemetryBackfillDismiss: vi.fn(async () => undefined),
   requestAnnexSettings: vi.fn(async () => ({ enableServer: true, enableClient: true, deviceName: 'Mac', alias: 'Mac', icon: 'computer', color: 'indigo', autoReconnect: true })),
   requestAnnexNetworkMembers: vi.fn(async () => ({ members: [], truncated: false })),
   requestRenameAnnexDevice: vi.fn(async () => true),
@@ -1710,7 +1705,7 @@ describe('annex-client-handlers', () => {
     await expect(async () => handlers.get(IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK)!(badEvent, 'host', tok)).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK)!(event, 'host', 'x'.repeat(129))).toThrow();
 
-    // Remote telemetry settings & backfill parity handlers (#4665)
+    // Remote telemetry settings parity handlers (#4665)
     const placeholderCs = 'InstrumentationKey=00000000-0000-4000-8000-000000000000;IngestionEndpoint=https://example.applicationinsights.azure.com/';
     const otlpInput = { endpoint: 'https://collector.example.test', headers: [{ name: 'x-placeholder', value: 'PLACEHOLDER' }] };
 
@@ -1738,26 +1733,6 @@ describe('annex-client-handlers', () => {
     await handlers.get(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_OTLP)!(event, 'host');
     expect(annexClient.requestAppTelemetryClearOtlp).toHaveBeenCalledExactlyOnceWith('host');
     await expect(async () => handlers.get(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_OTLP)!(badEvent, 'host')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_OFFER)!(event, 'host', 'azure');
-    expect(annexClient.requestAppTelemetryBackfillOffer).toHaveBeenCalledExactlyOnceWith('host', 'azure');
-
-    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_STATUS)!(event, 'host', 'azure');
-    expect(annexClient.requestAppTelemetryBackfillStatus).toHaveBeenCalledExactlyOnceWith('host', 'azure');
-
-    await handlers.get(IPC.ANNEX_CLIENT.APP_START_TELEMETRY_BACKFILL)!(event, 'host', 'azure', 7);
-    expect(annexClient.requestAppTelemetryBackfillStart).toHaveBeenCalledExactlyOnceWith('host', 'azure', 7);
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.APP_START_TELEMETRY_BACKFILL)!(badEvent, 'host', 'azure', 7)).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-    expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_START_TELEMETRY_BACKFILL)!(event, 'host', 'azure', 99)).toThrow();
-    expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_START_TELEMETRY_BACKFILL)!(event, 'host', 'azure')).toThrow();
-
-    await handlers.get(IPC.ANNEX_CLIENT.APP_CANCEL_TELEMETRY_BACKFILL)!(event, 'host', 'azure');
-    expect(annexClient.requestAppTelemetryBackfillCancel).toHaveBeenCalledExactlyOnceWith('host', 'azure');
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.APP_CANCEL_TELEMETRY_BACKFILL)!(badEvent, 'host', 'azure')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    await handlers.get(IPC.ANNEX_CLIENT.APP_DISMISS_TELEMETRY_BACKFILL)!(event, 'host', 'azure');
-    expect(annexClient.requestAppTelemetryBackfillDismiss).toHaveBeenCalledExactlyOnceWith('host', 'azure');
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.APP_DISMISS_TELEMETRY_BACKFILL)!(badEvent, 'host', 'azure')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
   });
 
   it('registers and forwards the #4676 Annex settings and network-member parity IPC handlers with human-window gate on rename', async () => {

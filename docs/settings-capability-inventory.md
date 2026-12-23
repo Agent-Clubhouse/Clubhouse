@@ -248,7 +248,7 @@ Writer inventory for this operation:
 
 - `telemetry/settings.ts:updateTelemetrySettings`: UI and IPC control actions,
   remote settings control actions, graduation and developer-rule migration,
-  legacy-secret migration cleanup, backfill bookkeeping, startup host adoption,
+  legacy-secret migration cleanup, startup host adoption,
   install identity save/reset/delete, and `recordAppSession` version metadata.
 - `telemetry/secret-store.ts:writeSecrets/updateSecrets/deleteSecrets`: UI/IPC
   credential changes and clears, legacy migration, direct main callers, and

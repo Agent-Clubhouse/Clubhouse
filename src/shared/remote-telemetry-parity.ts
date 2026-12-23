@@ -10,11 +10,7 @@
  * - Configuration state is projected as configured/not-configured booleans only.
  */
 import {
-  BACKFILL_DAY_CHOICES,
   TELEMETRY_DESTINATION_KINDS,
-  type BackfillOffer,
-  type BackfillRange,
-  type BackfillStatus,
   type OtlpTemporality,
   type SecureStorageState,
   type TelemetryConfirmation,
@@ -52,32 +48,8 @@ export const TELEMETRY_PARITY_SAVE_AZURE_MAX_BYTES = 32 * 1024;
 /** Covers MAX_OTLP_ENDPOINT_BYTES + MAX_OTLP_HEADERS * (name + value) + ack.host at 6x JSON escaping + framing. */
 export const TELEMETRY_PARITY_SAVE_OTLP_MAX_BYTES = 1024 * 1024;
 
-export function telemetryBackfillOfferPath(destination: TelemetryDestinationKind): string {
-  return `/api/v1/app/telemetry/destinations/${encodeURIComponent(destination)}/backfill/offer`;
-}
-
-export function telemetryBackfillStartPath(destination: TelemetryDestinationKind): string {
-  return `/api/v1/app/telemetry/destinations/${encodeURIComponent(destination)}/backfill/start`;
-}
-
-export function telemetryBackfillStatusPath(destination: TelemetryDestinationKind): string {
-  return `/api/v1/app/telemetry/destinations/${encodeURIComponent(destination)}/backfill/status`;
-}
-
-export function telemetryBackfillCancelPath(destination: TelemetryDestinationKind): string {
-  return `/api/v1/app/telemetry/destinations/${encodeURIComponent(destination)}/backfill/cancel`;
-}
-
-export function telemetryBackfillDismissPath(destination: TelemetryDestinationKind): string {
-  return `/api/v1/app/telemetry/destinations/${encodeURIComponent(destination)}/backfill/dismiss`;
-}
-
 export function isValidTelemetryDestinationKind(value: unknown): value is TelemetryDestinationKind {
   return typeof value === 'string' && (TELEMETRY_DESTINATION_KINDS as readonly string[]).includes(value);
-}
-
-export function isValidBackfillRange(value: unknown): value is BackfillRange {
-  return value === 'all' || (typeof value === 'number' && (BACKFILL_DAY_CHOICES as readonly number[]).includes(value));
 }
 
 /** Extracts the ingestion host locally from a controller-entered Azure connection string (never from host replies). */
@@ -181,23 +153,6 @@ export interface RemoteTelemetryPreviewResponse {
 }
 
 export type RemoteTelemetryTestResponse = TelemetryTestReport;
-
-export interface RemoteBackfillOfferResponse {
-  offer: BackfillOffer | null;
-}
-
-export interface RemoteBackfillStatusResponse {
-  status: BackfillStatus | null;
-}
-
-export interface RemoteBackfillStartResponse {
-  ok: boolean;
-  reason?: string;
-}
-
-export interface RemoteBackfillActionResponse {
-  ok: true;
-}
 
 export interface RemoteTelemetryFilterInput {
   destination: TelemetryDestinationKind;
