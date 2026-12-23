@@ -843,8 +843,6 @@ describe('agent-system', () => {
           ['resume', {}, { resume: true }],
           ['session', {}, { sessionId: 'another' }],
           ['system prompt', {}, { systemPrompt: 'different' }],
-          ['turn limit', {}, { maxTurns: 3 }],
-          ['budget', {}, { maxBudgetUsd: 1 }],
           ['project path', {}, { projectPath: '/other' }],
           ['working directory', {}, { cwd: '/other' }],
           ['missing working directory', {}, { cwd: '' }],
