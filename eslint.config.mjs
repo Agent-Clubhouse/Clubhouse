@@ -30,8 +30,6 @@ const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/canvas/CanvasControls.tsx',
   'src/renderer/plugins/builtin/canvas/CanvasTabBar.tsx',
   'src/renderer/plugins/builtin/canvas/LinkDropdown.tsx',
-  'src/renderer/plugins/builtin/canvas/MonacoDiffEditor.tsx',
-  'src/renderer/plugins/builtin/canvas/ReadOnlyMonacoEditor.tsx',
   'src/renderer/plugins/builtin/canvas/WireConfigPopover.tsx',
   'src/renderer/plugins/builtin/canvas/PendingWidgetPlaceholder.tsx',
   'src/renderer/plugins/builtin/canvas/ResizableSidebar.tsx',
@@ -42,6 +40,8 @@ const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/canvas/ZoneDeleteDialog.tsx',
   // Same Modal/Button imports as ZoneDeleteDialog (#4467).
   'src/renderer/plugins/builtin/canvas/CanvasDeleteDialog.tsx',
+  // The header button four cards had their own copy of.
+  'src/renderer/plugins/builtin/canvas/CardToolbarButton.tsx',
   'src/renderer/plugins/builtin/canvas/ZoneCard.tsx',
   'src/renderer/plugins/builtin/canvas/canvas-card-status.ts',
   'src/renderer/plugins/builtin/canvas/canvas-store.ts',
@@ -58,6 +58,8 @@ const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/files/FileViewerCanvasWidget.tsx',
   'src/renderer/plugins/builtin/files/MermaidDiagram.ts',
   'src/renderer/plugins/builtin/files/MonacoEditor.ts',
+  // Split out of the four Monaco editors; same themeStore import.
+  'src/renderer/plugins/builtin/files/monaco-surface.tsx',
   'src/renderer/plugins/builtin/git/GitCanvasWidget.tsx',
   'src/renderer/plugins/builtin/git/remote-git.ts',
   'src/renderer/plugins/builtin/group-project/GroupProjectCanvasWidget.tsx',
