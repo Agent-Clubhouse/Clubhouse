@@ -36,7 +36,7 @@ import { QUOTA_STALE_MS, quotaRefetchDelaySeconds } from '../../shared/helper-ro
 import { CLAUDE_WORKING_WINDOW_NOTE } from '../../shared/context-window';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { app } from 'electron';
-import { cleanupMessageFiles, storeMessageFile, isExpiredMessageFile, MESSAGE_FILE_RETENTION_MS, MESSAGE_FILE_RETENTION_DESCRIPTION } from './clubhouse-mcp/tools/message-file-store';
+import { cleanupMessageFiles, storeMessageFile, isExpiredMessageFile, MESSAGE_FILE_RETENTION_MS } from './clubhouse-mcp/tools/message-file-store';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -3247,7 +3247,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(await desktop.readChatFilePreview('durable_chat', file)).toMatchObject({ text: 'retained delivery' });
       await cleanupMessageFiles(undefined, Date.now() + MESSAGE_FILE_RETENTION_MS + 1000);
       await expect(desktop.readChatFilePreview('durable_chat', file)).rejects.toMatchObject({
-        code: 'expired', message: expect.stringContaining(MESSAGE_FILE_RETENTION_DESCRIPTION),
+        code: 'expired', message: expect.stringContaining('30 days, subject to a 256 MiB delivery storage budget'),
       });
       const mobile = await exchange('GET', '/api/v1/mobile/agents/durable_chat/content?' + new URLSearchParams({ path: file }));
       expect(mobile.response).toEqual({ status: 404, body: { error: 'content_unavailable', code: 'expired' } });

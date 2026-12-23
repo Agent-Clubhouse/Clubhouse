@@ -9,7 +9,6 @@ import { sameExactFileIdentity, type ExactFileIdentity } from '../../../util/exa
 export const MESSAGE_FILE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const MESSAGE_FILE_BUDGET_BYTES = 256 * 1024 * 1024;
 export const MESSAGE_FILE_SWEEP_MS = 60 * 60 * 1000;
-export const MESSAGE_FILE_RETENTION_DESCRIPTION = '30 days, subject to a 256 MiB delivery storage budget';
 export const messageFileStoreRoot = (): string => path.join(app.getPath('userData'), 'message-deliveries');
 
 /** Recognize a missing delivery without retaining an unbounded tombstone database.

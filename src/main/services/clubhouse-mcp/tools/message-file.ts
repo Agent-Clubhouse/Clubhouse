@@ -21,8 +21,3 @@ export async function createMessageFile(content: string, storageRoot: string, ch
     throw error;
   }
 }
-
-export async function removeMessageFile(file: string): Promise<void> {
-  await fs.unlink(file).catch(() => {});
-  await fs.rmdir(path.dirname(file)).catch(() => {});
-}

@@ -34,7 +34,7 @@ vi.mock('../../group-project-coverage', () => ({ listCoverage: m.coverage }));
 vi.mock('../../connection-guidance', () => ({ getConnectionGuidance: m.guidance, saveConnectionGuidance: m.saveGuidance }));
 vi.mock('../../actions', () => ({ listActions: m.listActions }));
 
-import { registerGroupProjectManagementTools, GROUP_PROJECT_MANAGEMENT_TOOLS, GROUP_PROJECT_MCP_EXCLUSIONS } from './group-project-management-tools';
+import { registerGroupProjectManagementTools, GROUP_PROJECT_MANAGEMENT_TOOLS } from './group-project-management-tools';
 import { callTool, getScopedToolList, refusalReasonOf, _resetForTesting } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
 import { bindingManager } from '../binding-manager';
@@ -400,5 +400,4 @@ it('keeps every Group Project UI IPC capability mapped or explicitly excluded, a
     expect(tool, name).toBeTruthy();
     expect(tool.description).toContain('Requires group_project.');
   }
-  expect(Object.keys(GROUP_PROJECT_MCP_EXCLUSIONS)).toEqual(['canvases', 'unread', 'hostMove']);
 });

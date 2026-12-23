@@ -144,15 +144,3 @@ export function toolGrantDeclarations(grant: ToolGrant): readonly ToolGrantDecla
   if (isToolGrantPassThrough(grant)) return [];
   return Array.isArray(grant) ? grant : [grant as ToolGrantDeclaration];
 }
-
-/**
- * One line per grant, for the declaration table and logs:
- * `agent.create on project_arg; agent.grant on project_arg if settings`.
- */
-export function describeToolGrant(grant: ToolGrant | undefined): string {
-  if (grant === undefined) return '(none)';
-  if (isToolGrantPassThrough(grant)) return `(${grant})`;
-  return toolGrantDeclarations(grant)
-    .map((d) => `${d.actions.join(', ')} on ${d.target}${d.ifArgs ? ` if ${d.ifArgs.join(' or ')}` : ''}${d.ifTrue ? ` if ${d.ifTrue.join(' or ')} is true` : ''}${d.ifAnyAgentSource ? ' if any-agent source' : ''}`)
-    .join('; ');
-}
