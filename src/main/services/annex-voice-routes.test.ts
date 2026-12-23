@@ -42,11 +42,11 @@ describe('voice routes', () => {
     ['GET', '/api/v1/mobile/voice/session/vb_0123/transcript', 'transcript'],
     ['GET', '/api/v1/mobile/voice/session/vb_0123/transcript?cursor=abc', 'transcript'],
     ['GET', '/api/v1/mobile/voice/catalog', 'catalog'],
-    ['POST', '/api/v1/mobile/voice/session/vb_0123/group/delegation', 'groupControl'],
-    ['POST', '/api/v1/mobile/voice/session/vb_0123/group/relay', 'groupControl'],
-    ['POST', '/api/v1/mobile/voice/session/vb_0123/group/cue', 'groupControl'],
+    ['POST', '/api/v1/mobile/voice/session/vb_0123/group/delegation', 'groupDelegation'],
+    ['POST', '/api/v1/mobile/voice/session/vb_0123/group/relay', 'groupRelay'],
+    ['POST', '/api/v1/mobile/voice/session/vb_0123/group/cue', 'groupCue'],
     ['GET', '/api/v1/mobile/voice/group/hosts?sessionId=vb_0123', 'groupHosts'],
-    ['POST', '/api/v1/mobile/voice/group/prepare-add', 'groupAdd'],
+    ['POST', '/api/v1/mobile/voice/group/prepare-add', 'groupPrepareAdd'],
     ['POST', '/api/v1/mobile/voice/group/add', 'groupAdd'],
     ['GET', '/api/v1/mobile/voice/group/vb_0123/snapshot', 'groupSnapshot'],
     ['POST', '/api/v1/mobile/voice/group/vb_0123/control', 'groupControl'],
@@ -83,7 +83,7 @@ describe('voice routes', () => {
 
   it('only the POST and PUT routes read a body', () => {
     expect((Object.keys(VOICE_ROUTES) as VoiceRouteKind[]).filter(voiceRouteTakesBody))
-      .toEqual(['start', 'renegotiate', 'groupAdd', 'groupControl']);
+      .toEqual(['start', 'renegotiate', 'groupPrepareAdd', 'groupAdd', 'groupControl', 'groupDelegation', 'groupRelay', 'groupCue']);
   });
 });
 

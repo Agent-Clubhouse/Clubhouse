@@ -19,10 +19,14 @@ export const VOICE_ROUTES = {
   catalog: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/catalog(\?capabilities=[A-Za-z0-9_,&=%.-]*)?$/ },
   // Group calls were removed. A phone or computer from before still asks: adding to a call is refused as off, and
   // anything about a group call or a leg of one as a call that isn't on.
-  groupHosts: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/group\/hosts\?sessionId=[A-Za-z0-9_]+$/ },
-  groupAdd: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/group\/(?:prepare-add|add)$/ },
-  groupSnapshot: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/group\/[^/?#]+\/snapshot$/ },
-  groupControl: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/(?:group\/[^/?#]+\/control|session\/[^/?#]+\/group\/(?:delegation|relay|cue))$/ },
+  groupHosts: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/group\/hosts\?sessionId=([A-Za-z0-9_]+)$/ },
+  groupPrepareAdd: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/group\/prepare-add$/ },
+  groupAdd: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/group\/add$/ },
+  groupSnapshot: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/group\/([^/?#]+)\/snapshot$/ },
+  groupControl: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/group\/([^/?#]+)\/control$/ },
+  groupDelegation: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/group\/delegation$/ },
+  groupRelay: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/group\/relay$/ },
+  groupCue: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/group\/cue$/ },
 } as const;
 
 export type VoiceRouteKind = keyof typeof VOICE_ROUTES;
@@ -259,9 +263,13 @@ async function brokerAnswer(
     }
     case 'hangUp': return answerOf(await broker().hangUp(caller, { sessionId }));
     case 'groupHosts':
+    case 'groupPrepareAdd':
     case 'groupAdd': return { status: 409, body: { code: 'off', message: 'Group calls are off on this computer.' } };
     case 'groupSnapshot':
-    case 'groupControl': return answerOf(voiceBrokerRefusal('session_gone'));
+    case 'groupControl':
+    case 'groupDelegation':
+    case 'groupRelay':
+    case 'groupCue': return answerOf(voiceBrokerRefusal('session_gone'));
     case 'summary': return answerOf(await broker().summary(caller, { sessionId }));
     case 'transcript': {
       const cursor = new URL(url, 'http://annex').searchParams.get('cursor');
