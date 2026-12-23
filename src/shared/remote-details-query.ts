@@ -1,39 +1,34 @@
 /** Selected Connections and helper pages over the existing paired-desktop Details GET. */
-import { isRemoteInventoryQuery, type RemoteInventoryQuery } from './remote-inventory-page';
-import { isRemoteCanvasBoardQuery, REMOTE_CANVAS_BOARD_SOURCE, type RemoteCanvasBoardQuery } from './remote-canvas-board-page';
+import { isRemoteInventoryQuery } from './remote-inventory-page';
+import { isRemoteCanvasBoardQuery } from './remote-canvas-board-page';
+import { closedRecord, either, isBoolean, nullable, oneOf, optional, whole, type Checked } from './shapes';
 export const REMOTE_CONNECTION_PAGE_SOURCES = ['outgoing', 'incoming', 'directions', 'sources', 'manual-dispatcher', 'helpers', 'dispatcher-auto', 'tool-records', 'canvas-records', 'zone-records', 'helper-parent', 'group-records'] as const;
 export type RemoteConnectionPageSource = typeof REMOTE_CONNECTION_PAGE_SOURCES[number];
-export interface RemoteConnectionDetailsQuery { card: 'connections' | 'orchestrate'; source: RemoteConnectionPageSource; offset?: number; projectOffset?: number }
+/** The sources that page through projects as well as rows. */
+const PROJECT_PAGED: readonly RemoteConnectionPageSource[] = ['helpers', 'dispatcher-auto', 'tool-records', 'canvas-records', 'zone-records'];
+const isSource = oneOf(...REMOTE_CONNECTION_PAGE_SOURCES);
+const isOffset = whole(0, 4096);
+const isConnectionQuery = closedRecord({ card: oneOf('connections', 'orchestrate'), source: isSource, offset: optional(isOffset), projectOffset: optional(isOffset) });
+export type RemoteConnectionDetailsQuery = Checked<typeof isConnectionQuery>;
+function isRemoteConnectionDetailsQuery(value: unknown): value is RemoteConnectionDetailsQuery {
+  if (!isConnectionQuery(value)) return false;
+  if (value.card === 'orchestrate') return value.source === 'helpers' && !value.projectOffset && (value.offset ?? 0) % 8 === 0;
+  return !value.projectOffset || PROJECT_PAGED.includes(value.source);
+}
 /** Transport union only. Row pagers take RemoteInventoryQuery, which never includes the board. */
-export type RemoteDetailsQuery = RemoteConnectionDetailsQuery | RemoteInventoryQuery | RemoteCanvasBoardQuery;
-export interface RemoteConnectionPage {
-  source: RemoteConnectionPageSource;
-  offset: number;
-  projectOffset: number;
-  next: { offset: number; projectOffset: number } | null;
+export const isRemoteDetailsQuery = either(isRemoteConnectionDetailsQuery, either(isRemoteInventoryQuery, isRemoteCanvasBoardQuery));
+export type RemoteDetailsQuery = Checked<typeof isRemoteDetailsQuery>;
+
+const isPage = closedRecord({
+  source: isSource, offset: isOffset, projectOffset: isOffset, next: nullable(closedRecord({ offset: isOffset, projectOffset: isOffset })),
   /** Number of known matching records in THIS root page, not a global total. */
-  known: number;
-  complete: boolean;
-}
-const offset = (v: unknown) => Number.isInteger(v) && Number(v) >= 0 && Number(v) <= 4096;
-export function isRemoteDetailsQuery(value: unknown): value is RemoteDetailsQuery {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  if ((value as { source?: unknown }).source === REMOTE_CANVAS_BOARD_SOURCE) return isRemoteCanvasBoardQuery(value);
-  if (['skills-mcp', 'actions', 'canvases'].includes((value as { card?: string }).card)) return isRemoteInventoryQuery(value);
-  const v = value as RemoteConnectionDetailsQuery;
-  return Object.keys(v).every((key) => ['card', 'source', 'offset', 'projectOffset'].includes(key)) && (v.card === 'connections' || v.card === 'orchestrate' && v.source === 'helpers' && !v.projectOffset && (v.offset ?? 0) % 8 === 0)
-    && REMOTE_CONNECTION_PAGE_SOURCES.includes(v.source) && (v.offset === undefined || offset(v.offset))
-    && (v.projectOffset === undefined || offset(v.projectOffset))
-    && (!v.projectOffset || v.source === 'helpers' || v.source === 'dispatcher-auto' || v.source === 'tool-records' || v.source === 'canvas-records' || v.source === 'zone-records');
-}
+  known: whole(0),
+  complete: isBoolean,
+});
+export type RemoteConnectionPage = Checked<typeof isPage>;
 export function isRemoteConnectionPage(value: unknown): value is RemoteConnectionPage {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as RemoteConnectionPage;
-  return Object.keys(v).every((key) => ['source', 'offset', 'projectOffset', 'next', 'known', 'complete'].includes(key))
-    && isRemoteDetailsQuery({ card: 'connections', source: v.source, offset: v.offset, projectOffset: v.projectOffset })
-    && offset(v.offset) && offset(v.projectOffset) && Number.isSafeInteger(v.known) && v.known >= 0 && typeof v.complete === 'boolean'
-    && (v.next === null || !!v.next && typeof v.next === 'object' && !Array.isArray(v.next)
-      && Object.keys(v.next).every((key) => ['offset', 'projectOffset'].includes(key)) && offset(v.next.offset) && offset(v.next.projectOffset)
-      && (v.next.projectOffset > v.projectOffset || v.next.projectOffset === v.projectOffset && v.next.offset > v.offset)
-      && (v.next.projectOffset === 0 || v.source === 'helpers' || v.source === 'dispatcher-auto' || v.source === 'tool-records' || v.source === 'canvas-records' || v.source === 'zone-records'));
+  if (!isPage(value)) return false;
+  const { source, offset, projectOffset, next } = value;
+  return (!projectOffset && !next?.projectOffset || PROJECT_PAGED.includes(source))
+    && (next === null || next.projectOffset > projectOffset || next.projectOffset === projectOffset && next.offset > offset);
 }

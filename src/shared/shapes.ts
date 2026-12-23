@@ -50,6 +50,9 @@ export const optional = <T>(check: Check<T>): OptionalCheck<T> =>
 export const nullable = <T>(check: Check<T>): Check<T | null> =>
   (value: unknown): value is T | null => value === null || check(value);
 
+export const either = <A, B>(first: Check<A>, second: Check<B>): Check<A | B> =>
+  (value: unknown): value is A | B => first(value) || second(value);
+
 export const listOf = <T>(check: Check<T>, max = Infinity): Check<T[]> =>
   (value: unknown): value is T[] => Array.isArray(value) && value.length <= max && value.every((item) => check(item));
 
