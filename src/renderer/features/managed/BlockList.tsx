@@ -21,7 +21,7 @@ export interface BuilderAgent {
  * handle and use the arrow keys, to reorder. Editing a block edits it for
  * every agent that uses it; Save, Discard and Fork-instead sit in the block.
  */
-export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFork, onBackToShared, onWrite, disabled, notice }: {
+export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFork, onBackToShared, onWrite, notice }: {
   blocks: string[];
   parts: ManagedPartSummary[] | null;
   error?: string | null;
@@ -33,7 +33,6 @@ export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFo
   onBackToShared?: (id: string) => Promise<void> | void;
   /** Open the New block dialog for text only this agent uses. */
   onWrite: () => void;
-  disabled?: boolean;
   /** Said in the list's live region, such as "Identity added." from the library. `seq` makes a repeat count. */
   notice?: { text: string; seq: number };
 }) {
@@ -102,7 +101,6 @@ export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFo
                 id={id}
                 part={part}
                 agent={agent}
-                disabled={disabled}
                 handleRef={(el) => { handles.current[index] = el; }}
                 onDragStart={() => setDragging(index)}
                 onDragEnd={() => { setDragging(null); setOver(null); }}
@@ -119,9 +117,8 @@ export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFo
         type="button"
         ref={writeButton}
         onClick={onWrite}
-        disabled={disabled}
         data-testid="managed-write-block"
-        className="h-8 flex items-center gap-2 px-3 rounded-lg border border-dashed border-surface-1 text-xs text-ctp-subtext0 hover:text-ctp-text hover:border-surface-2 disabled:opacity-50"
+        className="h-8 flex items-center gap-2 px-3 rounded-lg border border-dashed border-surface-1 text-xs text-ctp-subtext0 hover:text-ctp-text hover:border-surface-2"
       >
         <span aria-hidden>+</span>Write a block for {agent?.agentName ?? 'this agent'}
       </button>
@@ -130,12 +127,11 @@ export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFo
   );
 }
 
-function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, onDragEnd, onMove, onRemove, onFork, onBackToShared }: {
+function BlockCard({ index, id, part, agent, handleRef, onDragStart, onDragEnd, onMove, onRemove, onFork, onBackToShared }: {
   index: number;
   id: string;
   part: ManagedPartSummary | undefined;
   agent?: BuilderAgent;
-  disabled?: boolean;
   handleRef: (el: HTMLButtonElement | null) => void;
   onDragStart: () => void;
   onDragEnd: () => void;
@@ -155,7 +151,7 @@ function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, o
     return (
       <div className="rounded-lg border border-surface-1 bg-ctp-mantle px-3 py-2 text-xs text-ctp-warning flex items-center gap-2">
         This block no longer exists and is skipped.
-        <Button kind="quiet" className="ml-auto" onClick={onRemove} disabled={disabled}>Remove</Button>
+        <Button kind="quiet" className="ml-auto" onClick={onRemove}>Remove</Button>
       </div>
     );
   }
@@ -233,14 +229,14 @@ function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, o
         <button
           type="button"
           ref={handleRef}
-          draggable={!disabled && !editing}
+          draggable={!editing}
           onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id); onDragStart(); }}
           onDragEnd={onDragEnd}
           onKeyDown={(e) => {
             if (e.key === 'ArrowUp') { e.preventDefault(); onMove(-1); }
             if (e.key === 'ArrowDown') { e.preventDefault(); onMove(1); }
           }}
-          disabled={disabled || !!editing}
+          disabled={!!editing}
           aria-label={`Move ${part.name}. Use the arrow keys.`}
           className="w-5 h-6 grid place-items-center text-ctp-overlay0 cursor-grab rounded focus-visible:outline focus-visible:outline-1 disabled:cursor-default"
         >
@@ -250,14 +246,14 @@ function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, o
         <span className="text-[13px] font-semibold text-ctp-text truncate">{part.name}</span>
         <span className="text-xs text-ctp-overlay1 truncate" data-testid="managed-block-source">{sourceLabel(part, agent?.agentId, agent?.agentName)}</span>
         <span className="ml-auto flex items-center gap-0.5">
-          {!editing && !part.builtin && <Button kind="quiet" aria-label={`Edit ${part.name}`} onClick={() => void startEdit()} disabled={disabled || busy} data-testid="managed-block-edit">Edit</Button>}
+          {!editing && !part.builtin && <Button kind="quiet" aria-label={`Edit ${part.name}`} onClick={() => void startEdit()} disabled={busy} data-testid="managed-block-edit">Edit</Button>}
           {!editing && (
-            <Button kind="quiet" aria-label={part.builtin ? `Make your copy of ${part.name}` : `Fork ${part.name}`} onClick={() => void onFork()} disabled={disabled || busy} data-testid="managed-block-fork">
+            <Button kind="quiet" aria-label={part.builtin ? `Make your copy of ${part.name}` : `Fork ${part.name}`} onClick={() => void onFork()} disabled={busy} data-testid="managed-block-fork">
               {part.builtin ? 'Make your copy' : 'Fork'}
             </Button>
           )}
-          {!editing && onBackToShared && <Button kind="quiet" aria-label={`Put ${part.name} back to shared`} onClick={() => void onBackToShared()} disabled={disabled || busy}>Back to shared</Button>}
-          {!editing && <Button kind="quiet" aria-label={`Remove ${part.name}`} onClick={onRemove} disabled={disabled || busy}>Remove</Button>}
+          {!editing && onBackToShared && <Button kind="quiet" aria-label={`Put ${part.name} back to shared`} onClick={() => void onBackToShared()} disabled={busy}>Back to shared</Button>}
+          {!editing && <Button kind="quiet" aria-label={`Remove ${part.name}`} onClick={onRemove} disabled={busy}>Remove</Button>}
         </span>
       </div>
       {editing ? (

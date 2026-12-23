@@ -259,9 +259,8 @@ export function PluginInspectionDetail({ plugin, onKeepMine }: { plugin: InertMa
  * Discover and import managed plugins from registered project sources (#6004 Phase 1).
  * Independent imports land disabled; shared re-import requires a complete impact-confirmed revision.
  */
-export function PluginImportDialog({ open, projectPath, onClose, onImported }: {
+export function PluginImportDialog({ open, onClose, onImported }: {
   open: boolean;
-  projectPath?: string;
   onClose: () => void;
   onImported: (plugin: InertManagedPartSummary) => void;
 }) {
@@ -284,11 +283,11 @@ export function PluginImportDialog({ open, projectPath, onClose, onImported }: {
     setImpact(null);
     setSharedTarget('');
     let cancelled = false;
-    void unwrap(managed().discoverPlugins(projectPath))
+    void unwrap(managed().discoverPlugins())
       .then((r) => { if (!cancelled) setResults(r); })
       .catch((err) => { /* telemetry-exempt: shown in the dialog */ if (!cancelled) setError(errorText(err)); });
     return () => { cancelled = true; };
-  }, [open, projectPath]);
+  }, [open]);
 
   const inspectCandidate = async (projPath: string, projName: string, candidate: ManagedPluginDiscoveryCandidate) => {
     setSelected({ projectPath: projPath, projectName: projName, candidate });

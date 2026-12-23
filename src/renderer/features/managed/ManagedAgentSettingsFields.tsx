@@ -53,12 +53,11 @@ function useLiveSetting(projectPath: string, agentId: string) {
 }
 
 /** Effort, for the model and CLI it runs. Changing either clears it, as main does. */
-export function ManagedEffortField({ projectPath, agentId, orchestrator, model, disabled }: {
+export function ManagedEffortField({ projectPath, agentId, orchestrator, model }: {
   projectPath: string;
   agentId: string;
   orchestrator: string;
   model: string;
-  disabled?: boolean;
 }) {
   const { config, saving, error, save } = useLiveSetting(projectPath, agentId);
   const { levelsFor, loading } = useModelEfforts(orchestrator, projectPath);
@@ -76,7 +75,7 @@ export function ManagedEffortField({ projectPath, agentId, orchestrator, model, 
         id={id}
         value={value}
         levels={levels}
-        disabled={disabled || !config || saving || loading || (levels.length === 0 && !value)}
+        disabled={!config || saving || loading || (levels.length === 0 && !value)}
         className={selectClass}
         onChange={(next) => void save({ effort: next || null })}
       />
@@ -102,7 +101,7 @@ export function ManagedIdleSleepField({ projectPath, agentId }: { projectPath: s
 }
 
 /** The template its helpers start from when start_helper names none. */
-export function ManagedHelperTemplateField({ projectPath, agentId, disabled }: { projectPath: string; agentId: string; disabled?: boolean }) {
+export function ManagedHelperTemplateField({ projectPath, agentId }: { projectPath: string; agentId: string }) {
   const { config, saving, error, save } = useLiveSetting(projectPath, agentId);
   const id = useId();
   return (
@@ -110,7 +109,7 @@ export function ManagedHelperTemplateField({ projectPath, agentId, disabled }: {
       <HelperTemplateSelect
         id={id}
         value={config?.helperTemplateId ?? ''}
-        disabled={disabled || !config || saving}
+        disabled={!config || saving}
         className={selectClass}
         onChange={(next) => void save({ helperTemplateId: next || null })}
       />

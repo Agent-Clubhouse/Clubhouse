@@ -44,14 +44,13 @@ function SearchRow({ kind, query, setQuery, source, setSource, inputRef }: {
 }
 
 /** The block library beside the agent's list: add with one click; blocks already used say so. */
-export function LibraryPanel({ parts, error, onRetry, inUse, onAdd, onNew, disabled }: {
+export function LibraryPanel({ parts, error, onRetry, inUse, onAdd, onNew }: {
   parts: ManagedPartSummary[] | null;
   error?: string | null;
   onRetry?: () => void;
   inUse: string[];
   onAdd: (id: string) => void;
   onNew: () => void;
-  disabled?: boolean;
 }) {
   const [query, setQuery] = useState('');
   const [source, setSource] = useState<SourceFilter>('all');
@@ -78,7 +77,7 @@ export function LibraryPanel({ parts, error, onRetry, inUse, onAdd, onNew, disab
     <section aria-label="Instruction block library" className="rounded-lg border border-surface-1 bg-ctp-mantle flex flex-col min-h-0" data-testid="managed-library-panel">
       <div className="flex items-center gap-2 px-2.5 py-2 border-b border-surface-0">
         <h3 className="text-[13px] font-semibold text-ctp-text">Instruction blocks</h3>
-        <Button className="ml-auto" onClick={onNew} disabled={disabled}>New block</Button>
+        <Button className="ml-auto" onClick={onNew}>New block</Button>
       </div>
       <div className="p-2.5"><SearchRow kind="block" query={query} setQuery={setQuery} source={source} setSource={setSource} inputRef={search} /></div>
       <ul className="overflow-y-auto">
@@ -99,7 +98,6 @@ export function LibraryPanel({ parts, error, onRetry, inUse, onAdd, onNew, disab
                 <Button
                   ref={(el: HTMLButtonElement | null) => { if (el) addButtons.current.set(p.id, el); else addButtons.current.delete(p.id); }}
                   onClick={() => add(p.id)}
-                  disabled={disabled}
                   aria-label={`Add ${p.name}`}
                 >Add</Button>
               )}
@@ -113,7 +111,7 @@ export function LibraryPanel({ parts, error, onRetry, inUse, onAdd, onNew, disab
 }
 
 /** Skills or MCP servers: every part with a switch for this agent. */
-export function PartToggleList({ kind, parts, error, onRetry, selected, agent, onToggle, onFork, onEdit, onNew, note, disabled }: {
+export function PartToggleList({ kind, parts, error, onRetry, selected, agent, onToggle, onFork, onEdit, onNew, note }: {
   kind: 'skill' | 'mcp';
   parts: ManagedPartSummary[] | null;
   error?: string | null;
@@ -125,7 +123,6 @@ export function PartToggleList({ kind, parts, error, onRetry, selected, agent, o
   onEdit: (id: string) => void;
   onNew: () => void;
   note?: string;
-  disabled?: boolean;
 }) {
   const [query, setQuery] = useState('');
   const [source, setSource] = useState<SourceFilter>('all');
@@ -139,7 +136,7 @@ export function PartToggleList({ kind, parts, error, onRetry, selected, agent, o
       <div className="flex items-center gap-2 flex-wrap">
         <div className="w-[320px] max-w-full"><SearchRow kind={kind} query={query} setQuery={setQuery} source={source} setSource={setSource} /></div>
         {note && <span className="text-xs text-ctp-overlay1">{note}</span>}
-        <Button className="ml-auto" onClick={onNew} disabled={disabled} data-testid={`managed-${kind}-new`}>{kind === 'skill' ? 'New skill' : 'New MCP server'}</Button>
+        <Button className="ml-auto" onClick={onNew} data-testid={`managed-${kind}-new`}>{kind === 'skill' ? 'New skill' : 'New MCP server'}</Button>
       </div>
       <ul className="border-t border-surface-0">
         {shown.map((p) => {
@@ -159,9 +156,9 @@ export function PartToggleList({ kind, parts, error, onRetry, selected, agent, o
                 <DroppedEnvNote names={p.droppedEnvValues} testId={`managed-part-dropped-env-${p.id}`} className="mt-0.5 truncate" />
               </div>
               <div className="flex items-center gap-1">
-                {!p.builtin && <Button kind="quiet" aria-label={`Edit ${p.name}`} onClick={() => onEdit(p.id)} disabled={disabled}>Edit</Button>}
-                {!always && <Button kind="quiet" aria-label={p.builtin ? `Make your copy of ${p.name}` : `Fork ${p.name}`} onClick={() => onFork(p.id)} disabled={disabled}>{p.builtin ? 'Make your copy' : 'Fork'}</Button>}
-                <Toggle checked={on} onChange={(v) => onToggle(p.id, v)} disabled={disabled || always} aria-label={p.name} data-testid={`managed-part-toggle-${p.id}`} />
+                {!p.builtin && <Button kind="quiet" aria-label={`Edit ${p.name}`} onClick={() => onEdit(p.id)}>Edit</Button>}
+                {!always && <Button kind="quiet" aria-label={p.builtin ? `Make your copy of ${p.name}` : `Fork ${p.name}`} onClick={() => onFork(p.id)}>{p.builtin ? 'Make your copy' : 'Fork'}</Button>}
+                <Toggle checked={on} onChange={(v) => onToggle(p.id, v)} disabled={always} aria-label={p.name} data-testid={`managed-part-toggle-${p.id}`} />
               </div>
             </li>
           );

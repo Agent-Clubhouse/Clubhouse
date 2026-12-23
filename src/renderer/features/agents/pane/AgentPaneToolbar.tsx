@@ -103,11 +103,10 @@ export function RuntimeSwitch({ value, onChange, disabled, compact, review }: {
   );
 }
 
-/** Tooltip body: an optional title line, then detail lines. */
-function TipLines({ title, lines }: { title?: string; lines: string[] }) {
+/** Tooltip body: detail lines. */
+function TipLines({ lines }: { lines: string[] }) {
   return (
     <span className="flex flex-col gap-0.5">
-      {title && <span className="font-medium text-ctp-text">{title}</span>}
       {lines.map((l) => <span key={l}>{l}</span>)}
     </span>
   );

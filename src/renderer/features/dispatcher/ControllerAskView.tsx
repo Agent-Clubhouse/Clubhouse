@@ -154,10 +154,10 @@ function usePermissionContext(agentId: string, snapshot: ChatPendingAsksSnapshot
 }
 
 /** Everything the request says, for what the card has no preview of. */
-function FullRequest({ input, open }: { input: unknown; open: boolean }) {
+function FullRequest({ input }: { input: unknown }) {
   const text = JSON.stringify(input, null, 2);
   if (text === undefined) return null;
-  return <details open={open} className="text-xs text-ctp-subtext0" data-testid="controller-ask-full-request">
+  return <details open className="text-xs text-ctp-subtext0" data-testid="controller-ask-full-request">
     <summary className="cursor-pointer">Full request</summary>
     <pre className="mt-1 max-h-60 overflow-auto rounded-md bg-ctp-crust px-2.5 py-2 font-mono text-ctp-subtext1 whitespace-pre-wrap break-words">{text}</pre>
   </details>;
@@ -191,7 +191,7 @@ export function ControllerAskCard({ agentId, snapshot, kind, requestId, name }: 
       <button type="button" className="text-ctp-text underline" onClick={context.retry}>Try again</button>
     </div>}
     {context.plan && <PlanDocumentCard item={context.plan} />}
-    <FullRequest input={context.input} open={true} />
+    <FullRequest input={context.input} />
     {context.complete && context.noMoreDetails && <p className="text-xs text-ctp-subtext0">The CLI gave no more details.</p>}
     <PermissionCard request={{ ...permission, contentUnavailable: context.unavailable }} queueSize={1} agentName={name} busy={busy} allowDisabled={!context.complete} autoFocus={false} onRespond={send} plan={context.plan} diffs={context.diffs} command={command} />
   </div>;

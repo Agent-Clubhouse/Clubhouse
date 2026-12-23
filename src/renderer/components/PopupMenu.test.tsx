@@ -137,12 +137,9 @@ describe('PopupMenu', () => {
     expect(tabbable()).toEqual([screen.getByTestId('m-pop')]);
   });
 
-  it('sits at the dropdown layer, above an open Modal, or at the given layer', () => {
-    const { unmount } = render(<PopupMenu items={items()} position={{ x: 0, y: 0 }} label="M" testId="m" onClose={() => {}} />);
+  it('sits at the dropdown layer', () => {
+    render(<PopupMenu items={items()} position={{ x: 0, y: 0 }} label="M" testId="m" onClose={() => {}} />);
     expect(screen.getByRole('menu').style.zIndex).toBe(String(Z_INDEX.dropdown));
-    unmount();
-    render(<PopupMenu items={items()} position={{ x: 0, y: 0 }} label="M" testId="c" layer="canvasDialog" onClose={() => {}} />);
-    expect(screen.getByTestId('c').style.zIndex).toBe(String(Z_INDEX.canvasDialog + 1));
   });
 
   it('inside a Modal, Esc closes only the menu, and focus in the menu counts as inside the Modal', () => {

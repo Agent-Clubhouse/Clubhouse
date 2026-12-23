@@ -127,7 +127,6 @@ export function ResizableSidebar({
         onResize={handleResize}
         onToggleCollapse={toggleCollapse}
         collapsed={collapsed}
-        collapseDirection="left"
       />
     </>
   );

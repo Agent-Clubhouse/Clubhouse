@@ -55,7 +55,7 @@ function writeFailureText(err: unknown, action: 'add' | 'update', reviewedHash: 
  * kind. Nothing here is selected for anyone until the person picks it, and
  * a change in the repository waits for them to review it.
  */
-export function ProjectPartsSection({ projectPath, kind, selected, agentName, onUse, disabled }: {
+export function ProjectPartsSection({ projectPath, kind, selected, agentName, onUse }: {
   projectPath: string | undefined;
   kind: ManagedPartKind;
   /** The ids this setup already has. */
@@ -63,7 +63,6 @@ export function ProjectPartsSection({ projectPath, kind, selected, agentName, on
   agentName?: string;
   /** Select a library part for this agent or draft. */
   onUse?: (part: { id: string; kind: ManagedPartKind }) => void;
-  disabled?: boolean;
 }) {
   const inventory = useProjectParts(projectPath);
   const [open, setOpen] = useState<ProjectPartItem | null>(null);
@@ -81,7 +80,7 @@ export function ProjectPartsSection({ projectPath, kind, selected, agentName, on
       <div className="flex items-center gap-2">
         <h3 className="text-[13px] font-semibold text-ctp-text">From {inv.projectName}'s repository</h3>
         <span className="text-xs text-ctp-overlay1">{PROJECT_PARTS_FOLDER}</span>
-        <Button kind="quiet" className="ml-auto" onClick={inventory.reload} disabled={disabled}>Check again</Button>
+        <Button kind="quiet" className="ml-auto" onClick={inventory.reload}>Check again</Button>
       </div>
       <p className="text-xs text-ctp-overlay1 mt-0.5">Clubhouse only reads these files. Nothing in them runs, and none is used until you add it and turn it on.</p>
       <ul className="mt-1.5">
@@ -93,11 +92,11 @@ export function ProjectPartsSection({ projectPath, kind, selected, agentName, on
                 <div className="text-[13px] text-ctp-text truncate">{item.name}</div>
                 <div className={`text-xs ${item.state === 'changed' ? 'text-ctp-warning' : item.state === 'refused' ? 'text-ctp-error' : 'text-ctp-overlay1'}`}>{stateText(item)}</div>
               </div>
-              {item.state === 'available' && <Button onClick={() => setOpen(item)} disabled={disabled} aria-label={`Review ${item.name}`}>Review</Button>}
-              {(item.state === 'changed' || item.state === 'kept') && <Button onClick={() => setOpen(item)} disabled={disabled} aria-label={`Review the change to ${item.name}`}>Review change</Button>}
+              {item.state === 'available' && <Button onClick={() => setOpen(item)} aria-label={`Review ${item.name}`}>Review</Button>}
+              {(item.state === 'changed' || item.state === 'kept') && <Button onClick={() => setOpen(item)} aria-label={`Review the change to ${item.name}`}>Review change</Button>}
               {item.partId && item.state !== 'refused' && onUse && (inUse
                 ? <span className="text-xs text-ctp-success">In use</span>
-                : <Button onClick={() => onUse({ id: item.partId!, kind })} disabled={disabled} aria-label={`Use ${item.partName ?? item.name}`}>Use</Button>)}
+                : <Button onClick={() => onUse({ id: item.partId!, kind })} aria-label={`Use ${item.partName ?? item.name}`}>Use</Button>)}
             </li>
           );
         })}
