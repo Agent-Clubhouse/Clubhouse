@@ -160,11 +160,14 @@ function validateManifestFields(raw: unknown, bundled: boolean): ValidationResul
   const errors: string[] = [];
   const warnings: string[] = [];
 
-  if (!raw || typeof raw !== 'object') {
+  if (!isObject(raw)) {
     return { valid: false, errors: ['Manifest must be a JSON object'], warnings: [] };
   }
 
-  const m = raw as Record<string, unknown>;
+  const m = raw;
+  const need = (ok: unknown, message: string) => {
+    if (!ok) errors.push(message);
+  };
 
   // A retired Workshop plugin (#2756) is refused by id, whatever else the
   // manifest says, with one message that says why and where its data went.
@@ -181,105 +184,58 @@ function validateManifestFields(raw: unknown, bundled: boolean): ValidationResul
     const reserved = reservedPluginIdError(m.id);
     if (reserved) errors.push(reserved);
   }
-
-  if (typeof m.name !== 'string' || !m.name) {
-    errors.push('Missing required field: name');
-  }
-
-  if (typeof m.version !== 'string' || !m.version) {
-    errors.push('Missing required field: version');
-  }
+  need(TEXT.accepts(m.name), 'Missing required field: name');
+  need(TEXT.accepts(m.version), 'Missing required field: version');
 
   // Engine check
-  if (!m.engine || typeof m.engine !== 'object') {
+  let apiVersion = 0;
+  if (!isObject(m.engine)) {
     errors.push('Missing required field: engine');
+  } else if (typeof m.engine.api !== 'number') {
+    errors.push('engine.api must be a number');
+  } else if (!SUPPORTED_PLUGIN_API_VERSIONS.includes(m.engine.api)) {
+    // One clear refusal that names the version; nothing else about an
+    // unloadable manifest helps the person.
+    return { valid: false, errors: [unsupportedPluginApiMessage(m.engine.api)], warnings: [] };
   } else {
-    const engine = m.engine as Record<string, unknown>;
-    if (typeof engine.api !== 'number') {
-      errors.push('engine.api must be a number');
-    } else if (!SUPPORTED_PLUGIN_API_VERSIONS.includes(engine.api)) {
-      // One clear refusal that names the version; nothing else about an
-      // unloadable manifest helps the person.
-      return { valid: false, errors: [unsupportedPluginApiMessage(engine.api)], warnings: [] };
-    }
+    // The oldest loadable API is 0.7, so gates below it are gone; the ones
+    // left tell 0.7, 0.8 and 0.9 apart.
+    apiVersion = m.engine.api;
   }
 
   // Deprecation warning for an API version that still loads but is going away
-  {
-    const engObj = m.engine as Record<string, unknown> | undefined;
-    const ver = engObj && typeof engObj.api === 'number' ? engObj.api : 0;
-    const removalTarget = DEPRECATED_PLUGIN_API_VERSIONS[ver];
-    if (removalTarget) {
-      warnings.push(`API version ${ver} is deprecated and will be removed in ${removalTarget}. Please migrate to a newer API version.`);
-    }
+  const removalTarget = DEPRECATED_PLUGIN_API_VERSIONS[apiVersion];
+  if (removalTarget) {
+    warnings.push(`API version ${apiVersion} is deprecated and will be removed in ${removalTarget}. Please migrate to a newer API version.`);
   }
 
-  // Kind validation. The oldest loadable API is 0.7, so gates below it are
-  // gone; the ones left tell 0.7, 0.8 and 0.9 apart.
-  const engineObj = m.engine as Record<string, unknown> | undefined;
-  const apiVersion = engineObj && typeof engineObj.api === 'number' ? engineObj.api : 0;
   const isPack = m.kind === 'pack';
-
-  if (m.kind !== undefined) {
-    if (m.kind !== 'plugin' && m.kind !== 'pack' && m.kind !== REMOVED_PLUGIN_KIND) {
-      errors.push(`Invalid kind: "${String(m.kind)}". Must be "plugin" or "pack"`);
-    }
-  }
-
-  // Pack-specific validation
+  need(m.kind === undefined || m.kind === 'plugin' || isPack || m.kind === REMOVED_PLUGIN_KIND,
+    `Invalid kind: "${String(m.kind)}". Must be "plugin" or "pack"`);
   if (isPack) {
-    if (m.main !== undefined) {
-      errors.push('Pack plugins must not specify a "main" entry');
-    }
-    if (m.settingsPanel !== undefined) {
-      errors.push('Pack plugins must not specify a "settingsPanel"');
-    }
+    need(m.main === undefined, 'Pack plugins must not specify a "main" entry');
+    need(m.settingsPanel === undefined, 'Pack plugins must not specify a "settingsPanel"');
   }
 
-  // Scope check
-  if (m.scope !== 'project' && m.scope !== 'app' && m.scope !== 'dual') {
-    errors.push(`Invalid scope: "${String(m.scope)}". Must be "project", "app", or "dual"`);
+  need(m.scope === 'project' || m.scope === 'app' || m.scope === 'dual',
+    `Invalid scope: "${String(m.scope)}". Must be "project", "app", or "dual"`);
+
+  // Scope/contributes consistency. Dual-scoped plugins can have both tab and railItem.
+  const contrib = isObject(m.contributes) ? m.contributes : undefined;
+  if (contrib) {
+    need(m.scope !== 'project' || !contrib.railItem, 'Project-scoped plugins cannot contribute railItem (use tab instead)');
+    need(m.scope !== 'app' || !contrib.tab, 'App-scoped plugins cannot contribute tab (use railItem instead)');
+    need(!isPack || !contrib.tab, 'Pack plugins cannot contribute a tab');
+    need(!isPack || !contrib.railItem, 'Pack plugins cannot contribute a railItem');
+    need(!isPack || !contrib.globalDialog, 'Pack plugins cannot contribute a globalDialog');
   }
 
-  // Scope/contributes consistency
-  if (m.contributes && typeof m.contributes === 'object') {
-    const contrib = m.contributes as Record<string, unknown>;
-    if (m.scope === 'project' && contrib.railItem) {
-      errors.push('Project-scoped plugins cannot contribute railItem (use tab instead)');
-    }
-    if (m.scope === 'app' && contrib.tab) {
-      errors.push('App-scoped plugins cannot contribute tab (use railItem instead)');
-    }
-    // Pack plugins must not have UI contributions
-    if (isPack) {
-      if (contrib.tab) {
-        errors.push('Pack plugins cannot contribute a tab');
-      }
-      if (contrib.railItem) {
-        errors.push('Pack plugins cannot contribute a railItem');
-      }
-      if (contrib.globalDialog) {
-        errors.push('Pack plugins cannot contribute a globalDialog');
-      }
-    }
-    // Dual-scoped plugins can have both tab and railItem — no restriction
-  }
-
-  // Plugins require contributes.help (packs get a pass — help is optional for packs)
+  // Packs need neither help nor a permissions array.
   if (!isPack) {
-    const help = (m.contributes as Record<string, unknown> | undefined)?.help;
-    if (!isObject(help)) {
-      errors.push('Plugins must include contributes.help');
-    } else {
-      checkFields(help, 'contributes.help', HELP_FIELDS, errors);
-    }
-  }
-
-  // Permission validation (packs don't require permissions array)
-  if (!isPack) {
-    if (!Array.isArray(m.permissions)) {
-      errors.push('Plugins must include a permissions array');
-    }
+    const help = contrib?.help;
+    if (isObject(help)) checkFields(help, 'contributes.help', HELP_FIELDS, errors);
+    else errors.push('Plugins must include contributes.help');
+    need(Array.isArray(m.permissions), 'Plugins must include a permissions array');
   }
 
   // Validate permission entries if present (for both plugins and packs)
@@ -296,23 +252,15 @@ function validateManifestFields(raw: unknown, bundled: boolean): ValidationResul
         errors.push(`permissions[${i}]: unknown permission "${perm}"`);
         continue;
       }
-      if (seen.has(perm)) {
-        errors.push(`permissions[${i}]: duplicate permission "${perm}"`);
-      }
+      need(!seen.has(perm), `permissions[${i}]: duplicate permission "${perm}"`);
       seen.add(perm);
     }
 
     const permissions = m.permissions as string[];
     const hasExternalPerm = permissions.includes('files.external');
     const hasExternalRoots = Array.isArray(m.externalRoots) && m.externalRoots.length > 0;
-
-    if (hasExternalRoots && !hasExternalPerm) {
-      errors.push('externalRoots requires the "files.external" permission');
-    }
-    if (hasExternalPerm && !hasExternalRoots) {
-      errors.push('"files.external" permission requires at least one externalRoots entry');
-    }
-
+    need(!hasExternalRoots || hasExternalPerm, 'externalRoots requires the "files.external" permission');
+    need(!hasExternalPerm || hasExternalRoots, '"files.external" permission requires at least one externalRoots entry');
     if (Array.isArray(m.externalRoots)) {
       checkValue(m.externalRoots, 'externalRoots', EXTERNAL_ROOTS, errors);
     }
@@ -320,14 +268,8 @@ function validateManifestFields(raw: unknown, bundled: boolean): ValidationResul
     // allowedCommands / process permission validation
     const hasProcessPerm = permissions.includes('process');
     const hasAllowedCommands = Array.isArray(m.allowedCommands) && m.allowedCommands.length > 0;
-
-    if (hasProcessPerm && !hasAllowedCommands) {
-      errors.push('"process" permission requires at least one allowedCommands entry');
-    }
-    if (hasAllowedCommands && !hasProcessPerm) {
-      errors.push('allowedCommands requires the "process" permission');
-    }
-
+    need(!hasProcessPerm || hasAllowedCommands, '"process" permission requires at least one allowedCommands entry');
+    need(!hasAllowedCommands || hasProcessPerm, 'allowedCommands requires the "process" permission');
     if (Array.isArray(m.allowedCommands)) {
       for (let i = 0; i < m.allowedCommands.length; i++) {
         const cmd = m.allowedCommands[i];
@@ -341,25 +283,13 @@ function validateManifestFields(raw: unknown, bundled: boolean): ValidationResul
 
     // Enforce parent-child permission hierarchy from PERMISSION_HIERARCHY
     for (const [child, parent] of Object.entries(PERMISSION_HIERARCHY)) {
-      if (permissions.includes(child) && !permissions.includes(parent)) {
-        errors.push(`"${child}" requires the base "${parent}" permission`);
-      }
+      need(!permissions.includes(child) || permissions.includes(parent), `"${child}" requires the base "${parent}" permission`);
     }
-
-    // Canvas permission requires API >= 0.8
-    if (permissions.includes('canvas') && apiVersion < 0.8) {
-      errors.push('Canvas permission requires API >= 0.8');
-    }
-
-    // Annex permission requires API >= 0.8
-    if (permissions.includes('annex') && apiVersion < 0.8) {
-      errors.push('Annex permission requires API >= 0.8');
-    }
+    need(!permissions.includes('canvas') || apiVersion >= 0.8, 'Canvas permission requires API >= 0.8');
+    need(!permissions.includes('annex') || apiVersion >= 0.8, 'Annex permission requires API >= 0.8');
   }
 
-  // Validate command declarations
-  if (m.contributes && typeof m.contributes === 'object') {
-    const contrib = m.contributes as Record<string, unknown>;
+  if (contrib) {
     if (Array.isArray(contrib.commands)) {
       for (let i = 0; i < contrib.commands.length; i++) {
         const cmd: unknown = contrib.commands[i];
@@ -392,32 +322,20 @@ function validateManifestFields(raw: unknown, bundled: boolean): ValidationResul
           const widget: unknown = contrib.canvasWidgets[i];
           const path = `contributes.canvasWidgets[${i}]`;
           if (isObject(widget) && TEXT.accepts(widget.id)) {
-            if (seenIds.has(widget.id)) errors.push(`${path}.id "${widget.id}" is a duplicate`);
+            need(!seenIds.has(widget.id), `${path}.id "${widget.id}" is a duplicate`);
             seenIds.add(widget.id);
           }
           checkValue(widget, path, CANVAS_WIDGET, errors);
-          if (isObject(widget) && widget.pinnableToControls === true && apiVersion < 0.9) {
-            errors.push(`${path}.pinnableToControls requires API >= 0.9`);
-          }
+          need(!isObject(widget) || widget.pinnableToControls !== true || apiVersion >= 0.9, `${path}.pinnableToControls requires API >= 0.9`);
         }
       }
-
-      // canvasWidgets requires the 'canvas' permission
-      if (Array.isArray(m.permissions) && !(m.permissions as string[]).includes('canvas')) {
-        errors.push('contributes.canvasWidgets requires the "canvas" permission');
-      }
+      need(!Array.isArray(m.permissions) || m.permissions.includes('canvas'), 'contributes.canvasWidgets requires the "canvas" permission');
     }
   }
 
-  // Pack plugins must have at least one pack contribution
-  if (isPack && m.contributes && typeof m.contributes === 'object') {
-    const contrib = m.contributes as Record<string, unknown>;
-    const hasPackContribution = contrib.sounds || contrib.themes || contrib.agentConfig;
-    if (!hasPackContribution) {
-      errors.push('Pack plugins must contribute at least one of: sounds, themes, agentConfig');
-    }
-  } else if (isPack && !m.contributes) {
-    errors.push('Pack plugins must contribute at least one of: sounds, themes, agentConfig');
+  if (isPack) {
+    const contributes = contrib ? contrib.sounds || contrib.themes || contrib.agentConfig : m.contributes;
+    need(contributes, 'Pack plugins must contribute at least one of: sounds, themes, agentConfig');
   }
 
   if (errors.length > 0) {
