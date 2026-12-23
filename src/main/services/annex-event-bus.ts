@@ -5,7 +5,6 @@ import type { GroupProject, BulletinMessage } from '../../shared/group-project-t
 type PtyDataListener = (agentId: string, data: string, seq?: number) => void;
 type HookEventListener = (agentId: string, event: AgentHookEvent) => void;
 type PtyExitListener = (agentId: string, exitCode: number) => void;
-type AgentSpawnedListener = (agentId: string, kind: string, projectId: string, meta: Record<string, unknown>) => void;
 type GroupProjectChangedListener = (action: 'created' | 'updated' | 'deleted', project: GroupProject) => void;
 type BulletinMessageListener = (projectId: string, message: BulletinMessage) => void;
 type ActiveChangeListener = (active: boolean) => void;
@@ -15,7 +14,6 @@ let active = false;
 const ptyDataListeners = new Set<PtyDataListener>();
 const hookEventListeners = new Set<HookEventListener>();
 const ptyExitListeners = new Set<PtyExitListener>();
-const agentSpawnedListeners = new Set<AgentSpawnedListener>();
 const groupProjectChangedListeners = new Set<GroupProjectChangedListener>();
 const bulletinMessageListeners = new Set<BulletinMessageListener>();
 const activeChangeListeners = new Set<ActiveChangeListener>();
@@ -45,11 +43,6 @@ export function emitPtyExit(agentId: string, exitCode: number): void {
   for (const fn of ptyExitListeners) fn(agentId, exitCode);
 }
 
-export function emitAgentSpawned(agentId: string, kind: string, projectId: string, meta: Record<string, unknown>): void {
-  if (!active) return;
-  for (const fn of agentSpawnedListeners) fn(agentId, kind, projectId, meta);
-}
-
 export function emitGroupProjectChanged(action: 'created' | 'updated' | 'deleted', project: GroupProject): void {
   if (!active) return;
   for (const fn of groupProjectChangedListeners) fn(action, project);
@@ -75,11 +68,6 @@ export function onPtyExit(fn: PtyExitListener): () => void {
   return () => { ptyExitListeners.delete(fn); };
 }
 
-export function onAgentSpawned(fn: AgentSpawnedListener): () => void {
-  agentSpawnedListeners.add(fn);
-  return () => { agentSpawnedListeners.delete(fn); };
-}
-
 export function onGroupProjectChanged(fn: GroupProjectChangedListener): () => void {
   groupProjectChangedListeners.add(fn);
   return () => { groupProjectChangedListeners.delete(fn); };
@@ -101,19 +89,7 @@ export function removeAllListeners(): void {
   ptyDataListeners.clear();
   hookEventListeners.clear();
   ptyExitListeners.clear();
-  agentSpawnedListeners.clear();
   groupProjectChangedListeners.clear();
   bulletinMessageListeners.clear();
   activeChangeListeners.clear();
-}
-
-/** Return current listener counts for diagnostics and leak detection. */
-export function getListenerCounts(): { ptyData: number; hookEvent: number; ptyExit: number; agentSpawned: number; groupProjectChanged: number; bulletinMessage: number; total: number } {
-  const ptyData = ptyDataListeners.size;
-  const hookEvent = hookEventListeners.size;
-  const ptyExit = ptyExitListeners.size;
-  const agentSpawned = agentSpawnedListeners.size;
-  const groupProjectChanged = groupProjectChangedListeners.size;
-  const bulletinMessage = bulletinMessageListeners.size;
-  return { ptyData, hookEvent, ptyExit, agentSpawned, groupProjectChanged, bulletinMessage, total: ptyData + hookEvent + ptyExit + agentSpawned + groupProjectChanged + bulletinMessage };
 }

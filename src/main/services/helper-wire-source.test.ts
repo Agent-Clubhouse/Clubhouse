@@ -55,7 +55,6 @@ import {
   type PersistedBinding,
 } from './persisted-bindings';
 import {
-  bindingsFromHelperAgents,
   helperWiresAcrossProjects,
   helperWireBindingSource,
   watchHelperWires,
@@ -112,9 +111,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('bindingsFromHelperAgents', () => {
-  it('wires each live parent and helper both ways, like a bidirectional canvas agent wire', () => {
-    const out = bindingsFromHelperAgents(configs.get(projectPath)!, 'Wardfall');
+describe('helperWiresAcrossProjects', () => {
+  const wiresIn = async (agents: DurableAgentConfig[], name?: string) =>
+    (await helperWiresAcrossProjects([{ path: projectPath, name, agents }])).get(projectPath)!.bindings;
+
+  it('wires each live parent and helper both ways, like a bidirectional canvas agent wire', async () => {
+    const out = await wiresIn(configs.get(projectPath)!, 'Wardfall');
     const starting = { disabledTools: ['clear_agent', 'compact_agent'], enabledTools: ['wake_agent'], startingTools: true };
     expect(out).toEqual([
       { agentId: 'durable_lead', targetId: 'durable_h1', targetKind: 'agent', label: 'h1', agentName: 'lead', targetName: 'h1', projectName: 'Wardfall', ...starting },
@@ -124,8 +126,8 @@ describe('bindingsFromHelperAgents', () => {
     ]);
   });
 
-  it('starts both parent and helper with send and wake but no clear or compact (#3333)', () => {
-    const out = bindingsFromHelperAgents([agent('durable_p'), agent('durable_h', { parentAgentId: 'durable_p' })]);
+  it('starts both parent and helper with send and wake but no clear or compact (#3333)', async () => {
+    const out = await wiresIn([agent('durable_p'), agent('durable_h', { parentAgentId: 'durable_p' })]);
     const toHelper = out.find((b) => b.agentId === 'durable_p')!;
     const toParent = out.find((b) => b.agentId === 'durable_h')!;
     expect(toHelper).toMatchObject({ disabledTools: ['clear_agent', 'compact_agent'], enabledTools: ['wake_agent'], startingTools: true });
@@ -144,8 +146,8 @@ describe('bindingsFromHelperAgents', () => {
     expect(bindings.find((b) => b.agentId === 'durable_p')?.disabledTools).toEqual(['clear_agent', 'compact_agent']);
   });
 
-  it('skips disposed helpers, disposed parents and parents that are gone', () => {
-    const out = bindingsFromHelperAgents([
+  it('skips disposed helpers, disposed parents and parents that are gone', async () => {
+    const out = await wiresIn([
       agent('durable_p'),
       agent('durable_gone_parent', { parentAgentId: 'durable_missing' }),
       agent('durable_disposed', { parentAgentId: 'durable_p', disposedAt: '2026-10-18T01:00:00.000Z' }),

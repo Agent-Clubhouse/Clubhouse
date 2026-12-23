@@ -336,7 +336,6 @@ vi.mock('../annex-event-bus', () => ({
   onPtyData: vi.fn(() => () => {}),
   onHookEvent: vi.fn(() => () => {}),
   onPtyExit: vi.fn(() => () => {}),
-  onAgentSpawned: vi.fn(() => () => {}),
   onGroupProjectChanged: vi.fn().mockReturnValue(() => {}),
   onBulletinMessage: vi.fn().mockReturnValue(() => {}),
   emitGroupProjectChanged: vi.fn(),

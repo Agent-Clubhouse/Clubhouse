@@ -68,8 +68,6 @@ describe('descriptors reproduce the former lists exactly', () => {
     expect([d['claude-code'].cliLabel, d['codex-cli'].cliLabel, d['copilot-cli'].cliLabel]).toEqual(['Claude Code', 'Codex', 'Copilot CLI']);
     // OrchestratorGlyph.tsx ORCH_GLYPH
     expect([d['claude-code'].glyph, d['codex-cli'].glyph, d['copilot-cli'].glyph]).toEqual(['C', 'X', 'G']);
-    // orchestrator-colors.ts ORCHESTRATOR_COLORS
-    expect([d['claude-code'].badgeColor, d['copilot-cli'].badgeColor, d['codex-cli'].badgeColor]).toEqual(['orange', 'blue', 'teal']);
     // SleepingAgent.tsx cliName
     expect([d['claude-code'].command, d['codex-cli'].command, d['copilot-cli'].command]).toEqual(['claude', 'codex', 'copilot']);
     // FirstRun.tsx INSTALL_URLS

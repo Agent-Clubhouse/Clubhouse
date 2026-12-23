@@ -309,14 +309,6 @@ function inRepo<T>(root: string, fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-export async function isGitWorkTree(cwd: string): Promise<boolean> {
-  try {
-    return (await git(cwd, ['rev-parse', '--is-inside-work-tree'])).trim() === 'true';
-  } catch {
-    return false;
-  }
-}
-
 /** Top of the work tree containing `cwd`, or undefined outside one. */
 export async function repoRoot(cwd: string): Promise<string | undefined> {
   try {

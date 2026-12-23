@@ -1115,14 +1115,6 @@ export function isEmptySessionConfigSkeleton(relPath: string, content: string): 
   return false;
 }
 
-/**
- * Safe boolean check for whether `content` at `relPath` contains any
- * Clubhouse-generated per-session config entries. Never returns or logs values.
- */
-export function hasClubhouseSessionConfig(relPath: string, content: string): boolean {
-  return sanitizeSessionConfig(relPath, content).kind !== 'unchanged';
-}
-
 function canonicalValue(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalValue).join(',')}]`;
   if (isRecord(value)) {

@@ -180,13 +180,6 @@ export function subscribeAnnexDevices(): () => void {
   });
 }
 
-/** Keep `peers` fresh from main's broadcasts. */
-export function subscribeAnnexPeers(): () => void {
-  return window.clubhouse.annex.onPeersChanged((peers) => {
-    useAnnexStore.setState({ peers });
-  });
-}
-
 /** Listen for status updates pushed from main process. */
 export function initAnnexListener(): () => void {
   return window.clubhouse.annex.onStatusChanged((status) => {

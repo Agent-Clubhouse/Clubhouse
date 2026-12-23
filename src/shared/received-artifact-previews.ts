@@ -62,12 +62,3 @@ export type ReceivedArtifactPreview = (ReceivedArtifactFilePreview | ZipListingP
 export type NativeReceivedArtifactPreview = ChatFilePreview & ReceivedArtifactPreviewMetadata;
 export type ArtifactPreviewValue = { kind: 'preview'; offer: HandoffArtifactOffer; preview: NativeReceivedArtifactPreview }
   | { kind: 'unavailable'; offer: HandoffArtifactOffer; error: 'zip_preview_unavailable'; reason: ZipPreviewRefusalReason };
-export interface ReceivedArtifactPreviewCapability {
-  version: 1; enabled: boolean;
-  listPath: typeof RECEIVED_ARTIFACT_PREVIEW_ROUTES.list;
-  contentPath: typeof RECEIVED_ARTIFACT_PREVIEW_ROUTES.content;
-  previewStagingMaxBytes: typeof RECEIVED_ARTIFACT_PREVIEW_LIMITS.stagingBytes;
-}
-export type ReceivedArtifactPreviewError =
-  | { error: 'zip_preview_unavailable'; reason: ZipPreviewRefusalReason }
-  | { error: 'invalid_query' | 'client_certificate_required' | 'authorization_revoked' | 'artifact_unavailable' | 'artifact_not_ready' | 'preview_busy' | 'content_unavailable' };

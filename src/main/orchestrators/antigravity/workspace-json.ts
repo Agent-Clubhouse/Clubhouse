@@ -215,12 +215,6 @@ function targetOf(text: string, container: string | null): Target {
   return { ok: true, root, obj: member.value };
 }
 
-/** Whether the text parses into an object whose container (if any) is usable; the reason when not. */
-export function shapeProblem(text: string, container: string | null): string | undefined {
-  const t = targetOf(text, container);
-  return t.ok === false ? t.reason : undefined;
-}
-
 /** Member keys at the top level or in `container`. */
 export function keysOf(text: string, container: string | null): string[] {
   const t = targetOf(text, container);

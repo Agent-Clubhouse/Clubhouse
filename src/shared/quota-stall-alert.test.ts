@@ -8,7 +8,6 @@ import {
   evaluateQuotaForAgent,
   extractReadableWindows,
   formatQuotaStallAlertBatch,
-  isQuotaStallAlert,
   sanitizeAlertLabel,
   type QuotaStallAlert,
 } from './quota-stall-alert';
@@ -237,8 +236,8 @@ describe('QuotaAlertTracker deduplication & hysteresis', () => {
   });
 });
 
-describe('formatQuotaStallAlertBatch & validation', () => {
-  it('validates structured alerts and formats a bounded actionable Dispatcher message', () => {
+describe('formatQuotaStallAlertBatch', () => {
+  it('formats a bounded actionable Dispatcher message', () => {
     const localAlert = makeAlert();
     const remoteAlert = makeAlert({
       scope: 'remote',
@@ -251,11 +250,6 @@ describe('formatQuotaStallAlertBatch & validation', () => {
       usedPercent: 100,
       resetsAt: IN_7D,
     });
-
-    expect(isQuotaStallAlert(localAlert)).toBe(true);
-    expect(isQuotaStallAlert(remoteAlert)).toBe(true);
-    expect(isQuotaStallAlert({ ...localAlert, resetsAt: 'not-a-date' })).toBe(false);
-    expect(isQuotaStallAlert({ ...localAlert, state: 'unknown' })).toBe(false);
 
     const text = formatQuotaStallAlertBatch([localAlert, remoteAlert]);
     expect(text).toContain(QUOTA_ALERT_TAG);

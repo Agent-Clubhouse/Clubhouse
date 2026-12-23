@@ -82,18 +82,6 @@ export function registerCanvasWidgetType(
   };
 }
 
-/** Unregister all widget types contributed by a specific plugin. */
-export function unregisterAllForPlugin(pluginId: string): void {
-  let changed = false;
-  for (const [key, entry] of registry) {
-    if (entry.pluginId === pluginId) {
-      registry.delete(key);
-      changed = true;
-    }
-  }
-  if (changed) notifyListeners();
-}
-
 /** Get all registered plugin canvas widget types. */
 export function getRegisteredWidgetTypes(): RegisteredCanvasWidget[] {
   return Array.from(registry.values());

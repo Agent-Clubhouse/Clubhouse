@@ -17,33 +17,3 @@ export function getProjectAdmins(metadata?: Record<string, unknown>): string[] {
   return admins.filter((a): a is string => typeof a === 'string');
 }
 
-/** Whether `agentId` is an admin of the project described by `metadata`. */
-export function isProjectAdmin(metadata: Record<string, unknown> | undefined, agentId: string): boolean {
-  return getProjectAdmins(metadata).includes(agentId);
-}
-
-/** Add `agentId` to the admin list (idempotent). Returns the new list. */
-export function addAdmin(metadata: Record<string, unknown> | undefined, agentId: string): string[] {
-  const admins = getProjectAdmins(metadata);
-  return admins.includes(agentId) ? admins : [...admins, agentId];
-}
-
-/** Remove `agentId` from the admin list. Returns the new list. */
-export function removeAdmin(metadata: Record<string, unknown> | undefined, agentId: string): string[] {
-  return getProjectAdmins(metadata).filter((a) => a !== agentId);
-}
-
-/**
- * The set of tool suffixes denied for `agentId` on a group-project wire: the
- * wire's own `disabledTools`. Lead and admin tools are no longer gated by the
- * `admins` role here (#3360): they declare `group_project.lead` or
- * `group_project.admin` on the group project, which only an explicit grant
- * gives, and the grant check lists and refuses them.
- */
-export function deniedGroupProjectTools(
-  _metadata: Record<string, unknown> | undefined,
-  _agentId: string,
-  wireDisabledTools?: string[],
-): Set<string> {
-  return new Set<string>(wireDisabledTools ?? []);
-}

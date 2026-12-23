@@ -118,12 +118,6 @@ export function parseCron(expression: string): CronParseResult {
   };
 }
 
-/** The error for an invalid cron line, or null when it parses. */
-export function validateCron(expression: string): string | null {
-  const parsed = parseCron(expression);
-  return parsed.ok ? null : parsed.error;
-}
-
 function dayMatchesFields(spec: CronSpec, date: number, weekday: number): boolean {
   const dom = spec.dayOfMonth.has(date);
   const dow = spec.dayOfWeek.has(weekday);

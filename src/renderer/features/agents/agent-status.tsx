@@ -122,22 +122,6 @@ export function StatusDot({ dot, className = '' }: { dot: AgentDot; className?: 
   );
 }
 
-/** Order for status summaries: what needs attention first. */
-const SUMMARY_ORDER: AgentDot[] = ['needs', 'error', 'working', 'starting', 'idle', 'sleeping'];
-
-/** How many agents are in each status, in summary order, skipping empty ones. */
-export function statusCounts(
-  agents: Pick<Agent, 'id' | 'status'>[],
-  detailed: Record<string, DetailedLike | undefined>,
-): { dot: AgentDot; count: number }[] {
-  const counts = new Map<AgentDot, number>();
-  for (const a of agents) {
-    const d = agentDot(a, detailed[a.id]);
-    counts.set(d, (counts.get(d) ?? 0) + 1);
-  }
-  return SUMMARY_ORDER.filter((d) => counts.has(d)).map((dot) => ({ dot, count: counts.get(dot)! }));
-}
-
 /** Hook messages that only restate the status word. */
 const GENERIC_MESSAGES = new Set(['Idle', 'Thinking', 'Working', 'Needs permission']);
 

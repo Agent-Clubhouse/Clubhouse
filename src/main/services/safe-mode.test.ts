@@ -38,7 +38,6 @@ import {
   writeMarker,
   clearMarker,
   shouldShowSafeModeDialog,
-  incrementAttempt,
   handleSafeModeDialog,
   handleSafeModeStartup,
   isSafeModeActive,
@@ -165,16 +164,6 @@ describe('safe-mode', () => {
         JSON.stringify({ timestamp: 1000, attempt: 5, lastEnabledPlugins: [] }),
       );
       expect(shouldShowSafeModeDialog()).toBe(true);
-    });
-  });
-
-  describe('incrementAttempt', () => {
-    it('calls writeMarker (alias)', () => {
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
-      incrementAttempt(['plugin-a']);
-      expect(fs.writeFileSync).toHaveBeenCalled();
-      const written = JSON.parse(vi.mocked(fs.writeFileSync).mock.calls[0][1] as string);
-      expect(written.attempt).toBe(1);
     });
   });
 

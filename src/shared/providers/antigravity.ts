@@ -36,9 +36,6 @@ export const ANTIGRAVITY_EXPERIMENTAL_FLAG = 'antigravityProvider';
 /** The ACP chat driver id (`c.chat.driver`). Not registered until its gates close. */
 export const ANTIGRAVITY_CHAT_DRIVER_ID = 'antigravity_acp';
 
-/** When the public docs these paths and limits come from were read. */
-export const ANTIGRAVITY_DOCS_READ_DATE = '2026-11-23';
-
 /** Workspace files, relative to the agent's worktree. */
 export const ANTIGRAVITY_PATHS = {
   configDir: '.agents',

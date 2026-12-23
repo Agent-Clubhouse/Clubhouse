@@ -58,9 +58,6 @@ export type TerminalUsageFormat = 'claude' | 'codex';
 /** Mascot art keys; the renderer owns the drawings. A provider without one gets the generic robot. */
 export type ProviderMascot = 'claude' | 'codex' | 'copilot';
 
-/** Badge colors from the `--ctp-badge-*` theme variables. */
-export type ProviderBadgeColor = 'orange' | 'teal' | 'blue' | 'indigo';
-
 export interface ProviderPresetCell {
   model: string;
   /** Null passes no level, so the CLI picks. */
@@ -78,7 +75,6 @@ export interface ProviderDescriptor {
   /** The command a person runs, shown in a sleeping agent's resume hint. */
   command: string;
   glyph: string;
-  badgeColor: ProviderBadgeColor;
   mascot?: ProviderMascot;
   /** `other` until a reviewed addition to `PROVIDER_TELEMETRY_CODES`. */
   telemetryCode: ProviderTelemetryCode | 'other';
@@ -219,7 +215,6 @@ const CLAUDE_CODE = {
   cliLabel: 'Claude Code',
   command: 'claude',
   glyph: 'C',
-  badgeColor: 'orange',
   mascot: 'claude',
   telemetryCode: 'claude-code',
   install: { docsUrl: 'https://docs.claude.com/en/docs/claude-code/setup' },
@@ -272,7 +267,6 @@ const CODEX_CLI = {
   cliLabel: 'Codex',
   command: 'codex',
   glyph: 'X',
-  badgeColor: 'teal',
   mascot: 'codex',
   telemetryCode: 'codex-cli',
   install: { docsUrl: 'https://github.com/openai/codex' },
@@ -320,7 +314,6 @@ const COPILOT_CLI = {
   cliLabel: 'Copilot CLI',
   command: 'copilot',
   glyph: 'G',
-  badgeColor: 'blue',
   mascot: 'copilot',
   telemetryCode: 'copilot-cli',
   install: { docsUrl: 'https://github.com/github/copilot-cli' },
@@ -393,7 +386,6 @@ const ANTIGRAVITY_CLI = {
   cliLabel: 'Antigravity CLI',
   command: 'agy',
   glyph: 'A',
-  badgeColor: 'indigo',
   telemetryCode: ANTIGRAVITY_PROVIDER_ID,
   install: { docsUrl: `${ANTIGRAVITY_DOCS}/getting-started/` },
   access: {
@@ -502,11 +494,6 @@ export function providerDescriptor(id: string | null | undefined): ProviderDescr
 export function providerSessionHistory(id: string | null | undefined): 'supported' | 'unsupported' | undefined {
   const support = providerDescriptor(id)?.features.common?.session_history?.support;
   return support === 'supported' || support === 'unsupported' ? support : undefined;
-}
-
-/** Built-in descriptors in `BUILTIN_PROVIDER_IDS` order. */
-export function providerDescriptors(): readonly ProviderDescriptor[] {
-  return BUILTIN_PROVIDER_IDS.map((id) => PROVIDER_DESCRIPTORS[id]);
 }
 
 /** Built-in ids whose descriptor matches, in `BUILTIN_PROVIDER_IDS` order. */

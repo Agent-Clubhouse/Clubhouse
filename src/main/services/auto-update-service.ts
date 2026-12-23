@@ -1500,22 +1500,6 @@ export async function applyUpdateOnQuit(updateStatus: UpdateStatus = status): Pr
 // Dismiss
 // ---------------------------------------------------------------------------
 
-export async function dismissUpdate(): Promise<void> {
-  if (status.availableVersion) {
-    const settings = getSettings();
-    await saveSettings({ ...settings, dismissedVersion: status.availableVersion });
-  }
-  setState('idle', {
-    availableVersion: null,
-    releaseNotes: null,
-    releaseMessage: null,
-    downloadProgress: 0,
-    downloadPath: null,
-    error: null,
-    artifactUrl: null,
-  });
-}
-
 // ---------------------------------------------------------------------------
 // Pending update info (persisted so banner shows immediately on next launch)
 // ---------------------------------------------------------------------------

@@ -301,10 +301,6 @@ export function getPeer(fingerprint: string): AnnexPeer | undefined {
   return loadPeers().find((p) => p.fingerprint === fingerprint);
 }
 
-export function isPairedPeer(fingerprint: string): boolean {
-  return loadPeers().some((p) => p.fingerprint === fingerprint);
-}
-
 /**
  * Whether this entry can't be used until it's paired again: it predates
  * certificate pinning (no pin, or no role), or, for a satellite, we never

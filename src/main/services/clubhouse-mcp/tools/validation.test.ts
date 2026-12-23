@@ -9,7 +9,6 @@ import {
   numberWithDefault,
   requireBoolean,
   optionalBoolean,
-  booleanWithDefault,
 } from './validation';
 
 describe('MCP tool argument validation', () => {
@@ -162,17 +161,4 @@ describe('MCP tool argument validation', () => {
     });
   });
 
-  describe('booleanWithDefault', () => {
-    it('returns the boolean when present', () => {
-      expect(booleanWithDefault({ flag: true }, 'flag', false)).toBe(true);
-    });
-
-    it('returns default for missing', () => {
-      expect(booleanWithDefault({}, 'flag', false)).toBe(false);
-    });
-
-    it('throws for wrong type', () => {
-      expect(() => booleanWithDefault({ flag: 'yes' }, 'flag', false)).toThrow(McpArgError);
-    });
-  });
 });

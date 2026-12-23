@@ -1265,22 +1265,6 @@ export async function setIcon(projectId: string, sourcePath: string): Promise<st
   return filename;
 }
 
-export async function removeIconFile(projectId: string, keep?: string): Promise<void> {
-  const iconsDir = await getIconsDir();
-  try {
-    const files = await fsp.readdir(iconsDir);
-    for (const file of files) {
-      if (file.startsWith(projectId + '.') && file !== keep) {
-        assertRemoteManagementAuthority();
-        await fsp.unlink(path.join(iconsDir, file));
-      }
-    }
-  } catch {
-    assertRemoteManagementAuthority();
-    // icons dir may not exist yet
-  }
-}
-
 /** Where a project icon file is, or null for a name outside the icons folder. */
 export async function iconFilePath(filename: string): Promise<string | null> {
   const iconsDir = await getIconsDir();

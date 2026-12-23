@@ -7,7 +7,6 @@ import type { AgentGrantChanges, GrantChange } from '../../../shared/agent-grant
 import type { GrantAction, GrantTarget } from '../../../shared/agent-grants';
 import { CONNECTION_SWITCHES } from '../../../shared/connection-grants';
 import type { ConnectionDirection } from '../../../shared/connection-grants';
-import { deniedGroupProjectTools } from '../../../shared/group-project-admin';
 import { CROSS_PROJECT_OFF_MESSAGE, MCP_CALLER_UNKNOWN_MESSAGE, ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
 
 // Follow grant-check.test's private userData convention and tool-registry.test's
@@ -491,8 +490,6 @@ describe('ownership, group policy and handler boundaries', () => {
   it.each([false, true])('metadata admin=%s: only the wire disables a group tool; lead is an explicit grant', async admin => {
     setupCaller(CALLERS[0]);
     const metadata = { admins: admin ? [CALLER] : [] };
-    expect(deniedGroupProjectTools(metadata, CALLER)).toEqual(new Set());
-    expect(deniedGroupProjectTools(metadata, CALLER, ['clear_topic'])).toEqual(new Set(['clear_topic']));
     const handler = vi.fn(async () => OK);
     const grant: ToolGrant = { actions: ['group_project.lead'], target: 'bound' };
     registerToolTemplate('group-project', 'clear_topic', DEFINITION, handler, { grant });

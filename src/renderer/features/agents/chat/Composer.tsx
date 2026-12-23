@@ -437,25 +437,6 @@ function EffortPill({ efforts, model, effort, effortIsDefault, effortReported = 
 
 // ── Composer ────────────────────────────────────────────────────────────────
 
-/** A `/word` being typed: starts the draft or follows whitespace, and runs up to the caret. */
-export interface SlashToken {
-  start: number;
-  end: number;
-  query: string;
-}
-
-/**
- * The slash command under the caret (#2090), anywhere in the draft. Paths and
- * URLs don't count: the slash has to open a word and the word has only the one.
- */
-export function slashTokenAt(text: string, caret: number): SlashToken | null {
-  const m = /(^|\s)\/([^\s/]*)$/.exec(text.slice(0, caret));
-  if (!m) return null;
-  const rest = /^[^\s]*/.exec(text.slice(caret))![0];
-  if (rest.includes('/')) return null;
-  return { start: m.index + m[1].length, end: caret + rest.length, query: m[2] };
-}
-
 export interface ComposerProps {
   agentName: string;
   capabilities: ChatCapabilities | null;

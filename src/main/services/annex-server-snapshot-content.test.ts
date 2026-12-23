@@ -138,17 +138,13 @@ describe('annex-server', () => {
       expect((await snapshotAgents()).agents.proj_1[0].lastActivityAt).toBe(NOW);
     });
 
-    it('records chat events, hook status changes and spawns from the event subscriptions', async () => {
-      const { onAgentSpawned, onHookEvent } = annexEventBus;
+    it('records hook status changes from the event subscription', async () => {
+      const { onHookEvent } = annexEventBus;
       await startAndPair();
       const hookListener = vi.mocked(onHookEvent).mock.calls.at(-1)![0];
-      const spawnListener = vi.mocked(onAgentSpawned).mock.calls.at(-1)![0];
       vi.spyOn(Date, 'now').mockReturnValue(NOW);
       hookListener('durable_1', { kind: 'pre_tool', toolName: 'Bash', timestamp: NOW } as any);
       expect(annexServer._testing.agentLastActivity.get('durable_1')).toBe(NOW);
-      vi.mocked(Date.now).mockReturnValue(NOW + 1_000);
-      spawnListener('quick_x', 'quick', 'proj_1', {} as any);
-      expect(annexServer._testing.agentLastActivity.get('quick_x')).toBe(NOW + 1_000);
       vi.mocked(Date.now).mockRestore();
     });
 

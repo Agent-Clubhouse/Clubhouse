@@ -760,7 +760,6 @@ let unsubPtyData: (() => void) | null = null;
 let unsubHookEvent: (() => void) | null = null;
 let unsubChatEvent: (() => void) | null = null;
 let unsubPtyExit: (() => void) | null = null;
-let unsubAgentSpawned: (() => void) | null = null;
 let unsubPermissionRequest: (() => void) | null = null;
 let unsubGroupProjectChanged: (() => void) | null = null;
 let unsubBulletinMessage: (() => void) | null = null;
@@ -946,7 +945,6 @@ function unsubscribeEventBus(): void {
   unsubHookEvent?.();
   unsubChatEvent?.();
   unsubPtyExit?.();
-  unsubAgentSpawned?.();
   unsubPermissionRequest?.();
   unsubGroupProjectChanged?.();
   unsubBulletinMessage?.();
@@ -963,7 +961,6 @@ function unsubscribeEventBus(): void {
   unsubHookEvent = null;
   unsubChatEvent = null;
   unsubPtyExit = null;
-  unsubAgentSpawned = null;
   unsubPermissionRequest = null;
   unsubGroupProjectChanged = null;
   unsubBulletinMessage = null;
@@ -11714,44 +11711,6 @@ export async function startVerified(): Promise<void> {
   }
 }
 
-// expectedHost is computed by an admitted main-process caller from its owned committed settings/profile.
-// This predicate confirms only listener ownership/readiness, never caller authority or peer reachability.
-export function captureSecureListenerReadiness(expectedHost: string): () => boolean {
-  const generation = serverGeneration;
-  const main = tlsServer, pairing = pairingServer;
-  const mainPort = serverPort, pairPort = pairingPort, host = boundHost;
-  const wasReady = !!main && !!pairing && main.listening && pairing.listening
-    && mainPort > 0 && pairPort > 0 && host.length > 0 && host === expectedHost;
-  return () => wasReady && generation === serverGeneration
-    && main === tlsServer && pairing === pairingServer && main.listening && pairing.listening
-    && serverPort === mainPort && pairingPort === pairPort && boundHost === host;
-}
-
-/** Opt-in verified attempt; default start()/startVerified() callers remain unchanged. */
-export async function startVerifiedWithReceipt(expectedHost: string): Promise<() => boolean> {
-  if (typeof expectedHost !== 'string' || !expectedHost) throw new TypeError('Invalid Annex expected listener host.');
-  const starting = startVerified();
-  // startVerified invokes startServer synchronously before its first await.
-  const generation = serverGeneration;
-  const main = tlsServer, pairing = pairingServer;
-  await starting; // Existing strict readiness and owned failure cleanup, unchanged.
-  if (generation !== serverGeneration || main !== tlsServer || pairing !== pairingServer) {
-    throw new AnnexStartFailure(new Error('Annex listener attempt was superseded before confirmation.'), generation, true);
-  }
-  if (boundHost !== expectedHost) {
-    // The current profile may belong to a newer committed writer outside settingsWrites.
-    // Identity/generation alone never authorize stopping it. Do not refresh expectedHost.
-    throw new AnnexStartFailure(new Error('Annex expected listener profile changed before confirmation.'), generation, true);
-  }
-  const current = captureSecureListenerReadiness(expectedHost);
-  if (!current()) {
-    // No await between identity/generation check and cleanup. Retire only this still-owned attempt.
-    stop();
-    throw new AnnexStartFailure(new Error('Annex owned secure listeners were not ready at confirmation.'), generation + 1, false);
-  }
-  return current;
-}
-
 function startServer(strict = false): Promise<void> {
   reclaimTerminalDropStorage();
   if (tlsServer || httpServer) {
@@ -12103,12 +12062,6 @@ function startServer(strict = false): Promise<void> {
         lastActivityAt,
       });
     }
-  });
-
-  unsubAgentSpawned = annexEventBus.onAgentSpawned((agentId, kind, projectId, meta) => {
-    noteAgentActivity(agentId);
-    broadcastAndBuffer('agent:spawned', { id: agentId, kind, projectId, ...meta });
-    if (kind === 'durable') { observePtyAgent(agentId); pushAgentObservation(agentId); }
   });
 
   const offInstallationPermission = permissionQueue.onInstallationPermission(captureInstallationPermission);

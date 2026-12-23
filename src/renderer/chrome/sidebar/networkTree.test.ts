@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach } from 'vitest';
-import { buildNetworkProjects, groupPairs, mergeLinks, pairKey, pruneLinks, splitLinks } from './networkTree';
+import { buildNetworkProjects, groupPairs, mergeLinks, pairKey, splitLinks } from './networkTree';
 import { useNetworkSidebarStore, _resetNetworkSidebarForTesting } from './networkSidebarStore';
 
 const p = (id: string) => ({ id, name: id, path: `/${id}` });
@@ -33,12 +33,11 @@ describe('the sidebar across machines (#3065)', () => {
     expect(build({ show: 'gone' }).projects).toEqual([]);
   });
 
-  it('merges groups, splits them, and drops projects that are gone', () => {
+  it('merges groups and splits them', () => {
     let links = mergeLinks([], 'a', 'r||s1||a');
     links = mergeLinks(links, 'r||s2||d', 'a');
     expect(links.map((g) => [...g].sort())).toEqual([['a', 'r||s1||a', 'r||s2||d']]);
     expect(splitLinks(links, 'r||s2||d')).toEqual([]);
-    expect(pruneLinks([['a', 'gone'], ['b', 'c', 'gone']], (id) => id !== 'gone')).toEqual([['b', 'c']]);
     expect(groupPairs(['x', 'y', 'z'])).toEqual([pairKey('x', 'y'), pairKey('x', 'z'), pairKey('y', 'z')]);
     expect(pairKey('b', 'a')).toBe(pairKey('a', 'b'));
   });

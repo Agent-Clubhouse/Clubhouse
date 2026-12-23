@@ -62,10 +62,6 @@ export function shouldShowSafeModeDialog(): boolean {
   return marker !== null && marker.attempt >= 2;
 }
 
-export function incrementAttempt(enabledPlugins: string[]): void {
-  writeMarker(enabledPlugins);
-}
-
 /**
  * Prompts the user after a startup crash loop. Both choices clear the marker:
  * the decision is carried by {@link isSafeModeActive}, not by the marker, so a

@@ -21,11 +21,6 @@ import { containScrollableWheel, stopPlainWheelPropagation } from '../../../hook
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
-/** Sentence-case a view type string: 'git-diff' → 'Git diff' */
-export function formatViewType(raw: string): string {
-  return raw.charAt(0).toUpperCase() + raw.slice(1).replace(/-/g, ' ');
-}
-
 /** Build a project context label for the title bar, e.g. "(Clubhouse)". */
 export function buildProjectContext(view: CanvasView, projects: ProjectInfo[]): string | null {
   const projectId = ('projectId' in view) ? (view as AgentCanvasViewType).projectId : undefined;

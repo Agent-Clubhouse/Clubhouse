@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cronMatches, cronTimesBetween, describeCron, formatClock, nextCronTime, nextCronTimes, parseCron, validateCron } from './cron';
+import { cronMatches, cronTimesBetween, describeCron, formatClock, nextCronTime, nextCronTimes, parseCron } from './cron';
 
 function spec(expr: string) {
   const parsed = parseCron(expr);
@@ -28,12 +28,12 @@ describe('parseCron', () => {
   });
 
   it('rejects bad lines with one plain sentence', () => {
-    expect(validateCron('* * * *')).toMatch(/needs 5 parts/);
-    expect(validateCron('60 * * * *')).toMatch(/minute must be between 0 and 59/);
-    expect(validateCron('*/0 * * * *')).toMatch(/step/);
-    expect(validateCron('5-1 * * * *')).toMatch(/backwards/);
-    expect(validateCron('* * * FOO *')).toMatch(/isn’t a valid month/);
-    expect(validateCron('0 9 * * 1-5')).toBeNull();
+    expect(parseCron('* * * *')).toMatchObject({ ok: false, error: expect.stringMatching(/needs 5 parts/) });
+    expect(parseCron('60 * * * *')).toMatchObject({ ok: false, error: expect.stringMatching(/minute must be between 0 and 59/) });
+    expect(parseCron('*/0 * * * *')).toMatchObject({ ok: false, error: expect.stringMatching(/step/) });
+    expect(parseCron('5-1 * * * *')).toMatchObject({ ok: false, error: expect.stringMatching(/backwards/) });
+    expect(parseCron('* * * FOO *')).toMatchObject({ ok: false, error: expect.stringMatching(/isn’t a valid month/) });
+    expect(parseCron('0 9 * * 1-5').ok).toBe(true);
   });
 });
 

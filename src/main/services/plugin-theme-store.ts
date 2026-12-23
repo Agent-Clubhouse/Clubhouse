@@ -17,14 +17,10 @@ export interface PluginThemeSummary {
 }
 
 let pluginThemes: PluginThemeSummary[] = [];
-const listeners = new Set<() => void>();
 
 /** Replace the full set of plugin-contributed themes. Called from IPC handler. */
 export function syncPluginThemes(themes: PluginThemeSummary[]): void {
   pluginThemes = themes;
-  for (const listener of listeners) {
-    listener();
-  }
 }
 
 /** Get the current list of plugin-contributed theme summaries. */
@@ -32,14 +28,7 @@ export function getPluginThemes(): PluginThemeSummary[] {
   return pluginThemes;
 }
 
-/** Subscribe to changes. Returns a dispose function. */
-export function onPluginThemesChange(callback: () => void): { dispose: () => void } {
-  listeners.add(callback);
-  return { dispose: () => listeners.delete(callback) };
-}
-
 /** Reset store state — useful for testing. */
 export function _reset(): void {
   pluginThemes = [];
-  listeners.clear();
 }

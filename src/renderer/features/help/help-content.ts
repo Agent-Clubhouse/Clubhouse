@@ -153,9 +153,6 @@ export const HELP_SECTIONS: HelpSection[] = [
   },
 ];
 
-/** Older name for HELP_SECTIONS, still imported outside this folder. */
-export const CHROME_HELP_SECTIONS = HELP_SECTIONS;
-
 /** The built-in sections. */
 export function getHelpSections(): HelpSection[] {
   return HELP_SECTIONS;

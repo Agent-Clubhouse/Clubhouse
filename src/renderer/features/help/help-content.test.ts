@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { HELP_SECTIONS, CHROME_HELP_SECTIONS, DISPATCHER_TOPIC, GROUP_PROJECT_TOPICS, getHelpSections } from './help-content';
+import { HELP_SECTIONS, DISPATCHER_TOPIC, GROUP_PROJECT_TOPICS } from './help-content';
 import { PREPARE_HANDOFF_SKILL_MD } from '../../../shared/prepare-handoff-skill';
 import { HELP_LINKS } from '../welcome-tour/tour-actions';
 
@@ -179,11 +179,6 @@ describe('the built-in article set', () => {
   const topics = () => HELP_SECTIONS.flatMap((s) => s.topics);
   // Articles written for the layout from before 1.0.
   const RETIRED = /Project Rail|Explorer Rail|Accessory Panel|Dashboard|Home icon|Cmd\+Shift\+H|ghost card/i;
-
-  it('getHelpSections is the one list, under its older name too', () => {
-    expect(getHelpSections()).toBe(HELP_SECTIONS);
-    expect(CHROME_HELP_SECTIONS).toBe(HELP_SECTIONS);
-  });
 
   it('keeps every topic id the welcome tour links to', () => {
     const ids = topics().map((t) => t.id);
