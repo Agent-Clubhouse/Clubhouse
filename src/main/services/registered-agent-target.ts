@@ -1,9 +1,9 @@
-/** Registered ordinary agent target. No instruction capability, provider probe or fallback path. */
+/** Registered ordinary agent target. No provider probe or fallback path. */
 import * as path from 'path';
 import * as fs from 'fs';
 import { isDeepStrictEqual } from 'util';
 import type { DurableAgentConfig } from '../../shared/types';
-import type { OrchestratorConventions } from '../orchestrators/types';
+import type { OrchestratorConventions, OrchestratorProvider } from '../orchestrators/types';
 import { peekProjectsChecked, projectRegistryMutationState } from './project-store';
 import { peekCachedDurableConfig, peekDurableConfigsChecked, readDurableRegistrationLease } from './agent-config';
 import { captureReadOnlyAgentTargetWitness } from './read-only-agent-target-witness';
@@ -15,8 +15,10 @@ export interface RegisteredAgentTargetKind {
   prefix: string;
   /** Why this agent can't be a target of this kind, if it can't. */
   refuseAgent?(agent: DurableAgentConfig): string | undefined;
+  /** Why the folder the agent works in can't be used, if it can't. */
+  refuseRoot?(root: string): string | undefined;
   /** Why this provider can't, if it can't. */
-  refuseProvider?(providerId: string, conventions: OrchestratorConventions): string | undefined;
+  refuseProvider?(provider: OrchestratorProvider): string | undefined;
   /** The provider conventions that must stay as they were read. */
   conventions(all: OrchestratorConventions): unknown;
 }
@@ -32,13 +34,14 @@ export async function captureRegisteredAgentTarget(kind: RegisteredAgentTargetKi
   const refusedAgent = kind.refuseAgent?.(rows[0]); if (refusedAgent) return fail(refusedAgent);
   const agent = structuredClone(rows[0]);
   if (agent.worktreePath !== undefined && (typeof agent.worktreePath !== 'string' || !path.isAbsolute(agent.worktreePath))) return fail();
-  const root = agent.worktreePath ?? project.path, anchor = fs.realpathSync(root), rootStat = fs.lstatSync(anchor, { bigint: true });
+  const root = agent.worktreePath ?? project.path, refusedRoot = kind.refuseRoot?.(root); if (refusedRoot) return fail(refusedRoot);
+  const anchor = fs.realpathSync(root), rootStat = fs.lstatSync(anchor, { bigint: true });
   if (!rootStat.isDirectory()) return fail();
   const witness = captureReadOnlyAgentTargetWitness({ project, agent }), selected = captureDisplayProvider({ project, agent });
   if (selected.selection.state !== 'ok' || !selected.provider) return fail();
   const provider = await resolveOrchestrator(project.path, agent.orchestrator);
   if (provider !== selected.provider || provider.id !== selected.selection.value) return fail();
-  const refusedProvider = kind.refuseProvider?.(provider.id, provider.conventions); if (refusedProvider) return fail(refusedProvider);
+  const refusedProvider = kind.refuseProvider?.(provider); if (refusedProvider) return fail(refusedProvider);
   const conventions = JSON.stringify(kind.conventions(provider.conventions));
   const registration = await readDurableRegistrationLease(project.path, agent.id, agent.createdAt); if (!registration) return fail();
   let active = true;

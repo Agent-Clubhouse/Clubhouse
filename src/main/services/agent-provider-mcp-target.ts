@@ -7,7 +7,7 @@ export async function captureAgentProviderMcpTarget(projectPath: string, agentId
   const target = await captureRegisteredAgentTarget({
     prefix: 'agent_provider_mcp',
     refuseAgent: agent => agent.managed !== undefined ? 'managed' : undefined,
-    refuseProvider: (id, conventions) => {
+    refuseProvider: ({ id, conventions }) => {
       const supported = providerDescriptor(id)?.providerLocalMcpFile;
       return !supported || conventions.mcpConfigFile !== supported.relative
         || (supported.format === 'toml' ? conventions.settingsFormat !== supported.format
