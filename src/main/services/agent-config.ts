@@ -131,6 +131,13 @@ interface CacheEntry {
   partial?: boolean;
 }
 
+function newCacheEntry(agents: DurableAgentConfig[], diskSnapshot: string, dirty: boolean): CacheEntry {
+  return {
+    agents, diskSnapshot, agentsById: buildAgentsById(agents), dirty,
+    revision: 0, flushTimer: null, pendingFlush: null, flushFailures: 0, flushBarriers: 0,
+  };
+}
+
 /** Track acceptance, including explicit same-value local saves. Retirement never infers ownership from values. */
 function recordAgentFieldWriters(entry: CacheEntry, mutation?: AgentPersistenceMutation, written?: { agentId: string; fields: readonly string[] }, remote?: SettingsCommitPrecondition): void {
   if (!entry.fieldOwnership && !mutation && !remote) {
@@ -1210,17 +1217,9 @@ async function readAgents(projectPath: string, verified?: VerifiedRecords): Prom
     const reassignment = reassignForeignAgentIds(projectPath, identity, diskAgents);
     const agents = reassignment?.agents ?? diskAgents;
     entry = {
-      agents,
-      // What is on disk, so a reassignment is a pending local change that the
-      // flush persists (and merges, if needed).
-      diskSnapshot: JSON.stringify(diskAgents),
-      agentsById: buildAgentsById(agents),
-      dirty: false,
-      revision: 0,
-      flushTimer: null,
-      pendingFlush: null,
-      flushFailures: 0,
-      flushBarriers: 0,
+      // The snapshot is what is on disk, so a reassignment is a pending local
+      // change that the flush persists (and merges, if needed).
+      ...newCacheEntry(agents, JSON.stringify(diskAgents), false),
       identity,
       ...(disk.unfiled && { unfiled: true }),
       ...(disk.uncertain && { partial: true }),
@@ -1285,17 +1284,7 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
     }
   }
   if (!entry) {
-    entry = {
-      agents,
-      diskSnapshot: baseline!.diskSnapshot,
-      agentsById: buildAgentsById(agents),
-      dirty: true,
-      revision: 0,
-      flushTimer: null,
-      pendingFlush: null,
-      flushFailures: 0,
-      flushBarriers: 0,
-    };
+    entry = newCacheEntry(agents, baseline!.diskSnapshot, true);
     configCache.set(projectPath, entry);
   } else {
     // Log when agent count decreases — this is the signal for data loss
@@ -3569,16 +3558,7 @@ async function runDurableCreation(
     }
     const reason = errorText(err);
     if (options.keepFailedRecord) {
-      const failed = await mutateAgentRecord(projectPath, id, (agent) => {
-        // The worktree and any branch Clubhouse made are gone; a later delete must not touch anything.
-        delete agent.worktreePath;
-        delete agent.branch;
-        delete agent.branchOwned;
-        delete agent.branchStartSha;
-        delete agent.createdFromCommit;
-        const { owner: _owner, heartbeatAt: _beat, folderOwned: _folder, ...rest } = agent.creation ?? { startedAt: initial.createdAt, state: 'failed' as const };
-        agent.creation = { ...rest, state: 'failed', stage: 'failed', reason };
-      }, { flush: true });
+      const failed = await mutateAgentRecord(projectPath, id, (agent) => markCreationFailed(agent, reason), { flush: true });
       emit('failed', failed ?? undefined, reason);
     } else {
       await removeAgentRecord(projectPath, id);
@@ -3589,6 +3569,17 @@ async function runDurableCreation(
   } finally {
     clearInterval(heartbeat);
   }
+}
+
+/** The worktree and any branch Clubhouse made are gone; a later delete must not touch anything. */
+function markCreationFailed(agent: DurableAgentConfig, reason: string): void {
+  delete agent.worktreePath;
+  delete agent.branch;
+  delete agent.branchOwned;
+  delete agent.branchStartSha;
+  delete agent.createdFromCommit;
+  const { owner: _owner, heartbeatAt: _beat, folderOwned: _folder, ...rest } = agent.creation ?? { startedAt: agent.createdAt, state: 'failed' as const };
+  agent.creation = { ...rest, state: 'failed', stage: 'failed', reason };
 }
 
 /**
@@ -3685,14 +3676,7 @@ export async function recoverInterruptedCreations(projectPath: string): Promise<
       branchStartSha: agent.branchStartSha,
     });
     const updated = await mutateAgentRecord(projectPath, id, (record) => {
-      if (!isInterruptedCreation(record) || !record.creation) return;
-      delete record.worktreePath;
-      delete record.branch;
-      delete record.branchOwned;
-      delete record.branchStartSha;
-      delete record.createdFromCommit;
-      const { owner: _owner, heartbeatAt: _beat, folderOwned: _folder, ...rest } = record.creation;
-      record.creation = { ...rest, state: 'failed', stage: 'failed', reason: INTERRUPTED_CREATION_REASON };
+      if (isInterruptedCreation(record) && record.creation) markCreationFailed(record, INTERRUPTED_CREATION_REASON);
     }, { flush: true });
     if (updated?.creation?.state === 'failed' && updated.creation.reason === INTERRUPTED_CREATION_REASON) {
       recovered.push(id);
@@ -4044,7 +4028,8 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
   };
 }
 
-async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: string): Promise<DeleteResult> {
+/** The worktree a delete has to save first. With nothing to save, the agent is deleted here and the result comes back instead. */
+async function worktreeToSave(projectPath: string, agentId: string): Promise<DeleteResult | { agent: DurableAgentConfig; wt: string }> {
   // Mid-create there is no finished worktree to save; deleting cancels the creation (#2226).
   if (isDurableCreationActive(agentId)) {
     await deleteDurable(projectPath, agentId);
@@ -4059,6 +4044,13 @@ async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: str
     await deleteDurable(projectPath, agentId);
     return { ok: true, message: 'Deleted (no worktree)' };
   }
+  return { agent, wt };
+}
+
+async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: string): Promise<DeleteResult> {
+  const target = await worktreeToSave(projectPath, agentId);
+  if ('ok' in target) return target;
+  const { agent, wt } = target;
 
   let saved: SavedBeforeDelete;
   try {
@@ -4090,20 +4082,9 @@ export function cleanupBranchFor(agent: Pick<DurableAgentConfig, 'id' | 'name' |
 }
 
 async function deleteWithCleanupBranchGuardedInner(projectPath: string, agentId: string): Promise<DeleteResult> {
-  // Mid-create there is no finished worktree to save; deleting cancels the creation (#2226).
-  if (isDurableCreationActive(agentId)) {
-    await deleteDurable(projectPath, agentId);
-    return { ok: true, message: 'Creation cancelled' };
-  }
-  const { agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
-  if (!agent) return { ok: false, message: 'Agent not found' };
-
-  const wt = agent.worktreePath;
-  if (!wt) {
-    await deleteDurable(projectPath, agentId);
-    return { ok: true, message: 'Deleted (no worktree)' };
-  }
+  const target = await worktreeToSave(projectPath, agentId);
+  if ('ok' in target) return target;
+  const { agent, wt } = target;
 
   const cleanupBranch = cleanupBranchFor(agent);
 
