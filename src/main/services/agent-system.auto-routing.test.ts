@@ -72,7 +72,6 @@ vi.mock('./provider-profiles-removed', () => ({ removedProfileStateDirs: vi.fn(a
 vi.mock('./agent-config', () => ({
   initializeDurableProject: vi.fn(async () => {}),
   getSessionHistory: vi.fn(async () => []),
-  removeSessionEntries: vi.fn(async () => {}),
   getDurableConfig: vi.fn(async () => M.durableConfig),
   peekCachedDurableConfig: () => M.durableConfig,
   addSessionEntry: vi.fn(async () => {}),

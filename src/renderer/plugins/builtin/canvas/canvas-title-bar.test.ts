@@ -3,8 +3,6 @@ import { buildProjectContext } from './CanvasView';
 import type { CanvasView } from './canvas-types';
 import type { ProjectInfo } from '../../../../shared/plugin-types';
 
-// ── formatViewType ──────────────────────────────────────────────────
-
 // ── buildProjectContext ─────────────────────────────────────────────
 
 const projects: ProjectInfo[] = [

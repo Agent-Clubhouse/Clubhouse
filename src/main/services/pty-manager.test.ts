@@ -274,7 +274,7 @@ describe('pty-manager', () => {
     });
   });
 
-  describe('getSerializedBuffer', () => {
+  describe('the headless screen', () => {
     it('reports idle read from the screen of agy where it has no hooks (#4634)', async () => {
       const id = 'agy-screen-agent';
       const platform = process.platform;

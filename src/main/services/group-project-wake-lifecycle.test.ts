@@ -54,7 +54,7 @@ vi.mock('./agent-config', () => ({
   updateDurableConfig: async () => undefined,
 }));
 vi.mock('./provider-move-bootstrap', () => ({
-  buildProviderMoveBootstrap: vi.fn(), formatPreservedQueueChunk: vi.fn(), formatPreservedQueuePrompt: vi.fn(),
+  buildProviderMoveBootstrap: vi.fn(), formatPreservedQueueChunk: vi.fn(),
   savePreservedQueue: vi.fn(), readPreservedQueue: async () => [], removePreservedQueueMessages: vi.fn(), clearPreservedQueue: vi.fn(),
 }));
 vi.mock('./project-store', () => ({ list: async () => [{ path: '/p' }] }));

@@ -2255,25 +2255,19 @@ export async function listSessions(
 
   // Add Clubhouse-only sessions (not found by provider), except ones the
   // CLI's store says don't exist: those were saved by earlier builds that
-  // recorded made-up or wrong ids (#2086, #2156). They're pruned from history.
-  const missing: string[] = [];
+  // recorded made-up or wrong ids (#2086, #2156), or are in the store of a
+  // removed provider profile (#2749). They stay in the saved history: listing
+  // a sleeping agent's sessions never rewrites it.
   for (const s of clubhouseHistory) {
     if (merged.has(s.sessionId)) continue;
-    // Another CLI's session: not this one's to offer, and not missing either (#2593).
+    // Another CLI's session: not this one's to offer (#2593).
     if (s.orchestrator && s.orchestrator !== provider.id) continue;
     if (isSessionCapable(provider) && provider.hasSession) {
       const has = await provider.hasSession(s.sessionId).catch((): undefined => undefined);
-      if (has === false) {
-        // Saved under a removed provider profile's own store (#2749): not offered, since it can't
-        // resume from here, but never pruned.
-        if (!(await inRemovedProfileStore(provider, s.sessionId))) missing.push(s.sessionId);
-        continue;
-      }
+      if (has === false) continue;
     }
     merged.set(s.sessionId, s);
   }
-  // Listing a sleeping agent's sessions is passive. Missing provider sessions
-  // are hidden above, without rewriting (or recovering) durable storage.
 
   // Sort by most recently active. A quarantined session (#3240) is listed, marked: choosing it starts fresh.
   const quarantined = new Set(config.quarantinedSessionIds ?? []);

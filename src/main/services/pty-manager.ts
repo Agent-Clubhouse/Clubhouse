@@ -479,7 +479,8 @@ export function getLastActivity(agentId: string): number | null {
 }
 
 /**
- * `getSerializedBuffer` for Annex controllers, with the output seq it
+ * The serialized screen (escape sequences applied) or, without a headless
+ * mirror, the raw buffer, for Annex controllers. With the output seq it
  * includes (live `pty:data` up to `seq` is already in `data`) and the PTY's
  * size. Waits for the headless mirror to parse everything fed so far.
  */

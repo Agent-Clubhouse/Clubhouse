@@ -92,7 +92,6 @@ const mockGetDurableConfig = vi.fn((..._args: unknown[]) => null);
 const mockAddSessionEntry = vi.fn();
 const mockUpdateSessionId = vi.fn(async (..._args: unknown[]) => {});
 const mockGetSessionHistory = vi.fn(async (): Promise<Array<{ sessionId: string; startedAt: string; lastActiveAt: string }>> => []);
-const mockRemoveSessionEntries = vi.fn(async (..._args: unknown[]) => {});
 const mockContextWindowForLaunch = vi.fn();
 vi.mock('./context-window', () => ({
   contextWindowForLaunch: (...args: unknown[]) => mockContextWindowForLaunch(...args),
@@ -105,7 +104,6 @@ vi.mock('./provider-profiles-removed', () => ({ removedProfileStateDirs: (id: st
 vi.mock('./agent-config', () => ({
   initializeDurableProject: vi.fn(async () => {}),
   getSessionHistory: (...args: unknown[]) => mockGetSessionHistory(...(args as [])),
-  removeSessionEntries: (...args: unknown[]) => mockRemoveSessionEntries(...(args as [])),
   getDurableConfig: (...args: unknown[]) => mockGetDurableConfig(...args),
   peekCachedDurableConfig: () => mockGetDurableConfig(),
   addSessionEntry: (...args: unknown[]) => mockAddSessionEntry(...args),

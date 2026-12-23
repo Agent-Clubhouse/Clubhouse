@@ -106,7 +106,6 @@ const mockGetDurableConfig = vi.fn(() => null);
 const mockAddSessionEntry = vi.fn();
 const mockUpdateSessionId = vi.fn(async () => {});
 const mockGetSessionHistory = vi.fn(async (): Promise<Array<{ sessionId: string; startedAt: string; lastActiveAt: string }>> => []);
-const mockRemoveSessionEntries = vi.fn(async () => {});
 const mockContextWindowForLaunch = vi.fn();
 vi.mock('./context-window', () => ({
   contextWindowForLaunch: (...args: unknown[]) => mockContextWindowForLaunch(...args),
@@ -119,7 +118,6 @@ vi.mock('./provider-profiles-removed', () => ({ removedProfileStateDirs: (id: st
 vi.mock('./agent-config', () => ({
   initializeDurableProject: vi.fn(async () => {}),
   getSessionHistory: (...args: unknown[]) => mockGetSessionHistory(...(args as [])),
-  removeSessionEntries: (...args: unknown[]) => mockRemoveSessionEntries(...(args as [])),
   getDurableConfig: (...args: unknown[]) => mockGetDurableConfig(...args),
   peekCachedDurableConfig: () => mockGetDurableConfig(),
   addSessionEntry: (...args: unknown[]) => mockAddSessionEntry(...args),
@@ -5000,23 +4998,19 @@ describe('listSessions: saved ids the CLI store lacks (#2156)', () => {
     const sessions = await listSessions('/project', 'durable_cp', 'codex-cli');
 
     expect(sessions.map((s) => s.sessionId).sort()).toEqual(['real-1', 'unknown-1']);
-    expect(mockRemoveSessionEntries).not.toHaveBeenCalled();
   });
 
-  it('prunes nothing when the store can\'t tell (no store where it looked)', async () => {
+  it('lists every entry when the store can\'t tell (no store where it looked)', async () => {
     sessionCapable(mockCodexProvider);
-    mockRemoveSessionEntries.mockClear();
     mockGetDurableConfig.mockResolvedValue({ id: 'durable_cp', orchestrator: 'codex-cli' });
     mockGetSessionHistory.mockResolvedValue([entry('a-1'), entry('b-1')]);
     (mockCodexProvider as Record<string, unknown>).hasSession = vi.fn(async () => undefined);
     const sessions = await listSessions('/project', 'durable_cp', 'codex-cli');
     expect(sessions.map((s) => s.sessionId).sort()).toEqual(['a-1', 'b-1']);
-    expect(mockRemoveSessionEntries).not.toHaveBeenCalled();
   });
 
-  it('leaves another CLI\'s sessions out without pruning them, whether or not this CLI has a store (#2593)', async () => {
+  it('leaves another CLI\'s sessions out, whether or not this CLI has a store (#2593)', async () => {
     sessionCapable(mockCodexProvider);
-    mockRemoveSessionEntries.mockClear();
     mockGetDurableConfig.mockResolvedValue({ id: 'durable_cp', orchestrator: 'codex-cli' });
     mockGetSessionHistory.mockResolvedValue([{ ...entry('claude-1'), orchestrator: 'claude-code' }, { ...entry('codex-1'), orchestrator: 'codex-cli' }]);
     (mockCodexProvider as Record<string, unknown>).hasSession = vi.fn(async (id: string) => id === 'codex-1');
@@ -5024,52 +5018,15 @@ describe('listSessions: saved ids the CLI store lacks (#2156)', () => {
     const sessions = await listSessions('/project', 'durable_cp', 'codex-cli');
 
     expect(sessions.map((s) => s.sessionId)).toEqual(['codex-1']);
-    expect(mockRemoveSessionEntries).not.toHaveBeenCalled();
   });
 
-  it('hides unavailable entries without pruning saved history, including removed provider profiles (#2749)', async () => {
+  it('lists every entry that exists', async () => {
     sessionCapable(mockCodexProvider);
-    mockRemoveSessionEntries.mockClear();
-    mockGetDurableConfig.mockResolvedValue({ id: 'durable_cp', orchestrator: 'codex-cli' });
-    mockGetSessionHistory.mockResolvedValue([entry('old-profile-1'), entry('dead-1'), entry('real-1')]);
-    (mockCodexProvider as Record<string, unknown>).hasSession = vi.fn(async (id: string) => id === 'real-1');
-    const inStore = vi.fn(async (id: string, dir: string) => dir === '/old/codex-home' && id === 'old-profile-1');
-    (mockCodexProvider as Record<string, unknown>).hasSessionInStore = inStore;
-    mockRemovedProfileStateDirs.mockResolvedValue(['/old/codex-home']);
-    try {
-      const sessions = await listSessions('/project', 'durable_cp', 'codex-cli');
-      expect(sessions.map((s) => s.sessionId)).toEqual(['real-1']);
-      expect(mockRemoveSessionEntries).not.toHaveBeenCalled();
-      expect(mockRemovedProfileStateDirs).toHaveBeenCalledWith('codex-cli');
-    } finally {
-      mockRemovedProfileStateDirs.mockResolvedValue([]);
-    }
-  });
-
-  it('keeps an entry when a removed profile\'s store can\'t be read (#2749)', async () => {
-    sessionCapable(mockCodexProvider);
-    mockRemoveSessionEntries.mockClear();
-    mockGetDurableConfig.mockResolvedValue({ id: 'durable_cp', orchestrator: 'codex-cli' });
-    mockGetSessionHistory.mockResolvedValue([entry('old-profile-1')]);
-    (mockCodexProvider as Record<string, unknown>).hasSession = vi.fn(async () => false);
-    (mockCodexProvider as Record<string, unknown>).hasSessionInStore = vi.fn(async () => undefined);
-    mockRemovedProfileStateDirs.mockResolvedValue(['/old/codex-home']);
-    try {
-      await listSessions('/project', 'durable_cp', 'codex-cli');
-      expect(mockRemoveSessionEntries).not.toHaveBeenCalled();
-    } finally {
-      mockRemovedProfileStateDirs.mockResolvedValue([]);
-    }
-  });
-
-  it('prunes nothing when every entry exists', async () => {
-    sessionCapable(mockCodexProvider);
-    mockRemoveSessionEntries.mockClear();
     mockGetDurableConfig.mockResolvedValue({ id: 'durable_cp', orchestrator: 'codex-cli' });
     mockGetSessionHistory.mockResolvedValue([entry('real-1')]);
     (mockCodexProvider as Record<string, unknown>).hasSession = vi.fn(async () => true);
-    await listSessions('/project', 'durable_cp', 'codex-cli');
-    expect(mockRemoveSessionEntries).not.toHaveBeenCalled();
+    const sessions = await listSessions('/project', 'durable_cp', 'codex-cli');
+    expect(sessions.map((s) => s.sessionId)).toEqual(['real-1']);
   });
 });
 

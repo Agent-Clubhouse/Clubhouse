@@ -379,7 +379,7 @@ describe('applyUpdate persistence resilience (A5 & A7)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// getStatus / dismissUpdate
+// getStatus
 // ---------------------------------------------------------------------------
 
 describe('getStatus', () => {
