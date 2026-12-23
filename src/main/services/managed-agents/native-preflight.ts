@@ -240,17 +240,18 @@ function nestedTooDeep(node: AST.TOMLContentNode, depth = 0): boolean {
 /** Every top-level key and table name, or why the text isn't valid TOML 1.0. Anything the parser can't read is refused. */
 export function scanTomlRootKeys(raw: string): TomlScanResult {
   // TOML has no lone carriage return, but the parser ends a line there, so a comment could hide what follows.
-  if (/\r(?!\n)/.test(raw)) return { ok: false, reason: 'carriage return without a line feed' };
+  if (LONE_CARRIAGE_RETURN.test(raw)) return { ok: false, reason: 'carriage return without a line feed' };
   try {
     const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-    const rows = parseTOML(text, { tomlVersion: '1.0.0' }).body[0].body;
+    // The line feed: without one, the parser drops what follows a date and a space at the very end.
+    const rows = parseTOML(`${text}\n`, { tomlVersion: '1.0.0' }).body[0].body;
     if (rows.flatMap((row) => (row.type === 'TOMLTable' ? row.body : [row])).some(({ value }) => nestedTooDeep(value))) {
       return { ok: false, reason: 'TOML nesting limit exceeded' };
     }
     return { ok: true, rootKeys: [...new Set(rows.map(({ key: { keys: [first] } }) => (first.type === 'TOMLBare' ? first.name : first.value)))] };
   } catch (err) {
     // telemetry-exempt: the reason is part of the start refusal
-    return { ok: false, reason: errorText(err) };
+    return { ok: false, reason: err instanceof RangeError ? 'too long a string or too deeply nested to check' : errorText(err) };
   }
 }
 
