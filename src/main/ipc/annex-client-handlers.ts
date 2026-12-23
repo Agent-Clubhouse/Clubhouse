@@ -3,7 +3,6 @@ import { AGENT_INSTRUCTIONS } from '../../shared/remote-agent-instructions';
 import { AGENT_PERMISSIONS } from '../../shared/remote-agent-permissions';
 import { AGENT_PROVIDER_MCP } from '../../shared/remote-agent-provider-mcp';
 import { AGENT_PROVIDER_SKILLS } from '../../shared/remote-agent-provider-skills';
-import { bindOperationIpc } from '../../shared/annex-operation-binding';
 import { isRemoteHookRequest, type RemoteHookRequest } from '../../shared/remote-managed-hooks';
 import { isLocalManagedMcpChange } from '../../shared/remote-managed-mcps';
 import { isLocalManagedSkillChange } from '../../shared/remote-managed-payloads';
@@ -596,7 +595,7 @@ export function registerAnnexClientHandlers(): void {
       if (mode !== 'allow' && mode !== 'ask' && mode !== 'off') throw new Error('Mode must be allow, ask or off.');
       return annexClient.requestGroupProjectSetRole(satelliteId, groupProjectId, agentId, role, mode, revision, humanRoleWindow(event));
     });
-  bindOperationIpc<Parameters<typeof ipcMain.handle>[1]>('host-availability', (channel, handler) => ipcMain.handle(channel, handler), withHostSender((event, rawTarget: unknown, rawChange?: unknown) =>
+  ipcMain.handle(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, withHostSender((event, rawTarget: unknown, rawChange?: unknown) =>
     whileWindowIsOpen(event as Electron.IpcMainInvokeEvent, 'availability_human_window_required', async (signal, current) => {
       const target = parseHostAvailabilityTarget(rawTarget);
       const change = rawChange === undefined ? undefined : parseHostAvailabilityChange(rawChange);
@@ -607,7 +606,7 @@ export function registerAnnexClientHandlers(): void {
       current();
       if (change) return withSettingsSurface('ui', undefined, () => host.changeHostAvailability(change, current));
       const result = host.hostAvailability.read(); current(); return result;
-    }), IPC.ANNEX_CLIENT.HOST_AVAILABILITY), IPC.ANNEX_CLIENT.HOST_AVAILABILITY);
+    }), IPC.ANNEX_CLIENT.HOST_AVAILABILITY));
 
   ipcMain.handle(IPC.ANNEX_CLIENT.STARTUP_STATUS, withHostSender(async (event, fingerprint: unknown) => {
     if (typeof fingerprint !== 'string' || !fingerprint || fingerprint.length > 256) throw new Error('invalid_startup_target');

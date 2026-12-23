@@ -1,4 +1,3 @@
-import { parseAnnexContractRange, type AnnexContractRange } from './annex-operations-contract';
 import { parseSnapshotVersions, type SnapshotVersions } from './annex-snapshot-protocol';
 import { parseAnnexClientInfo, type AnnexClientInfo } from './annex-client-info';
 import { isRecord } from './records';
@@ -26,6 +25,36 @@ import { isRecord } from './records';
  */
 
 export const CONTROL_PROTOCOL_VERSION = 1;
+
+/**
+ * What two paired computers agree they can send each other, sent as a range in the control `hello`.
+ * They use the highest version both have; with none in common the link closes. Keep the version
+ * before in the minimum when this one advances, so computers can update one at a time (#4012).
+ */
+export const ANNEX_CONTRACT_VERSION = 1;
+export const ANNEX_CONTRACT_MIN_VERSION = 1;
+export interface AnnexContractRange { min: number; max: number }
+export const ANNEX_CONTRACT_RANGE: Readonly<AnnexContractRange> = {
+  min: ANNEX_CONTRACT_MIN_VERSION, max: ANNEX_CONTRACT_VERSION,
+};
+
+export function parseAnnexContractRange(raw: unknown): AnnexContractRange | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+  const keys = Object.keys(value);
+  if (keys.length !== 2 || !Object.prototype.hasOwnProperty.call(value, 'min')
+    || !Object.prototype.hasOwnProperty.call(value, 'max')) return null;
+  if (!Number.isInteger(value.min) || !Number.isInteger(value.max)
+    || (value.min as number) < 1 || (value.max as number) < (value.min as number) || (value.max as number) > 10000) return null;
+  return { min: value.min as number, max: value.max as number };
+}
+
+/** Highest shared version. Missing remote range is legacy: keep feature/probe negotiation. */
+export function negotiateAnnexContractVersion(local: AnnexContractRange, remote?: AnnexContractRange): number | null {
+  if (!remote) return null;
+  const a = parseAnnexContractRange(local), b = parseAnnexContractRange(remote);
+  return a && b && Math.max(a.min, b.min) <= Math.min(a.max, b.max) ? Math.min(a.max, b.max) : null;
+}
 
 /** The WebSocket path on the main TLS port. */
 export const CONTROL_CHANNEL_PATH = '/control';

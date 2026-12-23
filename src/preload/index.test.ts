@@ -86,6 +86,15 @@ describe('preload IPC bridge', () => {
     expect(invoke).toHaveBeenLastCalledWith('mcp-binding:connect-across-machines', 'agent', 'other@host', { twoWay: false });
   });
 
+  it('reads host availability with only a target, and changes it on the same channel', async () => {
+    const target = { kind: 'remote' as const, fingerprint: 'host' };
+    const change = { version: 1 as const, expectedRevision: 'a'.repeat(64), key: 'keepAwake' as const, value: true };
+    await api.annexClient.hostAvailability(target);
+    expect(invoke).toHaveBeenLastCalledWith('annex-client:host-availability', target);
+    await api.annexClient.changeHostAvailability(target, change);
+    expect(invoke).toHaveBeenLastCalledWith('annex-client:host-availability', target, change);
+  });
+
   it('forwards checkpoint read, review, submit and status without hiding host refusal', async () => {
     const target = { projectId: 'project', agentId: 'agent' };
     const change = { target, revision: 'a'.repeat(64), action: 'revert' as const };

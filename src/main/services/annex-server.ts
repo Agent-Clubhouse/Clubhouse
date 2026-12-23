@@ -1,5 +1,3 @@
-import { deriveOperationRouteRows, hostOperationRoutes, type HostOperationAction, deriveOperationCurrent, operationControllerRefused, operationRequestMaxBytes, operationRefusalStatus } from '../../shared/annex-operation-binding';
-import type { AnnexOperationDefinition } from '../../shared/annex-operations-contract';
 import { PluginHookRemote } from './managed-agents/plugin-hook-remote';
 import { isRemoteHookRequest, HOOK_REMOTE_LIMITS } from '../../shared/remote-managed-hooks';
 import { providerSessionHistory } from '../../shared/providers/descriptors';
@@ -382,7 +380,7 @@ import { DELETE_PATCH_CAPABILITY, DELETE_PATCH_COMMAND_MAX_BYTES } from '../../s
 import { DeletePatchReceiptDispatcher, DeletePatchReceiptError, deletePatchExecutorEnabled } from './delete-patch-receipt';
 import { AGENT_ICON_ERROR_PREFIX, AGENT_ICON_LIMITS } from '../../shared/remote-agent-icon';
 import { FOLDER_SETTING_ERROR_PREFIX, FOLDER_SETTING_LIMITS } from '../../shared/remote-folder-setting';
-import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
+import { HOST_OPERATION_LIMITS, hostOperationRoutes, type HostOperationAction } from '../../shared/remote-host-operation';
 import { AnnexStreamScopes, AnnexStreamScopeError } from './annex-stream-scope';
 import { ANNEX_STREAM_SCOPE_FRAME, ANNEX_STREAM_SCOPE_FEATURE } from '../../shared/annex-stream-scope';
 import { createTerminalDropHost } from './annex-terminal-file-drops';
@@ -5225,35 +5223,36 @@ async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, match: Reg
   }
 }
 
-async function handleHostAvailabilityRoute(ctx: AnnexRouteContext, operation: AnnexOperationDefinition): Promise<void> {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  if (operationControllerRefused(operation, ctx.requireMtls, () => ctx.req.resume())) return;
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const current = deriveOperationCurrent(operation,
-    () => !!server && tlsServer === server && serverGeneration === generation && pairing.current()
-      && !ctx.res.destroyed && !ctx.req.socket?.destroyed && reverseRequestLive(ctx.req),
-    () => ctx.reauthorize().ok,
-    () => new HostAvailabilityError('availability_authorization_changed'));
+const HOST_AVAILABILITY_STATUS: Record<HostAvailabilityError['code'], number> = {
+  invalid_availability_change: 400,
+  availability_authorization_changed: 403,
+  availability_changed: 409,
+  availability_unreadable: 409,
+  availability_outcome_unknown: 409,
+  availability_unsupported: 422,
+};
+async function handleHostAvailabilityRoute(ctx: AnnexRouteContext): Promise<void> {
+  if (privateRequestRefused(ctx)) return;
+  const caller = callerOf(ctx), { principal } = caller, current = caller.whileWaiting(() => new HostAvailabilityError('availability_authorization_changed'));
   const refuse = (error: unknown) => {
     if (ctx.res.destroyed || ctx.res.writableEnded) return;
-    const code = error instanceof HostAvailabilityError ? error.code : 'availability_unconfirmed';
-    sendJson(ctx.res, operationRefusalStatus(operation, code), { error: code });
+    if (error instanceof HostAvailabilityError) sendJson(ctx.res, HOST_AVAILABILITY_STATUS[error.code], { error: error.code });
+    else sendJson(ctx.res, 500, { error: 'availability_unconfirmed' });
   };
   try {
     current();
     const host = await import('./host-availability-host');
     current();
-    if (!operation.request) { const view = host.hostAvailability.read(); current(); sendJson(ctx.res, operation.response.status, view); return; }
+    if (ctx.method === 'GET') { const view = host.hostAvailability.read(); current(); sendJson(ctx.res, 200, view); return; }
     readJsonBody(ctx, async body => {
       try {
         current();
         const peer = findPairedPeer(principal.fingerprint)!;
         const result = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () => host.changeHostAvailability(body, current));
         current();
-        sendJson(ctx.res, operation.response.status, result);
+        sendJson(ctx.res, 200, result);
       } catch (error) { refuse(error); }
-    }, operationRequestMaxBytes(operation));
+    });
   } catch (error) { refuse(error); }
 }
 
@@ -8933,7 +8932,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/(settings)$/, handler: handleProjectManagementRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
-  ...deriveOperationRouteRows('host-availability', handleHostAvailabilityRoute),
+  { method: 'GET', pattern: /^\/api\/v1\/app\/availability$/, handler: handleHostAvailabilityRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/availability$/, handler: handleHostAvailabilityRoute },
   { method: 'GET', pattern: /^\/api\/v1\/relationships\/capabilities$/, handler: (ctx, match) => handleRelationshipsRoute(ctx, 'capabilities', match) },
   { method: 'GET', pattern: /^\/api\/v1\/relationships\/view(\?.*)?$/, handler: (ctx, match) => handleRelationshipsRoute(ctx, 'view', match) },
   { method: 'POST', pattern: /^\/api\/v1\/relationships\/admission$/, handler: (ctx, match) => handleRelationshipsRoute(ctx, 'admit', match) },
