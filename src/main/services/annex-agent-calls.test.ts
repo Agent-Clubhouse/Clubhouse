@@ -1548,6 +1548,17 @@ describe('durable receipts and crash boundaries (#3334)', () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
+  it.each([['get_status', false], ['read_output', false], ['send_message', true]])('keeps back what %s found when the connection ends while it runs, but not that a message went in (#4598)', async (tool, kept) => {
+    await setConnectionLink(inbound.from, inbound.to, true);
+    restart({ runTool: async () => {
+      await setConnectionLink(inbound.from, inbound.to, false);
+      return ok('PRIVATE-OUTPUT');
+    } });
+    const answer = await receiveAgentCall(OTHER, call({ tool, callId: `ended-during-${tool}` }), now);
+    expect(answer).toMatchObject({ delivery: kept ? { state: 'delivered' } : { state: 'refused', reason: 'authorization_revoked' } });
+    expect(JSON.stringify(answer).includes('PRIVATE-OUTPUT')).toBe(kept);
+  });
+
   it('rechecks receiver permission after an awaited lookup and before execution', async () => {
     await setConnectionLink(inbound.from, inbound.to, true);
     restart({ describeLocalAgent: async () => {

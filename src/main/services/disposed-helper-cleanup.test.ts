@@ -25,7 +25,10 @@ vi.mock('./project-store', () => ({
 vi.mock('./app-event-bus', () => ({
   onAppEvent: (l: typeof W.listener) => { W.listener = l; return () => { W.listener = null; }; },
 }));
+vi.mock('./connection-grants', () => ({ forgetConnectionAgent: vi.fn(), forgetConnectionAgents: vi.fn() }));
+vi.mock('./connection-grants-store', () => ({ listAllConnectionDirections: () => [] }));
 vi.mock('./agent-config', () => ({
+  setDisposalCleanup: () => () => {},
   projectKey: async (p: string) => p.replace(/[\\/]+$/, ''),
   peekDurableConfigsChecked: async (p: string) => (W.unreadable.has(p)
     ? { agents: [], readable: false }

@@ -638,18 +638,19 @@ export async function putConnectionDirection(direction: ConnectionDirection, opt
 }
 
 /**
- * Drop every entry of a deleted agent. `keepOtherMachines`: an entry with an
+ * Drop every entry of a deleted agent, or of several in one write. `keepOtherMachines`: an entry with an
  * agent on another machine stays (its link already off), so that machine hears
  * of the removal rather than bringing the link back (#3064).
  */
-export async function removeConnectionDirections(agentId: string, options: { keepOtherMachines?: boolean } = {}): Promise<void> {
+export async function removeConnectionDirections(agentId: string | readonly string[], options: { keepOtherMachines?: boolean } = {}): Promise<void> {
   if (!writable()) return;
+  const gone = new Set(typeof agentId === 'string' ? [agentId] : agentId);
   await update((file) => {
     const list = (Array.isArray(file.directions) ? file.directions : []).map(normalizeConnectionDirection).filter((d): d is ConnectionDirection => !!d);
     return {
       ...file,
       version: CONNECTION_GRANTS_VERSION,
-      directions: list.filter((d) => (d.from.agentId !== agentId && d.to.agentId !== agentId) || (options.keepOtherMachines && (!!d.from.machineId || !!d.to.machineId || !!d.agentLinks?.length))),
+      directions: list.filter((d) => (!gone.has(d.from.agentId) && !gone.has(d.to.agentId)) || (options.keepOtherMachines && (!!d.from.machineId || !!d.to.machineId || !!d.agentLinks?.length))),
     };
   });
 }
