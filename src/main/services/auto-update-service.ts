@@ -8,11 +8,13 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import { spawn, execFile, execFileSync } from 'child_process';
+import { spawn, execFile, execFileSync, type SpawnOptions } from 'child_process';
 import { IPC } from '../../shared/ipc-channels';
 import { UpdateSettings, UpdateStatus, UpdateState, UpdateManifest, UpdateArtifact, PendingReleaseNotes, VersionHistoryEntry } from '../../shared/types';
+import { errorText } from '../../shared/error-text';
 import { AppUpdateError, APP_UPDATE_FAILURE_MESSAGES } from '../../shared/app-update';
 import { getSettings, saveSettings, updateSettings } from './update-settings';
+import { isMissingFileError } from '../util/missing-file';
 import { logFailure } from './log-failure';
 import { appLog, flush as flushLogs, flushSync as flushLogsSync } from './log-service';
 import { pathExists } from './fs-utils';
@@ -64,13 +66,13 @@ function safeFsErrorCode(err: unknown): string {
   return code !== null && KNOWN_FS_ERRNO_CODES.has(code) ? code : 'unknown';
 }
 
-function isMissingFileError(err: unknown, includeNotDir = false): boolean {
-  const code = rawFsErrorCode(err);
-  return code === 'ENOENT' || (includeNotDir && code === 'ENOTDIR');
-}
-
 /** What the log says of a failure on the updater's own files: the operation and errno, never the path. */
 const fsFailure = (op: string, err: unknown) => ({ meta: { op, code: safeFsErrorCode(err) } });
+
+/** A leftover installer that isn't there is fine; any other failure is only logged, and the download goes on. */
+function installerPathFailed(op: string, err: unknown): void {
+  if (rawFsErrorCode(err) !== 'ENOENT') appLog('update:download', 'warn', 'Could not prepare update installer path', fsFailure(op, err));
+}
 
 /** One small JSON file in the profile. Losing it never blocks an update, so nothing here throws. */
 function updateRecord<T>(name: string, op: string, scope: string, label: string) {
@@ -95,7 +97,7 @@ function updateRecord<T>(name: string, op: string, scope: string, label: string)
       try {
         await fsp.unlink(file());
       } catch (err) {
-        if (isMissingFileError(err, true)) return true;
+        if (isMissingFileError(err)) return true;
         // telemetry-exempt: best-effort cleanup; the failure is logged locally.
         appLog(scope, 'warn', `Could not remove ${label}`, fsFailure(`${op}-unlink`, err));
         return false;
@@ -106,7 +108,7 @@ function updateRecord<T>(name: string, op: string, scope: string, label: string)
 }
 
 export function isTransientError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = errorText(err);
   if (TRANSIENT_ERROR_CODES.some((code) => msg.includes(code))) return true;
   if (/timed?\s*out/i.test(msg)) return true;
   return false;
@@ -129,7 +131,7 @@ export async function withRetry<T>(
           ? backoff(baseDelayMs, UPDATE_RETRY_CAP_MS)(attempt)
           : baseDelayMs * Math.pow(2, attempt);
         appLog('update:retry', 'info', `${label} attempt ${attempt + 1}/${retries + 1} failed, retrying in ${Math.round(delay / 1000)}s`, {
-          meta: { error: err instanceof Error ? err.message : String(err) },
+          meta: { error: errorText(err) },
         });
         await new Promise((resolve) => setTimeout(resolve, delay));
         continue;
@@ -160,6 +162,9 @@ const NO_UPDATE: Omit<UpdateStatus, 'state' | 'applyAttempted'> = {
   error: null,
   artifactUrl: null,
 };
+
+/** What stays of the shown update once its download is discarded: its notes. */
+const DISCARDED: Partial<UpdateStatus> = { availableVersion: null, downloadPath: null, artifactUrl: null, downloadProgress: 0 };
 
 let status: UpdateStatus = { state: 'idle', ...NO_UPDATE, applyAttempted: false };
 
@@ -444,6 +449,19 @@ function setState(state: UpdateState, patch?: Partial<UpdateStatus>): void {
   broadcastStatus();
 }
 
+function setReady(update: Pick<PendingUpdateInfo, 'version' | 'releaseNotes' | 'releaseMessage' | 'downloadPath' | 'artifactUrl'>, patch?: Partial<UpdateStatus>): void {
+  setState('ready', {
+    availableVersion: update.version,
+    releaseNotes: update.releaseNotes,
+    releaseMessage: update.releaseMessage,
+    downloadProgress: 100,
+    downloadPath: update.downloadPath,
+    error: null,
+    artifactUrl: update.artifactUrl,
+    ...patch,
+  });
+}
+
 function fetchText(url: string, maxBytes?: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const mod = url.startsWith('https') ? https : http;
@@ -626,7 +644,7 @@ async function fetchBestManifest(previewChannel: boolean): Promise<ManifestResul
   // Fetch both in parallel; either may be missing (e.g. v2/latest.json
   // didn't exist until the first stable release after the v2 migration).
   const orNull = (channel: string, url: string): Promise<UpdateManifest | null> => fetchJSON(appendTelemetryParams(url)).catch((err): null => {
-    appLog('update:check', 'warn', `${channel} manifest fetch failed`, { meta: { url, error: err instanceof Error ? err.message : String(err) } });
+    appLog('update:check', 'warn', `${channel} manifest fetch failed`, { meta: { url, error: errorText(err) } });
     return null;
   });
   const [stable, preview] = await Promise.all([orNull('Stable', UPDATE_URL), orNull('Preview', PREVIEW_UPDATE_URL)]);
@@ -730,7 +748,7 @@ async function runUpdateCheck(
       if (readyBefore) {
         // The ready one was pulled (or the channel moved back): don't install it at quit or on relaunch.
         await discardPendingUpdate(readyBefore.availableVersion, 'pulled');
-        setState('idle', { availableVersion: null, downloadPath: null, artifactUrl: null, downloadProgress: 0 });
+        setState('idle', DISCARDED);
       } else setState('idle');
       recordCheck('up_to_date');
       return getStatus();
@@ -774,7 +792,7 @@ async function runUpdateCheck(
       } else {
         // Downloaded before its minimum was known, this OS can't run it.
         if (readyBefore) await discardPendingUpdate(readyBefore.availableVersion, 'os_too_old');
-        setState('idle', readyBefore ? { availableVersion: null, downloadPath: null, artifactUrl: null, downloadProgress: 0 } : undefined);
+        setState('idle', readyBefore ? DISCARDED : undefined);
       }
       recordCheck('os_too_old');
       return getStatus();
@@ -794,13 +812,11 @@ async function runUpdateCheck(
       appLog('update:check', 'info', 'Windows: Squirrel native update ready', {
         meta: { releasesUrl },
       });
-      setState('ready', {
-        availableVersion: manifest.version,
+      setReady({
+        version: manifest.version,
         releaseNotes: manifest.releaseNotes || null,
         releaseMessage: manifest.releaseMessage || null,
-        downloadProgress: 100,
         downloadPath: '',
-        error: null,
         artifactUrl: artifact.url,
       });
       recordCheck('available');
@@ -817,7 +833,7 @@ async function runUpdateCheck(
 
     return getStatus();
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorText(err);
     appLog('update:check', 'error', `Update check failed: ${msg}`);
     await stampCheck(shortReason(msg));
     // A failed check (offline after sleep, a 5xx) leaves the update already downloaded
@@ -873,16 +889,15 @@ async function downloadUpdate(
   const verified = async (result: 'already_downloaded' | 'downloaded'): Promise<void> => {
     recordUpdateDownload({ startMs: downloadStartMs, result });
     verifiedInstallers.set(installerKey(version, artifact.url, destPath), artifact.sha256);
-    await writePendingUpdateInfo({ version, sha256: artifact.sha256, downloadPath: destPath, releaseNotes, releaseMessage, artifactUrl: artifact.url, ...(artifact.minSystemVersion && { minSystemVersion: artifact.minSystemVersion }) });
-    setState('ready', {
-      availableVersion: version,
-      releaseNotes,
-      releaseMessage,
-      downloadProgress: 100,
-      downloadPath: destPath,
-      error: null,
-      artifactUrl: artifact.url,
-    });
+    const update = { version, sha256: artifact.sha256, downloadPath: destPath, releaseNotes, releaseMessage, artifactUrl: artifact.url, ...(artifact.minSystemVersion && { minSystemVersion: artifact.minSystemVersion }) };
+    await writePendingUpdateInfo(update);
+    setReady(update);
+  };
+
+  const showProgress = (percent: number): void => {
+    if (status.downloadProgress === percent) return;
+    status = { ...status, downloadProgress: percent };
+    broadcastStatus();
   };
 
   // Skip download if file already exists and hash matches
@@ -903,7 +918,7 @@ async function downloadUpdate(
     await fsp.unlink(destPath);
   } catch (err) {
     // telemetry-exempt: best-effort cache check; logged locally and the download continues.
-    if (!isMissingFileError(err)) appLog('update:download', 'warn', 'Could not prepare update installer path', fsFailure(precheckOp, err));
+    installerPathFailed(precheckOp, err);
   }
 
   setState('downloading', {
@@ -923,18 +938,10 @@ async function downloadUpdate(
           await fsp.unlink(destPath);
         } catch (err) {
           // telemetry-exempt: best-effort retry cleanup; logged locally and the retry continues.
-          if (!isMissingFileError(err)) appLog('update:download', 'warn', 'Could not prepare update installer path', fsFailure('retry-installer-unlink', err));
+          installerPathFailed('retry-installer-unlink', err);
         }
-        if (status.downloadProgress !== 0) {
-          status = { ...status, downloadProgress: 0 };
-          broadcastStatus();
-        }
-        await downloadFile(appendTelemetryParams(artifact.url), destPath, artifact.size, (percent) => {
-          if (status.downloadProgress !== percent) {
-            status = { ...status, downloadProgress: percent };
-            broadcastStatus();
-          }
-        });
+        showProgress(0);
+        await downloadFile(appendTelemetryParams(artifact.url), destPath, artifact.size, showProgress);
       },
       { label: 'artifact download' },
     );
@@ -950,7 +957,7 @@ async function downloadUpdate(
     appLog('update:download', 'info', 'Update verified and ready to install');
     await verified('downloaded');
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorText(err);
     appLog('update:download', 'error', `Download failed: ${msg}`);
     setState('error', { error: msg, downloadProgress: 0, errorCategory: 'download' });
     recordUpdateDownload({ startMs: downloadStartMs, result: 'failed', error: err });
@@ -1077,13 +1084,7 @@ export async function applyMacUpdate(context: ApplyContext, { relaunch, beforeIn
     onCommit?.();
     await flushBeforeExit();
   }
-  const child = spawn('bash', [script], {
-    detached: true,
-    stdio: 'ignore',
-    ...(relaunch && { env: updateRelaunchEnv() }),
-  });
-  await waitForChildSpawn(child);
-  child.unref();
+  await startUpdater('bash', [script], relaunch && { env: updateRelaunchEnv() });
   if (relaunch) {
     await beforeExit?.();
     // Synchronously: app.exit doesn't wait for an async write (#2313).
@@ -1134,38 +1135,28 @@ export async function applyWindowsUpdate(context: ApplyContext, { relaunch, befo
     // for the single-instance lock while telemetry flushes.
     onCommit?.();
     await flushBeforeExit();
-    const child = spawn(updateExe, ['--processStart', appExeName], {
-      env: updateRelaunchEnv(),
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    await waitForChildSpawn(child);
-    child.unref();
+    await startUpdater(updateExe, ['--processStart', appExeName], { env: updateRelaunchEnv(), windowsHide: true });
     await beforeExit?.();
     flushLogsSync();
     app.exit(0);
     return true;
   }
-  const child = spawn(updateExe, ['--update', releasesUrl], {
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
-  });
-  await waitForChildSpawn(child);
-  child.unref();
+  await startUpdater(updateExe, ['--update', releasesUrl], { windowsHide: true });
   flushLogs();
   return true;
 }
 
-function waitForChildSpawn(child: ReturnType<typeof spawn>): Promise<void> {
-  return new Promise((resolve, reject) => {
+/** Start a program that goes on once this app has quit. */
+async function startUpdater(file: string, args: string[], options: false | SpawnOptions): Promise<void> {
+  const child = spawn(file, args, { detached: true, stdio: 'ignore', ...options });
+  await new Promise<void>((resolve, reject) => {
     child.once('spawn', resolve);
     child.once('error', (spawnErr: Error) => {
       appLog('update:apply-on-quit', 'error', `Updater failed to start: ${spawnErr.message}`);
       reject(spawnErr);
     });
   });
+  child.unref();
 }
 
 /** An installed package may still need an app restart after a follow-up failure.
@@ -1398,7 +1389,7 @@ async function applyReadyUpdate(updateStatus: UpdateStatus, options: ApplyUpdate
       return;
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorText(err);
     appLog('update:apply', 'error', `Failed to apply update: ${msg}`);
     if (!spanRecorded) recordUpdateApply({ startMs: applyStartMs, mode: 'relaunch', ok: false, error: err });
     if (process.platform === 'linux') {
@@ -1457,7 +1448,7 @@ export async function applyUpdateOnQuit(updateStatus: UpdateStatus = status): Pr
     recordUpdateApply({ startMs: applyStartMs, mode: 'on_quit', ok: applied });
     if (applied) await recordSuccessfulApply(context);
   } catch (err) {
-    appLog('update:apply-on-quit', 'warn', `Failed to apply update on quit: ${err instanceof Error ? err.message : String(err)}`);
+    appLog('update:apply-on-quit', 'warn', `Failed to apply update on quit: ${errorText(err)}`);
     recordUpdateApply({ startMs: applyStartMs, mode: 'on_quit', ok: false, error: err });
   }
   return;
@@ -1594,7 +1585,7 @@ export async function getVersionHistory(): Promise<{ markdown: string; entries: 
     const markdown = composeVersionHistoryMarkdown(filtered);
     return { markdown, entries: filtered };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorText(err);
     appLog('update:history', 'error', `Failed to fetch version history: ${msg}`);
     throw err;
   }
@@ -1757,16 +1748,7 @@ export async function startPeriodicChecks(): Promise<void> {
         meta: { version: pending.version },
       });
       if (pending.sha256 && /^[a-f0-9]{64}$/i.test(pending.sha256)) verifiedInstallers.set(installerKey(pending.version, pending.artifactUrl || null, pending.downloadPath), pending.sha256);
-      setState('ready', {
-        availableVersion: pending.version,
-        releaseNotes: pending.releaseNotes,
-        releaseMessage: pending.releaseMessage,
-        downloadProgress: 100,
-        downloadPath: pending.downloadPath,
-        error: null,
-        artifactUrl: pending.artifactUrl || null,
-        applyAttempted: previousAttemptFailed,
-      });
+      setReady({ ...pending, artifactUrl: pending.artifactUrl || null }, { applyAttempted: previousAttemptFailed });
     } else {
       // The pending update is for a version we already have (or older) — clean up
       await clearPendingUpdateInfo();
@@ -1788,7 +1770,7 @@ export async function startPeriodicChecks(): Promise<void> {
   // Check on startup (delayed to let the app settle)
   setTimeout(() => {
     checkForUpdates(false, 'startup').catch((err: unknown) => {
-      appLog('update:check', 'error', `Startup update check failed: ${err instanceof Error ? err.message : String(err)}`);
+      appLog('update:check', 'error', `Startup update check failed: ${errorText(err)}`);
     });
   }, 30_000); // 30 second delay after startup
 
@@ -1797,7 +1779,7 @@ export async function startPeriodicChecks(): Promise<void> {
     const currentSettings = getSettings();
     if (currentSettings.autoUpdate) {
       checkForUpdates().catch((err: unknown) => {
-        appLog('update:check', 'error', `Periodic update check failed: ${err instanceof Error ? err.message : String(err)}`);
+        appLog('update:check', 'error', `Periodic update check failed: ${errorText(err)}`);
       });
     }
   }, CHECK_INTERVAL_MS, { unref: false });
