@@ -28,8 +28,6 @@ const ALLOWLIST: Record<string, { calls: number; reason: string }> = {
   'src/main/services/agent-settings-service.ts': { calls: 1, reason: '#5485: provider-owned leaf replacement checks ancestor and leaf witnesses; not a simple .bak-store write.' },
   'src/main/services/annex-staged-file-saves.ts': { calls: 4, reason: 'Async/sync adapters and witnessed remote staged-file/metadata publications with explicit commit receipts.' },
   'src/main/services/clubhouse-mcp/tools/device-tools.ts': { calls: 1, reason: 'Renames a paired device display name through the host API; no filesystem move.' },
-  'src/main/services/delete-patch-artifacts.ts': { calls: 1, reason: 'Transactional patch artifact manifest publication with explicit ownership and recovery.' },
-  'src/main/services/delete-patch-membership-storage.ts': { calls: 1, reason: 'Witnessed membership publication records the native rename disposition.' },
   'src/main/services/dispatcher/dispatcher-memory-migration.ts': { calls: 1, reason: 'Migrates existing memory files/directories while retaining conflict evidence.' },
   'src/main/services/dispatcher/dispatcher-memory.ts': { calls: 1, reason: 'Moves existing memory files between agent namespaces.' },
   'src/main/services/file-service.ts': { calls: 1, reason: 'User-requested file-explorer move/rename.' },

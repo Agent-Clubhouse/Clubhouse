@@ -1,5 +1,4 @@
 import { SelectedAvailability } from './RemoteHostAvailabilityPanel';
-import { RecoveredPatchesSection } from './RecoveredPatchesSection';
 import { useState, useEffect } from 'react';
 import { SUPPORTED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
 import type { CliInstallStatus } from '../../../shared/types';
@@ -90,7 +89,6 @@ export function AboutSettingsView() {
             <SelectedAvailability target={LOCAL_HOST} name="This computer" />
           </SettingsBlock>
         </SettingsSection>
-        <RecoveredPatchesSection platform={archInfo?.platform} />
       </div>
     </SettingsPage>
   );

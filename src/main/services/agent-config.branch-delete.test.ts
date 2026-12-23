@@ -205,6 +205,14 @@ describe('pushed agent branch cleanup (#2247)', () => {
     expect(runPatchBranchDeletion).not.toHaveBeenCalled();
   });
 
+  it('stops when the last check throws undefined, too', async () => {
+    const { branch, sha } = pushedBranch();
+    const report = vi.fn();
+    await expect(deleteAgentBranch(repo, agentFor(branch, sha), report, () => { throw undefined; }).then(() => 'deleted', () => 'refused')).resolves.toBe('refused');
+    expect(report).toHaveBeenCalledWith({ status: 'kept', reason: 'original authority changed before branch deletion' });
+    expect(runPatchBranchDeletion).not.toHaveBeenCalled();
+  });
+
   it('uses read-only no-replace checks for retained tips and the fenced deletion runner', async () => {
     const { branch, sha } = pushedBranch();
     const current = vi.fn();

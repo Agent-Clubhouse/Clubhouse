@@ -23,7 +23,6 @@ import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS, isManagedPartTarget, sameMa
 import { MANAGED_SETUP_PREFIX, MANAGED_SETUP_LIMITS, isManagedSetupTarget, sameManagedSetupTarget, isManagedSetupView, isManagedSetupChange, isManagedSetupAdmission, isManagedSetupReceipt, type ManagedSetupTarget } from '../../shared/remote-managed-setup';
 import { isAgentLaunchCatalogTarget, isAgentLaunchCatalogView, LAUNCH_CATALOG_PREFIX, LAUNCH_CATALOG_LIMITS, type AgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
 import type { RemoteLaunchWrapperWriteResult } from '../../shared/remote-project-management';
-import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES } from '../../shared/delete-patch-recovery';
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS, isCheckpointView, isCheckpointAdmission, isCheckpointReceipt, sameCheckpointTarget, type CheckpointTarget } from '../../shared/remote-checkpoint-operation';
 import { notePairingRenewed } from './annex-pairing-renewal';
 import { isAgentSessionResumeResult, type AgentSessionResumeResult } from '../../shared/agent-session-resume';
@@ -176,8 +175,6 @@ import { AGENT_PERMISSIONS, type AgentPermissionsTarget } from '../../shared/rem
 import { AGENT_PROVIDER_SKILLS, isAgentProviderSkillsInventory, type AgentProviderSkillsAgent, type AgentProviderSkillsTarget } from '../../shared/remote-agent-provider-skills';
 import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
 import { pickFields } from '../../shared/records';
-import { RemoteDeletePatchClient } from './remote-delete-patch-client';
-import { DELETE_PATCH_RESPONSE_BYTES } from '../../shared/delete-patch-wire';
 import { savedPairingIncarnation } from './annex-pairing-incarnation';
 
 const reconnectBackoff = backoff(RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER);
@@ -4447,29 +4444,6 @@ export function startRemoteFileWatch(window: number, host: string, watch: string
 }
 export function stopRemoteFileWatch(window: number, watch: string) { remoteFileWatchClient.stop(window, watch); }
 export function retireRemoteFileWatchWindow(window: number) { remoteFileWatchClient.retireWindow(window); }
-
-/** Main-private original selected-host capture for L. No private pairing value is projected into IPC or a request. */
-export function captureDeletePatchControllerClient(host: string, humanCurrent: () => void) {
-  humanCurrent();
-  const satellite = satelliteFor(host), transportCurrent = satellite && captureDetailsRead(satellite);
-  const fingerprint = satellite?.fingerprint, peer = fingerprint && annexPeers.getPeer(fingerprint);
-  if (!satellite || !transportCurrent || !fingerprint || !peer) throw new Error('delete_patch_original_host_retired');
-  const pairing = savedPairingIncarnation(peer) ?? peer;
-  const current = () => {
-    try {
-      humanCurrent(); const now = annexPeers.getPeer(fingerprint);
-      return transportCurrent() && !!now && (savedPairingIncarnation(now) ?? now) === pairing;
-    } catch { return false; } // telemetry-exempt: unavailable private trust/window evidence is a closed authority, not a diagnostic reply.
-  };
-  if (!current()) throw new Error('delete_patch_original_host_retired');
-  return { host: fingerprint, pairing, client: new RemoteDeletePatchClient({ current,
-    request: (method, path, body, headers, artifactMaxResponseBytes) => requestSatelliteRaw(fingerprint, { method, path, timeoutMs: 15_000, maxResponseBytes: method === 'GET' && /^\/api\/v1\/delete-patch-artifacts\/[0-9a-f-]{36}\?offset=\d+&length=\d+$/.test(path)
-      && Number.isSafeInteger(artifactMaxResponseBytes) && artifactMaxResponseBytes! > 0
-      ? Math.min(artifactMaxResponseBytes!, 4 * Math.ceil(DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES / 3) + 4096) : DELETE_PATCH_RESPONSE_BYTES,
-      headers: { ...headers, ...(body !== undefined && { 'content-type': 'application/json' }) }, ...(body !== undefined && { body: JSON.stringify(body) }),
-    }),
-  }) };
-}
 
 /** Human artifact actions retain their original document, paired host and transport through each await. */
 export function captureHandoffArtifactTransport(host: string, humanCurrent: () => void, signal?: AbortSignal) {

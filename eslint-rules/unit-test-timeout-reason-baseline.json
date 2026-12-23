@@ -38,8 +38,6 @@
     "src/main/services/annex-server.test.ts": 83,
     "src/main/services/annex-tls.test.ts": 9,
     "src/main/services/connection-sources.test.ts": 1,
-    "src/main/services/delete-patch-artifacts.test.ts": 2,
-    "src/main/services/delete-patch-remote-save.test.ts": 8,
     "src/main/services/dispatcher-federation-local-work.test.ts": 2,
     "src/main/services/dispatcher-federation-receiver.test.ts": 2,
     "src/main/services/dispatcher-federation-requests.test.ts": 2,

@@ -40,12 +40,6 @@ vi.mock('../mobile-handoff-reads', () => ({ listMobileHandoffs: vi.fn(), mobileH
 vi.mock('../annex-agent-launch-catalog-host', () => ({ createAnnexAgentLaunchCatalog: () => ({ read: vi.fn() }) }));
 vi.mock('../annex-actions-host', () => ({ annexActions: { catalog: vi.fn(), admission: vi.fn(), history: vi.fn(), submit: vi.fn(), status: vi.fn() } }));
 vi.mock('../annex-helper-settings-host', () => ({ annexHelperSettings: { read: vi.fn(), admission: vi.fn(), submit: vi.fn(), status: vi.fn() } }));
-vi.mock('../delete-patch-artifact-host', () => ({ hostDeletePatchArtifacts: () => ({ read: vi.fn(), assertAvailable: vi.fn() }) }));
-vi.mock('../delete-patch-command-host', () => ({ hostDeletePatchCommands: vi.fn(() => ({ prepare: vi.fn(), status: vi.fn(), submit: vi.fn(), enabled: false })) }));
-vi.mock('../delete-patch-receipt', async (original) => ({
-  ...await original<typeof import('../delete-patch-receipt')>(),
-  deletePatchExecutorEnabled: () => false,
-}));
 vi.mock('../annex-terminal-file-drops', () => ({
   createTerminalDropHost: () => ({
     operations: { begin: vi.fn(), chunk: vi.fn(), commit: vi.fn(), status: vi.fn(), abandon: vi.fn(async () => {}) },

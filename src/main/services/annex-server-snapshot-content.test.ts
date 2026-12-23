@@ -11,7 +11,7 @@
  */
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 // Keep first: registers the shared mocks before any other import loads.
-import { deletePatchCommandFixture, suiteTls } from './__fixtures__/annex-server-parent-mocks';
+import { suiteTls } from './__fixtures__/annex-server-parent-mocks';
 import { app } from 'electron';
 import { EventEmitter } from 'events';
 import http from 'http';
@@ -54,7 +54,6 @@ describe('annex-server', () => {
   beforeAll(() => { fs.mkdirSync(app.getPath('userData'), { recursive: true }); });
 
   beforeEach(() => {
-    deletePatchCommandFixture.enabled = false;
   });
 
   afterEach(() => {

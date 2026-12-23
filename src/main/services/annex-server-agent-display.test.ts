@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 // Keep first: registers the shared mocks before any other import loads.
-import { deletePatchCommandFixture, suiteTls } from './__fixtures__/annex-server-parent-mocks';
+import { suiteTls } from './__fixtures__/annex-server-parent-mocks';
 import { AgentResumeError, AgentTransitionError } from './agent-transition';
 import { runtimeSwitchErrorDetails } from './agent-runtime-switch-errors';
 import * as sessionResumeService from './agent-session-resume';
@@ -53,7 +53,6 @@ describe('annex-server', () => {
   beforeAll(() => { fs.mkdirSync(app.getPath('userData'), { recursive: true }); });
 
   beforeEach(() => {
-    deletePatchCommandFixture.enabled = false;
   });
 
   afterEach(() => {

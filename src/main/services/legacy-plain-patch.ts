@@ -3,8 +3,7 @@ import { constants, lstatSync, type BigIntStats } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import { generateDeletePatch, generateLegacyNonignoredPatch, readDeletePatchSequenceMetadata, DeletePatchSourceError } from './delete-patch-generator';
-import { DELETE_PATCH_SOURCE_LIMITS } from './delete-patch-package';
+import { DELETE_PATCH_SOURCE_LIMITS, generateLegacyNonignoredPatch, readDeletePatchSequenceMetadata, DeletePatchSourceError } from './delete-patch-generator';
 import { readOnlyGit, ReadOnlyGitError } from './read-only-repository-changes';
 import type { captureLegacyIgnoredSource } from './legacy-ignored-source';
 import { LegacyIgnoredListError } from './legacy-ignored-list';
@@ -36,7 +35,7 @@ const stamp = (stat: BigIntStats) => `${stat.dev}:${stat.ino}:${stat.size}:${sta
 const inside = (root: string, target: string) => { const relative = path.relative(root, target); return !relative || relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative); };
 
 /** The caller supplies the original main-owned authority/registration/row fence, never a renderer function. */
-export async function prepareLegacyPlainPatch(root: string, base: string, originalCurrent: () => void, protectedRoots: readonly string[] = [], ignored?: Awaited<ReturnType<typeof captureLegacyIgnoredSource>>) {
+export async function prepareLegacyPlainPatch(root: string, base: string, originalCurrent: () => void, protectedRoots: readonly string[], ignored: Awaited<ReturnType<typeof captureLegacyIgnoredSource>>) {
   const current = () => {
     const result = originalCurrent() as unknown;
     if (result && typeof (result as { then?: unknown }).then === 'function') {
@@ -52,7 +51,7 @@ export async function prepareLegacyPlainPatch(root: string, base: string, origin
   const gitDirectories = (await readOnlyGit(canonicalRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir', '--absolute-git-dir'])).toString().trim().split('\n'); current();
   if (gitDirectories.length !== 2) fail('legacy_patch_git_identity_unsupported');
   for (const gitDirectory of gitDirectories) { protectedDirectories.push(await fs.realpath(gitDirectory)); current(); }
-  const generated = ignored ? await generateLegacyNonignoredPatch(canonicalRoot, current, base, ignored) : await generateDeletePatch(canonicalRoot, current, base, 'working-only'); current();
+  const generated = await generateLegacyNonignoredPatch(canonicalRoot, current, base, ignored); current();
   const original = await readDeletePatchSequenceMetadata(canonicalRoot, generated.version, current, ignored); current();
   // The producer independently applies the net plain patch to a clean base and
   // checks its complete represented file inventory/bytes/modes. Exact history

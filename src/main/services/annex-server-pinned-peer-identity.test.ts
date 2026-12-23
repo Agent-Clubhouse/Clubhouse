@@ -6,7 +6,6 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 // Keep first: registers the shared mocks before any other import loads.
 import {
-  deletePatchCommandFixture,
   mobileHandoffReadFixture,
   mockBonjour,
   mockBroadcastToAllWindows,
@@ -106,7 +105,6 @@ describe('annex-server', () => {
   beforeAll(() => { fs.mkdirSync(app.getPath('userData'), { recursive: true }); });
 
   beforeEach(() => {
-    deletePatchCommandFixture.enabled = false;
   });
 
   afterEach(() => {

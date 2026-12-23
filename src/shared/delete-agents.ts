@@ -10,7 +10,7 @@ export interface DeleteAgentReviewTarget {
 }
 
 export interface DeleteAgentsReviewItem {
-  /** Only the new host-owned agent.deleteWithPatch operation may prepare save-patch. */
+  /** Part of the phone contract. No computer prepares save-patch: saving a patch works only for agents on this computer. */
   mode?: 'delete' | 'save-patch';
   index: number;
   requestedProject: string;
