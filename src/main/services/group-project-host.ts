@@ -28,6 +28,7 @@ import {
 } from '../../shared/group-project-permissions';
 import { noteLocalGroupPost, noteLocalGroupRequest, noteLocalGroupRequestResult } from './group-project-local-origin';
 import { parseAgentAddress } from '../../shared/agent-address';
+import { keyedSerialQueue } from '../util/serial-queue';
 import { groupProjectRegistry } from './group-project-registry';
 import {
   PROJECT_CHANNELS, destroyBulletinBoard, ensureInboxChannel, ensureProjectChannels, flushAllBulletinBoards,
@@ -486,7 +487,8 @@ interface CommitContext {
 }
 
 class GroupProjectHostService {
-  private queues = new Map<string, Promise<unknown>>();
+  /** Changes to one group project, in order. */
+  private groupQueue = keyedSerialQueue();
   private hostStates = new Map<string, HostState>();
   private rollbackHolds = new Map<string, GroupProjectDeliveryHold>();
   private replicaIntegrityHolds = new Map<string, GroupProjectDeliveryHold>();
@@ -508,13 +510,13 @@ class GroupProjectHostService {
   private memberSupport = new Map<string, { at: number; supported: boolean }>();
   private defaultSupport = new Map<string, { at: number; supported: boolean }>();
   /** Forwarding and flushing to one host, in order (#3363). */
-  private hostChains = new Map<string, Promise<unknown>>();
+  private hostQueue = keyedSerialQueue();
   /** Catch-up from one host, one at a time, whoever asks. */
-  private syncChains = new Map<string, Promise<unknown>>();
+  private syncQueue = keyedSerialQueue();
   /** Every read-modify-write of the outbox, refusals and remote-write outcomes. */
-  private fileChains = new Map<string, Promise<unknown>>();
+  private fileQueue = keyedSerialQueue();
   /** Writes from one sending computer, applied in order. */
-  private senderChains = new Map<string, Promise<unknown>>();
+  private senderQueue = keyedSerialQueue();
   private replicaTombstones: ReplicaTombstone[] | null = null;
   private appliedWrites: AppliedWrite[] | null = null;
   private appliedWatermarks: Record<string, number> = {};
@@ -562,26 +564,7 @@ class GroupProjectHostService {
       appLog('core:group-project', 'warn', error.message, { meta: { id, stack: error.stack } });
       return Promise.reject(error);
     }
-    const previous = this.queues.get(id) ?? Promise.resolve();
-    const step = (): Promise<T> => fn();
-    const next: Promise<T> = previous.then(step, step);
-    const settle = (): void => undefined;
-    const tail: Promise<void> = next.then(settle, settle);
-    this.queues.set(id, tail);
-    void tail.then(() => { if (this.queues.get(id) === tail) this.queues.delete(id); });
-    return next;
-  }
-
-  /** Run `fn` after everything queued under `key` in `chains` has settled. */
-  private serial<T>(chains: Map<string, Promise<unknown>>, key: string, fn: () => Promise<T>): Promise<T> {
-    const previous = chains.get(key) ?? Promise.resolve();
-    const step = (): Promise<T> => fn();
-    const next: Promise<T> = previous.then(step, step);
-    const settle = (): void => undefined;
-    const tail: Promise<void> = next.then(settle, settle);
-    chains.set(key, tail);
-    void tail.then(() => { if (chains.get(key) === tail) chains.delete(key); });
-    return next;
+    return this.groupQueue(id, fn);
   }
 
   private async readHostState(id: string): Promise<HostState> {
@@ -2016,7 +1999,7 @@ class GroupProjectHostService {
 
   /** Change the outbox under one lock, so two writes at once both stay queued. `unchanged`: nothing is saved. */
   private editOutbox<T>(fn: (items: OutboxItem[]) => { items: OutboxItem[]; result: T; unchanged?: boolean }, current?: () => void): Promise<T> {
-    return this.serial(this.fileChains, 'outbox', async () => {
+    return this.fileQueue('outbox', async () => {
       current?.();
       const { items, result, unchanged } = fn([...(await this.loadOutbox())]);
       current?.();
@@ -2065,7 +2048,7 @@ class GroupProjectHostService {
     };
     if (options.settle !== false) await this.settle(item, { status: 'refused', reason }, assertCurrent);
     assertCurrent?.();
-    const fresh = await this.serial(this.fileChains, 'refusals', async () => {
+    const fresh = await this.fileQueue('refusals', async () => {
       const current = await this.loadRefusals();
       assertCurrent?.();
       if (current.some((r) => r.id === item.id)) return false;
@@ -2085,7 +2068,7 @@ class GroupProjectHostService {
 
   /** The person has seen a group project's refusals. */
   async dismissRefusals(id: string): Promise<void> {
-    await this.serial(this.fileChains, 'refusals', async () => {
+    await this.fileQueue('refusals', async () => {
       const items = (await this.loadRefusals()).filter((r) => r.groupProjectId !== id);
       assertGroupWriteCurrent(id);
       const precondition = groupWritePrecondition(id, 'refusals');
@@ -2096,7 +2079,7 @@ class GroupProjectHostService {
     // Runs after the refusals commit: clearing matching refused settled entries is best-effort
     // cleanup on a separate file chain (the statuses age out on their own) and must not abort or
     // claim rollback of the already-committed refusals dismissal.
-    await this.serial(this.fileChains, 'operations', async () => {
+    await this.fileQueue('operations', async () => {
       const current = await this.loadSettled();
       const items = current.filter((op) => !(op.groupProjectId === id && op.outcome.status === 'refused'));
       if (items.length === current.length) return;
@@ -2196,7 +2179,7 @@ class GroupProjectHostService {
     // Once the outcome is recorded, a tidy-up the ended pairing stops is left for a later flush.
     const unlessStale = (err: unknown): void => { if (!(err instanceof StaleAnswerError)) throw err; };
     try {
-      outcome = await this.serial(this.hostChains, host, async (): Promise<{ result?: WriteResult }> => {
+      outcome = await this.hostQueue(host, async (): Promise<{ result?: WriteResult }> => {
         // An explicit new person edit is a new intent, not a retry of an unknown operation. A change
         // whose pairing ended holds its lane for every later change in it, a person's included: never overtaken.
         const waiting = (await this.loadOutbox()).some((i) => i.host === host && writeLane(i) === writeLane(item)
@@ -2301,7 +2284,7 @@ class GroupProjectHostService {
       // Saved before the outcome: once answered, the waiting change no longer holds its turn-offs.
       assertCurrent?.();
       await this.keepSwitches(item, outcome.status === 'applied', assertCurrent);
-      await this.serial(this.fileChains, 'operations', async () => {
+      await this.fileQueue('operations', async () => {
         assertCurrent?.();
         const now = Date.now();
         const current = await this.loadSettled();
@@ -2392,7 +2375,7 @@ class GroupProjectHostService {
       if (result.status !== 'applied' || !item) continue;
       const changes = switchChanges(item.write);
       if (changes.length === 0) continue;
-      await this.serial(this.fileChains, 'accepted', async () => {
+      await this.fileQueue('accepted', async () => {
         const id = item.groupProjectId;
         const synced = await this.seqOf(id);
         let items = await this.loadAccepted();
@@ -2538,7 +2521,7 @@ class GroupProjectHostService {
   private async keepSwitches(item: OutboxItem, taken: boolean, assertCurrent?: () => void): Promise<void> {
     const changes = switchChanges(item.write);
     if (changes.length === 0) return;
-    await this.serial(this.fileChains, 'kept-tools', async () => {
+    await this.fileQueue('kept-tools', async () => {
       const byMember = new Map((await this.loadKept()).map((entry) => [`${entry.groupProjectId}\n${entry.address}`, entry]));
       for (const [address, change] of changes) {
         const key = `${item.groupProjectId}\n${address}`;
@@ -2599,7 +2582,7 @@ class GroupProjectHostService {
   async dismissUnknown(id: string, operationId: string, current: () => void): Promise<boolean> {
     if (typeof current !== 'function') throw new Error('group_write_status_human_window_required');
     current(); assertGroupProjectId(id);
-    return this.serial(this.hostChains, 'dismiss:' + id, async () => {
+    return this.hostQueue('dismiss:' + id, async () => {
       current();
       const item = (await this.loadOutbox()).find(entry => entry.groupProjectId === id && entry.id === operationId && entry.attempt !== undefined);
       current();
@@ -2770,7 +2753,7 @@ class GroupProjectHostService {
    */
   flushOutbox(host: string, options: { onlyIfChanged?: boolean } = {}): Promise<void> {
     const queued = async () => (await this.loadOutbox()).filter((i) => i.host === host).map((i) => `${i.id}:${i.attempt !== undefined}`).join();
-    return this.serial(this.hostChains, host, async () => {
+    return this.hostQueue(host, async () => {
       const before = options.onlyIfChanged ? await queued() : undefined;
       // The flush acts only under the pairing it started under: each step checks it after its waits,
       // right before it records a status or changes the outbox. A flush that outlives it stops there.
@@ -2785,7 +2768,7 @@ class GroupProjectHostService {
 
   /** Refuse what has waited more than a day for a host that is still away; a flush does this itself (#4435). */
   expireOutbox(host: string): Promise<void> {
-    return this.serial(this.hostChains, host, async () => {
+    return this.hostQueue(host, async () => {
       const pairing = capturePairing(host);
       const fence = () => { if (!pairing()) throw new StaleAnswerError(); };
       try {
@@ -2916,7 +2899,7 @@ class GroupProjectHostService {
   /** Recorded before a copy is dropped, so a late answer from its host can't bring it back. */
   /** False, writing nothing, when `current` says the answer it came from no longer holds. */
   private recordReplicaTombstone(tombstone: ReplicaTombstone, current: () => boolean = () => true): Promise<boolean> {
-    return this.serial(this.fileChains, 'replica-tombstones', async () => {
+    return this.fileQueue('replica-tombstones', async () => {
       const now = Date.now();
       const items = [...(await this.loadReplicaTombstones())
         .filter((t) => !(t.groupProjectId === tombstone.groupProjectId && t.host === tombstone.host))
@@ -2934,7 +2917,7 @@ class GroupProjectHostService {
   }
 
   private forgetReplicaTombstone(id: string, host: string, current?: () => boolean): Promise<void> {
-    return this.serial(this.fileChains, 'replica-tombstones', async () => {
+    return this.fileQueue('replica-tombstones', async () => {
       const items = (await this.loadReplicaTombstones()).filter((t) => !(t.groupProjectId === id && t.host === host));
       await writeJsonFile(replicaTombstonesPath(), { version: 1, items } satisfies StoredList<ReplicaTombstone>, { precondition: whileCurrent(current) });
       this.replicaTombstones = items;
@@ -2958,7 +2941,7 @@ class GroupProjectHostService {
 
   /** A dropped copy's cards, wires and guidance are gone. */
   markViewsPurged(id: string): Promise<void> {
-    return this.serial(this.fileChains, 'replica-tombstones', async () => {
+    return this.fileQueue('replica-tombstones', async () => {
       const items = (await this.loadReplicaTombstones()).map((t) => (t.groupProjectId === id ? { ...t, viewsPurged: true } : t));
       await writeJsonFile(replicaTombstonesPath(), { version: 1, items } satisfies StoredList<ReplicaTombstone>);
       this.replicaTombstones = items;
@@ -2967,7 +2950,7 @@ class GroupProjectHostService {
 
   /** Catch up every copy held of `host`'s group projects, and learn of new ones. One catch-up per host at a time. */
   syncFrom(host: string): Promise<void> {
-    return this.serial(this.syncChains, host, () => this.syncFromNow(host));
+    return this.syncQueue(host, () => this.syncFromNow(host));
   }
 
   private async syncFromNow(host: string): Promise<void> {
@@ -3325,7 +3308,7 @@ class GroupProjectHostService {
       return { key: authority.key, assertOperation: () => { authority.assertOperation(); original(); },
         assertRequest: original, assertDepartureIdentity: identity };
     }) : undefined;
-    return this.serial(this.senderChains, sender, async () => {
+    return this.senderQueue(sender, async () => {
       authority?.assertRequest();
       const results: WriteResult[] = [];
       const blocked = new Set<string>();
@@ -3356,7 +3339,7 @@ class GroupProjectHostService {
 
   /** Atomically make bounded room and advance each evicted sender's replay barrier. */
   private async saveAppliedRecord(record: AppliedWrite, check?: () => void): Promise<void> {
-    await this.serial(this.fileChains, 'applied', async () => {
+    await this.fileQueue('applied', async () => {
       const now = Date.now(), current = await this.loadApplied();
       const replacing = current.some(item => item.machine === record.machine && item.id === record.id);
       const marks = { ...this.appliedWatermarks };
@@ -3723,7 +3706,7 @@ class GroupProjectHostService {
 
   /** For testing: forget cached state (files are untouched). */
   _resetForTesting(): void {
-    this.queues.clear();
+    this.groupQueue = keyedSerialQueue();
     this.hostStates.clear();
     this.rollbackHolds.clear();
     this.replicaIntegrityHolds.clear();
@@ -3744,10 +3727,10 @@ class GroupProjectHostService {
     this.kept = null;
     this.memberSupport.clear();
     this.defaultSupport.clear();
-    this.hostChains.clear();
-    this.syncChains.clear();
-    this.fileChains.clear();
-    this.senderChains.clear();
+    this.hostQueue = keyedSerialQueue();
+    this.syncQueue = keyedSerialQueue();
+    this.fileQueue = keyedSerialQueue();
+    this.senderQueue = keyedSerialQueue();
     this.replicaTombstones = null;
     this.appliedWrites = null;
     this.appliedWatermarks = {};

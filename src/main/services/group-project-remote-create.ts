@@ -31,6 +31,7 @@ import {
 } from '../../shared/group-project-types';
 import { canonicalMemberAddress } from '../../shared/group-project-members';
 import { parseAgentAddress } from '../../shared/agent-address';
+import { keyedSerialQueue } from '../util/serial-queue';
 import { readJsonFile, writeJsonFile } from './group-project-json-file';
 import type { SettingsCommitPrecondition } from './settings-store';
 import { networkCreateAnswersPath, networkCreateRequestsPath } from './group-project-paths';
@@ -130,7 +131,7 @@ class GroupProjectRemoteCreate {
   private deps: RemoteCreateHostDeps | null = null;
   private answers: AnswerEntry[] | null = null;
   private sent: SentRequest[] | null = null;
-  private chains = new Map<string, Promise<unknown>>();
+  private serial = keyedSerialQueue();
   private rate = new Map<string, number[]>();
   private offRequests: (() => void) | null = null;
   private capabilityCache = new Map<string, { at: number; supported: boolean }>();
@@ -160,16 +161,6 @@ class GroupProjectRemoteCreate {
         appLog('core:group-project', 'warn', 'Could not record an answer to a remote create', { meta: { error: errorText(err) } });
       });
     }) : null;
-  }
-
-  private serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const previous = this.chains.get(key) ?? Promise.resolve();
-    const next = previous.then(fn, fn);
-    const settle = (): void => undefined;
-    const tail: Promise<void> = next.then(settle, settle);
-    this.chains.set(key, tail);
-    void tail.then(() => { if (this.chains.get(key) === tail) this.chains.delete(key); });
-    return next;
   }
 
   private nameOf(machine: string): string {
@@ -663,7 +654,7 @@ class GroupProjectRemoteCreate {
     this.deps = null;
     this.answers = null;
     this.sent = null;
-    this.chains.clear();
+    this.serial = keyedSerialQueue();
     this.rate.clear();
     this.capabilityCache.clear();
   }
