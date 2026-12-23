@@ -1,6 +1,7 @@
 import type { PluginContext, PluginManifest, PluginPermission } from '../../shared/plugin-types';
 import { rendererLog } from './renderer-logger';
 import { usePluginStore } from './plugin-store';
+import { saveAppEnabled } from './system-storage';
 
 // Keep one captured context per activation: MCP token lifetime is keyed by
 // context object identity, so rebuilding an API must reuse the same snapshot.
@@ -74,12 +75,7 @@ export function handlePermissionViolation(pluginId: string, permission: PluginPe
       const s = usePluginStore.getState();
       s.disableApp(pluginId);
       s.setPluginStatus(pluginId, 'disabled', `Disabled: used api.${apiName} without '${permission}' permission`);
-      await window.clubhouse.plugin.storageWrite({
-        pluginId: '_system',
-        scope: 'global',
-        key: 'app-enabled',
-        value: usePluginStore.getState().appEnabled,
-      });
+      await saveAppEnabled();
     } catch (err) {
       rendererLog('core:plugins', 'error', `Failed to disable plugin '${pluginId}' after permission violation`, {
         meta: { error: err instanceof Error ? err.message : String(err) },

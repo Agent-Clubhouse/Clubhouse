@@ -10,6 +10,7 @@ import { handleProjectSwitch, getBuiltinProjectPluginIds, pluginSystemReady } fr
 import { rendererLog } from './plugins/renderer-logger';
 import { createProjectPluginSwitchCoordinator } from './plugins/project-switch-coordinator';
 import { stripRetiredPluginIds } from './plugins/retired-plugins';
+import { readSystemValue, writeSystemValue } from './plugins/system-storage';
 import { WhatsNewDialog } from './features/app/WhatsNewDialog';
 import { CommandPalette } from './features/command-palette/CommandPalette';
 import { FeedbackDialogHost } from './features/feedback/FeedbackDialogHost';
@@ -176,11 +177,7 @@ export function App() {
         // disabled at the project level (Mission 69).
         let saved: string[] | undefined;
         try {
-          saved = await window.clubhouse.plugin.storageRead({
-            pluginId: '_system',
-            scope: 'global',
-            key: `project-enabled-${activeProjectId}`,
-          }) as string[] | undefined;
+          saved = await readSystemValue(`project-enabled-${activeProjectId}`) as string[] | undefined;
         } catch { /* no saved config — will use builtin defaults */ }
         if (isSuperseded()) return;
         if (Array.isArray(saved)) {
@@ -188,12 +185,8 @@ export function App() {
           const stripped = stripRetiredPluginIds(saved, (id) => id in usePluginStore.getState().plugins);
           if (stripped.changed) {
             saved = stripped.ids;
-            window.clubhouse.plugin.storageWrite({
-              pluginId: '_system',
-              scope: 'global',
-              key: `project-enabled-${activeProjectId}`,
-              value: saved,
-            }).catch(() => { /* best effort — re-stripped on next load */ });
+            writeSystemValue(`project-enabled-${activeProjectId}`, saved)
+              .catch(() => { /* best effort — re-stripped on next load */ });
           }
         }
         const merged = Array.isArray(saved)

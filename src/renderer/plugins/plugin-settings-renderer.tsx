@@ -1,5 +1,6 @@
 import React from 'react';
 import { usePluginStore } from './plugin-store';
+import { writeSystemValue } from './system-storage';
 import type { PluginSettingDeclaration } from '../../shared/plugin-types';
 import { Toggle } from '../components/Toggle';
 
@@ -24,13 +25,7 @@ export function PluginSettingsRenderer({ pluginId, settings, scope }: Props) {
     setPluginSetting(scope, pluginId, key, value);
     // Persist
     try {
-      const updatedValues = { ...currentValues, [key]: value };
-      await window.clubhouse.plugin.storageWrite({
-        pluginId: '_system',
-        scope: 'global',
-        key: `settings-${scope}-${pluginId}`,
-        value: updatedValues,
-      });
+      await writeSystemValue(`settings-${scope}-${pluginId}`, { ...currentValues, [key]: value });
     } catch {
       // Storage write failed
     }
