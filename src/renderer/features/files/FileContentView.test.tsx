@@ -11,7 +11,7 @@ vi.mock('../../components/HtmlPreview', () => ({
 }));
 vi.mock('../agents/chat/rich/PdfPreview', () => ({ PdfPreview: () => <div data-testid="pdf-preview" /> }));
 
-const HOSTS: FileViewHost[] = ['tab', 'card', 'chat-preview'];
+const HOSTS: FileViewHost[] = ['card', 'chat-preview'];
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg"/>';
 const options = { alt: 'a', identity: 'id', target: { path: 'a' }, allowLocalFiles: true };
 

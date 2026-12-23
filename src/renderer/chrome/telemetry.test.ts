@@ -49,7 +49,7 @@ describe('chrome telemetry', () => {
 
   it('puts the chrome surface on long-frame metrics beside the view', () => {
     _setStateForTests({ enabled: true, level: 'standard' });
-    reportChromeView('plugin:files');
+    reportChromeView('plugin:canvas');
     reportChromeSurface('sidebar_list');
     expect(getTelemetrySurface()).toBe('sidebar_list');
     recordLongFrame(80);
@@ -57,7 +57,7 @@ describe('chrome telemetry', () => {
     const counts = emitted(b).filter((i) => i.name === 'clubhouse.renderer.long_frames');
     expect(counts).toHaveLength(1);
     expect(counts[0].attrs).toEqual([
-      expect.objectContaining({ key: 'clubhouse.view', value: 'files' }),
+      expect.objectContaining({ key: 'clubhouse.view', value: 'canvas' }),
       expect.objectContaining({ key: 'clubhouse.ui.surface', value: 'sidebar_list' }),
     ]);
   });
@@ -76,9 +76,6 @@ describe('chrome telemetry', () => {
     // A core app view is the app's own, not a plugin.
     expect(viewForTab('plugin:app:group-projects')).toBe('other');
     expect(viewForTab('plugin:app:goobers')).toBe('plugin');
-    expect(viewForTab('plugin:files')).toBe('files');
-    expect(viewForTab('plugin:git')).toBe('git');
-    expect(viewForTab('plugin:terminal')).toBe('terminal');
     expect(viewForTab('plugin:canvas')).toBe('canvas');
     expect(viewForTab('plugin:app:canvas')).toBe('canvas');
     expect(viewForTab('plugin:kanboss')).toBe('plugin');
@@ -87,8 +84,8 @@ describe('chrome telemetry', () => {
   });
 
   it('sets the long-frame view', () => {
-    reportChromeView('plugin:files');
-    expect(getTelemetryView()).toBe('files');
+    reportChromeView('plugin:canvas');
+    expect(getTelemetryView()).toBe('canvas');
   });
 
   it('reports the Changes review as its own view while it shows, then the tab again (#2032)', async () => {

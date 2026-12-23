@@ -1,7 +1,7 @@
 /**
  * One Git status poll per folder, shared by every view of it (#5457).
  *
- * The Git project tab and any number of Git canvas cards can show the same
+ * The Changes review and any number of Git canvas cards can show the same
  * repository. They subscribe here by target, so a target has one interval and
  * at most one `info()` read in flight, and every view gets every result. The
  * poll ends when its last view unsubscribes.
@@ -18,14 +18,12 @@ export interface GitTarget {
 }
 
 /** Takes the arguments of `createGitOps`, so the key can't drift from what is read. */
-export function createGitTarget(projectPath: string, projectId?: string, agentId?: string, blocked = false, worktreeId?: string): GitTarget {
-  const git = createGitOps(projectPath, projectId, agentId, blocked, worktreeId);
-  return { key: targetKey(projectPath, projectId, agentId, blocked, worktreeId), git };
+export function createGitTarget(projectPath: string, projectId?: string, agentId?: string, worktreeId?: string): GitTarget {
+  const git = createGitOps(projectPath, projectId, agentId, worktreeId);
+  return { key: targetKey(projectPath, projectId, agentId, worktreeId), git };
 }
 
-function targetKey(projectPath: string, projectId: string | undefined, agentId: string | undefined, blocked: boolean, worktreeId: string | undefined): string {
-  // A blocked selection only ever rejects; it must not share with a readable one.
-  if (blocked) return JSON.stringify(['blocked', projectId, projectPath]);
+function targetKey(projectPath: string, projectId: string | undefined, agentId: string | undefined, worktreeId: string | undefined): string {
   if (projectId && isRemoteProjectId(projectId)) {
     // The namespaced ID carries the host and its project. The path reaches the
     // host only with an agent (`expectedWorktreePath`).

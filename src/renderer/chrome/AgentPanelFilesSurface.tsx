@@ -88,7 +88,7 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
     {target.satelliteId && path && <RemoteSaveReconciliation key={identity!} files={files} filePath={path} />}
     <div className="flex flex-1 min-h-0">
       <div className="w-44 min-w-[140px] overflow-auto border-r border-surface-0">
-        <FileTreeView key={`${key}:${target.root}`} host="panel" selectedPath={path} showHidden
+        <FileTreeView key={`${key}:${target.root}`} selectedPath={path} showHidden
           loadDir={fileLoader!} onSelectFile={file => {
             const relative = relativePanelPath(target.root, file);
             if (relative) useAgentPanelStore.getState().openFile(scope, relative);

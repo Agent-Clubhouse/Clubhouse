@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent, Project } from '../../../../shared/types';
 import type { CanvasNavigationSnapshot, CanvasPopoutReveal, CanvasPopoutRevealResult, GroupProjectNavigationIndex } from '../../../../shared/canvas-index-types';
-import type { PluginAPI, ScopedStorage } from '../../../../shared/plugin-types';
+import type { PluginAPI, PluginManifest, ScopedStorage } from '../../../../shared/plugin-types';
 import { getProjectCanvasStore, MainPanel, useAppCanvasStore } from '../../../plugins/builtin/canvas/main';
 import type { CanvasInstanceData, CanvasView } from '../../../plugins/builtin/canvas/canvas-types';
 import { consumeCanvasNavigationHandoff, getCanvasNavigationHandoff, viewStructure } from '../../../plugins/builtin/canvas/canvas-navigation-handoff';
@@ -19,6 +19,9 @@ import { ConnectionOpenAction } from './ConnectionOpenAction';
 import { ConnectionsCard } from './ConnectionsCard';
 import { beginConnectionNavigationRequest, jumpToConnectionCanvas, mergeTargetCanvasHits, openConnectionAgent, openConnectionPlugin } from './connection-target-navigation';
 import { manifest as browserManifest } from '../../../plugins/builtin/browser/manifest';
+import { manifest as filesManifest } from '../../../plugins/builtin/files/manifest';
+import { manifest as gitManifest } from '../../../plugins/builtin/git/manifest';
+import { manifest as terminalManifest } from '../../../plugins/builtin/terminal/manifest';
 import { PopoutCanvasView } from '../../popout/PopoutCanvasView';
 import { ChromeBody } from '../../../chrome/ChromeBody';
 import { useChromeStore } from '../../../chrome/chromeStore';
@@ -36,6 +39,10 @@ const projects: Project[] = [
   { id: 'nav-one', name: 'Same project name', path: '/nav/one' },
   { id: 'nav-two', name: 'Same project name', path: '/nav/two' },
 ];
+const notesManifest: PluginManifest = {
+  id: 'notes', name: 'Notes', version: '1.0.0', engine: { api: 0.9 }, scope: 'dual', permissions: [],
+  contributes: { help: {}, tab: { label: 'Notes', layout: 'sidebar-content' } },
+};
 const lead: Agent = { id: 'lead', projectId: 'nav-one', name: 'Lead', kind: 'durable', status: 'running', color: 'teal' };
 const groupProject = { id: 'gp_actual', name: 'Renamed project', description: '', instructions: '', createdAt: 'today', metadata: {} };
 const hit = { scope: 'project' as const, projectId: 'nav-two', projectName: 'Renamed project folder', canvasId: 'board', name: 'Renamed Canvas', viewId: 'node', nodeName: 'Renamed project' };
@@ -495,17 +502,27 @@ describe('connection Open navigation', () => {
   });
 
   it('uses a genuine enabled plugin tab, including Home for a dual-scope plugin, without enabling or creating anything', () => {
-    render(<ConnectionOpenAction targetId="browser" targetKind="plugin" name="Browser plugin" projectId="nav-one" />);
+    render(<ConnectionOpenAction targetId="notes" targetKind="plugin" name="Notes plugin" projectId="nav-one" />);
     expect(screen.getByRole('button', { name: 'Open' })).toBeDisabled();
     act(() => {
-      usePluginStore.getState().registerPlugin(browserManifest, 'builtin', '/builtin/browser', 'activated');
-      usePluginStore.getState().enableApp('browser');
+      usePluginStore.getState().registerPlugin(notesManifest, 'builtin', '/builtin/notes', 'activated');
+      usePluginStore.getState().enableApp('notes');
     });
     const before = usePluginStore.getState().appEnabled;
     fireEvent.click(screen.getByRole('button', { name: 'Open' }));
-    expect(useUIStore.getState().explorerTab).toBe('plugin:app:browser');
+    expect(useUIStore.getState().explorerTab).toBe('plugin:app:notes');
     expect(useProjectStore.getState().activeProjectId).toBeNull();
     expect(usePluginStore.getState().appEnabled).toBe(before);
+  });
+
+  it.each([filesManifest, gitManifest, terminalManifest, browserManifest])('offers no view for the built-in $name, which has only its canvas widget', (manifest) => {
+    usePluginStore.getState().registerPlugin(manifest, 'builtin', `/builtin/${manifest.id}`, 'activated');
+    usePluginStore.getState().enableApp(manifest.id);
+    usePluginStore.getState().enableForProject('nav-one', manifest.id);
+    render(<ConnectionOpenAction targetId={manifest.id} targetKind="plugin" name={manifest.name} projectId="nav-one" />);
+    const open = screen.getByRole('button', { name: 'Open' });
+    expect(open).toBeDisabled();
+    expect(open).toHaveAccessibleDescription('This plugin has no standalone navigation view.');
   });
 
   it('opens the enabled project Canvas plugin with scoped Chrome intent', () => {
@@ -549,19 +566,19 @@ describe('connection Open navigation', () => {
     act(() => {
       useProjectStore.getState().setActiveProject('nav-one');
       useUIStore.getState().setExplorerTab('agents', 'nav-one');
-      usePluginStore.getState().registerPlugin(browserManifest, 'builtin', '/builtin/browser', 'activated');
-      usePluginStore.getState().setPluginModule('browser', {
-        MainPanel: ({ api }) => <div data-testid="registered-browser-panel">{api.context.mode}:{api.context.projectId ?? 'Home'}</div>,
+      usePluginStore.getState().registerPlugin(notesManifest, 'builtin', '/builtin/notes', 'activated');
+      usePluginStore.getState().setPluginModule('notes', {
+        MainPanel: ({ api }) => <div data-testid="registered-notes-panel">{api.context.mode}:{api.context.projectId ?? 'Home'}</div>,
       });
-      usePluginStore.getState().enableApp('browser');
-      useMcpBindingStore.setState({ bindings: [{ agentId: lead.id, targetId: 'browser', targetKind: 'plugin', label: 'Browser' }] });
+      usePluginStore.getState().enableApp('notes');
+      useMcpBindingStore.setState({ bindings: [{ agentId: lead.id, targetId: 'notes', targetKind: 'plugin', label: 'Notes' }] });
     });
-    await activatePlugin('browser');
+    await activatePlugin('notes');
     const enabled = usePluginStore.getState().appEnabled;
     writes.mockClear();
     render(<ChromeBody />);
     fireEvent.click(within(await screen.findByTestId('connection-row')).getByRole('button', { name: 'Open' }));
-    expect(await screen.findByTestId('registered-browser-panel')).toHaveTextContent('app:Home');
+    expect(await screen.findByTestId('registered-notes-panel')).toHaveTextContent('app:Home');
     expect(useProjectStore.getState().activeProjectId).toBeNull();
     expect(usePluginStore.getState().appEnabled).toBe(enabled);
     expect(writes).not.toHaveBeenCalled();

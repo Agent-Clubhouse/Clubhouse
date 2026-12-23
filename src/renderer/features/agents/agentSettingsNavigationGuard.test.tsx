@@ -242,7 +242,7 @@ describe('agent settings navigation guard (#4509)', () => {
       }
       function ScopedRoute() {
         const scope = useChromeScope('p1');
-        return scope?.kind === 'project' ? <div data-testid="project-home" /> : <SettingsPane />;
+        return scope === 'project' ? <div data-testid="project-home" /> : <SettingsPane />;
       }
       cleanup();
       render(<ScopedRoute />);

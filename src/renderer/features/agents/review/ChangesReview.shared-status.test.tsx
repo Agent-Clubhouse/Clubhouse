@@ -4,8 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../chat/ToolBlocks', () => ({ DiffCard: () => null }));
 vi.mock('../details/ChangesCard', () => ({ totals: () => ({ added: 0, removed: 0 }) }));
 import { ChangesReview } from './ChangesReview';
-import { SidebarPanel } from '../../../plugins/builtin/git/main';
-import { resetScopedGitState } from '../../../plugins/builtin/git/state';
+import { GitCanvasWidget } from '../../../plugins/builtin/git/GitCanvasWidget';
 import { GIT_POLL_INTERVAL_MS, resetGitStatusPolls } from '../../../plugins/builtin/git/git-status-poll';
 import { createMockAPI } from '../../../plugins/testing';
 import type { GitInfo, GitStatusFile } from '../../../../shared/types';
@@ -22,12 +21,10 @@ const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(GIT_POLL_
 
 beforeEach(() => {
   vi.useFakeTimers();
-  resetScopedGitState();
   status = [{ path: 'a.ts', status: 'M', staged: false }];
   info.mockClear();
   const git = window.clubhouse.git;
   git.info = info;
-  git.log = vi.fn(async () => []);
   git.branchLog = vi.fn(async () => []);
   git.pullRequestInfo = vi.fn(async () => ({ available: true, hasRemote: false }));
   git.diff = vi.fn(async () => ({ original: 'a', modified: 'b' })) as never;
@@ -51,19 +48,19 @@ function renderBoth() {
     context: { mode: 'project', projectId: 'shared-review', projectPath: cwd },
     projects: { list: () => [{ id: 'shared-review', name: 'Project', path: cwd }], getActive: () => null },
   });
-  const tab = render(<SidebarPanel api={api} />);
+  const card = render(<GitCanvasWidget widgetId="w" api={api} metadata={{ projectId: 'shared-review' }} onUpdateMetadata={vi.fn()} size={{ width: 800, height: 600 }} />);
   const review = render(renderReview());
-  return { tab, review };
+  return { card, review };
 }
 
-describe('Changes review and Git tab on one folder', () => {
+describe('Changes review and Git canvas card on one folder', () => {
   it('read status once per interval between them, until both are gone', async () => {
-    const { tab, review } = renderBoth();
+    const { card, review } = renderBoth();
     await flush();
     info.mockClear();
     await tick();
     expect(info).toHaveBeenCalledTimes(1);
-    tab.unmount();
+    card.unmount();
     await tick();
     expect(info).toHaveBeenCalledTimes(2);
     review.unmount();
@@ -72,35 +69,28 @@ describe('Changes review and Git tab on one folder', () => {
   });
 
   it('show each other the result of a stage, a commit and a discard at once', async () => {
-    const { tab, review } = renderBoth();
+    const { card, review } = renderBoth();
     await flush();
     const inReview = within(review.container);
-    const inTab = within(tab.container);
+    const inCard = within(card.container);
 
     fireEvent.click(inReview.getByTestId('review-stage'));
     await flush();
-    expect(inTab.getByTitle('Unstage')).toBeInTheDocument();
+    expect(inCard.getByTestId('section-staged')).toBeInTheDocument();
 
     fireEvent.change(inReview.getByTestId('review-commit-message'), { target: { value: 'fix' } });
     fireEvent.click(inReview.getByTestId('review-commit'));
     await flush();
-    expect(inTab.getByText('b.ts')).toBeInTheDocument();
-    expect(inTab.queryByText('a.ts')).not.toBeInTheDocument();
+    expect(inCard.getByText('b.ts')).toBeInTheDocument();
+    expect(inCard.queryByText('a.ts')).not.toBeInTheDocument();
 
     fireEvent.click(inReview.getByRole('button', { name: 'Uncommitted' }));
     fireEvent.click(inReview.getByTestId('review-discard'));
     fireEvent.click(inReview.getByRole('button', { name: 'Discard' }));
     await flush();
-    expect(inTab.queryByText('b.ts')).not.toBeInTheDocument();
+    expect(inCard.queryByText('b.ts')).not.toBeInTheDocument();
   });
 
-  it('shows a stage made in the Git tab in the review', async () => {
-    const { tab, review } = renderBoth();
-    await flush();
-    fireEvent.click(within(tab.container).getByTitle('Stage'));
-    await flush();
-    expect(within(review.container).getByTestId('review-stage')).toBeChecked();
-  });
 });
 
 describe('Changes review status reads', () => {

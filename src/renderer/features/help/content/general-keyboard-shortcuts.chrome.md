@@ -58,7 +58,7 @@ Without a prefix, it also lists a few matching Help topics.
 
 ## Plugins
 
-Plugins can add their own shortcuts, such as `⇧⌘F` to search files in the Files tab. They are listed with the rest in **Settings > Keyboard shortcuts**.
+Plugins can add their own shortcuts. They are listed with the rest in **Settings > Keyboard shortcuts**.
 
 ## Notes
 

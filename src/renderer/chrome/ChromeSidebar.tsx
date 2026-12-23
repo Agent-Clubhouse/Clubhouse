@@ -23,7 +23,6 @@ import { FilterResults } from './sidebar/FilterResults';
 import { useKeyboardShortcutsStore } from '../stores/keyboardShortcutsStore';
 import { Tooltip, formatShortcut } from '../components/Tooltip';
 import { NeedsYou, NeedsYouStrip } from './sidebar/NeedsYou';
-import { ListBody } from './sidebar/ListBody';
 import { SettingsNav } from './sidebar/SettingsNav';
 import { AgentSettingsNav } from './sidebar/AgentSettingsNav';
 import { requestCloseAgentSettings, requestLeaveAgentSettings } from '../features/agents/agentSettingsPages';
@@ -425,11 +424,6 @@ export function ChromeSidebar() {
   const setProjectScope = useChromeStore((s) => s.setProjectScope);
   const projectScopeId = useChromeStore((s) => s.projectScopeId);
   const mode = useSidebarMode();
-  const listLabel = usePluginStore((s) => {
-    if (!explorerTab.startsWith('plugin:')) return undefined;
-    const tab = s.plugins[explorerTab.slice('plugin:'.length)]?.manifest.contributes?.tab;
-    return tab?.label;
-  });
   const forgetProjects = useChromeStore((s) => s.forgetProjects);
   const activeHostId = useUIStore((s) => s.activeHostId);
   const satellites = useAnnexClientStore((s) => s.satellites);
@@ -916,18 +910,16 @@ export function ChromeSidebar() {
     { label: 'Quick agent…', onSelect: () => { openNewAgentOrDialog('quick'); reportChromeFeature('new_agent_open'); } },
   ];
 
-  // The breadcrumb, or Esc inside the sidebar, returns from a list or Settings to Agents (spec §4.6).
+  // The breadcrumb, or Esc inside the sidebar, returns from Settings or Help to Agents (spec §4.6).
   const backToAgents = () => {
     if (mode === 'settings') useUIStore.getState().toggleSettings();
     else if (mode === 'help') useUIStore.getState().toggleHelp();
     else if (mode === 'agent-settings') requestCloseAgentSettings();
-    else setExplorerTab('agents', activeProjectId ?? undefined);
   };
   const agentSettingsName = useAgentStore((s) => (mode === 'agent-settings' && s.activeAgentId ? s.agents[s.activeAgentId]?.name : undefined));
   const breadcrumbLabel = mode === 'settings' ? 'Settings'
     : mode === 'help' ? 'Help'
-      : mode === 'agent-settings' ? agentSettingsName ?? 'Agent'
-        : listLabel ?? 'List';
+      : agentSettingsName ?? 'Agent';
   const onSidebarKeyDown = (e: React.KeyboardEvent) => {
     if (mode === 'tree' || e.key !== 'Escape' || e.defaultPrevented) return;
     const target = e.target as HTMLElement;
@@ -1044,8 +1036,7 @@ export function ChromeSidebar() {
           <NeedsYouStrip items={needs} onSelectItem={selectNeedsYou} />
           {mode === 'settings' ? <SettingsNav />
             : mode === 'help' ? <HelpNav />
-              : mode === 'agent-settings' ? <AgentSettingsNav />
-                : <ListBody explorerTab={explorerTab} projectId={activeProjectId} />}
+              : <AgentSettingsNav />}
         </>
       )}
 

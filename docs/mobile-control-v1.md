@@ -1731,7 +1731,7 @@ Both return `{projectId, finishedQuickAgents: [...]}`, the project's list after 
 
 ## Terminals
 
-A paired phone is a full controller (maintainer decision, #2476), so it can open the same terminals as the desktop's Terminal tab: a shell at a project root or at an agent's worktree. It can also view and type into a terminal-mode agent's own PTY. Everything here is WebSocket-only, so it always runs on a pinned mTLS connection.
+A paired phone is a full controller (maintainer decision, #2476), so it can open the same terminals as the desktop's Terminal panel: a shell at a project root or at an agent's worktree. It can also view and type into a terminal-mode agent's own PTY. Everything here is WebSocket-only, so it always runs on a pinned mTLS connection.
 
 Capabilities: `terminal: {version:1, projectShell:true, agentShell:true, agentAttach:true, maxShellsPerConnection:8, maxInputLength:65536}`. Older desktops have no `terminal`. They accept `pty:spawn-shell` at the project root only (an `agentId` is ignored), send shell output to every client through replay, and have no `pty:close` or `pty:attach`.
 
@@ -1739,7 +1739,7 @@ Capabilities: `terminal: {version:1, projectShell:true, agentShell:true, agentAt
 
 - `pty:spawn-shell {sessionId, projectId, agentId?}` → `pty:spawn-shell:ack {sessionId, cwd}`.
   - The phone picks `sessionId`: any string of 1–128 characters, unique among its open shells. Use an unguessable random id, such as a random UUID, never a counter or a name: some answers about an id (for example a spawn over another connection's shell is `session_in_use`) say that it exists.
-  - The shell opens where the desktop's Terminal tab opens for the same selection. Without `agentId`, that's the project root. A durable agent opens at its worktree, or at the project root when it has none. A quick agent opens at the folder it runs in. `cwd` is the resolved absolute directory.
+  - The shell opens where the desktop's Terminal panel opens for the same selection. Without `agentId`, that's the project root. A durable agent opens at its worktree, or at the project root when it has none. A quick agent opens at the folder it runs in. `cwd` is the resolved absolute directory.
   - It's an interactive login shell (`$SHELL -il`, or the default shell on Windows), starting at 120×30. Send `pty:resize` once the view knows its size.
   - Spawning a `sessionId` the phone already owns replaces that shell.
 - `pty:input {agentId: sessionId, data}` and `pty:resize {agentId: sessionId, cols, rows}`. These are the existing messages, keyed by `agentId`. `data` is at most `maxInputLength` UTF-16 code units.

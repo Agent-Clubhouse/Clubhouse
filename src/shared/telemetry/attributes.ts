@@ -379,8 +379,8 @@ export const ATTR = {
     'clean-exit', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure', 'memory-eviction',
   ]),
 
-  // Chrome redesign (docs/chrome-redesign-spec.md §8). Bounded: plugin-owned
-  // lists report `sidebar_list`, plugin ids are never values.
+  // Chrome redesign (docs/chrome-redesign-spec.md §8). Bounded: plugin ids are
+  // never values. Only older versions still send `sidebar_list`.
   /** Where in the new chrome the user is, beside the coarse `clubhouse.view`. */
   uiSurface: enumAttr('clubhouse.ui.surface', [
     'sidebar_agents', 'sidebar_list', 'sidebar_settings', 'sidebar_help', 'sidebar_agent_settings', 'start_page', 'first_run', 'host_menu', 'more_menu', 'hover_card', 'row_menu', 'new_agent', 'satellite_start',
@@ -1729,7 +1729,7 @@ export const EVENTS = {
   /** A data-loss guard blocked saves. Sent once per store and reason per session. */
   'clubhouse.persist.guard_blocked': { level: 'errors' },
   // Workspace (§4.7–4.10)
-  /** A file changed on disk while its editor tab had unsaved edits. */
+  /** A file changed on disk while its editor tab had unsaved edits. Only older versions still send it. */
   'clubhouse.editor.save_conflict': { level: 'errors' },
   // Workspace 5b: settings and feature usage (§4.14), main-process call sites only.
   /** Attributes: `clubhouse.settings.key`. Never values. */

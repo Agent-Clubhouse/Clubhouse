@@ -1,7 +1,6 @@
 /**
- * The working-tree diff shared by the Git tab and the Git canvas card (#5457):
- * how the selected file's diff is read, and which of loading, editor and empty
- * prompt shows. Each view passes its own copy and styling.
+ * The working-tree diff of the Git canvas card (#5457): how the selected file's
+ * diff is read, and which of loading, editor and empty prompt shows.
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { LazyMonacoDiffEditor as MonacoDiffEditorLazy } from '../canvas/LazyMonacoDiffEditor';
@@ -64,18 +63,17 @@ export function useWorkingTreeDiff({ git, filePath, staged, revision }: WorkingT
   return filePath ? { diff, loading } : { diff: null, loading: false };
 }
 
-export interface GitDiffPaneProps {
+interface GitDiffPaneProps {
   loading: boolean;
   diff: GitDiffData | null;
   filePath: string | null;
+  /** Shown while the diff is read, and while the editor module loads. */
   loadingView: React.ReactNode;
   emptyView: React.ReactNode;
-  /** Shown while the editor module loads; the editor's own default when omitted. */
-  editorFallback?: React.ReactNode;
 }
 
-export function GitDiffPane({ loading, diff, filePath, loadingView, emptyView, editorFallback }: GitDiffPaneProps) {
+export function GitDiffPane({ loading, diff, filePath, loadingView, emptyView }: GitDiffPaneProps) {
   if (loading) return <>{loadingView}</>;
   if (!diff) return <>{emptyView}</>;
-  return <MonacoDiffEditorLazy fallback={editorFallback} original={diff.original} modified={diff.modified} filePath={filePath || ''} />;
+  return <MonacoDiffEditorLazy fallback={loadingView} original={diff.original} modified={diff.modified} filePath={filePath || ''} />;
 }

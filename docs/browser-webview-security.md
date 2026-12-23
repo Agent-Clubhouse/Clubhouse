@@ -1,6 +1,6 @@
 # Browser webview security
 
-The built-in Browser (project tab and the `plugin:browser:webview` Canvas widget) shows pages in Electron `<webview>` guests. The main process enforces the rules below in `src/main/window-security-guards.ts`. The renderer's own URL checks (`src/renderer/plugins/builtin/browser/url-validation.ts`) apply only to addresses typed into the Browser, so main is the only place that can enforce them for everything else. Issue: #3869.
+The built-in Browser (the Agent Panel's Browser surface and the `plugin:browser:webview` Canvas widget) shows pages in Electron `<webview>` guests. The main process enforces the rules below in `src/main/window-security-guards.ts`. The renderer's own URL checks (`src/renderer/plugins/builtin/browser/url-validation.ts`) apply only to addresses typed into the Browser, so main is the only place that can enforce them for everything else. Issue: #3869.
 
 ## webPreferences
 
@@ -39,7 +39,7 @@ Pages can't open windows: the guest's `setWindowOpenHandler` always denies. The 
 ## Trust boundary
 
 - **Main is the floor.** Sandboxed, no preload, no nested webviews, the Browser session only. Pages get http, https and `blob:`, plus `file:` only when the setting is on in at least one scope. If it's off everywhere, no route loads `file://`: the Browser session's protocol gate refuses every `file:` request.
-- **The renderer does the per-project check.** Main can't tell which project a webview belongs to. The partition is shared and holds saved cookies, and the attach params only carry tag attributes. The Browser tab and the Canvas widget check the setting for their own scope before they set a `file://` src. Web pages can't reach `file://` through another project's setting, because Chromium blocks web-to-file navigation and redirects.
+- **The renderer does the per-project check.** Main can't tell which project a webview belongs to. The partition is shared and holds saved cookies, and the attach params only carry tag attributes. The Browser surface and the Canvas widget check the setting for their own scope before they set a `file://` src. Web pages can't reach `file://` through another project's setting, because Chromium blocks web-to-file navigation and redirects.
 - Binding each webview to its project in main is #3878.
 
 ## Local files

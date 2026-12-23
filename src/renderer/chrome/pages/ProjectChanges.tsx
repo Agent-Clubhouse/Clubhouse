@@ -2,7 +2,7 @@
  * The project root's Changes view (#2032, "Git, rethought"), next to the
  * start page: the root's own uncommitted files, and every agent branch
  * against main with the files two agents both touch flagged. Review opens
- * that agent's Changes review. Replaces the Git tab in the new layout.
+ * that agent's Changes review.
  */
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';

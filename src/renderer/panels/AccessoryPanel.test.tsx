@@ -1,18 +1,8 @@
-import { render, renderHook, screen, waitFor } from '@testing-library/react';
+import { renderHook, waitFor } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useUIStore } from '../stores/uiStore';
 import { useUpdateStore } from '../stores/updateStore';
-import { useProjectStore } from '../stores/projectStore';
-import { usePluginStore } from '../plugins/plugin-store';
-import { useRemoteProjectStore } from '../stores/remoteProjectStore';
-import { AccessoryPanel, useSettingsCategories } from './AccessoryPanel';
-
-vi.mock('../plugins/plugin-loader', () => ({
-  getActiveContext: () => null,
-}));
-vi.mock('../plugins/plugin-api-factory', () => ({
-  createPluginAPI: () => ({}),
-}));
+import { useSettingsCategories } from './AccessoryPanel';
 
 function resetStores(opts: { previewChannel?: boolean } = {}) {
   useUIStore.setState({
@@ -95,119 +85,5 @@ describe('useSettingsCategories', () => {
     window.clubhouse.dispatcher.get = vi.fn().mockRejectedValue(new Error('IPC down'));
     const { result } = open();
     expect(result.current.app).toContainEqual({ label: 'Dispatcher', page: 'dispatcher' });
-  });
-});
-
-describe('AccessoryPanel annex plugin sidebar gating', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('renders nothing for non-annex-enabled plugin sidebar on remote project', () => {
-    const satelliteId = 'sat-fp';
-    const remoteProjectId = `remote||${satelliteId}||proj-1`;
-
-    useUIStore.setState({ explorerTab: 'plugin:my-plugin' });
-    useProjectStore.setState({ activeProjectId: remoteProjectId });
-    usePluginStore.setState({
-      plugins: {
-        'my-plugin': {
-          manifest: { id: 'my-plugin', name: 'My Plugin', contributes: { tab: { label: 'My Plugin', layout: 'sidebar-content' } } },
-          status: 'activated',
-        } as any,
-      },
-      modules: {
-        'my-plugin': { SidebarPanel: () => <div data-testid="sidebar-panel">Sidebar Content</div> } as any,
-      },
-    });
-    useRemoteProjectStore.setState({
-      pluginMatchState: {
-        [satelliteId]: [
-          { id: 'my-plugin', name: 'My Plugin', status: 'matched', annexEnabled: false, scope: 'project' },
-        ],
-      },
-    });
-
-    const { container } = render(<AccessoryPanel />);
-    expect(screen.queryByTestId('sidebar-panel')).not.toBeInTheDocument();
-    expect(container.innerHTML).toBe('');
-  });
-
-  it('renders nothing when plugin not found in match state on remote project', () => {
-    const satelliteId = 'sat-fp';
-    const remoteProjectId = `remote||${satelliteId}||proj-1`;
-
-    useUIStore.setState({ explorerTab: 'plugin:unknown-plugin' });
-    useProjectStore.setState({ activeProjectId: remoteProjectId });
-    usePluginStore.setState({
-      plugins: {
-        'unknown-plugin': {
-          manifest: { id: 'unknown-plugin', name: 'Unknown', contributes: { tab: { label: 'Unknown', layout: 'sidebar-content' } } },
-          status: 'activated',
-        } as any,
-      },
-      modules: {
-        'unknown-plugin': { SidebarPanel: () => <div data-testid="sidebar-panel">Sidebar Content</div> } as any,
-      },
-    });
-    useRemoteProjectStore.setState({
-      pluginMatchState: { [satelliteId]: [] },
-    });
-
-    const { container } = render(<AccessoryPanel />);
-    expect(screen.queryByTestId('sidebar-panel')).not.toBeInTheDocument();
-    expect(container.innerHTML).toBe('');
-  });
-
-  it('renders sidebar for annex-enabled plugin on remote project', () => {
-    const satelliteId = 'sat-fp';
-    const remoteProjectId = `remote||${satelliteId}||proj-1`;
-
-    useUIStore.setState({ explorerTab: 'plugin:my-plugin' });
-    useProjectStore.setState({ activeProjectId: remoteProjectId });
-    usePluginStore.setState({
-      plugins: {
-        'my-plugin': {
-          manifest: { id: 'my-plugin', name: 'My Plugin', contributes: { tab: { label: 'My Plugin', layout: 'sidebar-content' } } },
-          status: 'activated',
-        } as any,
-      },
-      modules: {
-        'my-plugin': { SidebarPanel: () => <div data-testid="sidebar-panel">Sidebar Content</div> } as any,
-      },
-    });
-    useRemoteProjectStore.setState({
-      pluginMatchState: {
-        [satelliteId]: [
-          { id: 'my-plugin', name: 'My Plugin', status: 'matched', annexEnabled: true, scope: 'project' },
-        ],
-      },
-    });
-
-    render(<AccessoryPanel />);
-    // getActiveContext returns null so PluginSidebarPanel returns null, but the wrapper div renders.
-    // The key assertion is that the annex gate did NOT block: we should see the sidebar wrapper div.
-    expect(screen.queryByTestId('sidebar-panel')).not.toBeInTheDocument();
-    expect(screen.getByTestId('accessory-plugin-panel')).toBeInTheDocument();
-  });
-
-  it('renders sidebar for local (non-remote) project regardless of annex state', () => {
-    useUIStore.setState({ explorerTab: 'plugin:my-plugin' });
-    useProjectStore.setState({ activeProjectId: 'local-proj-1' });
-    usePluginStore.setState({
-      plugins: {
-        'my-plugin': {
-          manifest: { id: 'my-plugin', name: 'My Plugin', contributes: { tab: { label: 'My Plugin', layout: 'sidebar-content' } } },
-          status: 'activated',
-        } as any,
-      },
-      modules: {
-        'my-plugin': { SidebarPanel: () => <div data-testid="sidebar-panel">Sidebar Content</div> } as any,
-      },
-    });
-
-    render(<AccessoryPanel />);
-    // Not a remote project — annex gate should not apply. Wrapper div should render.
-    expect(screen.getByTestId('accessory-plugin-panel')).toBeInTheDocument();
   });
 });

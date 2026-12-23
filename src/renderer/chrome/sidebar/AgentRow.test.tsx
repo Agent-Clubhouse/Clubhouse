@@ -295,7 +295,7 @@ describe('AgentRow hover card', () => {
     expect(screen.queryByText('Open terminal')).toBeNull();
   });
 
-  it('offers no Open terminal where the project has no Terminal tab', () => {
+  it('offers no Open terminal where the project has the Terminal plugin off', () => {
     vi.useFakeTimers();
     const { row } = setup(durable(), { onOpenTerminal: undefined });
     fireEvent.mouseEnter(row);

@@ -350,6 +350,6 @@ describe('agent panel Files host', () => {
     expect(onUserEdit).toHaveBeenCalledOnce();
     view.unmount();
     expect(collection.clear).toHaveBeenCalled(); expect(selectionDisposed).toHaveBeenCalled();
-    actual.disposeModel('panel-decoration-proof.ts');
+    actual.disposeAllModels();
   });
 });

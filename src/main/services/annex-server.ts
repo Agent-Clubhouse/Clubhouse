@@ -3693,9 +3693,8 @@ function refuseDispatcherGit(ctx: AnnexRouteContext, projectId: string): boolean
 // ---------------------------------------------------------------------------
 
 /**
- * Where a controller's shell opens, scoped like the desktop's Terminal tab
- * (resolveChromeScope): the project root, or an agent's worktree when it has
- * one. A quick agent opens in the folder it runs in. Null for an agent that
+ * Where a controller's shell opens: the project root, or an agent's worktree
+ * when it has one. A quick agent opens in the folder it runs in. Null for an agent that
  * is not in `project`.
  */
 async function resolveShellCwd(project: { path: string }, agentId?: string): Promise<string | null> {

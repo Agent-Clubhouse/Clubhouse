@@ -1,13 +1,7 @@
-import { act, renderHook } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { useFilesScope } from './builtin/files/filesScope';
-import { createMockAPI } from './testing';
-import { useAgentStore } from '../stores/agentStore';
-import { useChromeStore } from '../chrome/chromeStore';
-import { useRemoteProjectStore } from '../stores/remoteProjectStore';
+import { remoteFiles } from './remote-files';
 import type { RemoteFileRequest } from '../../shared/annex-files';
 
-const projectId = 'remote||host||project';
 const worktree = '/host/worktree';
 const image = new Uint8Array([0, 255, 128, 66, 77, 0]);
 const encode = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
@@ -15,12 +9,6 @@ const requests: RemoteFileRequest[] = [];
 
 beforeEach(() => {
   requests.length = 0;
-  useChromeStore.setState({ projectScopeId: null });
-  useAgentStore.setState({ activeAgentId: 'remote||host||agent' });
-  useRemoteProjectStore.setState({ remoteAgents: {
-    'remote||host||agent': { id: 'remote||host||agent', projectId, worktreePath: worktree },
-    'remote||other||agent': { id: 'remote||other||agent', projectId: 'remote||other||project', worktreePath: '/other/worktree' },
-  } as never });
   vi.spyOn(window.clubhouse.file, 'read').mockRejectedValue(new Error('controller-local read forbidden'));
   vi.spyOn(window.clubhouse.file, 'readBinary').mockRejectedValue(new Error('controller-local binary forbidden'));
   vi.spyOn(window.clubhouse.file, 'write').mockRejectedValue(new Error('controller-local write forbidden'));
@@ -41,24 +29,18 @@ beforeEach(() => {
   }) as typeof window.clubhouse.annexClient.fileOperation;
 });
 
-function openFiles() {
-  const api = createMockAPI({ context: { mode: 'project', projectId, projectPath: '__remote__' } });
-  return renderHook(() => useFilesScope(api));
-}
+const worktreeFiles = () => remoteFiles('host', 'project', worktree, 'agent');
 
 it.each([['BMP', 'image/bmp'], ['ico', 'image/x-icon']])('previews %s with local-equivalent MIME and intact paged bytes on the selected worktree', async (extension, mime) => {
-  const { result } = openFiles();
-  expect(result.current.key).toBe('agent:remote||host||agent');
-  expect(await result.current.api.files.readBinary(`picture.${extension}`)).toBe(`data:${mime};base64,${encode(image)}`);
+  expect(await worktreeFiles().readBinary(`picture.${extension}`)).toBe(`data:${mime};base64,${encode(image)}`);
   expect(requests).toHaveLength(3);
   for (const request of requests) expect(request).toMatchObject({ op: 'read', root: worktree, agentId: 'agent' });
   expect(requests[1]).toMatchObject({ offset: 2, version: 'original-version', session: 'original-read' });
   expect(window.clubhouse.file.readBinary).not.toHaveBeenCalled();
 });
 
-it('routes the normal Files scope tree, full text and management calls to the original selected host', async () => {
-  const { result } = openFiles();
-  const files = result.current.api.files;
+it('routes the tree, full text and management calls to the original selected host', async () => {
+  const files = worktreeFiles();
   expect(await files.readTree('.')).toEqual([{ name: 'picture.BMP', path: `${worktree}/picture.BMP`, isDirectory: false }]);
   expect(await files.readFile('same.txt')).toBe('a€z');
   await files.writeFile('same.txt', 'edit');
@@ -76,16 +58,10 @@ it('routes the normal Files scope tree, full text and management calls to the or
   expect(window.clubhouse.file.write).not.toHaveBeenCalled();
 });
 
-it('selects project-root edits explicitly and excludes an agent belonging to another host', async () => {
-  const { result } = openFiles();
-  act(() => useChromeStore.setState({ projectScopeId: projectId }));
-  expect(result.current.key).toBeNull();
-  await result.current.api.files.writeFile('same.txt', 'root edit');
-  act(() => {
-    useChromeStore.setState({ projectScopeId: null });
-    useAgentStore.setState({ activeAgentId: 'remote||other||agent' });
-  });
-  await result.current.api.files.readBinary('picture.ico');
+it('sends no worktree or agent for project-root files', async () => {
+  const files = remoteFiles('host', 'project');
+  await files.writeFile('same.txt', 'root edit');
+  await files.readBinary('picture.ico');
   for (const request of requests) {
     expect(request.root).toBeUndefined();
     expect(request.agentId).toBeUndefined();
@@ -94,7 +70,6 @@ it('selects project-root edits explicitly and excludes an agent belonging to ano
 
 it('surfaces a host read failure without falling back to controller files', async () => {
   vi.mocked(window.clubhouse.annexClient.fileOperation).mockRejectedValue(new Error('authorization_revoked'));
-  const { result } = openFiles();
-  await expect(result.current.api.files.readFile('same.txt')).rejects.toThrow('authorization_revoked');
+  await expect(worktreeFiles().readFile('same.txt')).rejects.toThrow('authorization_revoked');
   expect(window.clubhouse.file.read).not.toHaveBeenCalled();
 });

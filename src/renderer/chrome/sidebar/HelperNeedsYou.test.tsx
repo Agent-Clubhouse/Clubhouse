@@ -3,11 +3,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import React from 'react';
 import { render, cleanup, screen, fireEvent, within, act, waitFor } from '@testing-library/react';
 
-vi.mock('../../panels/AccessoryPanel', async (orig) => ({
-  ...(await orig<typeof import('../../panels/AccessoryPanel')>()),
-  AccessoryPanel: () => <div data-testid="accessory-panel" />,
-}));
-
 vi.mock('./ChromeAgentDialogs', () => ({ ChromeAgentDialogs: () => null }));
 
 import { initControllerAskNotifications } from '../../app-event-bridge';

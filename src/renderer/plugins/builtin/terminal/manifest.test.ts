@@ -34,10 +34,6 @@ describe('terminal plugin manifest', () => {
     expect(manifest.permissions).toContain('projects');
   });
 
-  it('contributes tab.title', () => {
-    expect(manifest.contributes!.tab!.title).toBe('Terminal');
-  });
-
   it('declares a shell canvas widget', () => {
     const widgets = manifest.contributes?.canvasWidgets;
     expect(widgets).toBeDefined();
@@ -49,28 +45,9 @@ describe('terminal plugin manifest', () => {
     expect(shell.metadataKeys).toEqual(['projectId', 'cwd']);
   });
 
-  it('contributes help topics', () => {
-    expect(manifest.contributes?.help).toBeDefined();
-    expect(manifest.contributes!.help!.topics).toBeDefined();
-    expect(manifest.contributes!.help!.topics!.length).toBeGreaterThan(0);
-  });
-
-  it('contributes a sidebar-content layout tab', () => {
-    expect(manifest.contributes?.tab).toBeDefined();
-    expect(manifest.contributes!.tab!.layout).toBe('sidebar-content');
-    expect(manifest.contributes!.tab!.label).toBe('Terminal');
-  });
-
-  it('contributes a restart command with defaultBinding', () => {
-    const cmds = manifest.contributes?.commands;
-    expect(cmds).toBeDefined();
-    const restart = cmds!.find((c) => c.id === 'restart');
-    expect(restart).toBeDefined();
-    expect(restart!.defaultBinding).toBe('Meta+Alt+R');
-  });
-
-  it('has a tab icon (SVG string)', () => {
-    expect(manifest.contributes!.tab!.icon).toContain('<svg');
+  it('contributes no commands, and the tab that a paired computer on v0.43 shows', () => {
+    expect(manifest.contributes?.tab).toMatchObject({ label: 'Terminal', title: 'Terminal', layout: 'sidebar-content', icon: expect.stringContaining('<svg') });
+    expect(manifest.contributes?.commands).toBeUndefined();
   });
 
   it('does not contribute a rail item (project-scoped only)', () => {

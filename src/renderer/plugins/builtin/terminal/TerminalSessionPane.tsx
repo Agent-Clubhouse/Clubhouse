@@ -1,11 +1,9 @@
 /**
- * The shell session shared by the Terminal project tab and the Terminal canvas
- * card: its status, the spawn / attach / exit / restart lifecycle, and the pane
- * body that mounts the terminal.
+ * The shell session of the Terminal canvas card: its status, the spawn / attach
+ * / exit / restart lifecycle, and the pane body that mounts the terminal.
  *
- * Each host says how to reach its shell (local PTY, plugin API or a satellite),
- * what makes a late reply stale and how to report a failure. The chrome around
- * the pane stays with the host.
+ * The card says how to reach its shell (local PTY or a satellite) and how to
+ * report a failure. The chrome around the pane stays with the card.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -17,11 +15,6 @@ export function shellStatusLabel(status: ShellStatus, exitCode: number | null): 
   return `Exited${exitCode !== null ? ` (${exitCode})` : ''}`;
 }
 
-/** Text color of a written status. */
-export function shellStatusTextClass(status: ShellStatus): string {
-  return status === 'exited' ? 'text-ctp-red' : 'text-ctp-overlay1';
-}
-
 /** Fill or outline of a status dot; only a non-zero exit reads as an error. */
 export function shellStatusDotClass(status: ShellStatus, exitCode: number | null): string {
   if (status === 'running') return 'bg-ctp-success';
@@ -29,21 +22,15 @@ export function shellStatusDotClass(status: ShellStatus, exitCode: number | null
   return 'border border-ctp-info';
 }
 
-const alwaysCurrent = (): boolean => true;
-
 export interface ShellStartOptions {
   /** Starts, or reattaches to, the shell. */
   run: () => Promise<void>;
-  /** False once the reply belongs to a target or connection no longer shown. */
-  isCurrent?: () => boolean;
-  /** A current start succeeded. */
-  onStarted?: () => void;
-  /** Told of every failure, stale ones included. */
   onError: (error: unknown) => void;
 }
 
 export interface ShellAttachOptions {
   getBuffer: () => Promise<string>;
+  /** False once the reply belongs to a target no longer shown. */
   isCurrent: () => boolean;
   /** The shell was still alive and is shown again. */
   onAlive: () => void;
@@ -55,9 +42,7 @@ export interface ShellRestartOptions {
   sessionId: string;
   kill: () => Promise<void>;
   start: () => Promise<void>;
-  isCurrent?: () => boolean;
-  /** Without it a failure rejects the returned promise. */
-  onError?: (error: unknown) => void;
+  onError: (error: unknown) => void;
 }
 
 /** State and lifecycle of the shell(s) one mounted view shows. Every function returned is stable. */
@@ -86,19 +71,16 @@ export function useShellSession() {
     setExitCode(code);
   }, []);
 
-  const start = useCallback(async ({ run, isCurrent = alwaysCurrent, onStarted, onError }: ShellStartOptions) => {
+  const start = useCallback(async ({ run, onError }: ShellStartOptions) => {
     setStatus('starting');
     setExitCode(null);
     try {
       await run();
-      if (isCurrent()) {
-        onStarted?.();
-        setGeneration((previous) => previous + 1);
-        setStatus('running');
-      }
+      setGeneration((previous) => previous + 1);
+      setStatus('running');
     } catch (error) {
       onError(error);
-      if (isCurrent()) setStatus('exited');
+      setStatus('exited');
     }
   }, []);
 
@@ -114,13 +96,12 @@ export function useShellSession() {
     });
   }, []);
 
-  const restart = useCallback(async ({ sessionId, kill, start: startAgain, isCurrent = alwaysCurrent, onError }: ShellRestartOptions) => {
+  const restart = useCallback(async ({ sessionId, kill, start: startAgain, onError }: ShellRestartOptions) => {
     startedRef.current.delete(sessionId);
     try {
       await kill();
-      if (isCurrent()) await startAgain();
+      await startAgain();
     } catch (error) {
-      if (!onError) throw error;
       onError(error);
     }
   }, []);
@@ -141,7 +122,7 @@ export function useShellExit(
 
 interface TerminalSessionPaneProps<P extends object> {
   status: ShellStatus;
-  /** The terminal surface: `ShellTerminal`, or the plugin API's. */
+  /** The terminal surface. */
   Terminal: React.ComponentType<P>;
   terminalProps: P;
   /** A new key remounts the terminal, replaying its buffer. */
