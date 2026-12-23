@@ -1126,7 +1126,7 @@ export function ChromeSidebar() {
             </Tooltip>
           );
         })}
-        <FeedbackButton variant="sidebar" />
+        <FeedbackButton />
         <Tooltip content="Help" side="top" shortcutAction="toggle-help">
         <button
           type="button"
