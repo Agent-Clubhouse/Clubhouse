@@ -33,11 +33,7 @@ export function resolveAgentConfigTarget(
     if (defaultProjectId && isRemoteProjectId(defaultProjectId)) {
       return defaultProjectId;
     }
-    if (!defaultProjectPath) {
-      throw new Error(
-        'No project context — pass opts.projectId to target a specific project',
-      );
-    }
+    if (!defaultProjectPath) throw new Error('No project context — pass opts.projectId to target a specific project');
     return defaultProjectPath;
   }
 
@@ -114,12 +110,6 @@ function wrapperSettings(target: string): {
   };
 }
 
-/** Shared rule extractor so local and remote getPermissionRules produce identical rule strings. */
-function extractPluginPermissionRules(rules: readonly string[], pluginId: string): string[] {
-  const tag = `/* plugin:${pluginId} */`;
-  return rules.filter((r) => r.includes(tag)).map((r) => r.replace(` ${tag}`, ''));
-}
-
 export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManifest): AgentConfigAPI {
   const { projectPath: defaultProjectPath, projectId: defaultProjectId, pluginId } = ctx;
 
@@ -134,12 +124,9 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
   /** Helper to create scoped storage for a given project path (or remote project id). */
   function storageFor(targetProjectPath: string) {
     if (isRemoteProjectId(targetProjectPath)) {
+      const remoteSlot = (key: string) => ({ pluginId: `_agentconfig:${pluginId}`, scope: 'global' as const, key: `remote-${key}` });
       const readRemoteMap = async (key: string): Promise<Record<string, unknown>> => {
-        const raw = await window.clubhouse.plugin.storageRead({
-          pluginId: `_agentconfig:${pluginId}`,
-          scope: 'global',
-          key: `remote-${key}`,
-        });
+        const raw = await window.clubhouse.plugin.storageRead(remoteSlot(key));
         return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...(raw as Record<string, unknown>) } : {};
       };
       /** Saves what `edit` did to the map, unless it answers false. */
@@ -147,12 +134,7 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
         serializeBookkeeping(`${pluginId}:remote-${key}`, async () => {
           const map = await readRemoteMap(key);
           if (edit(map) === false) return;
-          await window.clubhouse.plugin.storageWrite({
-            pluginId: `_agentconfig:${pluginId}`,
-            scope: 'global',
-            key: `remote-${key}`,
-            value: map,
-          });
+          await window.clubhouse.plugin.storageWrite({ ...remoteSlot(key), value: map });
         });
       return {
         read: (key: string): Promise<unknown> =>
@@ -224,6 +206,13 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
     (project, name) => window.clubhouse.agentSettings.deleteSourceAgentTemplate(project, name),
   );
 
+  const readBreakdown = (project: string): Promise<ProjectConfigBreakdown> => window.clubhouse.agentSettings.getProjectConfigBreakdown(project, [pluginId]);
+  /** The rules this plugin added, without the tag that says so. */
+  const ownRules = (rules: readonly string[]) => {
+    const tag = `/* plugin:${pluginId} */`;
+    return rules.filter((r) => r.includes(tag)).map((r) => r.replace(` ${tag}`, ''));
+  };
+
   /** Adding permission rules is deprecated (#3245): said once per method, never applied. */
   const warned = new Set<string>();
   function warnPermissionRulesIgnored(method: string, count: number): void {
@@ -267,20 +256,14 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
       const parts = await window.clubhouse.agentSettings.readPluginManagedParts(projectPath, pluginId);
       if (parts?.instructions != null) return parts.instructions;
       if (isRemoteProjectId(projectPath)) {
-        const breakdown: ProjectConfigBreakdown = await window.clubhouse.agentSettings.getProjectConfigBreakdown(projectPath, [pluginId]);
-        const block = breakdown.pluginInstructionBlocks.find(
+        return (await readBreakdown(projectPath)).pluginInstructionBlocks.find(
           (item) => item.provenance.source === 'plugin' && item.provenance.pluginId === pluginId,
-        );
-        return block ? block.value : null;
+        )?.value ?? null;
       }
       // A block saved before #3245, until the plugin writes again or someone imports it.
       const defaults = await window.clubhouse.agentSettings.readProjectAgentDefaults(projectPath);
-      const existing = defaults.instructions || '';
-      const regex = new RegExp(
-        `<!-- plugin:${pluginId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:start -->\\n([\\s\\S]*?)\\n<!-- plugin:${pluginId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:end -->`,
-      );
-      const match = existing.match(regex);
-      return match ? match[1] : null;
+      const marker = `<!-- plugin:${pluginId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`;
+      return (defaults.instructions || '').match(new RegExp(`${marker}:start -->\\n([\\s\\S]*?)\\n${marker}:end -->`))?.[1] ?? null;
     },
 
     // ── Permissions (elevated) ────────────────────────────────────────
@@ -309,18 +292,14 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
       requirePermission('agent-config.permissions');
       const projectPath = resolveTarget(opts);
       if (isRemoteProjectId(projectPath)) {
-        const breakdown: ProjectConfigBreakdown = await window.clubhouse.agentSettings.getProjectConfigBreakdown(projectPath, [pluginId]);
+        const breakdown = await readBreakdown(projectPath);
         return {
-          allow: extractPluginPermissionRules(breakdown.allowRules.map((item) => item.value), pluginId),
-          deny: extractPluginPermissionRules(breakdown.denyRules.map((item) => item.value), pluginId),
+          allow: ownRules(breakdown.allowRules.map((item) => item.value)),
+          deny: ownRules(breakdown.denyRules.map((item) => item.value)),
         };
       }
-      const defaults = await window.clubhouse.agentSettings.readProjectAgentDefaults(projectPath);
-      const existing = defaults.permissions || {};
-      return {
-        allow: extractPluginPermissionRules(existing.allow || [], pluginId),
-        deny: extractPluginPermissionRules(existing.deny || [], pluginId),
-      };
+      const { permissions } = await window.clubhouse.agentSettings.readProjectAgentDefaults(projectPath);
+      return { allow: ownRules(permissions?.allow || []), deny: ownRules(permissions?.deny || []) };
     },
 
     // ── MCP (elevated) ────────────────────────────────────────────────
@@ -345,9 +324,7 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
     async getInjectedMcpServers(opts?: AgentConfigTargetOptions): Promise<Record<string, unknown>> {
       requirePermission('agent-config.mcp');
       const projectPath = resolveTarget(opts);
-      const storage = storageFor(projectPath);
-      const data = await storage.read('injected-mcp');
-      return (data as Record<string, unknown>) || {};
+      return (await storageFor(projectPath).read('injected-mcp') as Record<string, unknown>) || {};
     },
 
     // Agent templates from plugins had nowhere to show once the legacy
