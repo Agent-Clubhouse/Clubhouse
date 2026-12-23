@@ -1,115 +1,62 @@
-import { SETTINGS_CAPABILITY_INVENTORY } from '../../../shared/settings-capability-inventory';
-import { REMOTE_PARITY_INVENTORY, type ParityEntry } from '../../../shared/remote-parity-inventory';
-
-type ReviewedControl = (typeof SETTINGS_CAPABILITY_INVENTORY.fieldReviews)[number]['controls'][number];
-type SpecializedControl = (typeof SETTINGS_CAPABILITY_INVENTORY.specializedControls)[number];
-type InventorySurface = (typeof SETTINGS_CAPABILITY_INVENTORY.surfaces)[number];
-
-const CONTROL_MAP = new Map<string, ReviewedControl | SpecializedControl>();
-for (const review of SETTINGS_CAPABILITY_INVENTORY.fieldReviews) {
-  for (const control of review.controls) {
-    CONTROL_MAP.set(control.id, control);
-  }
-}
-for (const control of SETTINGS_CAPABILITY_INVENTORY.specializedControls) {
-  CONTROL_MAP.set(control.id, control);
-}
-
-const SURFACE_MAP = new Map<string, InventorySurface>(
-  SETTINGS_CAPABILITY_INVENTORY.surfaces.map((surface) => [surface.id, surface]),
-);
-
 /**
- * Turn an inventory entry's remote capability text into plain user-facing prose.
- * Strips technical route/file/issue references, em dashes, and "X: Y" colon reveals.
+ * What a paired computer's settings pages say about a control they can't offer.
+ * remote-parity-inventory.ts and settings-capability-inventory.ts record why each one is
+ * unavailable; remoteCapabilityReasons.test.ts checks these keys and texts against them.
  */
-function plainCopyFromRemoteNote(raw: string, hostName: string): string {
-  const lower = raw.toLowerCase();
+type Reason = (hostName: string) => string;
 
-  if (lower.includes('renderer localstorage')) {
-    return `Stored only in this window on ${hostName}, so it can only be changed on that computer.`;
-  }
-  if (lower.includes('no remote write') && (lower.includes('paired-host read') || lower.includes('private get'))) {
-    return `Read only from ${hostName}. Changing this setting remotely is not available yet.`;
-  }
-  if (lower.includes('no rule mutation') || lower.includes('no rule field')) {
-    return `Read only from ${hostName}. Adding, editing, or removing routing rules remotely is not available yet.`;
-  }
-  if (lower.includes('no remote read or write') || lower.includes('no paired-host route reads or writes') || lower.includes('no paired-host route reads or changes')) {
-    return `Not available remotely yet. Change this setting directly on ${hostName}.`;
-  }
-  if (lower.includes('local projects only')) {
-    return `Not available remotely yet. Manage deleted helpers directly on ${hostName}.`;
-  }
-  if (lower.includes('theme broadcast')) {
-    return `Themes can only be changed directly on ${hostName}.`;
-  }
-  if (lower.includes('not exposed') || lower.includes('not added') || lower.startsWith('none')) {
-    return `Not available remotely yet. View or change this directly on ${hostName}.`;
-  }
-  if (lower.includes('own settings') || lower.includes('no phone command')) {
-    return `Managed from each computer's own Settings rather than remotely.`;
-  }
+const windowOnly: Reason = (hostName) => `Stored only in this window on ${hostName}, so it can only be changed on that computer.`;
+const readOnly: Reason = (hostName) => `Read only from ${hostName}. Changing this setting remotely is not available yet.`;
+const changeThere: Reason = (hostName) => `Not available remotely yet. Change this setting directly on ${hostName}.`;
+const viewOrChangeThere: Reason = (hostName) => `Not available remotely yet. View or change this directly on ${hostName}.`;
+const hostLibrary: Reason = (hostName) => `Only available directly on ${hostName}. Its Dispatcher can also change library parts, templates and agents there if you ask it to.`;
 
-  // Fallback: sanitize the raw inventory string into plain prose without em dashes or colons.
-  return sanitizeInventoryText(raw, hostName);
+const CONTROL_REASONS = {
+  'app.about.cli-install': viewOrChangeThere,
+  'app.dispatcher.open-card': viewOrChangeThere,
+  'app.display.idle-projects': windowOnly,
+  'app.display.sidebar-order': windowOnly,
+  'app.editor.custom-command': readOnly,
+  'app.editor.html-preview-choices': changeThere,
+  'app.editor.preset': readOnly,
+  'app.helpers.orphaned-helpers': (hostName) => `Not available remotely yet. Manage deleted helpers directly on ${hostName}.`,
+  'app.keyboard-shortcuts.app-binding': windowOnly,
+  'app.keyboard-shortcuts.clipboard-compat': readOnly,
+  'app.logging.log-folder': changeThere,
+  'app.managed-switch.select': viewOrChangeThere,
+  'app.orchestrators.chat-idle-timeout': readOnly,
+  'app.smart-selection.provider-rules': (hostName) => `Read only from ${hostName}. Adding, editing, or removing routing rules remotely is not available yet.`,
+  'app.updates.download-manually': viewOrChangeThere,
+  'app.updates.last-checked': viewOrChangeThere,
+  'app.whats-new.version-history': viewOrChangeThere,
+} satisfies Record<string, Reason>;
+
+/** Keyed by the IPC channel of the action. */
+const CHANNEL_REASONS = {
+  'managed:delete-part': hostLibrary,
+  'managed:delete-template': hostLibrary,
+  'managed:update-part': () => 'You can do this from the settings of an agent that uses the part. Its Dispatcher can also do it if you ask it to.',
+} satisfies Record<string, Reason>;
+
+/** Whole pages, by the name their sentence uses. */
+const SURFACE_NAMES = {
+  'app.annex': 'annex network',
+  'app.group-projects': 'group projects',
+  'app.notifications': 'notifications & alerts',
+  'app.plugins': 'plugins',
+  'project.notifications': 'notifications & alerts',
+  'project.orchestrators': 'agents & clis',
+  'project.plugins': 'plugins',
+};
+
+export function remoteControlReason(controlId: keyof typeof CONTROL_REASONS, hostName: string): string {
+  return CONTROL_REASONS[controlId](hostName);
 }
 
-function sanitizeInventoryText(raw: string, hostName: string): string {
-  const cleaned = raw
-    .replace(/\s*\([^)]*#\d+[^)]*\)/g, '')
-    .replace(/\s*Tracked in #\d+\.?/gi, '')
-    .replace(/\s*\(remote-parity-inventory\.ts[^)]*\)/g, '')
-    .replace(/^(?:Partial|Not exposed|None|Host-only)\s*:\s*/i, '')
-    .replace(/\s*[—–]\s*/g, ', ')
-    .replace(/([A-Za-z0-9])\s*:\s+/g, '$1, ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!cleaned) {
-    return `Not available remotely yet. Change this directly on ${hostName}.`;
-  }
-  const sentence = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-  return sentence.endsWith('.') ? sentence : `${sentence}.`;
+export function remoteChannelReason(channel: keyof typeof CHANNEL_REASONS, hostName: string): string {
+  return CHANNEL_REASONS[channel](hostName);
 }
 
-/**
- * Look up a reviewed or specialized control in SETTINGS_CAPABILITY_INVENTORY and
- * return a plain-language explanation of why it is read-only or unavailable remotely.
- */
-export function remoteControlReason(controlId: string, hostName: string): string {
-  const entry = CONTROL_MAP.get(controlId);
-  if (!entry) {
-    throw new Error(`Unknown settings capability inventory control: ${controlId}`);
-  }
-  return plainCopyFromRemoteNote(entry.support.remote, hostName);
-}
-
-/**
- * Look up an IPC channel in REMOTE_PARITY_INVENTORY and return a plain-language
- * explanation of why the action is not available remotely yet.
- */
-export function remoteChannelReason(channel: string, hostName: string): string {
-  const entry: ParityEntry | undefined = REMOTE_PARITY_INVENTORY[channel];
-  if (!entry) {
-    throw new Error(`Unknown remote parity inventory channel: ${channel}`);
-  }
-  if (entry.kind === 'host-only') {
-    return `Only available directly on ${hostName}. ${sanitizeInventoryText(entry.reason, hostName)}`;
-  }
-  return sanitizeInventoryText(entry.reason, hostName);
-}
-
-/**
- * Look up a surface in SETTINGS_CAPABILITY_INVENTORY and return a plain-language
- * explanation when the surface does not yet support remote editing.
- */
-export function remoteSurfaceReason(surfaceId: string, hostName: string): string {
-  const surface = SURFACE_MAP.get(surfaceId);
-  if (!surface) {
-    throw new Error(`Unknown settings capability inventory surface: ${surfaceId}`);
-  }
-  if (surface.disposition === 'pending-field-review') {
-    return `Not available for remote editing yet. Change ${surface.label.toLowerCase()} settings directly on ${hostName}.`;
-  }
-  return `Change these settings directly on ${hostName}.`;
+export function remoteSurfaceReason(surfaceId: keyof typeof SURFACE_NAMES, hostName: string): string {
+  return `Not available for remote editing yet. Change ${SURFACE_NAMES[surfaceId]} settings directly on ${hostName}.`;
 }

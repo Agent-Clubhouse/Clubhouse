@@ -21,7 +21,6 @@ import { DISPATCHER_OFF } from '../../../shared/dispatcher-types';
 import { remoteCommand, remoteCommandOrPending, remoteRead } from '../../services/remote-commands';
 import { REMOTE_UPDATE_CHECK_PENDING_MS } from './RemoteUpdatesSettingsView';
 import { useSettingsHostStore } from './settingsHostStore';
-import { remoteChannelReason, remoteControlReason, remoteSurfaceReason } from './remoteCapabilityReasons';
 
 vi.mock('../../services/remote-commands', () => ({ remoteCommand: vi.fn(), remoteCommandOrPending: vi.fn(), remoteRead: vi.fn() }));
 
@@ -1078,48 +1077,6 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       expect(await screen.findByTestId(testId)).toBeInTheDocument();
       expect(screen.getByTestId('settings-editing-label')).toHaveTextContent('Editing Mac Mini');
       view.unmount();
-    }
-  });
-
-  it('produces plain inventory-backed read-only reasons with no em dashes and no colon reveals', () => {
-    const controlIds = [
-      'app.about.cli-install',
-      'app.orchestrators.default-access',
-      'app.orchestrators.chat-idle-timeout',
-      'app.display.theme',
-      'app.display.idle-projects',
-      'app.display.sidebar-order',
-      'app.editor.preset',
-      'app.editor.custom-command',
-      'app.editor.html-preview-choices',
-      'app.keyboard-shortcuts.clipboard-compat',
-      'app.keyboard-shortcuts.app-binding',
-      'app.logging.record-locally',
-      'app.logging.min-level',
-      'app.logging.log-folder',
-      'app.updates.last-checked',
-      'app.updates.download-manually',
-      'app.helpers.orphaned-helpers',
-      'app.smart-selection.provider-rules',
-      'app.dispatcher.open-card',
-      'app.managed-switch.select',
-      'app.usage.provider-summary',
-      'app.whats-new.version-history',
-    ];
-    const channels = ['managed:delete-template', 'managed:update-part', 'managed:delete-part'];
-    const surfaces = ['app.annex', 'app.group-projects', 'app.notifications', 'app.plugins', 'app.feedback', 'project.orchestrators', 'project.notifications', 'project.plugins'];
-
-    const allReasons = [
-      ...controlIds.map((id) => remoteControlReason(id, 'Mac Mini')),
-      ...channels.map((ch) => remoteChannelReason(ch, 'Mac Mini')),
-      ...surfaces.map((id) => remoteSurfaceReason(id, 'Mac Mini')),
-    ];
-
-    for (const reason of allReasons) {
-      expect(reason.length).toBeGreaterThan(10);
-      expect(reason).not.toContain('—');
-      expect(reason).not.toContain('–');
-      expect(reason).not.toMatch(/[A-Za-z]:\s/);
     }
   });
 
