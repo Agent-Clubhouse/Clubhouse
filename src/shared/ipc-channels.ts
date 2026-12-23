@@ -776,7 +776,6 @@ export const IPC = {
     REMOTE_SCOPE_PREVIEW: 'group-project:remote-scope-preview',
     REMOTE_SCOPE_APPLY: 'group-project:remote-scope-apply',
     REMOTE_DELETE: 'group-project:remote-delete',
-    INJECT_MESSAGE: 'group-project:inject-message',
     /** Members, exclusions and the auto-join offer, from the membership record (#3357). */
     LIST_MEMBERS: 'group-project:list-members',
     /** Add an agent (removes its exclusion). */

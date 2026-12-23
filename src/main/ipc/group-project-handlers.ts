@@ -1,5 +1,3 @@
-import { deliverToAgent } from '../services/deliver-to-agent';
-import { AgentStoppingError } from '../services/agent-runtime/agent-stopping';
 import { humanRoleWindow, humanWindowScopes } from '../services/human-role-window';
 import { humanGroupRoles } from '../services/human-group-roles';
 import { isHumanGroupRoleChange } from '../../shared/human-group-roles';
@@ -27,11 +25,6 @@ import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { stringArg, objectArg, numberArg, booleanArg, digestSinceArg, withHostSender } from './validation';
 import { handle, handleNoArgs, handleWithEvent } from './handle';
 import type { DigestSince, GroupProjectCreateOptions, GroupProjectMembershipOptions, GroupProjectScope } from '../../shared/group-project-types';
-import { agentRegistry } from '../services/agent-registry';
-import { getAgentRuntime } from '../services/agent-runtime';
-import { injectPtyText } from '../services/agent-runtime/pty-input';
-import { getProvider } from '../orchestrators';
-import type { PasteSubmitTiming } from '../orchestrators';
 import { createManagedGroupProject, groupProjectDeletion as deletion, previewGroupProjectDeletion } from '../services/group-project-management';
 import * as annexClient from '../services/annex-client';
 import { reviewedOperationHandler, withReadProof } from './reviewed-operation-handler';
@@ -330,24 +323,4 @@ export function registerGroupProjectHandlers(): void {
     },
     review: annexClient.reviewGroupDelete, submit: annexClient.submitGroupDelete, outcome: annexClient.requestGroupDeleteOutcome,
   }));
-
-  handle(IPC.GROUP_PROJECT.INJECT_MESSAGE, [stringArg(), stringArg()], async (agentId, message) => {
-    const reg = agentRegistry.get(agentId);
-    if (!reg) throw new Error(`Agent ${agentId} is not registered`);
-
-    const runtime = getAgentRuntime(agentId);
-    if (!runtime) throw new Error(`Agent runtime "${reg.runtime}" does not support input`);
-    if (runtime.kind === 'pty') {
-      const timing: PasteSubmitTiming = getProvider(reg.orchestrator)?.getPasteSubmitTiming()
-        ?? { initialDelayMs: 350, retryDelayMs: 300, finalCheckDelayMs: 250, chunkSize: 512, chunkDelayMs: 30 };
-      await injectPtyText(agentId, message, timing);
-    } else {
-      const outcome = await deliverToAgent(runtime, message, { asleep: 'refuse', busy: 'send', options: { source: 'group_project' } });
-      if (outcome.outcome === 'stopping') throw new AgentStoppingError(agentId);
-      if (outcome.outcome !== 'sent') throw new Error(`Agent ${agentId} is not running`);
-    }
-
-    return true;
-  });
-
 }

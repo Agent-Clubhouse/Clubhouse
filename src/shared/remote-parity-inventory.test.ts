@@ -447,7 +447,6 @@ it('backs all #4677 group-project write and create parity channels with register
   const remoteWrites: ReadonlyArray<[string, string, string]> = [
     [IPC.GROUP_PROJECT.DISMISS_REFUSALS, 'POST', '/api/v1/group-projects/gp/dismiss-refusals'],
     [IPC.GROUP_PROJECT.SAVE_RETENTION_CONFIG, 'POST', '/api/v1/group-projects/gp/retention'],
-    [IPC.GROUP_PROJECT.INJECT_MESSAGE, 'POST', '/api/v1/group-projects/inject-message'],
     [IPC.GROUP_PROJECT.ANSWER_AUTO_JOIN_OFFER, 'POST', '/api/v1/group-projects/gp/auto-join-offer'],
     [IPC.GROUP_PROJECT.SET_OWN_GRANT, 'POST', '/api/v1/group-projects/gp/own-grants'],
     [IPC.GROUP_PROJECT.ADD_MEMBER, 'POST', '/api/v1/group-projects/gp/members/add'],

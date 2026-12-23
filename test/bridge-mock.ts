@@ -894,7 +894,6 @@ export function createBridgeMock() {
       remoteScopeApplyOutcome: async () => { throw new Error('No scope apply outcome fixture'); },
       remoteScopePreview: async (_host: string, groupProjectId: string, scope: unknown) => ({ version: 1, target: { groupProjectId }, scope, leaving: [], returning: [] }),
       setScope: async (id: string) => ({ project: { id }, left: [] }),
-      injectMessage: async () => true,
       listMembers: async (groupProjectId: string) => ({ groupProjectId, managed: true, autoJoin: true, members: [], excluded: [] }),
       addMember: async (groupProjectId: string) => ({ groupProjectId, managed: true, autoJoin: true, members: [], excluded: [] }),
       excludeMember: async (groupProjectId: string) => ({ groupProjectId, managed: true, autoJoin: true, members: [], excluded: [] }),

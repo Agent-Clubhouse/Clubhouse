@@ -370,7 +370,6 @@ describe('group-project-handlers', () => {
       IPC.GROUP_PROJECT.REMOTE_SCOPE_PREVIEW,
       IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY,
       IPC.GROUP_PROJECT.REMOTE_DELETE,
-      IPC.GROUP_PROJECT.INJECT_MESSAGE,
     ];
     for (const channel of expectedChannels) {
       expect(handlers.has(channel), `Missing handler for ${channel}`).toBe(true);
@@ -737,33 +736,6 @@ describe('group-project-handlers', () => {
       expect(() => handler(fakeEvent, 'gp-1', 'bad', 100)).toThrow();
     });
   });
-
-  // ── Inject Message ────────────────────────────────────────────────────
-
-  describe('INJECT_MESSAGE', () => {
-    it('uses chunked paste for multi-line PTY messages', async () => {
-      const handler = getHandler(IPC.GROUP_PROJECT.INJECT_MESSAGE);
-      await handler(fakeEvent, 'agent-1', 'line1\nline2');
-      // Terminal delivery is unchanged: a bracketed paste, then Enter.
-      const writes = mockPtyWrite.mock.calls.map((c) => c[1]);
-      expect(writes).toContain('\x1b[200~');
-      expect(writes).toContain('line1\nline2');
-      expect(writes).toContain('\x1b[201~');
-      expect(writes).toContain('\r');
-    });
-
-    it('uses simple write for single-line PTY messages', async () => {
-      const handler = getHandler(IPC.GROUP_PROJECT.INJECT_MESSAGE);
-      await handler(fakeEvent, 'agent-1', 'hello');
-      expect(mockPtyWrite).toHaveBeenCalledWith('agent-1', 'hello');
-      expect(mockPtyWrite).toHaveBeenCalledWith('agent-1', '\r');
-    });
-
-    it('rejects missing message', () => {
-      const handler = getHandler(IPC.GROUP_PROJECT.INJECT_MESSAGE);
-      expect(() => handler(fakeEvent, 'agent-1')).toThrow();
-    });
-  });
 });
 
 // ── digestSinceArg validator ────────────────────────────────────────
@@ -925,28 +897,4 @@ it('marks remote create as a person only at the human IPC boundary', async () =>
     await getHandler(IPC.GROUP_PROJECT.CREATE_ON_HOST)({}, 'other', 'Team', undefined, undefined);
     expect(create).toHaveBeenCalledWith('other', 'Team', undefined, undefined, { kind: 'person' });
   } finally { create.mockRestore(); }
-});
-
-vi.mock('../services/agent-runtime', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../services/agent-runtime')>();
-  return { ...actual, getAgentRuntime: vi.fn(actual.getAgentRuntime) };
-});
-import { getAgentRuntime } from '../services/agent-runtime';
-import { AgentStoppingError } from '../services/agent-runtime/agent-stopping';
-
-it.each(['sent', 'asleep', 'stopping', 'error'] as const)('chat IPC injection: %s', async (mode) => {
-  const failure = mode === 'stopping' ? new AgentStoppingError('chat') : new Error('ordinary failure');
-  const sendMessage = vi.fn(async () => {
-    if (mode === 'stopping' || mode === 'error') throw failure;
-    return { delivery: 'prompt' as const };
-  });
-  vi.mocked(getAgentRuntime).mockReturnValueOnce({ agentId: 'chat', kind: 'chat', isRunning: () => mode !== 'asleep', getState: () => 'idle', sendMessage } as never);
-  const work = getHandler(IPC.GROUP_PROJECT.INJECT_MESSAGE)(fakeEvent, 'chat', 'hello');
-  if (mode === 'sent') {
-    await expect(work).resolves.toBe(true);
-    expect(sendMessage).toHaveBeenCalledWith('hello', { source: 'group_project' });
-  } else if (mode === 'asleep') {
-    await expect(work).rejects.toThrow('Agent chat is not running');
-    expect(sendMessage).not.toHaveBeenCalled();
-  } else await expect(work).rejects.toThrow(failure.message);
 });
