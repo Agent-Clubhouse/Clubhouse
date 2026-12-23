@@ -7,6 +7,11 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as path from 'path';
+
+vi.mock('../../services/clubhouse-mcp/injection', () => ({
+  CLUBHOUSE_NONCE_ENV: 'CLUBHOUSE_HOOK_NONCE', getBridgeScriptPath: () => '/app/bridge.js',
+}));
+
 import type { ChatEventDraft } from '../../../shared/chat/events';
 import type { ChatDriverStartOptions } from '../../../shared/chat/runtime';
 import { ANTIGRAVITY_CHAT_DRIVER_ID, ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
@@ -16,7 +21,6 @@ import { ACP_ERROR_CODES, type InitializeRequest, type SessionConfigOption, type
 import { ScriptedAcpAgent, type ScriptedAgentOptions } from '../acp/testing/scripted-agent';
 import { agyQuotaToUsageLimits, AntigravityChatStartError, createAntigravityAcpDriver } from './driver';
 import { ANTIGRAVITY_LOGIN_HINT, antigravityAcpArgs } from './launch';
-import type { AcpStdioMcpServer, AntigravityAcpMcp } from './mcp';
 import { parseAgyUsage } from '../../orchestrators/quota-probes';
 import { AGY_GROUP_QUOTA_REPLY, AGY_QUOTA_AS_OF } from '../../../shared/__fixtures__/antigravity-group-quota';
 import { relevantUsageLimits } from '../../../shared/chat/usage-limits';
@@ -44,45 +48,20 @@ const START: ChatDriverStartOptions = {
   mcpHttpEndpoints: { clubhouse: { url: 'http://127.0.0.1:4567/agent-1', headersFromEnv: { 'x-nonce': 'CLUBHOUSE_HOOK_NONCE' } } },
 };
 
-/** A stand-in for H2's module: records what it was asked, answers with its documented shapes. */
-function fakeMcp(plan?: ReturnType<AntigravityAcpMcp['planAntigravityAcpMcpServers']>) {
-  const calls: { bridge: unknown[]; plan: unknown[] } = { bridge: [], plan: [] };
-  const mcp: AntigravityAcpMcp = {
-    buildAntigravityAcpBridgeServer: (input) => {
-      calls.bridge.push(input);
-      return { name: 'clubhouse', command: 'node', args: ['/app/bridge.js'], env: [
-        { name: 'CLUBHOUSE_AGENT_ID', value: input.agentId },
-        { name: 'CLUBHOUSE_HOOK_NONCE', value: input.nonce },
-        { name: 'CLUBHOUSE_MCP_PORT', value: String(input.mcpPort) },
-      ] };
-    },
-    planAntigravityAcpMcpServers: (input) => {
-      calls.plan.push(input);
-      if (plan) return plan;
-      const project = Object.entries(input.projectServers ?? {}).map(([name, def]) => {
-        const d = def as { command: string; args: string[]; env?: Record<string, string> };
-        return { name, command: d.command, args: d.args, env: Object.entries(d.env ?? {}).map(([n, value]) => ({ name: n, value })) } satisfies AcpStdioMcpServer;
-      });
-      return { ok: true, servers: [input.bridge, ...project], notices: [] };
-    },
-  };
-  return { mcp, calls };
-}
-
 async function flushMicrotasks(turns = 16): Promise<void> {
   for (let i = 0; i < turns; i += 1) {
     await Promise.resolve();
   }
 }
 
-async function open(agentOpts: ScriptedAgentOptions = {}, start: Partial<ChatDriverStartOptions> = {}, mcp = fakeMcp()) {
+async function open(agentOpts: ScriptedAgentOptions = {}, start: Partial<ChatDriverStartOptions> = {}) {
   const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: OPTIONS, ...agentOpts });
   const commands: StructuredSpawnCommand[] = [];
-  const driver = createAntigravityAcpDriver({ mcp: mcp.mcp, logDir: '/logs', clientVersion: '1.2.3', timeouts: { requestMs: 30 }, connect: (command) => { commands.push(command); return agent.connector; } });
+  const driver = createAntigravityAcpDriver({ logDir: '/logs', clientVersion: '1.2.3', timeouts: { requestMs: 30 }, connect: (command) => { commands.push(command); return agent.connector; } });
   const session = await driver.start({ ...START, ...start });
   const drafts: ChatEventDraft[] = [];
   void (async () => { for await (const d of session.events) drafts.push(d); })();
-  return { agent, driver, session, drafts, commands, calls: mcp.calls };
+  return { agent, driver, session, drafts, commands };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -165,7 +144,7 @@ describe('capabilities', () => {
 
   it('a saved model the account is not offered refuses the start, naming it, with no switch to the default', async () => {
     const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: OPTIONS });
-    const driver = createAntigravityAcpDriver({ mcp: fakeMcp().mcp, logDir: '/logs', clientVersion: '1.2.3', timeouts: { requestMs: 30 }, connect: () => agent.connector });
+    const driver = createAntigravityAcpDriver({ logDir: '/logs', clientVersion: '1.2.3', timeouts: { requestMs: 30 }, connect: () => agent.connector });
     const err = await driver.start({ ...START, model: 'model-gone' }).catch((e: unknown) => e);
     expect(err).toMatchObject({ code: 'model_unavailable', message: expect.stringContaining('model-gone is not available for this account') });
     expect(agent.received.some((r) => r.method === 'session/set_config_option')).toBe(false);
@@ -173,7 +152,7 @@ describe('capabilities', () => {
 
   it('an offered model the agent then fails to set also refuses the start', async () => {
     const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: OPTIONS, setConfigError: { code: -32603, message: 'quota' } });
-    const driver = createAntigravityAcpDriver({ mcp: fakeMcp().mcp, logDir: '/logs', clientVersion: '1.2.3', timeouts: { requestMs: 30 }, connect: () => agent.connector });
+    const driver = createAntigravityAcpDriver({ logDir: '/logs', clientVersion: '1.2.3', timeouts: { requestMs: 30 }, connect: () => agent.connector });
     const err = await driver.start({ ...START, model: 'model-b' }).catch((e: unknown) => e);
     expect(err).toMatchObject({ code: 'model_unavailable', message: expect.stringContaining('model-b is not available for this account') });
   });
@@ -218,7 +197,7 @@ describe('levels', () => {
         sessions, initialize, modes: { ...MODES, currentModeId: 'auto' }, configOptions: [option],
         setConfigResponse: reply === 'missing' ? {} : { configOptions: [{ ...option, currentValue: reply === 'unchanged' ? 'auto' : 'plan' }] },
       });
-      const driver = createAntigravityAcpDriver({ mcp: fakeMcp().mcp, timeouts: { requestMs: 20 }, connect: () => agent.connector });
+      const driver = createAntigravityAcpDriver({ timeouts: { requestMs: 20 }, connect: () => agent.connector });
       await expect(driver.start({ ...START, ...start })).rejects.toThrow(/did not acknowledge requested mode "default"/);
       expect(agent.sentRequests('session/prompt')).toEqual([]);
       expect(agent.sentRequests(reopen === 'new' ? 'session/new' : `session/${reopen}`)).toHaveLength(1);
@@ -226,7 +205,7 @@ describe('levels', () => {
 
     it(`requires a fresh native acknowledgment on a ${reopen} mode-only session`, async () => {
       const agent = new ScriptedAcpAgent({ sessions, initialize, modes: MODES });
-      const driver = createAntigravityAcpDriver({ mcp: fakeMcp().mcp, timeouts: { requestMs: 20 }, connect: () => agent.connector });
+      const driver = createAntigravityAcpDriver({ timeouts: { requestMs: 20 }, connect: () => agent.connector });
       await expect(driver.start({ ...START, ...start })).rejects.toThrow(/did not acknowledge requested mode "default"/);
       expect(agent.sentRequests('session/prompt')).toEqual([]);
     });
@@ -295,7 +274,7 @@ describe('levels', () => {
       id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'auto',
       options: [{ value: 'default', name: 'Default' }, { value: 'auto', name: 'Auto' }],
     }], setConfigError: { code: -32603, message: 'mode selection failed' } });
-    const driver = createAntigravityAcpDriver({ mcp: fakeMcp().mcp, connect: () => agent.connector });
+    const driver = createAntigravityAcpDriver({ connect: () => agent.connector });
     await expect(driver.start(START)).rejects.toThrow(/mode selection failed/);
     expect(agent.sentRequests('session/prompt')).toEqual([]);
   });
@@ -323,9 +302,7 @@ describe('levels', () => {
 
 describe('Clubhouse MCP', () => {
   it('sends the bridge with an explicit environment, over stdio, and no HTTP endpoint', async () => {
-    const { agent, calls } = await open();
-    expect(calls.bridge).toEqual([{ agentId: 'agent-1', nonce: 'nonce-1', mcpPort: 4567 }]);
-    expect(calls.plan).toEqual([expect.objectContaining({ projectServers: { docs: START.mcpServers!.docs }, mcpCapabilities: { http: false, sse: false } })]);
+    const { agent } = await open();
     const [setup] = agent.sentRequests('session/new') as Array<{ mcpServers: unknown[] }>;
     expect(setup.mcpServers).toEqual([
       { name: 'clubhouse', command: 'node', args: ['/app/bridge.js'], env: [
@@ -339,14 +316,33 @@ describe('Clubhouse MCP', () => {
     expect(JSON.stringify(setup.mcpServers)).not.toContain('127.0.0.1');
   });
 
-  it('refuses the start, launching nothing, without a ready bridge or on a planner refusal', async () => {
+  it('passes stdio servers with their declared strings only, and leaves the others to the workspace config with a notice', async () => {
+    const agent = new ScriptedAcpAgent();
+    const log = vi.fn();
+    const driver = createAntigravityAcpDriver({ connect: () => agent.connector, log });
+    await driver.start({ ...START, mcpServers: {
+      s: { command: 'srv', args: ['1'], env: { K: 'v', N: 1 } }, odd: { command: 'odd', args: [1], env: ['x'] },
+      h: { url: 'https://h.test/mcp', headers: { A: 'b' } }, w: { type: 'sse', url: 'x' }, empty: { command: '' }, clubhouse: BRIDGE_DEF,
+    } });
+    const [setup] = agent.sentRequests('session/new') as Array<{ mcpServers: unknown[] }>;
+    expect(setup.mcpServers).toEqual([
+      expect.objectContaining({ name: 'clubhouse' }),
+      { name: 's', command: 'srv', args: ['1'], env: [{ name: 'K', value: 'v' }] },
+      { name: 'odd', command: 'odd', args: [], env: [] },
+    ]);
+    const notices = log.mock.calls.filter(([level]) => level === 'warn').map(([, message]) => message as string).filter((m) => m.startsWith('MCP server'));
+    expect(notices).toEqual([
+      expect.stringContaining('"h" uses HTTP'), expect.stringContaining('"w" has a type'), expect.stringContaining('"empty" has a type'),
+    ]);
+  });
+
+  it('refuses the start, launching nothing, without a ready bridge', async () => {
     const agent = new ScriptedAcpAgent();
     const connect = vi.fn(() => agent.connector);
-    const driver = createAntigravityAcpDriver({ mcp: fakeMcp().mcp, connect });
+    const driver = createAntigravityAcpDriver({ connect });
     await expect(driver.start({ ...START, mcpServers: {} })).rejects.toBeInstanceOf(AntigravityChatStartError);
     await expect(driver.start({ ...START, env: {} })).rejects.toThrow(/bridge is not ready/);
-    const refused = createAntigravityAcpDriver({ mcp: fakeMcp({ ok: false, reason: 'A server named clubhouse is configured.' }).mcp, connect });
-    await expect(refused.start(START)).rejects.toThrow('A server named clubhouse is configured.');
+    for (const env of [{ CLUBHOUSE_HOOK_NONCE: '' }, { CLUBHOUSE_MCP_PORT: '0' }]) await expect(driver.start({ ...START, env: { ...START.env, ...env } })).rejects.toThrow(/bridge is not ready/);
     expect(connect).not.toHaveBeenCalled();
   });
 });
@@ -399,7 +395,6 @@ describe('plan quota (#4705)', () => {
     const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: OPTIONS });
     const readPlanQuota = vi.fn(async (_ctx: ModelProbeContext) => parseAgyUsage(agyUsageFixture(0.96, 0.98), Date.now()));
     const driver = createAntigravityAcpDriver({
-      mcp: fakeMcp().mcp,
       logDir: '/logs',
       clientVersion: '1.2.3',
       timeouts: { requestMs: 30 },
@@ -431,7 +426,6 @@ describe('plan quota (#4705)', () => {
     const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: OPTIONS });
     const readPlanQuota = vi.fn(async () => { throw new Error('agy usage unavailable'); });
     const driver = createAntigravityAcpDriver({
-      mcp: fakeMcp().mcp,
       timeouts: { requestMs: 30 },
       connect: () => agent.connector,
       readPlanQuota,
@@ -458,7 +452,6 @@ describe('plan quota (#4705)', () => {
       throw new Error('agy usage unavailable');
     });
     const driver = createAntigravityAcpDriver({
-      mcp: fakeMcp().mcp,
       timeouts: { requestMs: 30 },
       connect: () => agent.connector,
       readPlanQuota,

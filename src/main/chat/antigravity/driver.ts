@@ -17,16 +17,15 @@ import type { UsageLimit } from '../../../shared/chat/events';
 import type { ChatDriver, ChatDriverProbe, ChatDriverSession, ChatDriverStartOptions } from '../../../shared/chat/runtime';
 import type { PlanQuotaReading } from '../../../shared/helper-routing';
 import { ANTIGRAVITY_BRIDGE_SERVER_NAME } from '../../../shared/providers/antigravity';
+import { isRecord } from '../../../shared/records';
 import type { ModelProbeContext } from '../../orchestrators/model-probes';
 import { probeAgyQuota } from '../../orchestrators/quota-probes';
+import { CLUBHOUSE_NONCE_ENV, getBridgeScriptPath } from '../../services/clubhouse-mcp/injection';
 import type { AcpLog } from '../acp/connection';
 import { createAcpChatDriver, type AcpDriverDeps } from '../acp/driver';
 import { antigravityAcpLaunchSpec, type AntigravityLaunchOptions } from './launch';
-import type { AntigravityAcpMcp, AcpMcpServer } from './mcp';
 
 export interface AntigravityAcpDriverDeps extends AcpDriverDeps, AntigravityLaunchOptions {
-  /** The bridge builder and server planner (H2's mcp-config module). */
-  mcp: AntigravityAcpMcp;
   /** Optional override for the token-free plan quota probe (`probeAgyQuota`). */
   readPlanQuota?: (ctx: ModelProbeContext) => Promise<PlanQuotaReading>;
   /** Optional minimum interval between plan quota reads (tests). */
@@ -67,7 +66,7 @@ export function agyQuotaToUsageLimits(reading: PlanQuotaReading): UsageLimit[] |
 /** A start refused before anything was launched; the message says why. */
 export class AntigravityChatStartError extends Error { readonly telemetryName = 'AntigravityChatStartError'; }
 
-export function createAntigravityAcpDriver(deps: AntigravityAcpDriverDeps): ChatDriver {
+export function createAntigravityAcpDriver(deps: AntigravityAcpDriverDeps = {}): ChatDriver {
   // Scripted in-memory transports (`deps.connect`) don't spawn a real host binary unless `readPlanQuota` is injected.
   const readPlanQuota = deps.readPlanQuota ?? (deps.connect ? undefined : probeAgyQuota);
   const spec = antigravityAcpLaunchSpec(deps);
@@ -96,38 +95,42 @@ export function createAntigravityAcpDriver(deps: AntigravityAcpDriverDeps): Chat
       // `agy acp` took HTTP MCP servers only with `--process-per-session`, which
       // this launch doesn't use, and the version floor is older than that.
       const { mcpHttpEndpoints: _http, ...rest } = opts;
-      return inner.start({ ...rest, mcpServers: antigravityMcpServers(opts, deps.mcp, deps.log) });
+      return inner.start({ ...rest, mcpServers: antigravityMcpServers(opts, deps.log) });
     },
   };
 }
 
 /**
- * The start's MCP servers with the bridge rebuilt for ACP. Refuses the start
- * when the bridge isn't there (the Clubhouse MCP always runs) or a project
- * server claims the bridge's name: Antigravity documents that on a name
- * collision "the server that is already running keeps it", so a server under
- * that name is never trusted to be the bridge.
+ * The start's MCP servers: the bridge first, with the launch's identity and
+ * nonce in its `env`, then the project's stdio servers with only their declared
+ * env. Others are left to the workspace file with a notice, HTTP ones whatever
+ * `initialize` advertises (agy 1.5.26 and newer advertise it without
+ * `--process-per-session`). Refuses the start when the bridge isn't there (the
+ * Clubhouse MCP always runs).
  */
-export function antigravityMcpServers(opts: Pick<ChatDriverStartOptions, 'agentId' | 'env' | 'mcpServers'>, mcp: AntigravityAcpMcp, log?: AcpLog): Record<string, unknown> {
+function antigravityMcpServers(opts: ChatDriverStartOptions, log?: AcpLog): Record<string, unknown> {
   const { [ANTIGRAVITY_BRIDGE_SERVER_NAME]: bridgeDef, ...projectServers } = opts.mcpServers ?? {};
-  const nonce = opts.env?.CLUBHOUSE_HOOK_NONCE;
+  const nonce = opts.env?.[CLUBHOUSE_NONCE_ENV];
   const port = Number(opts.env?.CLUBHOUSE_MCP_PORT);
-  if (!bridgeDef || !nonce || !Number.isInteger(port) || port <= 0) {
+  if (!bridgeDef || !opts.agentId || !nonce || !Number.isInteger(port) || port <= 0 || port > 65535) {
     throw new AntigravityChatStartError('The Clubhouse MCP bridge is not ready, so Antigravity chat did not start. Retry chat, or open the agent in the terminal.');
   }
-  const bridge = mcp.buildAntigravityAcpBridgeServer({ agentId: opts.agentId, nonce, mcpPort: port });
-  // HTTP is declared off whatever `initialize` advertises (agy 1.5.26 and newer
-  // advertise it without `--process-per-session`), so the planner leaves HTTP
-  // project servers out with a notice.
-  const plan = mcp.planAntigravityAcpMcpServers({ bridge, projectServers, mcpCapabilities: { http: false, sse: false } });
-  if (plan.ok === false) throw new AntigravityChatStartError(plan.reason);
-  for (const notice of plan.notices) log?.('warn', notice);
-  return Object.fromEntries(plan.servers.map((s) => [s.name, toServerEntry(s)]));
-}
-
-/** Back to the MCP entry shape the neutral driver maps (`env`/`headers` as records). */
-function toServerEntry(server: AcpMcpServer): Record<string, unknown> {
-  const record = (pairs: Array<{ name: string; value: string }>) => Object.fromEntries(pairs.map((p) => [p.name, p.value]));
-  if ('type' in server) return { type: server.type, url: server.url, headers: record(server.headers) };
-  return { command: server.command, args: server.args, env: record(server.env) };
+  const servers: Array<[string, unknown]> = [[ANTIGRAVITY_BRIDGE_SERVER_NAME, {
+    command: 'node',
+    args: [getBridgeScriptPath()],
+    env: { CLUBHOUSE_AGENT_ID: opts.agentId, [CLUBHOUSE_NONCE_ENV]: nonce, CLUBHOUSE_MCP_PORT: String(port) },
+  }]];
+  for (const [name, raw] of Object.entries(projectServers)) {
+    const def: Record<string, unknown> = isRecord(raw) ? raw : {};
+    if (typeof def.command === 'string' && def.command) {
+      const args = Array.isArray(def.args) && def.args.every((a) => typeof a === 'string') ? def.args : [];
+      servers.push([name, { command: def.command, args, env: isRecord(def.env) ? def.env : {} }]);
+      continue;
+    }
+    const url = typeof def.url === 'string' ? def.url : def.serverUrl;
+    log?.('warn', typeof url === 'string' && url && (def.type === undefined || def.type === 'http')
+      ? `MCP server "${name}" uses HTTP, which this Antigravity version doesn't accept from Clubhouse; it is available only from the workspace config.`
+      : `MCP server "${name}" has a type Clubhouse can't pass to Antigravity; it is available only from the workspace config.`);
+  }
+  return Object.fromEntries(servers);
 }

@@ -9,7 +9,7 @@ import { ClaudeChatDriver } from '../../chat/claude';
 import { registerCopilotSdkChatDriver } from '../../chat/copilot/driver';
 import { CodexChatDriver } from '../../orchestrators/adapters/codex-chat-driver';
 import { app } from 'electron';
-import { antigravityAcpDriver } from '../../chat/antigravity';
+import { createAntigravityAcpDriver } from '../../chat/antigravity/driver';
 import { getLogDir } from '../../telemetry/local-control';
 import { appLog } from '../log-service';
 import { registerChatDriver } from './chat-drivers';
@@ -41,7 +41,7 @@ export function registerBuiltinChatDrivers(options: BuiltinChatDriverOptions = {
     // Copilot: the SDK driver.
     registerCopilotSdkChatDriver(registerChatDriver, (level, message, meta) => appLog('core:chat:copilot', level, message, meta && { meta })),
     // Antigravity: agy acp, only alongside its experimental provider (#3797).
-    ...(options.antigravity ? [registerChatDriver(antigravityAcpDriver({
+    ...(options.antigravity ? [registerChatDriver(createAntigravityAcpDriver({
       logDir: options.logDir ?? getLogDir(),
       clientVersion: options.clientVersion ?? app.getVersion(),
       log: (level, message, meta) => appLog('core:chat:antigravity', level, message, meta && { meta }),

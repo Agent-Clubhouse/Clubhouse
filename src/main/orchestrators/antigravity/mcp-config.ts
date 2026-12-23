@@ -15,13 +15,14 @@
  * children is undocumented (#3802 V3); if it doesn't, the bridge can't
  * authenticate and the identity fence below refuses the start.
  *
- * Chat: the bridge goes to `agy acp` as an ACP stdio server with explicit
- * `env`, over the ACP pipe only (https://antigravity.google/docs/ide/extensions/acp/).
+ * Chat: chat/antigravity/driver.ts sends the bridge to `agy acp` as an ACP
+ * stdio server with explicit `env`, over the ACP pipe only
+ * (https://antigravity.google/docs/ide/extensions/acp/).
  * A server answering under the name `clubhouse` is never trusted on its name:
  * only a nonce-verified handshake for this launch counts (awaitAuthenticatedBridge).
  */
 import * as path from 'path';
-import { getBridgeScriptPath, CLUBHOUSE_NONCE_ENV } from '../../services/clubhouse-mcp/injection';
+import { getBridgeScriptPath } from '../../services/clubhouse-mcp/injection';
 import { ANTIGRAVITY_BRIDGE_SERVER_NAME, ANTIGRAVITY_PATHS } from '../../../shared/providers/antigravity';
 import type { McpServerDef } from '../../../shared/types';
 import { readGlobalMcpServerNames } from './profile-reads';
@@ -187,83 +188,6 @@ export async function mergeAntigravityMcpServers(
 export async function restoreAntigravityWorkspaceMcp(file: string, options: FileOptions = {}): Promise<RemoveResult> {
   const worktree = path.dirname(path.dirname(path.resolve(file)));
   return removeOwnedMember(worktree, MCP, BRIDGE, { ...options, ...BRIDGE_ENTRY });
-}
-
-// ── ACP mcpServers (chat) ──────────────────────────────────────────────────
-
-/** ACP v1 `McpServerStdio` (https://agentclientprotocol.com/protocol/session-setup). */
-export interface AcpStdioMcpServer {
-  name: string;
-  command: string;
-  args: string[];
-  env: Array<{ name: string; value: string }>;
-}
-
-export interface AcpHttpMcpServer {
-  type: 'http';
-  name: string;
-  url: string;
-  headers: Array<{ name: string; value: string }>;
-}
-
-export type AcpMcpServer = AcpStdioMcpServer | AcpHttpMcpServer;
-
-/**
- * The bridge as an ACP stdio server. ACP makes `env` explicit, so the
- * launch's identity and nonce go here; this value travels only over the ACP
- * stdio pipe. Never put it in argv, a file or a log line.
- */
-export function buildAntigravityAcpBridgeServer(input: { agentId: string; nonce: string; mcpPort: number; bridgeScriptPath?: string }): AcpStdioMcpServer {
-  if (!input.agentId) throw new Error('Antigravity ACP bridge: agentId is required');
-  if (!input.nonce) throw new Error('Antigravity ACP bridge: nonce is required');
-  if (!Number.isInteger(input.mcpPort) || input.mcpPort <= 0 || input.mcpPort > 65535) throw new Error('Antigravity ACP bridge: invalid MCP port');
-  return {
-    name: CLUBHOUSE_MCP_SERVER_NAME,
-    command: 'node',
-    args: [input.bridgeScriptPath ?? getBridgeScriptPath()],
-    env: [
-      { name: 'CLUBHOUSE_AGENT_ID', value: input.agentId },
-      { name: CLUBHOUSE_NONCE_ENV, value: input.nonce },
-      { name: 'CLUBHOUSE_MCP_PORT', value: String(input.mcpPort) },
-    ],
-  };
-}
-
-const nameValues = (v: unknown): Array<{ name: string; value: string }> =>
-  v && typeof v === 'object' && !Array.isArray(v)
-    ? Object.entries(v as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string').map(([name, value]) => ({ name, value }))
-    : [];
-
-export type AcpPlan = { ok: true; servers: AcpMcpServer[]; notices: string[] } | { ok: false; reason: string };
-
-/**
- * Servers for ACP `session/new`, `load` and `resume`: the bridge first, then
- * the project's stdio servers with only their declared env, then its HTTP
- * servers only when `initialize` advertised `mcpCapabilities.http`.
- * Others are left to the workspace file with a notice. A project server named
- * `clubhouse` refuses the start.
- */
-export function planAntigravityAcpMcpServers(input: { bridge: AcpStdioMcpServer; projectServers?: Record<string, unknown>; mcpCapabilities?: { http?: boolean; sse?: boolean } }): AcpPlan {
-  const collision = findClubhouseCollision(input.projectServers);
-  if (collision) return { ok: false, reason: collision };
-  const servers: AcpMcpServer[] = [input.bridge];
-  const notices: string[] = [];
-  for (const [name, raw] of Object.entries(input.projectServers ?? {})) {
-    const def = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
-    if (def && typeof def.command === 'string' && def.command) {
-      const args = Array.isArray(def.args) && def.args.every((a) => typeof a === 'string') ? def.args as string[] : [];
-      servers.push({ name, command: def.command, args, env: nameValues(def.env) });
-      continue;
-    }
-    const url = def && (typeof def.url === 'string' ? def.url : typeof def.serverUrl === 'string' ? def.serverUrl : undefined);
-    if (def && url && (def.type === undefined || def.type === 'http')) {
-      if (input.mcpCapabilities?.http) servers.push({ type: 'http', name, url, headers: nameValues(def.headers) });
-      else notices.push(`MCP server "${name}" uses HTTP, which this Antigravity version doesn't accept from Clubhouse; it is available only from the workspace config.`);
-      continue;
-    }
-    notices.push(`MCP server "${name}" has a type Clubhouse can't pass to Antigravity; it is available only from the workspace config.`);
-  }
-  return { ok: true, servers, notices };
 }
 
 // ── Identity fence ─────────────────────────────────────────────────────────

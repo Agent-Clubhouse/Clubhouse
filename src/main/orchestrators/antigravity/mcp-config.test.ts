@@ -1,5 +1,5 @@
 /**
- * Antigravity workspace MCP merge, cleanup, collisions, ACP servers and the
+ * Antigravity workspace MCP merge, cleanup, collisions and the
  * identity fence (#3793, #3794). Every file lives under a temp folder used as
  * both HOME and the worktree; the real home folder is never touched.
  */
@@ -15,9 +15,9 @@ vi.mock('../../services/log-service', () => ({ appLog: vi.fn() }));
 
 import {
   awaitAuthenticatedBridge, AntigravityMcpConfigError,
-  bridgeMemberText, buildAntigravityAcpBridgeServer, checkClubhouseCollisions, CREATED_SKELETON, fileReceiptStore,
+  bridgeMemberText, checkClubhouseCollisions, CREATED_SKELETON, fileReceiptStore,
   findClubhouseCollision, isAntigravityWorkspaceMcpPath, managedMemberText, memoryReceiptStore,
-  mergeAntigravityMcpServers, mergeAntigravityWorkspaceMcp, planAntigravityAcpMcpServers, restoreAntigravityWorkspaceMcp,
+  mergeAntigravityMcpServers, mergeAntigravityWorkspaceMcp, restoreAntigravityWorkspaceMcp,
   setAntigravityReceiptStore, type BridgeIdentityDeps, type ReceiptStore,
 } from './mcp-config';
 import { emptyOwnership, insertLines, slotOf, stripOwned } from './workspace-json';
@@ -431,39 +431,6 @@ describe('collision checks', () => {
     expect(await checkClubhouseCollisions({ home, projectServers: { clubhouse: {} } })).toMatchObject({ ok: false, code: 'collision' });
     expect(findClubhouseCollision(['a', 'clubhouse'])).toBeTruthy();
     expect(findClubhouseCollision({ a: {} })).toBeUndefined();
-  });
-});
-
-describe('ACP mcpServers', () => {
-  it('builds the bridge with explicit env and nothing in args but the script', () => {
-    const server = buildAntigravityAcpBridgeServer({ agentId: 'ag-1', nonce: 'n-1', mcpPort: 5000, bridgeScriptPath: BRIDGE });
-    expect(server).toEqual({
-      name: 'clubhouse', command: 'node', args: [BRIDGE],
-      env: [{ name: 'CLUBHOUSE_AGENT_ID', value: 'ag-1' }, { name: 'CLUBHOUSE_HOOK_NONCE', value: 'n-1' }, { name: 'CLUBHOUSE_MCP_PORT', value: '5000' }],
-    });
-  });
-
-  it.each([
-    [{ agentId: '', nonce: 'n', mcpPort: 1 }],
-    [{ agentId: 'a', nonce: '', mcpPort: 1 }],
-    [{ agentId: 'a', nonce: 'n', mcpPort: 0 }],
-  ])('refuses an incomplete identity %#', (input) => {
-    expect(() => buildAntigravityAcpBridgeServer({ ...input, bridgeScriptPath: BRIDGE })).toThrow();
-  });
-
-  const bridge = buildAntigravityAcpBridgeServer({ agentId: 'a', nonce: 'n', mcpPort: 1, bridgeScriptPath: BRIDGE });
-
-  it('puts the bridge first, passes stdio servers, gates HTTP on mcpCapabilities.http', () => {
-    const projectServers = { s: { command: 'srv', args: ['1'], env: { K: 'v' } }, h: { url: 'https://h.test/mcp', headers: { A: 'b' } }, w: { type: 'sse', url: 'x' } };
-    const without = planAntigravityAcpMcpServers({ bridge, projectServers });
-    expect(without).toMatchObject({ ok: true, servers: [bridge, { name: 's', command: 'srv', args: ['1'], env: [{ name: 'K', value: 'v' }] }] });
-    expect((without as { notices: string[] }).notices).toHaveLength(2);
-    const withHttp = planAntigravityAcpMcpServers({ bridge, projectServers, mcpCapabilities: { http: true } }) as { servers: unknown[] };
-    expect(withHttp.servers).toContainEqual({ type: 'http', name: 'h', url: 'https://h.test/mcp', headers: [{ name: 'A', value: 'b' }] });
-  });
-
-  it('refuses a project server named clubhouse', () => {
-    expect(planAntigravityAcpMcpServers({ bridge, projectServers: { clubhouse: { command: 'x' } } })).toMatchObject({ ok: false });
   });
 });
 
