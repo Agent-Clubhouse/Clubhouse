@@ -2,6 +2,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { app } from 'electron';
 import type { PluginManifest } from '../../shared/plugin-types';
+import type { ProjectPluginInjections } from '../../shared/types';
 import { getGlobalPluginDataDir } from './plugin-storage';
 import * as agentSettings from './agent-settings-service';
 import { getManifest, refreshManifest } from './plugin-manifest-registry';
@@ -128,22 +129,6 @@ async function uninstallPluginNow(pluginId: string): Promise<void> {
   } catch {
     // Best-effort — data dir may not exist
   }
-}
-
-/** What a plugin has injected into a specific project. */
-export interface ProjectPluginInjections {
-  /** Source skill names (without the `plugin-{id}-` prefix) */
-  skills: string[];
-  /** Source agent template names (without the `plugin-{id}-` prefix) */
-  agentTemplates: string[];
-  /** Whether the plugin has an instruction block in project agent defaults */
-  hasInstructions: boolean;
-  /** Number of allow-permission rules from this plugin */
-  permissionAllowCount: number;
-  /** Number of deny-permission rules from this plugin */
-  permissionDenyCount: number;
-  /** MCP server names added by this plugin (without `plugin-{id}-` prefix) */
-  mcpServerNames: string[];
 }
 
 /**

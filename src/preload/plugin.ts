@@ -2,6 +2,7 @@ import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import { subscription } from './subscription';
 import { PLUGIN_ISOLATED_RUNTIME_ARG } from '../shared/plugin-protocol-url';
+import type { ProjectPluginInjections } from '../shared/types';
 import type {
   PluginBrokerHostForwardReply,
   PluginBrokerHostForwardRequest,
@@ -39,14 +40,7 @@ export const plugin = {
     ipcRenderer.invoke(IPC.PLUGIN.MKDIR, pluginId, scope, relativePath, projectPath),
   uninstall: (pluginId: string) =>
     ipcRenderer.invoke(IPC.PLUGIN.UNINSTALL, pluginId),
-  listProjectInjections: (pluginId: string, projectPath: string): Promise<{
-    skills: string[];
-    agentTemplates: string[];
-    hasInstructions: boolean;
-    permissionAllowCount: number;
-    permissionDenyCount: number;
-    mcpServerNames: string[];
-  }> =>
+  listProjectInjections: (pluginId: string, projectPath: string): Promise<ProjectPluginInjections> =>
     ipcRenderer.invoke(IPC.PLUGIN.LIST_PROJECT_INJECTIONS, pluginId, projectPath),
   cleanupProjectInjections: (pluginId: string, projectPath: string): Promise<void> =>
     ipcRenderer.invoke(IPC.PLUGIN.CLEANUP_PROJECT_INJECTIONS, pluginId, projectPath),

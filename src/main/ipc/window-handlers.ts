@@ -12,37 +12,15 @@ import { newChromeEnabled, titleBarOptions } from '../window-chrome';
 import { NEW_CHROME_ARG } from '../../shared/chrome-flag';
 import { windowsPtyLaunchArgs } from '../util/windows-pty';
 import type { CanvasPopoutReveal, CanvasPopoutRevealResult } from '../../shared/canvas-index-types';
+import type { AgentStateSnapshot, CanvasStateSnapshot, PopoutParams } from '../../shared/types';
 import { isCanvasTargetView } from '../../shared/canvas-persistence';
 
 declare const MAIN_WINDOW_WEBPACK_ENTRY: string;
 declare const MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY: string;
 
-export interface PopoutParams {
-  type: 'agent' | 'canvas';
-  agentId?: string;
-  canvasId?: string;
-  projectId?: string;
-  title?: string;
-}
-
 interface PopoutEntry {
   window: BrowserWindow;
   params: PopoutParams;
-}
-
-interface AgentStateSnapshot {
-  agents: Record<string, unknown>;
-  agentDetailedStatus: Record<string, unknown>;
-  agentIcons: Record<string, string>;
-}
-
-interface CanvasStateSnapshot {
-  canvasId: string;
-  name: string;
-  views: unknown[];
-  viewport: { panX: number; panY: number; zoom: number };
-  nextZIndex: number;
-  zoomedViewId: string | null;
 }
 
 const EMPTY_AGENT_STATE: AgentStateSnapshot = { agents: {}, agentDetailedStatus: {}, agentIcons: {} };

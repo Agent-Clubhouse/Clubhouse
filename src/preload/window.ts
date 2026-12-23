@@ -2,10 +2,11 @@ import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import { subscription } from './subscription';
 import type { CanvasPopoutReveal, CanvasPopoutRevealResult } from '../shared/canvas-index-types';
+import type { AgentStateSnapshot, CanvasStateSnapshot, PopoutParams } from '../shared/types';
 
 export const window = {
   window: {
-  createPopout: (params: { type: 'agent' | 'canvas'; agentId?: string; canvasId?: string; projectId?: string; title?: string }) =>
+  createPopout: (params: PopoutParams) =>
     ipcRenderer.invoke(IPC.WINDOW.CREATE_POPOUT, params),
   closePopout: (windowId: number) =>
     ipcRenderer.invoke(IPC.WINDOW.CLOSE_POPOUT, windowId),
@@ -33,73 +34,23 @@ export const window = {
   focusMain: (agentId?: string, target?: string) =>
     target ? ipcRenderer.invoke(IPC.WINDOW.FOCUS_MAIN, agentId, target) : ipcRenderer.invoke(IPC.WINDOW.FOCUS_MAIN, agentId),
   onNavigateToAgent: subscription<[agentId: string, target?: string]>(IPC.WINDOW.NAVIGATE_TO_AGENT),
-  getAgentState: (): Promise<{
-    agents: Record<string, unknown>;
-    agentDetailedStatus: Record<string, unknown>;
-    agentIcons: Record<string, string>;
-  }> =>
+  getAgentState: (): Promise<AgentStateSnapshot> =>
     ipcRenderer.invoke(IPC.WINDOW.GET_AGENT_STATE),
   onRequestAgentState: subscription<[requestId: string]>(IPC.WINDOW.REQUEST_AGENT_STATE),
-  respondAgentState: (requestId: string, state: {
-    agents: Record<string, unknown>;
-    agentDetailedStatus: Record<string, unknown>;
-    agentIcons: Record<string, string>;
-  }) =>
+  respondAgentState: (requestId: string, state: AgentStateSnapshot) =>
     ipcRenderer.send(IPC.WINDOW.AGENT_STATE_RESPONSE, requestId, state),
-  broadcastAgentState: (state: {
-    agents: Record<string, unknown>;
-    agentDetailedStatus: Record<string, unknown>;
-    agentIcons: Record<string, string>;
-  }) =>
+  broadcastAgentState: (state: AgentStateSnapshot) =>
     ipcRenderer.send(IPC.WINDOW.AGENT_STATE_CHANGED, state),
-  onAgentStateChanged: subscription<[state: {
-    agents: Record<string, unknown>;
-    agentDetailedStatus: Record<string, unknown>;
-    agentIcons: Record<string, string>;
-  }]>(IPC.WINDOW.AGENT_STATE_CHANGED),
+  onAgentStateChanged: subscription<[state: AgentStateSnapshot]>(IPC.WINDOW.AGENT_STATE_CHANGED),
 
   // Canvas state sync — leader/follower protocol
-  getCanvasState: (canvasId: string, scope: string, projectId?: string): Promise<{
-    canvasId: string;
-    name: string;
-    views: unknown[];
-    viewport: { panX: number; panY: number; zoom: number };
-    nextZIndex: number;
-    zoomedViewId: string | null;
-    wireDefinitions?: unknown[];
-    zoneWireDefinitions?: unknown[];
-  } | null> =>
+  getCanvasState: (canvasId: string, scope: string, projectId?: string): Promise<CanvasStateSnapshot | null> =>
     ipcRenderer.invoke(IPC.WINDOW.GET_CANVAS_STATE, canvasId, scope, projectId),
   onRequestCanvasState: subscription<[requestId: string, canvasId: string, scope: string, projectId?: string]>(IPC.WINDOW.REQUEST_CANVAS_STATE),
-  respondCanvasState: (requestId: string, state: {
-    canvasId: string;
-    name: string;
-    views: unknown[];
-    viewport: { panX: number; panY: number; zoom: number };
-    nextZIndex: number;
-    zoomedViewId: string | null;
-  } | null) =>
+  respondCanvasState: (requestId: string, state: CanvasStateSnapshot | null) =>
     ipcRenderer.send(IPC.WINDOW.CANVAS_STATE_RESPONSE, requestId, state),
-  onCanvasStateChanged: subscription<[state: {
-    canvasId: string;
-    projectId?: string;
-    scope?: string;
-    name: string;
-    views: unknown[];
-    viewport: { panX: number; panY: number; zoom: number };
-    nextZIndex: number;
-    zoomedViewId: string | null;
-    wireDefinitions?: unknown[];
-    zoneWireDefinitions?: unknown[];
-  }]>(IPC.WINDOW.CANVAS_STATE_CHANGED),
-  broadcastCanvasState: (state: {
-    canvasId: string;
-    name: string;
-    views: unknown[];
-    viewport: { panX: number; panY: number; zoom: number };
-    nextZIndex: number;
-    zoomedViewId: string | null;
-  }) =>
+  onCanvasStateChanged: subscription<[state: CanvasStateSnapshot]>(IPC.WINDOW.CANVAS_STATE_CHANGED),
+  broadcastCanvasState: (state: CanvasStateSnapshot) =>
     ipcRenderer.send(IPC.WINDOW.CANVAS_STATE_CHANGED, state),
   sendCanvasMutation: (canvasId: string, scope: string, mutation: unknown, projectId?: string) =>
     ipcRenderer.send(IPC.WINDOW.CANVAS_MUTATION, canvasId, scope, mutation, projectId),

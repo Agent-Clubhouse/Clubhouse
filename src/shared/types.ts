@@ -295,6 +295,12 @@ export interface SessionInfo {
   orchestrator?: OrchestratorId;
 }
 
+/** A recorded session as the session picker lists it. */
+export interface SessionListEntry extends SessionInfo {
+  /** It kept failing every turn (#3240): choosing it starts a new session instead. */
+  blocked?: boolean;
+}
+
 /** Main-only guided transition evidence, revalidated on every start. Never a
  * grant, a loaded-instructions receipt or permission to overwrite files. */
 export interface ManagedProviderTransition {
@@ -1019,6 +1025,22 @@ export type ResolvedProtocolAction =
   | { kind: 'open-file-not-found'; filePath: string; line?: number; column?: number }
   | { kind: 'open-folder'; folderPath: string };
 
+/** What a plugin has injected into a specific project. */
+export interface ProjectPluginInjections {
+  /** Source skill names (without the `plugin-{id}-` prefix) */
+  skills: string[];
+  /** Source agent template names (without the `plugin-{id}-` prefix) */
+  agentTemplates: string[];
+  /** Whether the plugin has an instruction block in project agent defaults */
+  hasInstructions: boolean;
+  /** Number of allow-permission rules from this plugin */
+  permissionAllowCount: number;
+  /** Number of deny-permission rules from this plugin */
+  permissionDenyCount: number;
+  /** MCP server names added by this plugin (without `plugin-{id}-` prefix) */
+  mcpServerNames: string[];
+}
+
 // ── File search types ─────────────────────────────────────────────────
 
 export interface FileSearchOptions {
@@ -1527,6 +1549,10 @@ export interface SatelliteConnection {
   /** Epoch ms when `snapshot` was last received from the host (#3961); absent when unknown. */
   snapshotAt?: number;
   lastError: string | null;
+  /** It tells this computer when its group project boards and rosters change (#5470). Absent: poll it. */
+  groupChangeEvents?: boolean;
+  /** It tells this computer when its repository imports change (#5470). Absent: poll them. */
+  importChangeEvents?: boolean;
   /** The classified reason behind `lastError`, with what to do about it. */
   problem?: AnnexProblem;
   /** This connection's satellite can't build a snapshot yet, and is retrying. */
@@ -2134,6 +2160,22 @@ export type CanvasMutation =
   | { type: 'removeZone'; zoneId: string; removeContents: boolean }
   | { type: 'updateZoneTheme'; zoneId: string; themeId: string };
 
+/** What a pop-out window shows. */
+export interface PopoutParams {
+  type: 'agent' | 'canvas';
+  agentId?: string;
+  canvasId?: string;
+  projectId?: string;
+  title?: string;
+}
+
+/** The main window's agents, as pop-out windows read them. */
+export interface AgentStateSnapshot {
+  agents: Record<string, unknown>;
+  agentDetailedStatus: Record<string, unknown>;
+  agentIcons: Record<string, string>;
+}
+
 export interface CanvasStateSnapshot {
   canvasId: string;
   name: string;
@@ -2151,17 +2193,7 @@ export interface CanvasStateSnapshot {
   /** Active canvas tab ID on the source — enables tab sync for annex controllers. */
   activeCanvasId?: string;
   /** Wire definitions for remote canvas sync — ensures wires are visible on the controller. */
-  wireDefinitions?: Array<{
-    agentId: string;
-    targetId: string;
-    targetKind: string;
-    label: string;
-    agentName?: string;
-    targetName?: string;
-    projectName?: string;
-    instructions?: Record<string, string>;
-    disabledTools?: string[];
-  }>;
+  wireDefinitions?: import('./canvas-index-types').PersistedCanvasWire[];
   /** Zone wire definitions for remote canvas sync — ensures zone wires (and
    *  their single visual wire to the zone) survive the annex round-trip. */
   zoneWireDefinitions?: Array<{

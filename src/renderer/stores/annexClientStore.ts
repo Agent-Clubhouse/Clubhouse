@@ -2,7 +2,6 @@ import { useNotificationStore } from './notificationStore';
 import { IPC } from '../../shared/ipc-channels';
 import { BULLETIN_CHANGED_EVENT, readChangedGroupIds, type ChangedGroupIds } from '../../shared/group-change-events';
 import { PROJECT_IMPORTS_CHANGED_EVENT } from '../../shared/import-change-events';
-import type { AnnexProblem } from '../../shared/annex-problems';
 import { useToastStore } from './toastStore';
 /**
  * Zustand store for Annex V2 client state (controller side).
@@ -13,7 +12,7 @@ import { useToastStore } from './toastStore';
 import { create } from 'zustand';
 import { ALL_CACHED_DOMAINS, CachedDomain, onRemoteProjectionMutation, reconcileCachedValue, sameSnapshotValue } from './snapshot-delta';
 import { namespacedAgentId, namespacedProjectId, parseNamespacedId, satellitePrefix, useRemoteProjectStore } from './remoteProjectStore';
-import type { AgentStatus, HelperDeleteChoice, SatelliteSnapshot } from '../../shared/types';
+import type { AgentStatus, HelperDeleteChoice, SatelliteConnection as MainSatelliteConnection, SatelliteConnectionState, SatelliteSnapshot } from '../../shared/types';
 import { isQuestionStatus } from '../../shared/chat-agent-status';
 import type { ChatEvent } from '../../shared/chat';
 import type { PendingPermissionInfo } from '../../shared/permission-types';
@@ -127,38 +126,12 @@ export function onRemoteChatEvent(listener: (satelliteId: string, event: ChatEve
 // Types
 // ---------------------------------------------------------------------------
 
-export type SatelliteState = 'disconnected' | 'discovering' | 'connecting' | 'connected';
+export type SatelliteState = SatelliteConnectionState;
 
-export interface SatelliteConnection {
-  id: string;
-  alias: string;
-  icon: string;
-  color: string;
-  fingerprint: string;
-  state: SatelliteState;
-  host: string;
-  mainPort: number;
-  pairingPort: number;
-  snapshot: SatelliteSnapshot | null;
-  /** Main-only positive receipt for a snapshot from the current pinned socket; absent for retained/unattested snapshots. */
-  snapshotReceipt?: string;
-  /** Existing main-process connection epoch; no role data is retained here. */
-  connectionGeneration?: number;
-  /** Epoch ms when `snapshot` was last received from the host (#3961); absent when unknown. */
-  snapshotAt?: number;
-  lastError: string | null;
-  /** It tells this computer when its group project boards and rosters change (#5470). Absent: poll it. */
-  groupChangeEvents?: boolean;
-  /** It tells this computer when its repository imports change (#5470). Absent: poll them. */
-  importChangeEvents?: boolean;
-  /** The classified reason behind `lastError`, with what to do about it. */
-  problem?: AnnexProblem;
-  /** This connection's satellite can't build a snapshot yet, and is retrying. */
-  snapshotUnavailable?: boolean;
+/** A connection as main sends it, with what only this window works out. */
+export interface SatelliteConnection extends MainSatelliteConnection {
   /** Renderer-only: cached catalog reconciliation was incomplete; await a live snapshot. */
   catalogIncomplete?: boolean;
-  /** The pairing can't be used any more; `lastError` says why. Pair again to connect. */
-  needsPairing?: boolean;
 }
 
 function remotePermission(satelliteId: string, value: unknown): PendingPermissionInfo | null {

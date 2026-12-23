@@ -1,6 +1,7 @@
 import { copyRemoteWatchCapability } from './remote-file-watch';
 import { remoteFiles } from './remote-files';
 import type { PluginContext, PluginManifest, FilesAPI, Disposable } from '../../shared/plugin-types';
+import type { FileSearchOptions } from '../../shared/types';
 import { hasPermission } from './plugin-api-shared';
 import { rendererLog } from './renderer-logger';
 import { pluginDiagNamespace } from '../../shared/telemetry/diag';
@@ -138,15 +139,7 @@ export function filesUnder(root: string): Omit<FilesAPI, 'dataDir' | 'forRoot' |
       const fullPath = resolvePath(root, relativePath);
       await window.clubhouse.file.showInFolder(fullPath);
     },
-    async search(query: string, options?: {
-      caseSensitive?: boolean;
-      wholeWord?: boolean;
-      regex?: boolean;
-      includeGlobs?: string[];
-      excludeGlobs?: string[];
-      maxResults?: number;
-      contextLines?: number;
-    }) {
+    async search(query: string, options?: FileSearchOptions) {
       return window.clubhouse.file.search(root, query, options);
     },
   };

@@ -7,7 +7,7 @@ import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import { subscription } from './subscription';
 import type { AppNotice } from '../shared/one-time-notices';
-import type { CliInstallStatus, NotificationSettings, BadgeSettings, ResolvedProtocolAction, TerminalColors, ThemeColors, ThemeDefinition, ThemeGradients, LiveAgentInfo, UpdateAgentAction, UpdateAgentActionResult } from '../shared/types';
+import type { CliInstallStatus, NotificationSettings, BadgeSettings, ResolvedProtocolAction, TerminalColors, ThemeColors, ThemeDefinition, ThemeGradients, LiveAgentInfo, SoundSettings, UpdateAgentAction, UpdateAgentActionResult, UpdateStatus } from '../shared/types';
 
 export const app = {
   app: {
@@ -152,27 +152,9 @@ export const app = {
     ipcRenderer.invoke(IPC.APP.READ_CLIPBOARD_IMAGE),
   getSoundSettings: () =>
     ipcRenderer.invoke(IPC.APP.GET_SOUND_SETTINGS),
-  saveSoundSettings: (settings: {
-    activePack?: string | null;
-    slotAssignments: Partial<Record<string, { packId: string }>>;
-    eventSettings: Record<string, { enabled: boolean; volume: number }>;
-    projectOverrides?: Record<string, {
-      activePack?: string | null;
-      slotAssignments?: Partial<Record<string, { packId: string }>>;
-    }>;
-  }) =>
+  saveSoundSettings: (settings: SoundSettings) =>
     ipcRenderer.invoke(IPC.APP.SAVE_SOUND_SETTINGS, settings),
-  onUpdateStatusChanged: subscription<[status: {
-    state: string;
-    availableVersion: string | null;
-    releaseNotes: string | null;
-    releaseMessage: string | null;
-    downloadProgress: number;
-    error: string | null;
-    downloadPath: string | null;
-    artifactUrl: string | null;
-    applyAttempted: boolean;
-  }]>(IPC.APP.UPDATE_STATUS_CHANGED),
+  onUpdateStatusChanged: subscription<[status: UpdateStatus]>(IPC.APP.UPDATE_STATUS_CHANGED),
   restart: () =>
     ipcRenderer.invoke(IPC.APP.RESTART),
   getExperimentalSettings: (): Promise<Record<string, boolean>> =>
