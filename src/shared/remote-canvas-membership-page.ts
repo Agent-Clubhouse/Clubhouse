@@ -1,34 +1,20 @@
-import { isRecord, onlyKeys } from './records';
+import { allDifferent, isPageOffset, isPageReason, isPageTotal, isPositive, oneOfText, pageFits, pageOf, pageQuery, REMOTE_PAGE_MAX_ITEMS, REMOTE_PAGE_SIZE } from './remote-page';
+import { isRevision } from './remote-host-operation';
+import { closedRecord, line, listOf, oneOf, type Checked } from './shapes';
 /** Selected saved membership metadata only; never a board-content/navigation grant. */
 export const REMOTE_CANVAS_MEMBERSHIP_SOURCE = 'selected-canvas-memberships' as const;
-export const REMOTE_CANVAS_MEMBERSHIP_PAGE_SIZE = 25;
-export const REMOTE_CANVAS_MEMBERSHIP_MAX_ITEMS = 4096;
-export interface RemoteCanvasMembershipQuery { card: 'canvases'; source: typeof REMOTE_CANVAS_MEMBERSHIP_SOURCE; offset?: number; selection?: string }
-export interface RemoteCanvasMembershipRow { key: string; name: string; scope: 'app' | 'project'; canvasId: string; viewId: string }
-export type RemoteCanvasMembershipPage = { version: 1; source: typeof REMOTE_CANVAS_MEMBERSHIP_SOURCE; agentId: string; projectId: string; offset: number; observedAt: number; notes: string[] } & (
-  { state: 'recorded'; selection: string; rows: RemoteCanvasMembershipRow[]; total: number; next: number | null }
-  | { state: 'unavailable'; reason: 'invalid' | 'unreadable' | 'limit' | 'changed' | 'unsupported' }
-);
-const text = (v: unknown, max = 240): v is string => typeof v === 'string' && !!v && v.length <= max && Array.from(v).every((c) => c.charCodeAt(0) >= 32 && c.charCodeAt(0) !== 127);
-const selection = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
-const offset = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) >= 0 && Number(v) < REMOTE_CANVAS_MEMBERSHIP_MAX_ITEMS && Number(v) % REMOTE_CANVAS_MEMBERSHIP_PAGE_SIZE === 0;
-export function isRemoteCanvasMembershipQuery(value: unknown): value is RemoteCanvasMembershipQuery {
-  return isRecord(value) && onlyKeys(value, ['card', 'source', 'offset', 'selection']) && value.card === 'canvases' && value.source === REMOTE_CANVAS_MEMBERSHIP_SOURCE
-    && (value.offset === undefined || offset(value.offset)) && (value.selection === undefined || selection(value.selection)) && (!value.offset || selection(value.selection));
-}
+export const REMOTE_CANVAS_MEMBERSHIP_PAGE_SIZE = REMOTE_PAGE_SIZE;
+export const REMOTE_CANVAS_MEMBERSHIP_MAX_ITEMS = REMOTE_PAGE_MAX_ITEMS;
+export const isRemoteCanvasMembershipQuery = pageQuery('canvases', REMOTE_CANVAS_MEMBERSHIP_SOURCE);
+export type RemoteCanvasMembershipQuery = Checked<typeof isRemoteCanvasMembershipQuery>;
+
+const isRow = closedRecord({ key: isRevision, name: line(240), scope: oneOfText('app', 'project'), canvasId: line(200), viewId: line(200) });
+export type RemoteCanvasMembershipRow = Checked<typeof isRow>;
+const page = { version: oneOf(1), source: oneOf(REMOTE_CANVAS_MEMBERSHIP_SOURCE), agentId: line(240), projectId: line(240), offset: isPageOffset, observedAt: isPositive, notes: listOf(line(240), 10) };
+const isRecorded = closedRecord({ ...page, ...pageOf(isRow), total: isPageTotal });
+const isUnavailable = closedRecord({ ...page, state: oneOf('unavailable'), reason: isPageReason });
+export type RemoteCanvasMembershipPage = Checked<typeof isRecorded> | Checked<typeof isUnavailable>;
 export function isRemoteCanvasMembershipPage(value: unknown): value is RemoteCanvasMembershipPage {
-  if (!isRecord(value) || value.version !== 1 || value.source !== REMOTE_CANVAS_MEMBERSHIP_SOURCE || !text(value.agentId) || !text(value.projectId)
-    || !offset(value.offset) || typeof value.observedAt !== 'number' || !Number.isFinite(value.observedAt) || value.observedAt <= 0
-    || !Array.isArray(value.notes) || value.notes.length > 10 || !value.notes.every((note) => text(note))) return false;
-  const common = ['version', 'source', 'agentId', 'projectId', 'offset', 'observedAt', 'notes', 'state'];
-  if (value.state === 'unavailable') return onlyKeys(value, [...common, 'reason']) && ['invalid', 'unreadable', 'limit', 'changed', 'unsupported'].includes(String(value.reason));
-  if (value.state !== 'recorded' || !onlyKeys(value, [...common, 'selection', 'rows', 'total', 'next']) || !selection(value.selection)
-    || !Number.isSafeInteger(value.total) || Number(value.total) < 0 || Number(value.total) > REMOTE_CANVAS_MEMBERSHIP_MAX_ITEMS
-    || value.offset > 0 && value.offset >= Number(value.total) || !Array.isArray(value.rows)
-    || value.rows.length !== Math.min(REMOTE_CANVAS_MEMBERSHIP_PAGE_SIZE, Math.max(0, Number(value.total) - value.offset))
-    || (value.next === null ? value.offset + value.rows.length < Number(value.total) : value.next !== value.offset + REMOTE_CANVAS_MEMBERSHIP_PAGE_SIZE || Number(value.next) >= Number(value.total))) return false;
-  return value.rows.every((r) => isRecord(r) && onlyKeys(r, ['key', 'name', 'scope', 'canvasId', 'viewId']) && selection(r.key) && text(r.name)
-      && ['app', 'project'].includes(String(r.scope)) && text(r.canvasId, 200) && text(r.viewId, 200))
-    && new Set(value.rows.map((r) => (r as RemoteCanvasMembershipRow).key)).size === value.rows.length
-    && new Set(value.rows.map((r) => JSON.stringify([(r as RemoteCanvasMembershipRow).scope, (r as RemoteCanvasMembershipRow).canvasId, (r as RemoteCanvasMembershipRow).viewId]))).size === value.rows.length;
+  return isUnavailable(value) || isRecorded(value) && pageFits(value, value.total) && allDifferent(value.rows, (row) => row.key)
+    && allDifferent(value.rows, ({ scope, canvasId, viewId }) => JSON.stringify([scope, canvasId, viewId]));
 }
