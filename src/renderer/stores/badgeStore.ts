@@ -34,6 +34,10 @@ function targetsMatch(a: BadgeTarget, b: BadgeTarget): boolean {
   return targetKey(a) === targetKey(b);
 }
 
+function withoutBadges(badges: Record<string, Badge>, drop: (badge: Badge) => boolean): Record<string, Badge> {
+  return Object.fromEntries(Object.entries(badges).filter(([, badge]) => !drop(badge)));
+}
+
 // ── Store interface ────────────────────────────────────────────────────
 
 interface BadgeState {
@@ -75,34 +79,15 @@ export const useBadgeStore = create<BadgeState>((set, get) => ({
   },
 
   clearBySource(source) {
-    set((s) => {
-      const next: Record<string, Badge> = {};
-      for (const [id, badge] of Object.entries(s.badges)) {
-        if (badge.source !== source) next[id] = badge;
-      }
-      return { badges: next };
-    });
+    set((s) => ({ badges: withoutBadges(s.badges, (badge) => badge.source === source) }));
   },
 
   clearByTarget(target) {
-    set((s) => {
-      const next: Record<string, Badge> = {};
-      for (const [id, badge] of Object.entries(s.badges)) {
-        if (!targetsMatch(badge.target, target)) next[id] = badge;
-      }
-      return { badges: next };
-    });
+    set((s) => ({ badges: withoutBadges(s.badges, (badge) => targetsMatch(badge.target, target)) }));
   },
 
   clearProjectBadges(projectId) {
-    set((s) => {
-      const next: Record<string, Badge> = {};
-      for (const [id, badge] of Object.entries(s.badges)) {
-        if (badge.target.kind === 'explorer-tab' && badge.target.projectId === projectId) continue;
-        next[id] = badge;
-      }
-      return { badges: next };
-    });
+    set((s) => ({ badges: withoutBadges(s.badges, ({ target }) => target.kind === 'explorer-tab' && target.projectId === projectId) }));
   },
 
   clearAll() {
