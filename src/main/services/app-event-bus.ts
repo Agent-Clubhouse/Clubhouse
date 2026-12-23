@@ -389,7 +389,7 @@ export function forgetHookTurn(agentId: string): void {
   headlessTurns.delete(agentId);
   hookWaits.delete(agentId);
   movedOnAt.delete(agentId);
-  hookStateChanged(agentId);
+  hookStateListeners.emit(agentId);
 }
 
 /** For tests. */

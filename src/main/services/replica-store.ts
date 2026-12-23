@@ -44,7 +44,7 @@ export function createReplicaStore<R, S extends { records: R[] } = { records: R[
     return result?.() as T;
   });
   return {
-    get, update, notify,
+    get, update, notify: listeners.emit,
     records: (): R[] => structuredClone(get().records),
     full: (): boolean => get().records.length >= config.maxRecords,
     page(after?: string): { records: R[]; next?: string } {
