@@ -160,11 +160,6 @@ export interface ChatAgentRuntimeOptions {
   beforeInput?: () => void;
   /** Continue this native session on start. */
   resumeNativeSessionId?: string;
-  /**
-   * The first `startSession` continues the latest native session without an id,
-   * so that session counts as resumed. One opened by clearContext() is fresh.
-   */
-  continueLatest?: boolean;
   /** Clubhouse chat session to continue (keeps the transcript's sequence going). */
   sessionId?: string;
   /** Sequence number already written for `sessionId`. */
@@ -506,7 +501,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (!this.stopRequested && !this.ended && this.sessionId === sessionId) resetAnnexChatTail(this, sessionId, this.seq, fold);
       } catch { /* telemetry-exempt: Annex falls back to the transcript. */ }
     }
-    await this.openSession(this.opts.resumeNativeSessionId, undefined, resumedInputs.length > 0, this.opts.continueLatest);
+    await this.openSession(this.opts.resumeNativeSessionId, undefined, resumedInputs.length > 0);
     if (mission && (typeof mission !== 'string' || mission.trim() !== '')) {
       await this.sendMessage(mission, { source: 'mission', delivery: 'prompt', ...(routed && { routed }), ...(this.opts.beforeInput && { beforeInput: this.opts.beforeInput }) });
     }
@@ -517,7 +512,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     return this.stopRequested;
   }
 
-  private async openSession(resumeNativeSessionId: string | undefined, assertAuthorized?: () => void, initialOriginInput = false, continueLatest = false): Promise<void> {
+  private async openSession(resumeNativeSessionId: string | undefined, assertAuthorized?: () => void, initialOriginInput = false): Promise<void> {
     // A fatal failure let go of the last session; the runtime ends, nothing replaces it.
     if (this.failing) throw new Error('The chat session is ending after a failure.');
     let expected = this.session;
@@ -592,7 +587,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         driver: this.opts.driverId,
         provider: this.opts.provider,
         cwd: this.opts.cwd,
-        resumed: !!resumeNativeSessionId || continueLatest,
+        resumed: !!resumeNativeSessionId,
         nativeSessionId: this.nativeSessionId,
         level: this.opts.level,
         capabilities: session.capabilities,
@@ -3626,29 +3621,12 @@ export class ChatAgentRuntime implements AgentRuntime {
   async answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void> {
     assertAgentWorkOpen();
     const session = this.requireSession();
-    await this.closeQuestion(session, { requestId, answers }, () => session.answerQuestion(requestId, answers));
-  }
-
-  async declineQuestion(requestId: string, reason?: string): Promise<void> {
-    assertAgentWorkOpen();
-    const session = this.requireSession();
-    const decline = session.declineQuestion?.bind(session);
-    // A driver that can't decline is told there are no answers.
-    if (!decline) return this.answerQuestion(requestId, {});
-    await this.closeQuestion(session, { requestId, answers: {}, cancelled: true }, () => decline(requestId, reason));
-  }
-
-  /** Close a pending question: `send` tells the driver, `resolution` is what the transcript records. */
-  private async closeQuestion(
-    session: ChatDriverSession, resolution: ChatEventDataMap['question_resolved'], send: () => Promise<void>,
-  ): Promise<void> {
-    const { requestId } = resolution;
     // A competing answer must be reported as refused.
     if (!this.questions.delete(requestId)) throw new PendingChatRequestError();
     const request = this.questionRequests.get(requestId);
     const undo = this.answerHere('q', requestId, session);
     try {
-      await send();
+      await session.answerQuestion(requestId, answers);
     } catch (err) {
       if (this.isSameLiveSession(session) && (request ? this.questionRequests.get(requestId) === request : this.questionTurns.has(requestId))) {
         this.questions.add(requestId);
@@ -3664,7 +3642,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     await this.emitAnswer({
       type: 'question_resolved',
       ...(ownerTurn && { turnId: ownerTurn }),
-      data: resolution,
+      data: { requestId, answers },
     });
     if (this.isSameLiveSession(session)) await this.resumeAfterQuestionClosed(session);
   }

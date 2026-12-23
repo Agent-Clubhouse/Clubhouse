@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { isMachineFingerprint } from '../../shared/agent-address';
 import { canonicalJson } from '../../shared/canonical';
+import { pickFields } from '../../shared/records';
 import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexDeliveryReceipt, AnnexDeliveryStatus } from '../../shared/annex-delivery';
 import type { McpToolResult } from './clubhouse-mcp/types';
 import { validHeldMessageApprovalFields, type HeldMessageApprovalFields } from './held-message-approval';
@@ -249,15 +250,10 @@ export function createAnnexDeliveryStore(filename = 'annex-agent-outbox.json'): 
           const at = Number.isFinite(updatedMs) ? updatedMs : now;
           const queuedAt = Number.isFinite(queuedMs) ? queuedMs : null;
           emitAnnexDeliveryTransition({
-            callId: rec.callId,
-            callerId: rec.callerId,
-            targetId: rec.targetId,
-            tool: rec.tool,
-            state: rec.state,
+            ...pickFields(rec, ['callId', 'callerId', 'targetId', 'tool', 'state', 'attempts']),
             queuedAt,
             at,
             waitedMs: queuedAt !== null ? Math.max(0, at - queuedAt) : null,
-            attempts: rec.attempts,
             ...(rec.reason ? { reason: rec.reason } : {}),
           });
         }

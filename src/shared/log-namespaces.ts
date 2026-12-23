@@ -97,7 +97,6 @@ export const KNOWN_LOG_NAMESPACES: readonly string[] = [
   'voice:broker',
   'voice:credentials',
   'voice:end-call',
-  'voice:group',
   'voice:live',
   'voice:remote',
 ];

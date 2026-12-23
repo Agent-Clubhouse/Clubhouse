@@ -270,7 +270,6 @@ describe('AgentDetails for a remote Dispatcher', () => {
     useAnnexClientStore.setState({ satellites: [satellite] });
     Object.assign(window.clubhouse.annexClient, {
       agentDetails: vi.fn(async () => ({ status: 'unavailable' })),
-      agentSettings: vi.fn(async () => ({ status: 'unavailable' })),
     });
     vi.spyOn(window.clubhouse.agent, 'getDurableConfig');
     vi.spyOn(window.clubhouse.agent, 'updateDurable');
@@ -311,13 +310,11 @@ describe('AgentDetails for a remote Dispatcher', () => {
     // Keep the host response pending explicitly: Connections has its own loading copy.
     await waitFor(() => expect(hostRead).toHaveBeenCalledTimes(1));
     expect(hostRead).toHaveBeenCalledWith('sat', hostAgent.id);
-    expect(window.clubhouse.annexClient.agentSettings).not.toHaveBeenCalled();
     expect(screen.getByTestId('details-card-connections-summary')).toHaveTextContent('Loading connections from the host…');
     expect(screen.getByTestId('details-card-connections')).toHaveTextContent('Loading connections from the host…');
     expect(screen.getByTestId('details-card-actions-summary')).toHaveTextContent('Loading details from the host…');
     expect(screen.getByTestId('details-card-actions')).toHaveTextContent('Loading details from the host…');
     await act(async () => { finish({ status: 'unavailable' }); });
-    await waitFor(() => expect(window.clubhouse.annexClient.agentSettings).toHaveBeenCalledWith('sat', hostAgent.id));
     for (const card of ['connections', 'actions']) {
       expect(screen.getByTestId(`details-card-${card}-summary`)).toHaveTextContent('This host does not share these details');
       expect(screen.getByTestId(`details-card-${card}`)).toHaveTextContent('host may need an update.');
@@ -340,7 +337,6 @@ describe('AgentDetails for a remote Dispatcher', () => {
     expect(window.clubhouse.annexClient.agentWake).not.toHaveBeenCalled();
     expect(window.clubhouse.annexClient.agentKill).not.toHaveBeenCalled();
     expect(hostRead).toHaveBeenCalledTimes(1);
-    expect(window.clubhouse.annexClient.agentSettings).toHaveBeenCalledTimes(1);
   });
 
   it('recognizes the namespaced Dispatcher project while its host is offline without a snapshot', async () => {

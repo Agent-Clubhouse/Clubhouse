@@ -89,7 +89,7 @@ import {
   markBindingRemovedByUser,
 } from './persisted-bindings';
 import { auditChanged } from './settings-audit';
-import { isRecord, onlyKeys } from '../../shared/records';
+import { isRecord, onlyKeys, pickFields } from '../../shared/records';
 import { answerWith, ok, refuse, revoked, whileAuthorized } from './annex-parity-access';
 import { bodyFields, jsonBytes } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
@@ -217,24 +217,13 @@ function sanitizeAgentTarget(target: AgentNavigationTarget): RemoteAgentNavigati
   if ('error' in target) {
     return { error: redactText(target.error) };
   }
-  const project: RemoteAgentNavigationProject = {
-    id: target.project.id,
-    name: target.project.name,
-    ...(target.project.displayName !== undefined && { displayName: target.project.displayName }),
-  };
+  const project: RemoteAgentNavigationProject = pickFields(target.project, ['id', 'name', 'displayName']);
   if (target.config === undefined) {
     return { project };
   }
   const cfg = target.config;
   const config: RemoteAgentNavigationConfig = {
-    id: cfg.id,
-    name: cfg.name,
-    color: cfg.color,
-    ...(cfg.icon !== undefined && { icon: cfg.icon }),
-    ...(cfg.emoji !== undefined && { emoji: cfg.emoji }),
-    ...(cfg.orchestrator !== undefined && { orchestrator: cfg.orchestrator }),
-    ...(cfg.model !== undefined && { model: cfg.model }),
-    ...(cfg.parentAgentId !== undefined && { parentAgentId: cfg.parentAgentId }),
+    ...pickFields(cfg, ['id', 'name', 'color', 'icon', 'emoji', 'orchestrator', 'model', 'parentAgentId']),
     ...(cfg.creation !== undefined && {
       creation: {
         state: cfg.creation.state,

@@ -625,7 +625,7 @@ describe('values and sources', () => {
     writeApp('mcp-settings.json', { enabled: false });
     writeApp('clubhouse-mode-settings.json', { enabled: true });
     writeProjectSettings(one, { agentDefaults: { persona: 'qa', mission: 'ship', freeAgentMode: true, profileId: 'work' } });
-    writeAgents(one, [agent('a1', { persona: 'dev', mission: 'mine', freeAgentMode: true, clubhouseModeOverride: true })]);
+    writeAgents(one, [agent('a1', { persona: 'dev', mission: 'mine', freeAgentMode: true })]);
     resetAllSettingsStoresForTests();
     const before = snapshot(root);
     const listed = (await listSettings(dispatcher)).sections.flatMap((s) => [s.section, ...s.keys]);

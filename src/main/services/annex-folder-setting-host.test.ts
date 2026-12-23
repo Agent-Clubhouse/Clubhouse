@@ -141,6 +141,10 @@ describe('plugin enablement the host reads', () => {
     // A saved project list is used as it is.
     storage.values.set('project-enabled-proj', ['community']);
     expect(await rows()).toEqual(['files:app', 'community:app', 'community:proj']);
+    // A bundled plugin turned off in Settings is off here too.
+    storage.values.set('app-disabled-builtins', ['files']);
+    expect(await rows()).toEqual(['community:app', 'community:proj']);
+    storage.values.delete('app-disabled-builtins');
     // Not a list: unreadable, so those rows are left out rather than guessed.
     storage.values.set('project-enabled-proj', 'oops');
     expect(await rows()).toEqual(['files:app', 'community:app']);

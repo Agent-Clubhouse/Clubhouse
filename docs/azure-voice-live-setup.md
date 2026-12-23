@@ -14,8 +14,8 @@
 | Delegation | Function calling, including asynchronous calls | One tool, `ask_clubhouse`, with no parameters. Delivered only when both channels agree. The control socket's `response.function_call_arguments.done` (`call_id`, `item_id`, `response_id`) must match the data channel's `response.done` for that response, with status `completed` and a `function_call` in `output` with that `call_id` named `ask_clubhouse`. Anything else is withheld or refused. See "How a delegation is matched". |
 | Final answer | `conversation.item.create` (`function_call_output`) + `response.create` | Sent on the control socket (#5301). `response.create` waits while another response is active. |
 | Interim answer | `response.create` with `pre_generated_assistant_message` | Sent on the control socket. While a response is active, only the latest waits. |
-| Announce (speak unprompted) | Not documented for a WebRTC call | **Not offered.** `supportsAnnounce: false`, and sessions have no `announce()`. |
-| Stop speech | `response.cancel`; `output_audio_buffer.clear` (avatar mode only) | **Not offered.** `supportsCancelSpeech: false`, sessions have no `cancelSpeech()`, and neither frame is ever sent. |
+| Announce (speak unprompted) | Not documented for a WebRTC call | **Not offered.** Sessions have no `announce()`. |
+| Stop speech | `response.cancel`; `output_audio_buffer.clear` (avatar mode only) | **Not offered.** Sessions have no `cancelSpeech()`, and neither frame is ever sent. |
 | Speech start, transcripts | `input_audio_buffer.speech_started`, transcription and transcript events (data channel) | Speech start from the data channel only. Transcripts from either channel, each tracked by `item_id` and `content_index`, with deltas from one channel per transcript. |
 | Errors, expiry | `error`, `rtc.call.error` (control socket); `expires_at` on `session.created`/`session.updated` | Read from the control socket only, as a short code. A drop after `expires_at` reads as `expired`. |
 | Billing | Per token, in Pro, Standard and Lite tiers set by the model. No price per minute is published. | States no price at all. See "Price, standby and key source". |

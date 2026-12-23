@@ -1,9 +1,9 @@
 import { isMachineFingerprint } from './agent-address';
-import { CAPACITY_WIRE_ORDER, providerIdsWhere, type CapacityProviderId } from './providers/descriptors';
+import { CAPACITY_WIRE_ORDER, type CapacityProviderId } from './providers/descriptors';
 import { isRecord, onlyKeys } from './records';
 
-/** Descriptors with `capacityTracked`: what this machine samples and reports to peers that agreed to them. */
-export const CAPACITY_PROVIDERS: readonly CapacityProviderId[] = CAPACITY_WIRE_ORDER.filter((id) => providerIdsWhere((d) => d.capacityTracked).includes(id));
+/** What this machine samples and reports to peers that agreed to them. */
+export const CAPACITY_PROVIDERS = CAPACITY_WIRE_ORDER;
 export type CapacityProvider = CapacityProviderId;
 
 /**

@@ -386,7 +386,6 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     update_telemetry_export: OPEN_WRITE,
     update_voice_settings: INTERNAL_WRITE,
     voice_call_context: INTERNAL_WRITE,
-    voice_offer_floor: INTERNAL_WRITE,
     wake_helper: INTERNAL_WRITE,
     // Optional sanitized helper closeout report (#5937).
     write_helper_closeout: INTERNAL_WRITE,

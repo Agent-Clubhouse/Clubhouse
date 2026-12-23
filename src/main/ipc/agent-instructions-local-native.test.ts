@@ -14,9 +14,8 @@ vi.mock('fs/promises', async original => { const actual = await original<typeof 
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../services/agent-system', async () => ({ resolveOrchestrator: vi.fn(async (_root: string, id?: string) => (await import('../orchestrators')).getProvider(id ?? 'claude-code')), isAgentRunning: () => fixture.running }));
 vi.mock('../services/free-agent-settings', () => ({ accessForNewAgent: fixture.deny, agentAccess: (agent: { access?: string }) => agent.access ?? 'ask', getPermissionMode: () => false, getDefaultAccess: () => 'ask' }));
-vi.mock('../services/orchestration-policy', () => ({ carryPersonaOrchestration: fixture.deny, setOrchestrationPolicy: fixture.deny }));
+vi.mock('../services/orchestration-policy', () => ({ setOrchestrationPolicy: fixture.deny }));
 vi.mock('../services/settings-audit', () => ({ auditChanged: vi.fn(async () => { await fixture.beforeAudit?.(); }), auditChanges: vi.fn(), withSettingsSurface: (_surface: unknown, _actor: unknown, run: () => unknown) => run(), projectAuditTarget: () => 'private-project-target' }));
-vi.mock('../services/managed-agents/legacy-migration', () => ({ legacyClubhouseModeEnabled: () => false, materializedDefaults: fixture.deny, materializedInstructions: fixture.deny }));
 vi.mock('../services/managed-agents/changed-notice', () => ({ noteManagedSettingsChanged: vi.fn() }));
 vi.mock('../services/managed-agents', () => ({ managedAgents: fixture.deny }));
 vi.mock('../services/agent-grants-service', () => ({ applyTemplateGrants: fixture.deny }));

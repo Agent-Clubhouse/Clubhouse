@@ -130,8 +130,7 @@ export async function followRemappedSetup(agent: DurableAgentConfig, before: Man
 
 /**
  * Install or update the app service's built-in parts once per app run.
- * Startup, the automatic switch to managed (D59) and helper starts share it;
- * a failure lets the next caller try again.
+ * Startup and helper starts share it; a failure lets the next caller try again.
  */
 export function ensureBuiltinsOnce(): Promise<void> {
   return ensureBuiltinsOnceFor(managedAgents());
@@ -246,9 +245,7 @@ async function statusForSnapshot(agent: DurableAgentConfig | null, agentId: stri
   const running = system.isAgentRunning(agentId);
   if (!agent?.managed) {
     receipts?.push({ current: () => system.isAgentRunning(agentId) === running });
-    // The switch offer says why an automatic switch didn't happen (D59).
-    const migrationFailed = agent?.managedMigrationFailure?.message;
-    return { managed: false, running, waiting: false, changes: [], cliChanged: false, ...(migrationFailed && { migrationFailed }) };
+    return { managed: false, running, waiting: false, changes: [], cliChanged: false };
   }
   const resolved = await resolve(agent);
   const now = setupFingerprint(agent, resolved);
@@ -261,7 +258,6 @@ async function statusForSnapshot(agent: DurableAgentConfig | null, agentId: stri
   const notice = {
     builtinSkills: builtinSkillStatus(resolved, currentDelivery),
     deliveredSkillIds: currentDelivery?.deliveredSkillIds ?? [],
-    ...(agent.managedMigration && !agent.managedMigration.dismissed && { migrated: { from: agent.managedMigration.from, backup: agent.managedMigration.backup } }),
     ...(problems && problems.length > 0 && { mcpProblems: problems }),
   };
   if (running && failed) {
@@ -364,12 +360,6 @@ export async function runningSnapshotFor(projectPath: string, agentId: string): 
     ? now.map((r) => (LIVE_SETTINGS_ROWS.has(r.key) ? r : snapshot.settings.find((s) => s.key === r.key) ?? r))
     : snapshot.settings;
   return { ...snapshot, settings, changes: status.changes };
-}
-
-/** The person dismissed the "Switched to managed when Clubhouse updated" notice. The marker stays (D59). */
-export async function dismissMigrationNotice(projectPath: string, agentId: string): Promise<void> {
-  await agentConfig.setManagedMigration(projectPath, agentId, { dismissed: true });
-  broadcastToAllWindows(IPC.MANAGED.CHANGED);
 }
 
 export { forgetDelivery };

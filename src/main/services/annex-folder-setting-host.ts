@@ -8,7 +8,7 @@ import { FOLDER_SETTING_ERROR_PREFIX as PREFIX, FOLDER_SETTING_LIMITS as LIMIT, 
 import { isRevision } from '../../shared/remote-host-operation';
 import * as projects from './project-store';
 import * as pluginManifests from './plugin-manifest-registry';
-import { DEFAULT_PLUGIN_IDS } from '../../shared/builtin-plugin-defaults';
+import { DEFAULT_PLUGIN_IDS, DISABLED_BUILTINS_KEY } from '../../shared/builtin-plugin-defaults';
 import { readKey as readPluginStorage, writeKey as writePluginStorage } from './plugin-storage';
 import { AnnexHostOperations, HostOperationError, type HostOperationAdapter } from './annex-host-operations';
 import { isRecord } from '../../shared/records';
@@ -51,8 +51,9 @@ async function savedList(key: string): Promise<string[] | undefined> {
   return stored as string[];
 }
 async function pluginEnabled(manifest: PluginManifest, scope: string): Promise<boolean> {
-  // The window merges the defaults into the saved app list at every start, so they count even when it was saved without them.
-  const app = new Set([...(await savedList('app-enabled') ?? []), ...DEFAULT_PLUGIN_IDS]);
+  // The window merges the defaults into the saved app list at every start, except the ones turned off in Settings.
+  const off = await savedList(DISABLED_BUILTINS_KEY) ?? [];
+  const app = new Set([...(await savedList('app-enabled') ?? []), ...DEFAULT_PLUGIN_IDS.filter(id => !off.includes(id))]);
   if (!app.has(manifest.id)) return false;
   if (scope === 'app') return true;
   // A saved project list is used as it is. Without one, every bundled project plugin is on.

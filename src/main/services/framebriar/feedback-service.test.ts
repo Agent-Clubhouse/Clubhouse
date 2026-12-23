@@ -1,3 +1,4 @@
+import { skipFsyncInThisFile } from '../../../../test/skip-fsync';
 import { removeTestTempDir } from '../../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -952,6 +953,10 @@ describe('FeedbackService (fake SDK)', () => {
 });
 
 describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', { timeout: 20_000 }, () => {
+  // The SDK fsyncs every write and lock take. On a slow Windows disk one took 3 s of a 4 s wait. These cases
+  // check what is saved and sent, not crash durability, so they skip the fsync; every other write is real.
+  skipFsyncInThisFile(); // scoped to this suite: its hooks register on the enclosing describe
+
   let dataDir: string;
   beforeEach(() => { dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-framebriar-')); });
   // Asynchronous, so a write the SDK still has in flight can finish between tries.

@@ -392,6 +392,7 @@ import { RemoteFileWatches, RemoteFileWatchError } from './remote-file-watches';
 import { fileWatchTarget } from './annex-file-watch-target';
 import { REMOTE_FILE_WATCH_LIMITS, REMOTE_FILE_WATCH_HEADER, isRemoteWatchUuid, parseRemoteWatchCredential, parseRemoteWatchIntent } from '../../shared/remote-file-watch';
 import { HANDOFF_ARTIFACT_LIMITS, isArtifactId } from '../../shared/handoff-artifacts';
+import { pickFields } from '../../shared/records';
 import { artifactHost, artifactPeerOwner } from './handoff-artifact-host';
 import { artifactFailure } from './handoff-artifact-errors';
 
@@ -1203,19 +1204,8 @@ observeQuickAgents({
 
 /** What a tracked quick agent sends to controllers. Named, so a field added to the entry stays off the wire until it's listed here. */
 function quickAgentWireFields(qa: QuickAgentEntry) {
-  return {
-    id: qa.id,
-    name: qa.name,
-    kind: qa.kind,
-    status: qa.status,
-    prompt: qa.prompt,
-    model: qa.model,
-    orchestrator: qa.orchestrator,
-    freeAgentMode: qa.freeAgentMode,
-    parentAgentId: qa.parentAgentId,
-    projectId: qa.projectId,
-    spawnedAt: qa.spawnedAt,
-  };
+  return pickFields(qa, ['id', 'name', 'kind', 'status', 'prompt', 'model', 'orchestrator', 'freeAgentMode', 'parentAgentId',
+    'projectId', 'spawnedAt']);
 }
 
 // ---------------------------------------------------------------------------
@@ -2006,11 +1996,7 @@ function assembleSnapshot(sources: AssembledSources): BuiltSnapshot {
 
   // Collect installed plugin summaries for remote plugin matching
   const plugins = pluginManifestRegistry.listAllManifests().map((m) => ({
-    id: m.id,
-    name: m.name,
-    version: m.version,
-    scope: m.scope,
-    contributes: m.contributes,
+    ...pickFields(m, ['id', 'name', 'version', 'scope', 'contributes']),
     annexEnabled: (m.permissions ?? []).includes('annex'),
   }));
 
@@ -4201,18 +4187,12 @@ async function handleAttachWs(ws: WebSocket, payload: Record<string, unknown>): 
     sendPtyError(ws, op, 'agent_not_found', {});
     return;
   }
-  if (getAgentExecutionMode(agentId) !== 'pty') {
-    sendPtyError(ws, op, 'agent_not_terminal', { agentId });
-    return;
-  }
   // Shells are not agents: a desktop terminal or another controller's shell stays private.
-  if (!ptyManager.isRunning(agentId) || ptyManager.getShellCwd(agentId) !== undefined) {
-    sendPtyError(ws, op, 'agent_not_running', { agentId });
-    return;
-  }
-  const snapshot = await readBoundedPtyBuffer(agentId, 'pty:attach:ack');
+  const refusal = getAgentExecutionMode(agentId) !== 'pty' ? 'agent_not_terminal'
+    : !ptyManager.isRunning(agentId) || ptyManager.getShellCwd(agentId) !== undefined ? 'agent_not_running' : undefined;
+  const snapshot = refusal ? null : await readBoundedPtyBuffer(agentId, 'pty:attach:ack');
   if (!snapshot) {
-    sendPtyError(ws, op, TERMINAL_UNAVAILABLE, { agentId });
+    sendPtyError(ws, op, refusal ?? TERMINAL_UNAVAILABLE, { agentId });
     return;
   }
   const { data, seq, cols, rows, scrollbackLines } = snapshot;
@@ -4954,21 +4934,20 @@ async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
       if (existing) existing.count++;
       else appSettingsShutdownGraceSockets.set(trackedSocket, { count: 1, deferred: false });
     }
+    const answer = (status: number, reply: unknown): void => {
+      if (ctx.res.headersSent || ctx.res.destroyed) return;
+      if (trackedSocket && appSettingsShutdownGraceSockets.get(trackedSocket)?.deferred) ctx.res.setHeader('Connection', 'close');
+      if (!ctx.res.writableEnded) sendJson(ctx.res, status, reply);
+    };
     try {
       const peer = findPairedPeer(ctx.principal.fingerprint);
       const result = await withSettingsSurface(peer ? controllerSurface(peer) : 'annex_desktop', ctx.principal.fingerprint,
         () => patchRemoteAppSettings(body, check));
       const reply = remoteAppSettingsReply(result, check);
-      const grace = trackedSocket ? appSettingsShutdownGraceSockets.get(trackedSocket) : undefined;
-      if (grace?.deferred && !ctx.res.headersSent && !ctx.res.destroyed) ctx.res.setHeader('Connection', 'close');
-      if (!ctx.res.headersSent && !ctx.res.destroyed && !ctx.res.writableEnded) sendJson(ctx.res, reply.status, reply.body);
+      answer(reply.status, reply.body);
     } catch (error) {
       const code = error instanceof RemoteAppSettingsError ? error.code : 'settings_write_failed';
-      const grace = trackedSocket ? appSettingsShutdownGraceSockets.get(trackedSocket) : undefined;
-      if (grace?.deferred && !ctx.res.headersSent && !ctx.res.destroyed) ctx.res.setHeader('Connection', 'close');
-      if (!ctx.res.headersSent && !ctx.res.destroyed && !ctx.res.writableEnded) {
-        sendJson(ctx.res, code === 'authorization_changed' ? 403 : code === 'settings_changed' || code === 'settings_unreadable' || code === 'setting_unavailable' ? 409 : code === 'invalid_settings' ? 400 : 500, { error: code });
-      }
+      answer(code === 'authorization_changed' ? 403 : code === 'settings_changed' || code === 'settings_unreadable' || code === 'setting_unavailable' ? 409 : code === 'invalid_settings' ? 400 : 500, { error: code });
     } finally {
       if (trackedSocket) {
         const grace = appSettingsShutdownGraceSockets.get(trackedSocket);
@@ -7190,6 +7169,12 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
         pendingQuestion: sessionState === 'waiting_input',
       };
     };
+    const durableRow = (projectId: string, d: AgentLookupEntry['config'], more: object = {}) => ({
+      agentId: d.id, projectId, kind: 'durable', ...more,
+      status: isAgentRunning(d.id) ? 'running' : 'sleeping',
+      hasSession: !!d.lastSessionId, lastActivityAt: lastActivityAt(d.id, d.createdAt),
+      ...state(d.id),
+    });
     const agents: object[] = [];
     const localRead = readLocalQuickProjects();
     const localProjects = localRead ? await localRead : [];
@@ -7197,24 +7182,11 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
     reconcileLocalQuickAgents(localProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
     for (const project of projects) {
       for (const d of (await agentConfig.listDurable(project.path)).filter((a) => !isDisposedAgent(a) && !a.controllerHelper)) {
-        agents.push({
-          agentId: d.id, projectId: project.id, kind: 'durable',
-          status: isAgentRunning(d.id) ? 'running' : 'sleeping',
-          hasSession: !!d.lastSessionId, lastActivityAt: lastActivityAt(d.id, d.createdAt),
-          ...state(d.id),
-        });
+        agents.push(durableRow(project.id, d));
       }
     }
     const dispatcher = activeDispatcher();
-    if (dispatcher) {
-      const d = dispatcher.config;
-      agents.push({
-        agentId: d.id, projectId: DISPATCHER_PROJECT_ID, kind: 'durable', isDispatcher: true,
-        status: isAgentRunning(d.id) ? 'running' : 'sleeping',
-        hasSession: !!d.lastSessionId, lastActivityAt: lastActivityAt(d.id, d.createdAt),
-        ...state(d.id),
-      });
-    }
+    if (dispatcher) agents.push(durableRow(DISPATCHER_PROJECT_ID, dispatcher.config, { isDispatcher: true }));
     // A running Dispatcher helper's approvals, shown as the Dispatcher asking; its chat routes stay closed (#5685).
     // The Dispatcher's name as the snapshot shows it, on or off.
     const dispatcherName = dispatcherRecord()?.name;
@@ -8580,17 +8552,60 @@ async function handleAgentRuntimeRoute(ctx: AnnexRouteContext, match: RegExpMatc
   }
 }
 
-/** Whether an upload's agent is still the exact one resolved before its body was read. */
-function uploadAgentCurrent(was: {
-  agentId: string; registration?: { project: { id: string }; createdAt: string }; projectGeneration: number;
-  lease: agentConfig.DurableRegistrationLease | null; quick: ReturnType<typeof trackedQuickAgents.get>;
-}): boolean {
-  if (!was.registration) return !!was.quick && trackedQuickAgents.get(was.agentId) === was.quick;
-  const projects = projectStore.projectRegistryMutationState();
-  if (projects.pending || projects.generation !== was.projectGeneration) return false;
-  if (!isDispatcherProjectId(was.registration.project.id)) return !!was.lease?.isCurrent();
-  const current = activeDispatcher(was.agentId)?.config;
-  return !!current && !isDisposedAgent(current) && current.createdAt === was.registration.createdAt;
+/**
+ * The running chat agent an upload is for, resolved before its body is read. `check` refuses once it is no longer
+ * exactly that runtime and registration, or `assertAllowed` does; it is synchronous, so staging runs it inside its own
+ * awaits. `close` lets go of the registration.
+ */
+async function uploadTarget(agentId: string, images: boolean, assertAllowed: () => void, assertWhileResolving: () => void): Promise<{ check: () => void; close: () => Promise<void> | undefined }> {
+  const projectGeneration = projectStore.projectRegistryMutationState().generation;
+  const info = await findMobileAgent(agentId);
+  assertWhileResolving();
+  const quick = trackedQuickAgents.get(agentId);
+  if ((!info || isDisposedAgent(info.config)) && !quick) throw new MobileUploadError('agent_not_found', 404);
+  const runtime = getAgentRuntime(agentId);
+  const assertTakesUpload = () => {
+    if (!runtime || runtime.kind !== 'chat' || getAgentRuntime(agentId) !== runtime || !runtime.isRunning()) throw new MobileUploadError('not_chat', 409);
+    if (images && runtime.getCapabilities?.()?.images !== true) throw new MobileUploadError('images_not_supported', 409);
+  };
+  assertTakesUpload();
+  const registration = info && !isDisposedAgent(info.config) ? { project: info.project, createdAt: info.config.createdAt } : undefined;
+  let lease: agentConfig.DurableRegistrationLease | null = null;
+  const sameAgent = (): boolean => {
+    if (!registration) return !!quick && trackedQuickAgents.get(agentId) === quick;
+    const projects = projectStore.projectRegistryMutationState();
+    if (projects.pending || projects.generation !== projectGeneration) return false;
+    if (!isDispatcherProjectId(registration.project.id)) return !!lease?.isCurrent();
+    const current = activeDispatcher(agentId)?.config;
+    return !!current && !isDisposedAgent(current) && current.createdAt === registration.createdAt;
+  };
+  if (registration && !isDispatcherProjectId(registration.project.id)) {
+    lease = await agentConfig.readDurableRegistrationLease(registration.project.path, agentId, registration.createdAt);
+    try { assertWhileResolving(); } catch (error) { await lease?.close(); throw error; }
+    if (!lease) throw new MobileUploadError('agent_not_found', 404);
+  }
+  return {
+    check: () => {
+      assertAllowed();
+      assertTakesUpload();
+      if (!sameAgent()) throw new MobileUploadError('agent_not_found', 404);
+    },
+    close: () => lease?.close(),
+  };
+}
+
+/** Refuses an upload whose body, of at most `maxBytes`, may still be on its way. */
+function refuseUpload(ctx: AnnexRouteContext, maxBytes: number, bodyRead: boolean, status: number, error: string, retryAfterMs?: number): void {
+  if (ctx.res.destroyed || ctx.res.writableEnded) return;
+  if (retryAfterMs !== undefined) ctx.res.setHeader('Retry-After', String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
+  if (!bodyRead) {
+    // Discard a body within the cap so the client reads this answer. A bigger one is
+    // drained up to a bound while the answer goes out, then the connection closes.
+    const declared = Number(ctx.req.headers['content-length']);
+    if (Number.isFinite(declared) && declared <= maxBytes && status !== 413) ctx.req.resume();
+    else { sendJsonAndDrain(ctx.req, ctx.res, status, { version: 1, error }); return; }
+  }
+  sendJson(ctx.res, status, { version: 1, error });
 }
 
 /**
@@ -8604,56 +8619,29 @@ async function handleMobileAttachmentRoute(ctx: AnnexRouteContext, match: RegExp
   if (!principal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
   const epoch = mobileCommands.epoch;
   const authorized = () => mobileCommands.epoch === epoch && stillAuthorized(ctx.principal, authorizerDeps);
-  let registrationLease: agentConfig.DurableRegistrationLease | null = null;
+  let target: Awaited<ReturnType<typeof uploadTarget>> | null = null;
   let bodyRead = false;
-  const refuse = (status: number, error: string, retryAfterMs?: number) => {
-    if (retryAfterMs !== undefined) ctx.res.setHeader('Retry-After', String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
-    if (!bodyRead) {
-      // Discard a body within the cap so the client reads this answer. A bigger one is
-      // drained up to a bound while the answer goes out, then the connection closes.
-      const declared = Number(ctx.req.headers['content-length']);
-      if (Number.isFinite(declared) && declared <= CHAT_IMAGE_MAX_BYTES && status !== 413) ctx.req.resume();
-      else { sendJsonAndDrain(ctx.req, ctx.res, status, { version: 1, error }); return; }
-    }
-    sendJson(ctx.res, status, { version: 1, error });
-  };
+  const refuse = (status: number, error: string, retryAfterMs?: number) => refuseUpload(ctx, CHAT_IMAGE_MAX_BYTES, bodyRead, status, error, retryAfterMs);
   try {
     const agentId = decodeURIComponent(match[1]);
     if (!isUploadContentType(ctx.req.headers['content-type'])) { refuse(415, 'unsupported_media_type'); return; }
     mobileAttachments.checkLimits(principal, Math.min(Number(ctx.req.headers['content-length']) || 0, CHAT_IMAGE_MAX_BYTES));
-    const projectGeneration = projectStore.projectRegistryMutationState().generation;
-    const info = await findMobileAgent(agentId);
-    if ((!info || isDisposedAgent(info.config)) && !trackedQuickAgents.has(agentId)) { refuse(404, 'agent_not_found'); return; }
-    const runtime = getAgentRuntime(agentId);
-    if (!runtime || runtime.kind !== 'chat' || !runtime.isRunning()) { refuse(409, 'not_chat'); return; }
-    if (runtime.getCapabilities?.()?.images !== true) { refuse(409, 'images_not_supported'); return; }
-    const quick = trackedQuickAgents.get(agentId);
-    const registration = info && !isDisposedAgent(info.config) ? { project: info.project, createdAt: info.config.createdAt } : undefined;
-    if (registration && !isDispatcherProjectId(registration.project.id)) {
-      registrationLease = await agentConfig.readDurableRegistrationLease(registration.project.path, agentId, registration.createdAt);
-      if (!registrationLease) { refuse(404, 'agent_not_found'); return; }
-    }
+    target = await uploadTarget(agentId, true, () => {
+      if (!authorized() || ctx.principal?.via === 'reverse' && !reverseRequestLive(ctx.req)) throw new MobileUploadError('authorization_revoked', 403);
+    }, () => undefined);
     const body = await readCappedBody(ctx.req, CHAT_IMAGE_MAX_BYTES);
     bodyRead = true;
     // A peer can be revoked while its body is streaming.
     if (!authorized()) { refuse(403, 'authorization_revoked'); return; }
-    const beforeWrite = () => {
-      if (!authorized() || ctx.principal?.via === 'reverse' && !reverseRequestLive(ctx.req)) throw new MobileUploadError('authorization_revoked', 403);
-      // The upload belongs to the exact live runtime and registration resolved
-      // before reading its body. Recheck synchronously inside staging's own awaits.
-      if (getAgentRuntime(agentId) !== runtime || !runtime.isRunning()) throw new MobileUploadError('not_chat', 409);
-      if (runtime.getCapabilities?.()?.images !== true) throw new MobileUploadError('images_not_supported', 409);
-      if (!uploadAgentCurrent({ agentId, registration, projectGeneration, lease: registrationLease, quick })) throw new MobileUploadError('agent_not_found', 404);
-    };
-    const result = await mobileAttachments.upload(principal, agentId, body, beforeWrite);
-    try { beforeWrite(); } catch (error) { await mobileAttachments.discard(principal, agentId, result.attachmentId); throw error; }
+    const result = await mobileAttachments.upload(principal, agentId, body, target.check);
+    try { target.check(); } catch (error) { await mobileAttachments.discard(principal, agentId, result.attachmentId); throw error; }
     sendJson(ctx.res, 200, result);
   } catch (err) {
     // telemetry-exempt: bounded upload errors go to the caller; image bytes are never logged.
     if (err instanceof MobileUploadError) refuse(err.statusCode, err.code, err.retryAfterMs);
     else refuse(400, 'upload_failed');
   } finally {
-    await registrationLease?.close();
+    await target?.close();
   }
 }
 
@@ -8694,26 +8682,17 @@ async function handleMobileFileAttachmentRoute(ctx: AnnexRouteContext, match: Re
     if (ctx.res.destroyed || ctx.res.writableEnded) return;
     sendJson(ctx.res, status, body);
   };
-  const replyJsonAndDrain = (status: number, body: unknown) => {
-    if (ctx.res.destroyed || ctx.res.writableEnded) return;
-    sendJsonAndDrain(ctx.req, ctx.res, status, body);
-  };
   const caller = callerOf(ctx), { principal } = caller, authorized = caller.waiting;
   const peer = findPairedPeer(principal.fingerprint);
-  if (!peer) { replyJsonAndDrain(403, { version: 1, error: 'peer_role_not_allowed' }); return; }
-  let registrationLease: agentConfig.DurableRegistrationLease | null = null;
+  if (!peer) {
+    if (!ctx.res.destroyed && !ctx.res.writableEnded) sendJsonAndDrain(ctx.req, ctx.res, 403, { version: 1, error: 'peer_role_not_allowed' });
+    return;
+  }
+  let target: Awaited<ReturnType<typeof uploadTarget>> | null = null;
   let bodyRead = false;
   let committed = false;
-  const refuse = (status: number, error: string, retryAfterMs?: number) => {
-    if (ctx.res.destroyed || ctx.res.writableEnded) return;
-    if (retryAfterMs !== undefined) ctx.res.setHeader('Retry-After', String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
-    if (!bodyRead) {
-      const declared = Number(ctx.req.headers['content-length']);
-      if (Number.isFinite(declared) && declared <= CHAT_FILE_MAX_BYTES && status !== 413) ctx.req.resume();
-      else { replyJsonAndDrain(status, { version: 1, error }); return; }
-    }
-    replyJson(status, { version: 1, error });
-  };
+  const refuse = (status: number, error: string, retryAfterMs?: number) => refuseUpload(ctx, CHAT_FILE_MAX_BYTES, bodyRead, status, error, retryAfterMs);
+  const assertAllowed = () => { if (!authorized()) throw new MobileUploadError('authorization_revoked', 403); };
   try {
     const query = new URL(ctx.url, 'http://localhost').searchParams;
     if ([...query.keys()].length > 0) { refuse(400, 'invalid_query'); return; }
@@ -8725,31 +8704,14 @@ async function handleMobileFileAttachmentRoute(ctx: AnnexRouteContext, match: Re
     const declared = Number(ctx.req.headers['content-length']);
     if (Number.isFinite(declared) && declared > CHAT_FILE_MAX_BYTES) { refuse(413, 'too_large'); return; }
     mobileAttachments.checkLimits(principal.fingerprint, Math.min(Number.isFinite(declared) && declared > 0 ? declared : 0, CHAT_FILE_MAX_BYTES));
-    const projectGeneration = projectStore.projectRegistryMutationState().generation;
-    const info = await findMobileAgent(agentId);
-    if (!authorized()) { refuse(403, 'authorization_revoked'); return; }
-    if ((!info || isDisposedAgent(info.config)) && !trackedQuickAgents.has(agentId)) { refuse(404, 'agent_not_found'); return; }
-    const runtime = getAgentRuntime(agentId);
-    if (!runtime || runtime.kind !== 'chat' || !runtime.isRunning()) { refuse(409, 'not_chat'); return; }
-    const quick = trackedQuickAgents.get(agentId);
-    const registration = info && !isDisposedAgent(info.config) ? { project: info.project, createdAt: info.config.createdAt } : undefined;
-    if (registration && !isDispatcherProjectId(registration.project.id)) {
-      registrationLease = await agentConfig.readDurableRegistrationLease(registration.project.path, agentId, registration.createdAt);
-      if (!authorized()) { refuse(403, 'authorization_revoked'); return; }
-      if (!registrationLease) { refuse(404, 'agent_not_found'); return; }
-    }
+    target = await uploadTarget(agentId, false, assertAllowed, assertAllowed);
     const body = await readCappedBody(ctx.req, CHAT_FILE_MAX_BYTES);
     bodyRead = true;
     if (!authorized()) { refuse(403, 'authorization_revoked'); return; }
-    const beforeCommit = () => {
-      if (!authorized()) throw new MobileUploadError('authorization_revoked', 403);
-      if (getAgentRuntime(agentId) !== runtime || !runtime.isRunning()) throw new MobileUploadError('not_chat', 409);
-      if (!uploadAgentCurrent({ agentId, registration, projectGeneration, lease: registrationLease, quick })) throw new MobileUploadError('agent_not_found', 404);
+    const uploadOpts = {
+      ...(nameHeader.name !== undefined && { name: nameHeader.name }),
+      commit: { beforeCommit: target.check, onCommitted: () => { committed = true; } },
     };
-    const onCommitted = () => { committed = true; };
-    const uploadOpts = nameHeader.name !== undefined
-      ? { name: nameHeader.name, commit: { beforeCommit, onCommitted } }
-      : { commit: { beforeCommit, onCommitted } };
     const result = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
       mobileAttachments.uploadFile(principal.fingerprint, agentId, body, uploadOpts),
     );
@@ -8777,7 +8739,7 @@ async function handleMobileFileAttachmentRoute(ctx: AnnexRouteContext, match: Re
     else if (!authorized()) refuse(403, 'authorization_revoked');
     else refuse(500, 'upload_failed');
   } finally {
-    await registrationLease?.close();
+    await target?.close();
   }
 }
 
@@ -11818,10 +11780,7 @@ async function applyCanvasMutationServerSide(
   if (targetCanvas) {
     broadcastCanvasStateToClients(projectId, {
       canvasId: targetCanvas.id,
-      name: targetCanvas.name,
-      views: targetCanvas.views,
-      viewport: targetCanvas.viewport,
-      nextZIndex: targetCanvas.nextZIndex,
+      ...pickFields(targetCanvas, ['name', 'views', 'viewport', 'nextZIndex']),
       zoomedViewId: targetCanvas.zoomedViewId ?? null,
       selectedViewId: targetCanvas.selectedViewId ?? null,
       allCanvasTabs: canvases.map((c) => ({ id: c.id, name: c.name })),

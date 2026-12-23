@@ -16,7 +16,6 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../telemetry/persist', () => ({ persist: { timed: (_store: string, work: () => unknown) => work(), recovery: vi.fn(), barrierWait: vi.fn() } }));
 vi.mock('./settings-audit', () => ({ auditChanged: vi.fn(), auditChanges: vi.fn() }));
 vi.mock('./context-window', () => ({ contextWindowCheck: m.external }));
-vi.mock('./managed-agents/legacy-migration', () => ({ legacyClubhouseModeEnabled: () => false }));
 vi.mock('./managed-agents/changed-notice', () => ({ noteManagedSettingsChanged: m.external }));
 vi.mock('./managed-agents/delivery-records', () => ({ forgetDelivery: m.external }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: m.external }));

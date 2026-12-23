@@ -43,6 +43,7 @@ import {
   type RemoteDispatcherTeachingResponse,
   type RemoteDispatcherTryPersonalityResponse,
 } from '../../shared/remote-dispatcher-parity';
+import { pickFields } from '../../shared/records';
 import { REDACTED, redactSecretValues } from '../telemetry/diag-redaction';
 import { answerWith, ok, refuse, whileAuthorized } from './annex-parity-access';
 import { bodyFields, invalidBody, invalidId } from './annex-parity-input';
@@ -79,13 +80,7 @@ async function cardRefused(err: unknown): Promise<ParityReply | undefined> {
 
 export function sanitizeConnectableAgentForRemote(agent: ConnectableAgent): RemoteConnectableAgent {
   return {
-    projectId: agent.projectId,
-    projectName: agent.projectName,
-    agentId: agent.agentId,
-    name: agent.name,
-    ...(agent.color !== undefined && { color: agent.color }),
-    ...(agent.emoji !== undefined && { emoji: agent.emoji }),
-    connected: agent.connected,
+    ...pickFields(agent, ['projectId', 'projectName', 'agentId', 'name', 'color', 'emoji', 'connected']),
     ...(agent.purpose !== undefined && { purpose: redactSecretValues(agent.purpose) }),
   };
 }
@@ -119,20 +114,12 @@ export function sanitizeDispatcherTeachingForRemote(teaching: DispatcherTeaching
 
 export function sanitizeDispatcherStateForRemote(state: DispatcherState): RemoteDispatcherSetupState {
   return {
-    enabled: state.enabled,
-    savedOn: state.savedOn,
-    offReason: state.offReason,
-    classic: state.classic,
-    agentId: state.agentId,
-    chatAgentId: state.chatAgentId,
-    behavior: state.behavior,
-    models: state.models,
+    ...pickFields(state, ['enabled', 'savedOn', 'offReason', 'classic', 'agentId', 'chatAgentId', 'behavior', 'models',
+      'setup', 'providerPending']),
     personality: {
       preset: state.personality.preset,
       text: redactSecretValues(state.personality.text),
     },
-    setup: state.setup,
-    ...(state.providerPending !== undefined && { providerPending: state.providerPending }),
     identity: state.config
       ? {
           name: state.config.name,

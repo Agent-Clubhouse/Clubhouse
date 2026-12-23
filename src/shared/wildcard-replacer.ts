@@ -31,8 +31,7 @@ export function replaceManagedWildcards(text: string, ctx: Pick<WildcardContext,
  * Replace @@AgentName, @@StandbyBranch, @@Path, @@ScratchPath, @@SourceControlProvider,
  * @@BuildCommand, @@TestCommand and @@LintCommand in a string. Returns the
  * input unchanged if no wildcards are found. For what isn't Clubhouse-managed:
- * an unmanaged agent's project MCP JSON, and the switch to managed
- * (managed-agents/legacy-migration). Managed text uses replaceManagedWildcards.
+ * an unmanaged agent's project MCP JSON. Managed text uses replaceManagedWildcards.
  *
  * Anything else stays exactly as written: @@Mission and @@Persona (D60), and
  * @@If / @@EndIf, which only Clubhouse Mode resolved (D10, retired in #2901).

@@ -9,10 +9,6 @@ import type { VoiceCallDeps } from './voice-call';
 export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCallDeps {
   return {
     ...browserCallMedia(audio),
-    setRemoteMuted: (muted) => {
-      const el = audio();
-      if (el) el.muted = muted;
-    },
     startSession: (media) => window.clubhouse.voice.startSession(media),
     stopSession: (sessionId) => window.clubhouse.voice.stopSession(sessionId),
     playbackDrained: (sessionId) => window.clubhouse.voice.playbackDrained?.(sessionId) ?? Promise.resolve(),
