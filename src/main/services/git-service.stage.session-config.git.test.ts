@@ -29,6 +29,14 @@ const read = (rel: string) => fs.readFileSync(path.join(repo, rel), 'utf-8');
 const commit = (message: string) => { git('add', '-A'); git('commit', '-q', '-m', message); };
 const staged = () => git('diff', '--cached', '--name-only').split('\n').filter(Boolean);
 const objects = () => git('cat-file', '--batch-check=%(objectname)', '--batch-all-objects').split('\n').sort();
+/** Commits `.mcp.json` as a link to `shared.json`, in a repository that checks links out as text files. */
+const linkAsText = () => {
+  git('config', 'core.symlinks', 'false');
+  write('.mcp.json', 'shared.json');
+  git('update-index', '--add', '--cacheinfo', `120000,${git('hash-object', '-w', '.mcp.json')},.mcp.json`);
+  git('commit', '-q', '-m', 'Link');
+  expect(git('status', '--porcelain')).toBe('');
+};
 const servers = (spec: string) => JSON.parse(git('show', spec)).mcpServers;
 
 beforeEach(() => {
@@ -162,6 +170,37 @@ describe('Stage all in less usual repositories', () => {
     expect(read('.mcp.json')).toBe(BOTH);
   });
 
+  it.skipIf(process.platform === 'win32').each([
+    ['shared.json', false], ['shared.json', true], ['missing.json', false],
+  ])('keeps a committed link when only a generated file took its place (to %s, staged before: %s)', async (target, before) => {
+    write('shared.json', ONLY_MINE); fs.symlinkSync(target, path.join(repo, '.mcp.json')); commit('Link');
+    const link = git('ls-files', '--stage', '.mcp.json');
+    fs.rmSync(path.join(repo, '.mcp.json')); write('.mcp.json', ONLY_GENERATED); write('work.txt', 'work\n');
+    if (before) git('add', '.mcp.json');
+    expect((await getGitInfo(repo)).status.map((file) => file.path).sort()).toEqual(['.mcp.json', 'work.txt']);
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(staged()).toEqual(['work.txt']);
+    expect(git('ls-files', '--stage', '.mcp.json')).toBe(link);
+    expect(read('.mcp.json')).toBe(ONLY_GENERATED);
+    expect((await getGitInfo(repo)).status.map((file) => `${file.status} ${file.path}`)).toContain('T .mcp.json');
+    expect(await stage(repo, '.mcp.json')).toMatchObject({ ok: false, message: expect.stringContaining('session config that Clubhouse generated') });
+    expect(git('ls-files', '--stage', '.mcp.json')).toBe(link);
+  });
+
+  it('keeps a committed link that git checked out as a text file, and stages its deletion', async () => {
+    linkAsText();
+    const link = git('ls-files', '--stage', '.mcp.json');
+    write('.mcp.json', ONLY_GENERATED); write('work.txt', 'work\n');
+    expect((await getGitInfo(repo)).status.map((file) => `${file.status} ${file.path}`)).toEqual(['M .mcp.json', '?? work.txt']);
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(staged()).toEqual(['work.txt']);
+    expect(git('ls-files', '--stage', '.mcp.json')).toBe(link);
+    fs.rmSync(path.join(repo, '.mcp.json'));
+    expect(await stageAll(repo)).toMatchObject({ ok: true });
+    expect(staged()).toEqual(['.mcp.json', 'work.txt']);
+    expect(git('ls-files', '.mcp.json')).toBe('');
+  });
+
   it('passes over tracked config outside a sparse checkout, as git add -A does, and says so for one file', async () => {
     write('in/a.txt', 'a\n'); write('out/.mcp.json', ONLY_MINE); write('out/.github/mcp.json', ONLY_MINE); commit('Folders');
     git('sparse-checkout', 'set', '--cone', 'in');
@@ -289,7 +328,7 @@ describe.skipIf(process.platform === 'win32')('a link at a config path', () => {
     ['link', 'link', 'other', ['M'], 'other.json', ['M']],
     ['link', 'link', 'own', ['T'], 'mine', ['T']],
     ['link', 'link', 'mixed', ['T'], 'mine', ['TM']],
-    ['link', 'link', 'generated', ['T'], 'none', ['D']],
+    ['link', 'link', 'generated', ['T'], 'shared.json', ['T']],
     ['link', 'none', 'generated', ['D'], 'none', ['D']],
     ['link', 'none', 'own', ['D', '??'], 'mine', ['T']],
     ['link', 'none', 'link', ['D', '??'], 'shared.json', []],
@@ -298,7 +337,11 @@ describe.skipIf(process.platform === 'win32')('a link at a config path', () => {
     ['link', 'own', 'own', ['T'], 'mine', ['T']],
     ['link', 'own', 'none', ['TD'], 'none', ['D']],
     ['link', 'own', 'link', ['TT'], 'shared.json', []],
-    ['link', 'generated', 'generated', ['T'], 'none', ['D']],
+    ['link', 'own', 'generated', ['TM'], 'mine', ['TM']],
+    ['link', 'mixed', 'generated', ['TM'], 'mine', ['TM']],
+    ['link', 'other', 'generated', ['MT'], 'other.json', ['MT']],
+    ['link', 'generated', 'generated', ['T'], 'shared.json', ['T']],
+    ['link', 'generated', 'none', ['TD'], 'none', ['D']],
     ['own', 'own', 'link', ['T'], 'shared.json', ['T']],
     ['own', 'link', 'link', ['T'], 'shared.json', ['T']],
     ['own', 'link', 'none', ['TD'], 'none', ['D']],

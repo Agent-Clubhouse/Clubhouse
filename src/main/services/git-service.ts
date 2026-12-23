@@ -753,8 +753,15 @@ async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[], s
       continue;
     }
 
-    const own = await readOwnSessionConfig(topRoot, rel, rel, fromIndex);
+    let own = await readOwnSessionConfig(topRoot, rel, rel, fromIndex);
     if (!own) continue;
+    const head = await readSessionConfigTreeSide(topRoot, 'HEAD', rel);
+    if (!fromIndex && own.kind === 'omit' && head && head.link !== null) {
+      // Clubhouse writes its file over a link, so the file doesn't say the user removed the link. What they staged does.
+      if (CONFLICT_CODES.has(`${x}${y}`)) throw new SessionConfigRefusalError('session_config_conflicted', rel);
+      own = await readOwnSessionConfig(topRoot, rel, rel, true);
+      if (!own || own.kind === 'absent' || own.kind === 'unchanged') continue;
+    }
     if (own.kind === 'absent') {
       // Missing during a merge conflict resolves it as a deletion. Any other status means the file went after git looked.
       if (CONFLICT_CODES.has(`${x}${y}`)) steps.push({ kind: 'remove', path: rel });
@@ -764,12 +771,11 @@ async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[], s
       if (!fromIndex) steps.push({ kind: 'add', path: rel });
       continue;
     }
-    const head = await readSessionConfigTreeSide(topRoot, 'HEAD', rel);
     const diff = reconcileSessionConfigSides(rel, head, { link: null, raw: own.raw });
     if (diff.changed && diff.afterPresent) steps.push({ kind: 'content', path: rel, mode: head?.raw ? head.mode : '100644', content: diff.modified });
-    else if (diff.changed || head === null) {
-      if (x !== '?') steps.push({ kind: 'remove', path: rel });
-    } else if (x !== ' ') steps.push({ kind: 'head', path: rel, mode: head.mode, oid: head.oid });
+    else if (head && (!diff.changed || head.link !== null)) {
+      if (x !== ' ') steps.push({ kind: 'head', path: rel, mode: head.mode, oid: head.oid });
+    } else if (x !== '?') steps.push({ kind: 'remove', path: rel });
   }
   return { steps, refused };
 }
