@@ -393,43 +393,14 @@ function hasAnyDuplicateKey(node: JsoncNode): boolean {
   return node.kind === 'array' && node.items.some(hasAnyDuplicateKey);
 }
 
+/** Strings go first, so what looks like a comment inside one doesn't count. */
 function hasJsoncComments(text: string): boolean {
-  let i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
-  let inString = false;
-  while (i < text.length) {
-    const ch = text[i];
-    if (inString) {
-      if (ch === '\\') { i += 2; continue; }
-      if (ch === '"') inString = false;
-      i++;
-      continue;
-    }
-    if (ch === '"') { inString = true; i++; continue; }
-    if (ch === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) return true;
-    i++;
-  }
-  return false;
+  return /\/[/*]/.test(text.replace(/"[^"\\]*(?:\\[\s\S][^"\\]*)*"?/g, '""'));
 }
 
 /** Advance past whitespace and JSONC comments starting at `pos`. */
 function skipJsoncTrivia(text: string, pos: number, limit: number): number {
-  let i = pos;
-  while (i < limit) {
-    const c = text[i];
-    if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { i++; continue; }
-    if (c === '/' && text[i + 1] === '/') {
-      while (i < limit && text[i] !== '\n') i++;
-      continue;
-    }
-    if (c === '/' && text[i + 1] === '*') {
-      const close = text.indexOf('*/', i + 2);
-      if (close < 0 || close + 2 > limit) return limit;
-      i = close + 2;
-      continue;
-    }
-    break;
-  }
-  return i;
+  return pos + /^(?:[ \t\r\n]+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/.exec(text.slice(pos, limit))![0].length;
 }
 
 /** CRLF-safe span removal for one member of a JSONC object, preserving surrounding comments. */
