@@ -322,7 +322,7 @@ it('backs all 5 #4674 feedback parity channels and leaves zero unclassified feed
   });
 });
 
-it('classifies all 13 #4676 annex:* channels (3 remote, 10 host-only) with registered routes', () => {
+it('classifies all 12 #4676 annex:* channels (3 remote, 9 host-only) with registered routes', () => {
   const remoteExpected: ReadonlyArray<[string, string, string]> = [
     [IPC.ANNEX.GET_SETTINGS, 'GET', '/api/v1/annex/settings'],
     [IPC.ANNEX.LIST_NETWORK_MEMBERS, 'GET', '/api/v1/annex/network-members'],
@@ -336,7 +336,6 @@ it('classifies all 13 #4676 annex:* channels (3 remote, 10 host-only) with regis
     IPC.ANNEX.GET_STATUS,
     IPC.ANNEX.LIST_PEERS,
     IPC.ANNEX.REMOVE_PEER,
-    IPC.ANNEX.REMOVE_ALL_PEERS,
     IPC.ANNEX.LIST_DEVICES,
     IPC.ANNEX.REMOVE_DEVICE,
     IPC.ANNEX.NOTIFY_PAUSE,

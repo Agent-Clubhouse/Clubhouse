@@ -220,15 +220,6 @@ export function registerAnnexHandlers(): void {
     return removed;
   });
 
-  handleNoArgs(IPC.ANNEX.REMOVE_ALL_PEERS, () => {
-    const fingerprints = new Set([...annexPeers.listPeers().map((peer) => peer.fingerprint), ...annexClient.getSatellites().map((peer) => peer.fingerprint)]);
-    try { annexServer.revokeAllPeers(); }
-    finally {
-      for (const fingerprint of fingerprints) annexClient.forgetSatellite(fingerprint);
-      broadcastPeersChanged();
-    }
-  });
-
   // Reopens pairing after too many wrong PINs paused it, with a fresh PIN.
   handleNoArgs(IPC.ANNEX.UNLOCK_PAIRING, () => {
     annexServer.allowPairingAgain();

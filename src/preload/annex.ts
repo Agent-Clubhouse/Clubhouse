@@ -55,8 +55,6 @@ export const annex = {
     ipcRenderer.invoke(IPC.ANNEX.LIST_PEERS),
   removePeer: (fingerprint: string): Promise<boolean> =>
     ipcRenderer.invoke(IPC.ANNEX.REMOVE_PEER, fingerprint),
-  removeAllPeers: () =>
-    ipcRenderer.invoke(IPC.ANNEX.REMOVE_ALL_PEERS),
   unlockPairing: () =>
     ipcRenderer.invoke(IPC.ANNEX.UNLOCK_PAIRING),
   onPeersChanged: subscription<[peers: AnnexPeerListing[]]>(IPC.ANNEX.PEERS_CHANGED),

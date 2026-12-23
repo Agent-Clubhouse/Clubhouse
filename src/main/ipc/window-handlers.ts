@@ -401,14 +401,6 @@ export function registerWindowHandlers(): void {
     broadcastToPopouts(IPC.WINDOW.AGENT_STATE_CHANGED, state);
   }, IPC.WINDOW.AGENT_STATE_CHANGED));
 
-  // ── Plugin window title ─────────────────────────────────────────────
-  handleWithEvent(IPC.WINDOW.SET_TITLE, [stringArg()], (event, title) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (win) {
-      win.setTitle(title);
-    }
-  });
-
   // ── Canvas state sync (leader/follower) ─────────────────────────────
   //
   // Same pattern as agent state: cache from CANVAS_STATE_CHANGED broadcasts,

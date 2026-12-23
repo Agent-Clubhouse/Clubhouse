@@ -129,12 +129,6 @@ export function registerFileHandlers(): void {
     return explained('Failed to delete file', `Failed to delete file "${filePath}"`, { filePath }, () => fileService.deleteFile(filePath));
   }));
 
-  // The same path checks as a delete: a link goes to the Trash itself, not what it points at.
-  handle(IPC.FILE.TRASH, [stringArg()], (filePath) => fileOp('trash', async () => {
-    await assertAllowedPath(filePath, { linkItself: true });
-    return explained('Failed to move file to the Trash', `Failed to move "${filePath}" to the Trash`, { filePath }, () => fileService.trash(filePath));
-  }));
-
   handle(IPC.FILE.RENAME, [stringArg(), stringArg()], (oldPath, newPath) => fileOp('rename', async () => {
     // A rename moves a link itself, and replaces one at the destination (#3177).
     await assertAllowedPath(oldPath, { linkItself: true });

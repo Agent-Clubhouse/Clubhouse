@@ -107,8 +107,6 @@ export const window = {
   requestDurableReload: (projectId: string) =>
     ipcRenderer.send(IPC.WINDOW.REQUEST_DURABLE_RELOAD, projectId),
   onRequestDurableReload: subscription<[projectId: string]>(IPC.WINDOW.REQUEST_DURABLE_RELOAD),
-  setTitle: (title: string) =>
-    ipcRenderer.invoke(IPC.WINDOW.SET_TITLE, title),
   focusPopout: (windowId: number) =>
     ipcRenderer.invoke(IPC.WINDOW.FOCUS_POPOUT, windowId),
   revealCanvasPopout: (request: CanvasPopoutReveal): Promise<CanvasPopoutRevealResult> =>
