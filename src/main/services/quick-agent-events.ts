@@ -104,7 +104,10 @@ export function knownQuickAgents(now = Date.now()): ReadonlyMap<string, QuickAge
   return runs;
 }
 
-export function beginQuickAgentRun(input: {
+/** Launch choices copied to the display as asked for; one that was not given is left out. */
+const DISPLAYED_CHOICES = ['orchestrator', 'model', 'effort', 'access', 'freeAgentMode', 'permissionMode', 'approvalPolicy', 'sandbox'] as const;
+
+export function beginQuickAgentRun(input: Pick<QuickRunDisplay, typeof DISPLAYED_CHOICES[number]> & {
   agentId: string;
   projectPath: string;
   name?: string;
@@ -112,14 +115,6 @@ export function beginQuickAgentRun(input: {
   quickOwner?: QuickAgentOwner;
   chain?: string[];
   cwd?: string;
-  orchestrator?: string;
-  model?: string;
-  effort?: string;
-  access?: SpawnAgentParams['access'];
-  freeAgentMode?: boolean;
-  permissionMode?: SpawnAgentParams['permissionMode'];
-  approvalPolicy?: SpawnAgentParams['approvalPolicy'];
-  sandbox?: SpawnAgentParams['sandbox'];
   managedTemplate?: QuickTemplateChoice;
 }): QuickAgentRun {
   const previous = runs.get(input.agentId);
@@ -136,14 +131,7 @@ export function beginQuickAgentRun(input: {
     chain: [...(input.chain ?? [])],
     display: Object.freeze({
       cwd: input.cwd ?? input.projectPath,
-      ...(input.orchestrator !== undefined && { orchestrator: input.orchestrator }),
-      ...(input.model !== undefined && { model: input.model }),
-      ...(input.effort !== undefined && { effort: input.effort }),
-      ...(input.access !== undefined && { access: input.access }),
-      ...(input.freeAgentMode !== undefined && { freeAgentMode: input.freeAgentMode }),
-      ...(input.permissionMode !== undefined && { permissionMode: input.permissionMode }),
-      ...(input.approvalPolicy !== undefined && { approvalPolicy: input.approvalPolicy }),
-      ...(input.sandbox !== undefined && { sandbox: input.sandbox }),
+      ...Object.fromEntries(DISPLAYED_CHOICES.filter((key) => input[key] !== undefined).map((key) => [key, input[key]])) as Partial<QuickRunDisplay>,
       ...(input.managedTemplate && { template: Object.freeze({ id: input.managedTemplate.id,
         added: Object.freeze([...(input.managedTemplate.addParts ?? [])].slice(0, 50)),
         removed: Object.freeze([...(input.managedTemplate.removeParts ?? [])].slice(0, 50)),
