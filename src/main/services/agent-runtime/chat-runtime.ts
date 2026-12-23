@@ -346,8 +346,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   private mcpHandshakes: ChatMcpServer[] | undefined;
   private displayRunId: string | undefined;
   private detailsRecorder: ChatDetailsRecorder | undefined;
-  private pendingTrace?: ChatTraceContext;
-  private pendingTraceAssigned = false;
+  /** The trace of the prompt whose turn hasn't started yet; without one when two prompts claimed it. */
+  private pendingTrace?: { owner: symbol | undefined; trace: ChatTraceContext | undefined };
   private turnTrace?: ChatTraceContext;
   private readonly queued: QueuedMessage[] = [];
   /** Shifted out of the queue, but still waiting for the pre-prompt hook. */
@@ -398,7 +398,6 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
   private queueWaitingForWork = false;
   private pendingTurns = new Set<symbol>();
-  private pendingTraceOwner: symbol | undefined;
   private observedTurnStarts = 0;
   private turnPublication?: { session: ChatDriverSession; owner: symbol; done: Promise<void>; release: () => void };
   /**
@@ -1248,8 +1247,8 @@ export class ChatAgentRuntime implements AgentRuntime {
         }
         if (this.guardUnmatchedResumedTurns && this.session?.sendWithReceipt && draft.data.trigger !== 'system' && started.length === 0 && this.recordOf(this.session).submissions.inFlight === 0) markFederationTurnOwnershipUnknown(this.agentId);
         this.turnTrace = !this.session?.sendWithReceipt && (this.receiptlessOwnershipUnknown || draft.data.trigger === 'system')
-          ? undefined : this.pendingTrace;
-        this.clearPendingTrace();
+          ? undefined : this.pendingTrace?.trace;
+        this.pendingTrace = undefined;
         this.turnId = draft.turnId ?? this.newId();
         if (progressSlot && this.session) {
           const { accepted } = this.recordOf(this.session);
@@ -1839,15 +1838,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private claimPendingTrace(pending: symbol | undefined, trace: ChatTraceContext | undefined): void {
-    this.pendingTrace = this.pendingTraceAssigned ? undefined : trace;
-    this.pendingTraceAssigned = true;
-    this.pendingTraceOwner = pending;
-  }
-
-  private clearPendingTrace(): void {
-    this.pendingTrace = undefined;
-    this.pendingTraceAssigned = false;
-    this.pendingTraceOwner = undefined;
+    this.pendingTrace = { owner: pending, trace: this.pendingTrace ? undefined : trace };
   }
 
   /** Drop a reservation no turn start will be matched to, with what it would have carried and its trace. */
@@ -1855,7 +1846,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (!pending) return;
     this.pendingTurns.delete(pending);
     this.forgetReserved(pending);
-    if (this.pendingTraceOwner === pending) this.clearPendingTrace();
+    if (this.pendingTrace?.owner === pending) this.pendingTrace = undefined;
   }
 
   /**
@@ -2354,7 +2345,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         const input = this.recordOf(session).consumption?.inputs.get(inputId);
         if (input) input.provisionalTurnId = this.turnId;
       }
-      if (wanted === 'prompt' && delivered !== 'prompt' && pending && this.pendingTraceOwner === pending) this.clearPendingTrace();
+      if (wanted === 'prompt' && delivered !== 'prompt' && pending && this.pendingTrace?.owner === pending) this.pendingTrace = undefined;
       this.recordAcceptedInput(session, messageId, opts.taskId ? [opts.taskId] : [], delivered, pending);
       await this.emit({ type: 'user_message', data: { messageId, ...correlation, content: blocks, source: opts.source, delivery: delivered } });
       this.resumeSubmissionQueue(session);
@@ -3372,7 +3363,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.discardQueue('clearContext');
       // A new conversation starts without the old call's talk, including any a dropped queued message gave back.
       this.voiceTranscript.clear();
-      this.clearPendingTrace();
+      this.pendingTrace = undefined;
       this.submissionOwner = Symbol();
       this.forgetTurns();
       this.turnInputs.clear();
