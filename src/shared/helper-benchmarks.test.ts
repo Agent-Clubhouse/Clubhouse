@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { validateBenchmarkCatalog } from '../../scripts/validate-helper-benchmarks.mjs';
 import rawCatalog from './data/helper-benchmark-catalog.json';
 import { AUTO_LEVELS, type AutoLevel } from './helper-routing';
+import { providerDescriptor } from './providers/descriptors';
 import {
   BUNDLED_BENCHMARK_CATALOG, buildParetoView, matchPresetBenchmark, parseStructuredModelIdentity,
-  tierComparisons, validateBenchmarkCatalog,
+  tierComparisons,
   type BenchmarkDataset, type BenchmarkEntry, type ParetoCellInput, type ParetoProviderInput,
 } from './helper-benchmarks';
 
@@ -24,6 +26,7 @@ describe('benchmark catalog validation', () => {
     for (const benchmark of BUNDLED_BENCHMARK_CATALOG.benchmarks) {
       for (const { url } of benchmark.sources) expect(new URL(url).protocol).toBe('https:');
       for (const entry of benchmark.entries) {
+        expect(providerDescriptor(entry.provider)).toBeDefined();
         expect(new URL(entry.sourceUrl).protocol).toBe('https:');
         expect(new Set(entry.aliases).size).toBe(entry.aliases.length);
         if (entry.costUsdPerTask === null) expect(entry.costBasis).toBe('unavailable');
