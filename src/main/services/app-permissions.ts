@@ -122,6 +122,11 @@ function isAppWindow(webContents: MaybeWebContents): boolean {
   }
 }
 
+/** Whether the main frame of an app window asks, for an app document. */
+function isAppFrame(scope: AppDocumentScope | null, webContents: MaybeWebContents, details: FrameContext | null | undefined): details is FrameContext {
+  return isAppWindow(webContents) && !!details && details.isMainFrame === true && isAppDocumentUrl(scope, details.requestingUrl);
+}
+
 /** One decision shared by the request and check handlers. */
 export function isAppPermissionAllowed(
   scope: AppDocumentScope | null,
@@ -129,10 +134,7 @@ export function isAppPermissionAllowed(
   permission: string,
   details: FrameContext | null | undefined,
 ): boolean {
-  if (!APP_ALLOWED_PERMISSIONS.has(permission)) return false;
-  if (!isAppWindow(webContents)) return false;
-  if (!details || details.isMainFrame !== true) return false;
-  return isAppDocumentUrl(scope, details.requestingUrl);
+  return APP_ALLOWED_PERMISSIONS.has(permission) && isAppFrame(scope, webContents, details);
 }
 
 /** The capture asked for is the microphone alone: a request's mediaTypes exactly ['audio'], a check's mediaType 'audio'. */
@@ -163,26 +165,12 @@ export function isAppMicAllowed(
   kind: PermissionKind,
   gate: AppMicGate = VOICE_MIC_GATE,
 ): boolean {
-  const allowed = decideMic(scope, webContents, details, kind, gate);
+  // The token last, so a request refused for any other reason doesn't use it up.
+  const allowed = isAppFrame(scope, webContents, details) && isAudioOnly(details, kind) && gate.voiceEnabled()
+    && gate.hasToken(webContents?.id, kind === 'request');
   // So a refused call can say whether Clubhouse or the operating system said no.
   if (kind === 'request' && isAppWindow(webContents)) gate.note?.(webContents?.id, allowed);
   return allowed;
-}
-
-function decideMic(
-  scope: AppDocumentScope | null,
-  webContents: MaybeWebContents,
-  details: FrameContext | null | undefined,
-  kind: PermissionKind,
-  gate: AppMicGate,
-): boolean {
-  if (!isAppWindow(webContents)) return false;
-  if (!details || details.isMainFrame !== true) return false;
-  if (!isAppDocumentUrl(scope, details.requestingUrl)) return false;
-  if (!isAudioOnly(details, kind)) return false;
-  if (!gate.voiceEnabled()) return false;
-  // Last, so a request refused for any other reason doesn't use the token up.
-  return gate.hasToken(webContents?.id, kind === 'request');
 }
 
 export type PermissionDecider = (
