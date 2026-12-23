@@ -31,6 +31,7 @@ class RouteAnswered extends Error {
   }
 }
 
+export const ok = (body: unknown): ParityReply => ({ status: 200, body });
 /** The message goes out as it is: take secrets out of it first. */
 export const refuse = (status: number, error: string, message?: string): ParityReply =>
   ({ status, body: { error, ...(message !== undefined && { message }) } });

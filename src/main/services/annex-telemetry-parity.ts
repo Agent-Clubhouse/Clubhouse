@@ -62,7 +62,7 @@ import type {
 } from '../telemetry/control';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import type { SettingsCommitPrecondition } from './settings-store';
-import { isRouteAnswer, saving, whileAuthorized, type ParityAccess, type Saving } from './annex-parity-access';
+import { isRouteAnswer, ok, saving, whileAuthorized, type ParityAccess, type Saving } from './annex-parity-access';
 import { bodyFields, emptyBody, invalidBody, isSafeName, okUnlessCut, roomIn } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 
@@ -150,8 +150,6 @@ export interface AnnexTelemetryParityDeps extends Pick<TelemetryControl,
   getPreview: () => TelemetryPreviewItem[] | Promise<TelemetryPreviewItem[]>;
   broadcastSnapshotRefresh: () => void;
 }
-
-const ok = (body: unknown): ParityReply => ({ status: 200, body });
 
 /** One of these, or `invalid_body`. */
 const oneOf = <T>(all: readonly T[], value: unknown): T => (all.includes(value as T) ? value as T : invalidBody());

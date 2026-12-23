@@ -47,7 +47,7 @@ import {
   type RemoteDispatcherTryPersonalityResponse,
 } from '../../shared/remote-dispatcher-parity';
 import { REDACTED, redactSecretValues } from '../telemetry/diag-redaction';
-import { answerWith, refuse, whileAuthorized } from './annex-parity-access';
+import { answerWith, ok, refuse, whileAuthorized } from './annex-parity-access';
 import { bodyFields, invalidBody, invalidId } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 
@@ -210,8 +210,6 @@ function cleanedFrom<T extends { provider: string }>(raw: unknown, allowed: read
 }
 
 const agentIdFrom = (agentId: string): string => (isSafeRemoteDispatcherId(agentId) ? agentId : invalidId());
-
-const ok = (body: unknown): ParityReply => ({ status: 200, body });
 
 export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostDeps = getDefaultDeps()) {
   const activeTryPeers = new Set<string>();

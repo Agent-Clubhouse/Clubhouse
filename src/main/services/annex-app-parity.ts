@@ -82,7 +82,7 @@ import * as themeService from './theme-service';
 import { providerQuotaProjections, readUsageSummary } from './usage-summary';
 import { pathKey } from '../util/same-path';
 import { isPlainRecord } from '../../shared/records';
-import { answerWith, changing, refuse as refuseSaying, whileAuthorized, type ParityAccess } from './annex-parity-access';
+import { answerWith, changing, ok, refuse as refuseSaying, whileAuthorized, type ParityAccess } from './annex-parity-access';
 import { bodyFields, invalidBody, invalidId, invalidQuery, isSafeName, okUnlessCut, queryValues, roomIn } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 
@@ -169,8 +169,6 @@ function sanitizePublicErrorText(input: string, maxLength = 256): string {
 function scrubSubmittedSecret(input: string, secret: string): string {
   return [secret, secret.trim()].filter(Boolean).reduce((out, form) => out.split(form).join('<redacted>'), input);
 }
-
-const ok = (body: unknown): ParityReply => ({ status: 200, body });
 
 const refuse = (status: number, error: string, message?: string): ParityReply => (
   refuseSaying(status, error, message === undefined ? undefined : sanitizePublicErrorText(message))

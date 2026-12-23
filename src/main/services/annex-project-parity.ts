@@ -29,7 +29,7 @@ import {
 } from '../../shared/project-state';
 import { isLaunchCatalog, isLaunchCatalogIds } from '../../shared/remote-agent-launch-catalog';
 import { isValidParityId } from '../../shared/remote-agent-parity';
-import { refuse, revoked, saving, whileAuthorized, type ParityAccess, type Saving } from './annex-parity-access';
+import { ok, refuse, revoked, saving, whileAuthorized, type ParityAccess, type Saving } from './annex-parity-access';
 import { bodyFields, emptyBody, idFrom, invalidBody, invalidId, isSafeName, jsonBytes, noLarger, okUnlessCut, roomIn } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 import {
@@ -95,8 +95,6 @@ const PROJECT_STATE_OP_FIELDS: Record<ProjectStateOp['type'], readonly string[]>
   setIdleDays: ['type', 'days'],
   forget: ['type', 'projectIds'],
 };
-
-const ok = (body: unknown): ParityReply => ({ status: 200, body });
 
 /** The operation a body asks for, with nothing in it that its kind doesn't take. */
 function opFrom<Op>(body: unknown, fields: Record<string, readonly string[]>, parse: (raw: unknown) => Op | null): Op {
