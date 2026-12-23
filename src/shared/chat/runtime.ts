@@ -744,7 +744,6 @@ export interface ChatDriver {
   readonly id: ChatDriverId;
   readonly provider: string;
   /**
-  /**
    * Zero-token handshake used for availability checks, fallback decisions and
    * the nightly smoke test. `commandPrefix` launches the CLI the same way
    * start() will.
