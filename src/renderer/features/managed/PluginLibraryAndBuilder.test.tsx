@@ -673,9 +673,9 @@ describe('plugin parts Clubhouse never uses', () => {
     detail.usedBy = [{ projectPath: '/project', projectName: 'Project', agentId: 'agent', agentName: 'Agent', color: 'blue', running: false }];
     vi.spyOn(m(), 'inspectPlugin').mockResolvedValue({ ok: true, value: detail });
     render(<PluginInspectionDetail plugin={samplePluginSummary()} />);
-    for (const [group, name] of [['plugin-group-mcps', 'Linear MCP'], ['plugin-group-hooks', 'Pre-tool hook']]) {
+    for (const [group, shown] of [['plugin-group-mcps', 'server: linear'], ['plugin-group-hooks', 'event: PreToolUse']]) {
       const row = await screen.findByTestId(group);
-      expect(row.textContent).toContain(name);
+      expect(row.textContent).toContain(shown);
       expect(row.textContent).toContain('are not activated in Phase 1');
     }
     expect(within(screen.getByTestId('managed-plugin-detail')).queryAllByRole('button')).toEqual([]);
