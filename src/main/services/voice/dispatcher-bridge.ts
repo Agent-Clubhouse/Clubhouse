@@ -38,6 +38,7 @@
  * a bounded summary and saved-page pointer for the next person message.
  */
 import type { ChatEvent, ToolKind } from '../../../shared/chat';
+import { isAgentWaitingError } from '../agent-runtime/agent-waiting';
 import { appLog } from '../log-service';
 import { VOICE_ANSWER_MAX_CHARS, type VoiceAnswerKind, type VoiceBackendSession, type VoiceEvent } from './backend';
 import type { DispatcherRole, PersonWaitingItem, PersonWaitingSnapshot, VoiceChannelUpdate, VoiceDispatcherPort, VoiceSendOutcome } from './dispatcher-port';
@@ -491,18 +492,20 @@ export class VoiceDispatcherBridge {
     if (this.stopped || !this.queue.includes(d)) return;
     if (!d.request) { this.finish(d, NOT_HEARD_LINE); return; }
     let outcome: VoiceSendOutcome;
+    let needsAnswer = false;
     this.sending = d;
     try {
       outcome = await this.port.sendVoiceMessage(d.request);
     } catch (err) {
-      // telemetry-exempt: logged by kind; the person hears UNAVAILABLE_LINE.
+      // telemetry-exempt: logged by kind; the person hears NEEDS_YOU_LINE when a prompt is open, or UNAVAILABLE_LINE.
       this.log(NS, 'warn', 'Voice message to the Dispatcher failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+      needsAnswer = isAgentWaitingError(err);
       outcome = { kind: 'unavailable' };
     } finally {
       this.sending = null;
     }
     if (this.stopped || !this.queue.includes(d)) return;
-    if (outcome.kind !== 'sent') { this.finish(d, outcomeLine(outcome.kind)); return; }
+    if (outcome.kind !== 'sent') { this.finish(d, needsAnswer ? NEEDS_YOU_LINE : outcomeLine(outcome.kind)); return; }
     if (!d.messageId && outcome.messageId) d.messageId = outcome.messageId;
     if (!d.requestId && outcome.requestId) {
       d.requestId = outcome.requestId;

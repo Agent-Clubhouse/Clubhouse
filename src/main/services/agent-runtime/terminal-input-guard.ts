@@ -6,20 +6,10 @@
 import { terminalPromptState } from '../terminal-prompt-state';
 import * as permissionQueue from '../annex-permission-queue';
 import { onAppEvent } from '../app-event-bus';
+import { AgentWaitingError } from './agent-waiting';
 import { isSubmitUnconfirmedError, SubmitUnconfirmedError } from './submit-unconfirmed';
 
-/** Refused before anything was typed, so sending again later can't send it twice. */
-export class AgentWaitingError extends Error {
-  readonly code = 'agent_waiting_for_answer';
-  constructor(readonly agentId: string) {
-    super('The agent is waiting for an answer in its terminal, so nothing was sent. Someone needs to answer it there first; then send it again. If the terminal shows no question, submit any message there; this clears when that turn ends.');
-    this.name = 'AgentWaitingError';
-  }
-}
-
-export function isAgentWaitingError(err: unknown): err is AgentWaitingError {
-  return !!err && typeof err === 'object' && (err as { code?: unknown }).code === 'agent_waiting_for_answer';
-}
+export { AgentWaitingError, isAgentWaitingError } from './agent-waiting';
 
 /**
  * A prompt appeared after typing began, so Enter was not pressed. It counts as

@@ -1,4 +1,5 @@
 import { AgentStoppingError } from '../agent-runtime/agent-stopping';
+import { AgentWaitingError } from '../agent-runtime/agent-waiting';
 /**
  * The voice bridge over the real Dispatcher port, with a fake chat runtime
  * and a voice backend that is not GPT-Live (the test voice backend): the
@@ -460,6 +461,21 @@ describe('the Dispatcher round trip', () => {
     await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, UNAVAILABLE_LINE]));
     expect(coordinator.sendMessage).not.toHaveBeenCalled();
     expect(chat.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an open terminal prompt', new AgentWaitingError('dispatcher'), NEEDS_YOU_LINE],
+    ['the agent shutting down', new AgentStoppingError('dispatcher'), UNAVAILABLE_LINE],
+    ['any other error', new Error('send failed'), UNAVAILABLE_LINE],
+  ])('after a send refused by %s, says the line for it and ends the delegation', async (_name, error, line) => {
+    coordinator.sendMessage.mockRejectedValueOnce(error);
+    const bridge = startBridge();
+    live.hear('yes');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, line]));
+    expect(coordinator.sendMessage).toHaveBeenCalledTimes(1);
+    expect(bridge.pending).toEqual([]);
+    expectNothingAnswered();
   });
 
   it('asks again when nothing was heard, and sends nothing', async () => {
