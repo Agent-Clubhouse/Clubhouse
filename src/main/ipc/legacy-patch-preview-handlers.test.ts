@@ -26,7 +26,7 @@ const preview = () => m.handles.get(IPC.AGENT.PREVIEW_DELETE_PATCH_EXPORT)!(even
 it('accepts the original main frame, returns only a detached opaque reference and summary, and uses its original dialog window', async () => {
   const result = await preview(); expect(Object.keys(result).sort()).toEqual(['ignored', 'reference']); expect(m.picker).not.toHaveBeenCalled(); expect(m.native).not.toHaveBeenCalled();
   await service.saveLegacyPatchFromPreview(event, '/registered/project', 'original-agent', result.reference, m.native);
-  expect(m.picker).toHaveBeenCalledWith(m.window, expect.objectContaining({ title: 'Save patch file' })); expect(m.native).toHaveBeenCalledWith('/chosen/plain.patch'); expect(m.withSource).toHaveBeenCalledOnce();
+  expect(m.picker).toHaveBeenCalledWith(m.window, expect.objectContaining({ title: 'Save patch file', defaultPath: expect.stringMatching(/^agent-original-agent-\d{4}-\d\d-\d\d-\d\d-\d\d-\d\d\.patch$/) })); expect(m.native).toHaveBeenCalledWith('/chosen/plain.patch'); expect(m.withSource).toHaveBeenCalledOnce();
   expect(m.retire).toHaveBeenCalledOnce();
 });
 it('rejects a child frame before source reads, dialog or Save', async () => {

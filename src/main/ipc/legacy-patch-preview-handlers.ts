@@ -17,11 +17,17 @@ export function registerLegacyPatchPreviewHandlers() {
     catch (error) { throw new Error(savePatchRefusal(error).message); }
   }, IPC.AGENT.PREVIEW_DELETE_PATCH_EXPORT));
 }
+/** With the local date and time, so that a second try doesn't offer to replace the first patch. */
+function suggestedName(agent: string): string {
+  const now = new Date();
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
+  return `agent-${agent}-${local.toISOString().slice(0, 19).replace(/[T:]/g, '-')}.patch`;
+}
 export async function saveLegacyPatchFromPreview<T>(event: IpcMainInvokeEvent, project: string, agent: string, reference: string, save: (path: string) => Promise<T>) {
   const original = captureDeletePatchControllerWindow(event);
   return previews.use(original, project, agent, reference, async (prepared, current) => {
     current(); const window = BrowserWindow.fromWebContents(event.sender); if (!window || !original.focused()) throw new Error('legacy_patch_original_window_required');
-    const picked = await dialog.showSaveDialog(window, { title: 'Save patch file', defaultPath: `agent-${agent}.patch`, filters: [{ name: 'Patch files', extensions: ['patch'] }] });
+    const picked = await dialog.showSaveDialog(window, { title: 'Save patch file', defaultPath: suggestedName(agent), filters: [{ name: 'Patch files', extensions: ['patch'] }] });
     current(); prepared.current();
     if (picked.canceled || !picked.filePath) return undefined;
     return withSavePatchPreview(prepared.source, current, () => save(picked.filePath!), prepared.current);
