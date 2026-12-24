@@ -1,4 +1,3 @@
-import { readStateFile, readStateFileWithBackup } from '../util/state-file-backup';
 import { sameExactFileIdentity } from '../util/exact-file-identity';
 import { captureIconCleanup } from './icon-cleanup';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
@@ -10,15 +9,14 @@ import { noteProviderSelection, withAgentActivity } from './agent-transition';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { createHash, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import { app } from 'electron';
-import { DurableAgentConfig, DurableConfigUpdates, OrchestratorId, SessionInfo, WorktreeStatus, DeleteResult, GitStatusFile, GitLogEntry, HelperCascadeResult, HelperDeleteChoice, HelperDisposeBlock, HelperDisposeChecks, HelperHandoff, HelperHandoffHow, HELPER_HANDOFF_HOWS } from '../../shared/types';
+import { DurableAgentConfig, DurableConfigUpdates, OrchestratorId, SessionInfo, DeleteResult, HelperCascadeResult, HelperDeleteChoice, HelperDisposeBlock, HelperDisposeChecks, HelperHandoff, HelperHandoffHow, HELPER_HANDOFF_HOWS } from '../../shared/types';
 import type { DurableAgentCreation, DurableCreationEvent, DurableCreationStage, DurableWorktreeOptions, StartDurableCreationParams } from '../../shared/types';
 import { type DurableConfigFailureStage, type DurableConfigPersistence, type DurableConfigUpdateResult } from '../../shared/durable-config-result';
 import { isDisposedAgent, isEffortValue, parentLinkError } from '../../shared/agent-helpers';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
-import { forgetAutoHelper } from './helper-auto-state';
 import { accessForNewAgent, agentAccess, getPermissionMode } from './free-agent-settings';
 import { accessForLegacyToggle, isAccessLevel, legacyFreeAgentMode, type AccessLevel } from '../../shared/agent-access';
 import { tagError } from '../telemetry/types';
@@ -35,9 +33,8 @@ import type { ScribeRun } from '../../shared/scribe';
 import { setAgentIdleSleep } from './chat-idle-settings';
 import { validateAgentGitName } from '../../shared/agent-name';
 import { helperRequestedAccessFor, type HelperRequestedAccess, type OrchestrationPolicyConfig } from '../../shared/orchestration-policy';
-import { uncommittedPorcelain } from './clubhouse-owned-files';
-import { assertSameWorktree, forgetDeliveredFiles, witnessWorktree, type WorktreeWitness } from './clubhouse-delivered-files';
-import { branchesDisposedWith, commitsLostWith, hasWorkAtRisk, LANDING_COMMIT_PATTERN, probeGitWorkTree, removeScratchWorktrees, SHA_PATTERN, workLostWith } from './agent-loss-checks';
+import { forgetDeliveredFiles, witnessWorktree, type WorktreeWitness } from './clubhouse-delivered-files';
+import { branchesDisposedWith, hasWorkAtRisk, LANDING_COMMIT_PATTERN, removeScratchWorktrees, SHA_PATTERN, workLostWith } from './agent-loss-checks';
 import { isDispatcherHelpersPath, isDispatcherPath } from './dispatcher/dispatcher-paths';
 import { CLUBHOUSE_MCP_PART_ID, managedPluginSelections, type ManagedAgentSetup } from '../../shared/managed-agents-types';
 import { noteManagedSettingsChanged } from './managed-agents/changed-notice';
@@ -55,22 +52,42 @@ import { peekProjectsChecked } from './project-store';
 import { agentRegistry } from './agent-registry';
 import { AgentNotFoundError, ManagedAgentClubhouseFeaturesError } from './agent-errors';
 import { errorText } from '../../shared/error-text';
-import { currentCreationGit, ensureCreationDirectory, assertAgentMutationAuthority, withDurableCreationGit, ownsAgentBranch, execGitFileAsync, creationInsideGitRepo } from './agent-git';
+import { currentCreationGit, ensureCreationDirectory, assertAgentMutationAuthority, withDurableCreationGit, execGitFileAsync, creationInsideGitRepo } from './agent-git';
 import { type SavedBeforeDelete, saveWorktreeBeforeDelete, saveRefusedMessage, savedDeleteMessage, planWorktreeSessionConfigSave, SAVE_MAX_BUFFER, assertTreeSessionConfigClassifiable, assertNoUnpushedSessionConfigCommits, gitFailureText } from './save-worktree-before-delete';
 import { writeAgentIconFile } from './agent-icon-files';
-import { projectIdentity, reassignForeignAgentIds, copyIconsForReassignedAgents, agentIdOwners, isSameProject, generateDurableId, projectKey } from './agent-ids';
+import { agentIdOwners, isSameProject, generateDurableId } from './agent-ids';
 import { clubhouseDir, isInsideDispatcherHelpersDir, resolveAgentWorktreePath, agentsDir, type WorktreePlan, assertControllerHelperStore, planControllerHelperWorktree, planDurableWorktree } from './agent-worktree-plan';
 import { listenerSet } from '../util/listener-set';
-import { isMissingFileError, orIfMissing } from '../util/missing-file';
+import { orIfMissing } from '../util/missing-file';
 import { inNamedOrder } from '../../shared/named-order';
 import {
-  AgentConfigBackupGuardError, type AgentConfigWritePrecondition, agentsBackupPath, agentsConfigPath, baselineOf, type CacheEntry,
-  chatTipUncertainProjects, clearAgentConfigCache, clearHelperLink, cloneAgent, cloneAgents, configCache, configGeneration,
-  durableConfigFailure, DurableConfigValidationError, ensureConfigWatcher, flushAgentConfig, initializeDurableProject, isAgentRecord,
-  normalizeHelperFields, noteFailureStage, notifyAgentConfigChanged, onAgentConfigChanged, type PendingAgentPersistence,
-  projectInitializations, readAgents, readAgentsEntry, readConfigFileIfPresent, readTextFile, retireRefusedAgentChanges,
-  setCreationRecovery, validateAgentConfigs, validatingField, writeAgents, writeAgentsToDisk,
+  AgentConfigBackupGuardError,
+  type AgentConfigWritePrecondition,
+  agentsBackupPath,
+  agentsConfigPath,
+  baselineOf,
+  type CacheEntry,
+  cloneAgent,
+  cloneAgents,
+  configCache,
+  durableConfigFailure,
+  DurableConfigValidationError,
+  flushAgentConfig,
+  isAgentRecord,
+  noteFailureStage,
+  notifyAgentConfigChanged,
+  type PendingAgentPersistence,
+  projectInitializations,
+  readAgents,
+  readAgentsEntry,
+  retireRefusedAgentChanges,
+  setCreationRecovery,
+  validatingField,
+  writeAgents,
 } from './agent-config-store';
+import { getDurableConfig, peekDurableConfigs, peekDurableConfigsComplete } from './agent-config-queries';
+import { afterDeletion, helpersEnded, isLocalHelperOf, releaseForeignHelpersOf, releaseHelpersOf } from './agent-ending';
+import { deleteAgentBranch, removeAgentWorktree, type SavePatchScope, savePatchScope } from './agent-worktree-removal';
 export { resolveAgentWorktreePath, branchFromProblem } from './agent-worktree-plan';
 export { projectKey, isSameProject } from './agent-ids';
 export { readAgentIconData, agentIconFilePath, writeAgentIconFile } from './agent-icon-files';
@@ -83,459 +100,17 @@ export {
   validateAgentConfigs, type AgentConfigChangeListener, type AgentConfigFlushFailure, type AgentConfigFlushFailureKind,
   type AgentConfigWritePrecondition,
 } from './agent-config-store';
+export {
+  CACHED_DURABLE_CONFIGS_MAX_AGENTS, CACHED_DURABLE_CONFIGS_MAX_BYTES, getBackupInfo, getDurableConfig, isLoadedDurableAgentId,
+  listDurable, listDurableChecked, peekCachedDurableConfig, peekCachedDurableConfigs, peekDurableConfigs, peekDurableConfigsChecked,
+  peekDurableConfigsComplete, readDurableRegistrationLease, restoreFromBackup, type CachedDurableConfigsSnapshot,
+  type DurableRegistrationLease, type DurableSource,
+} from './agent-config-queries';
+export { setDeletionCleanup } from './agent-ending';
+export { deleteAgentBranch, getWorktreeStatus } from './agent-worktree-removal';
 export { AgentNotFoundError, ManagedAgentClubhouseFeaturesError };
 
 setCreationRecovery(recoverInterruptedCreations);
-
-export async function listDurable(projectPath: string): Promise<DurableAgentConfig[]> {
-  await projectInitializations.get(projectPath)?.catch(() => {});
-  // Lists feed renderer, Annex and lifecycle discovery. Never recover or
-  // rewrite storage before the launch path can verify its saved policy.
-  const agents = [...await peekDurableConfigs(projectPath)];
-  ensureConfigWatcher(projectPath); // Watching for changes is read-only; loading/repair is not.
-  return agents;
-}
-
-/** listDurable, also saying whether an agent it doesn't list is really gone (#4350). */
-export async function listDurableChecked(projectPath: string): Promise<{ agents: readonly DurableAgentConfig[]; source: DurableSource }> {
-  await projectInitializations.get(projectPath)?.catch(() => {});
-  const { agents, source } = await inspectDurableConfigs(projectPath);
-  if (source === 'uncertain') chatTipUncertainProjects.add(projectPath);
-  ensureConfigWatcher(projectPath);
-  return { agents: [...agents], source };
-}
-
-/**
- * Passive recovery status: report an unverifiable primary, or a backup with
- * more records. Never load, repair or write. An unusable backup is not offered.
- */
-export async function getBackupInfo(projectPath: string): Promise<{ backupAgents: DurableAgentConfig[]; currentCount: number; recoveryRequired?: boolean } | null> {
-  // Records initialization is about to normalize aren't a reason to offer recovery (#4460).
-  await projectInitializations.get(projectPath)?.catch(() => {});
-  const cached = configCache.get(projectPath);
-  if (cached?.dirty || cached?.pendingFlush) return null;
-  const readSavedAgents = (file: string, label: 'saved' | 'backup') => readStateFile(file, {
-    read: readTextFile,
-    parse: (raw): DurableAgentConfig[] => {
-      const parsed: unknown = JSON.parse(raw);
-      if (!Array.isArray(parsed) || !parsed.every(isAgentRecord)) throw new Error(`Invalid ${label} agent records`);
-      for (const agent of parsed) validateStoredExecutionPolicy(agent);
-      if (new Set(parsed.map((a) => a.id)).size !== parsed.length) throw new Error(`Duplicate ${label} agent records`);
-      return parsed;
-    },
-  });
-  // Inspect both independently: even a healthy primary may have fewer records.
-  const primary = await readSavedAgents(agentsConfigPath(projectPath), 'saved');
-  const backup = await readSavedAgents(agentsBackupPath(projectPath), 'backup');
-  const current = primary.state === 'good' ? primary.value : undefined;
-  const primaryMissing = primary.state === 'missing';
-  const backupAgents = backup.state === 'good' ? backup.value : [];
-  const backupMissing = backup.state === 'missing';
-  if (!current && !(primaryMissing && backupMissing)) return { backupAgents, currentCount: 0, recoveryRequired: true };
-  if (current && backupAgents.length > current.length) return { backupAgents, currentCount: current.length };
-  return null;
-}
-
-/**
- * Explicit user recovery: replace an unverifiable primary from a validated
- * backup, or merge missing backup records into a healthy primary. Keep .bak.
- */
-export async function restoreFromBackup(projectPath: string): Promise<{ restoredCount: number; agents: DurableAgentConfig[] }> {
-  const cached = configCache.get(projectPath);
-  if (cached?.dirty || cached?.pendingFlush) throw new Error('Agent settings have unsaved changes. Wait for them to save before restoring the backup.');
-  const info = await getBackupInfo(projectPath);
-  if (info?.recoveryRequired) {
-    if (!info.backupAgents.length) throw new Error('No valid backup is available. Repair .clubhouse/agents.json before starting an agent.');
-    // This is the explicit, user-confirmed recovery action. Keep the backup
-    // intact; passive reads and lifecycle writes never take this path.
-    await writeAgentsToDisk(projectPath, info.backupAgents, { skipBackup: true });
-    clearAgentConfigCache(projectPath);
-    await initializeDurableProject(projectPath);
-    notifyAgentConfigChanged(projectPath);
-    return { restoredCount: info.backupAgents.length, agents: [...await peekDurableConfigs(projectPath)] };
-  }
-  const backupPath = agentsBackupPath(projectPath);
-  if (!(await pathExists(backupPath))) {
-    return { restoredCount: 0, agents: [...await peekDurableConfigs(projectPath)] };
-  }
-
-  const backup = await readStateFile<unknown>(backupPath, { read: readTextFile, parse: raw => JSON.parse(raw) });
-  if (backup.state !== 'good') throw backup.error;
-  const parsed = backup.value;
-  const backupAgents = Array.isArray(parsed) ? parsed.filter(isAgentRecord) : [];
-  if (backupAgents.length === 0) {
-    return { restoredCount: 0, agents: await readAgents(projectPath) };
-  }
-
-  const currentAgents = await readAgents(projectPath);
-  const currentIds = new Set(currentAgents.map((a) => a.id));
-
-  // Merge: add agents from backup that are missing from current
-  const missing = backupAgents.filter((a) => !currentIds.has(a.id));
-  if (missing.length === 0) {
-    return { restoredCount: 0, agents: currentAgents };
-  }
-
-  // A backup can predate an ID reassignment (or hold another project's ID).
-  const entryIdentity = configCache.get(projectPath)?.identity ?? await projectIdentity(projectPath);
-  const reassignment = reassignForeignAgentIds(projectPath, entryIdentity, missing);
-  if (reassignment) await copyIconsForReassignedAgents(reassignment.reassigned);
-  const merged = [...currentAgents, ...(reassignment?.agents ?? missing)];
-  await writeAgents(projectPath, merged);
-  // Flush immediately — don't risk losing the restore
-  await flushAgentConfig(projectPath);
-
-  appLog('core:agent-config', 'info', `Restored ${missing.length} agent(s) from backup`, {
-    meta: { projectPath, restoredIds: merged.slice(currentAgents.length).map((a) => a.id) },
-  });
-
-  return { restoredCount: missing.length, agents: merged };
-}
-
-export async function getDurableConfig(projectPath: string, agentId: string, options?: { forLaunch: boolean }): Promise<DurableAgentConfig | null> {
-  if (!options?.forLaunch) {
-    const cached = configCache.get(projectPath);
-    return cached ? cached.agentsById.get(agentId) ?? null : (await peekDurableConfigs(projectPath)).find((agent) => agent.id === agentId) ?? null;
-  }
-  try {
-    const pending = configCache.get(projectPath);
-    if (pending?.dirty || pending?.pendingFlush) {
-      const agent = pending.agentsById.get(agentId) ?? null;
-      if (agent) validateStoredExecutionPolicy(agent);
-      return agent;
-    }
-    // Strict policy verification reads only the primary; never use passive fallback.
-    const primary = await readStateFile<unknown>(agentsConfigPath(projectPath), { read: readTextFile, parse: raw => JSON.parse(raw) });
-    if (primary.state !== 'good') throw primary.error;
-    const parsed = primary.value;
-    if (!Array.isArray(parsed) || !parsed.every(isAgentRecord)) throw new Error('Cannot read the saved agent records for launch');
-    const matches = parsed.filter((record): record is DurableAgentConfig => isAgentRecord(record) && record.id === agentId);
-    if (matches.length === 0) return null;
-    if (matches.length !== 1) throw new Error('Cannot identify one saved agent record for launch');
-    const verified = matches[0];
-    validateStoredExecutionPolicy(verified);
-    const cached = pending?.agentsById.get(agentId);
-    if (cached && (cached.sandbox !== verified.sandbox || cached.approvalPolicy !== verified.approvalPolicy)) {
-      throw new Error('Saved execution settings changed while preparing the launch. Reload the agent before starting it.');
-    }
-    return verified;
-  } catch (err) {
-    const detail = err instanceof SyntaxError ? 'The saved agent file is not valid JSON.' : err instanceof Error ? err.message : String(err);
-    throw new Error(`Cannot verify the saved execution policy. Open this agent’s Settings and choose Restore saved backup, or repair .clubhouse/agents.json before starting it. ${detail}`);
-  }
-}
-
-/** A detached, already-loaded snapshot for synchronous lifecycle effect fences. Never loads or writes. */
-export function peekCachedDurableConfig(projectPath: string, agentId: string): Readonly<DurableAgentConfig> | null {
-  const agent = configCache.get(projectPath)?.agentsById.get(agentId);
-  return agent ? structuredClone(agent) : null;
-}
-
-/** A read ceiling, not a creation limit. */
-export const CACHED_DURABLE_CONFIGS_MAX_AGENTS = 5_000;
-export const CACHED_DURABLE_CONFIGS_MAX_BYTES = 4 * 1024 * 1024;
-export type CachedDurableConfigsSnapshot = { state: 'unloaded'; current(): boolean }
-  | { state: 'too_large' }
-  | { state: 'loaded'; agents: readonly DurableAgentConfig[]; current(): boolean; sameEntry(): boolean };
-function cachedInventoryFingerprint(entry: CacheEntry): string | null {
-  if (entry.agents.length > CACHED_DURABLE_CONFIGS_MAX_AGENTS) return null;
-  const bytes = JSON.stringify(entry.agents);
-  if (Buffer.byteLength(bytes) > CACHED_DURABLE_CONFIGS_MAX_BYTES) return null;
-  return createHash('sha256').update(bytes).digest('hex');
-}
-function cachedInventoryCurrent(projectPath: string, entry: CacheEntry | undefined, revision: number | undefined, generation: number, fingerprint?: string): () => boolean {
-  let retired = false;
-  return () => {
-    if (retired) return false;
-    const actual = configCache.get(projectPath);
-    if (actual !== entry || configGeneration !== generation || actual && (actual.revision !== revision || cachedInventoryFingerprint(actual) !== fingerprint)) retired = true;
-    return !retired;
-  };
-}
-/** Main-private peek of one already-admitted registered projectPath. Never loads, recovers, watches, flushes or writes. */
-export function peekCachedDurableConfigs(projectPath: string): CachedDurableConfigsSnapshot {
-  if (typeof projectPath !== 'string' || !path.isAbsolute(projectPath) || projectPath.length > 4096 || projectPath.includes('\0')) throw new Error('Invalid registered cache scope');
-  const entry = configCache.get(projectPath), generation = configGeneration;
-  if (!entry) return { state: 'unloaded', current: cachedInventoryCurrent(projectPath, undefined, undefined, generation) };
-  // Count and byte admission precede the detached deep copy. Refusal never returns partial rows.
-  const fingerprint = cachedInventoryFingerprint(entry);
-  if (fingerprint === null) return { state: 'too_large' };
-  const identity = entry.identity;
-  let entryRetired = false;
-  const sameEntry = () => {
-    if (entryRetired) return false;
-    const actual = configCache.get(projectPath);
-    if (!identity || actual !== entry || actual.identity !== identity) entryRetired = true;
-    return !entryRetired;
-  };
-  return { state: 'loaded', agents: structuredClone(entry.agents), current: cachedInventoryCurrent(projectPath, entry, entry.revision, generation, fingerprint), sameEntry };
-}
-
-export interface DurableRegistrationLease {
-  isCurrent(): boolean;
-  close(): Promise<void>;
-}
-
-/** A registration lease with fresh, synchronous primary reads at effect boundaries; never loads the mutable cache. */
-export async function readDurableRegistrationLease(
-  projectPath: string, agentId: string, createdAt: string,
-  /** Optional main-owned policy identity, checked in both primary bytes and pending local records. */
-  matches?: (agent: Readonly<DurableAgentConfig>) => boolean,
-): Promise<DurableRegistrationLease | null> {
-  const file = agentsConfigPath(projectPath);
-  let handle: fsp.FileHandle | undefined;
-  const anchorPaths = [projectPath, clubhouseDir(projectPath)];
-  let anchors: fs.BigIntStats[];
-  const refused = (reason: string) => {
-    appLog('core:agent-config', 'warn', 'Cannot verify durable registration for an effect', {
-      meta: { projectPath, agentId, reason },
-    });
-  };
-  const readFailure = (error: unknown): boolean => {
-    if (error instanceof SyntaxError) { refused('invalid_primary_json'); return true; }
-    if (error instanceof Error && 'code' in error && typeof error.code === 'string'
-      && ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ELOOP', 'EMFILE', 'ENFILE',
-        'EBUSY', 'ESTALE', 'EBADF', 'ENODEV', 'ENXIO', 'ETIMEDOUT', 'EAGAIN', 'EINVAL',
-        'ENOTSUP', 'EISDIR', 'ENOMEM', 'ERR_FS_FILE_TOO_LARGE'].includes(error.code)) {
-      refused(error.code); return true;
-    }
-    return false;
-  };
-  const sameFile = (a: fs.BigIntStats, b: fs.BigIntStats) => b.isFile()
-    && a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mode === b.mode
-    && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
-  const directoriesMatch = () => anchorPaths.every((member, index) => {
-    const current = fs.statSync(member, { bigint: true });
-    return current.isDirectory() && anchors[index].dev === current.dev && anchors[index].ino === current.ino;
-  });
-  const registrationMatches = (bytes: Buffer) => {
-    const parsed: unknown = JSON.parse(bytes.toString('utf8'));
-    if (!Array.isArray(parsed) || !parsed.every(isAgentRecord)
-      || parsed.some((agent) => typeof agent.name !== 'string' || !agent.name
-        || typeof agent.createdAt !== 'string' || !agent.createdAt
-        || agent.worktreePath !== undefined && typeof agent.worktreePath !== 'string')
-      || validateAgentConfigs(parsed).some((issue) => issue.severity === 'error')
-      || normalizeHelperFields(parsed.map((agent) => ({ ...agent }))) > 0) {
-      refused('invalid_primary_records'); return false;
-    }
-    const agent = parsed.find((record) => record.id === agentId);
-    return !!agent && !isDisposedAgent(agent) && agent.createdAt === createdAt && matches?.(agent) !== false;
-  };
-  try {
-    anchors = await Promise.all(anchorPaths.map((member) => fsp.stat(member, { bigint: true })));
-    if (anchors.some((anchor) => !anchor.isDirectory())) { refused('registration_directory_missing'); return null; }
-    handle = await fsp.open(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-    const snapshot = await handle.stat({ bigint: true });
-    if (!snapshot.isFile()) { refused('primary_not_file'); return null; }
-    const bytes = await handle.readFile();
-    // An unrelated local save may atomically replace the primary during these
-    // awaits. The old inode's ctime/path identity then changes even though this
-    // registration survives. This read is only preliminary: isCurrent below
-    // opens the CURRENT primary and checks its bytes, stable metadata, directory
-    // anchors and local cache synchronously before granting any lease.
-    if (!directoriesMatch() || !registrationMatches(bytes)) {
-      refused('registration_changed_while_reading'); return null;
-    }
-  } catch (error) {
-    if (!readFailure(error)) throw error;
-    return null;
-  } finally {
-    await handle?.close();
-  }
-
-  let active = true;
-  let valid = true;
-  // Local mutations can revoke registration before their deferred flush.
-  // A cache miss grants nothing: the effect must still verify the current primary bytes.
-  const cacheMatches = () => {
-    const entry = configCache.get(projectPath);
-    const current = entry?.agentsById.get(agentId);
-    return !entry || !!current && !isDisposedAgent(current) && current.createdAt === createdAt && matches?.(current) !== false;
-  };
-  const isCurrent = () => {
-    if (!active || !valid) return false;
-    // Native libuv renames can finish between synchronous syscalls too. If one
-    // replaced this inode, open the current primary once more and prove a fresh
-    // stable snapshot. Never retry a registration/cache/directory refusal, and
-    // never grant authority from the abandoned descriptor's bytes.
-    for (let attempt = 0; attempt < 2; attempt++) {
-      let fd: number | undefined;
-      try {
-        if (!cacheMatches()) { refused('local_registration_changed'); valid = false; return false; }
-        if (!directoriesMatch()) { refused('registration_directory_changed'); valid = false; return false; }
-        fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-        const snapshot = fs.fstatSync(fd, { bigint: true });
-        if (!snapshot.isFile()) { refused('primary_not_file'); valid = false; return false; }
-        const bytes = fs.readFileSync(fd);
-        const descriptorStable = sameFile(snapshot, fs.fstatSync(fd, { bigint: true }));
-        const primaryStable = sameFile(snapshot, fs.statSync(file, { bigint: true }));
-        if (!descriptorStable || !primaryStable) {
-          if (attempt === 0) continue;
-          refused('primary_changed_during_registration_check');
-          valid = false; return false;
-        }
-        valid = directoriesMatch() && registrationMatches(bytes);
-        return valid;
-      } catch (error) {
-        if (!readFailure(error)) throw error;
-        valid = false; return false;
-      } finally {
-        if (fd !== undefined) fs.closeSync(fd);
-      }
-    }
-    valid = false;
-    return false;
-  };
-  if (!isCurrent()) return null;
-  const unsubscribe = onAgentConfigChanged((changed) => {
-    if (changed === projectPath && !cacheMatches()) valid = false;
-  });
-  return {
-    isCurrent,
-    async close() {
-      if (!active) return;
-      active = false;
-      unsubscribe();
-    },
-  };
-}
-
-/**
- * A project's agents, for passive reads that must change nothing (#2653, #3686).
- * getDurableConfig and listDurable use this snapshot. Mutable loading is reserved
- * for verified lifecycle or explicit mutation paths. This returns loaded records,
- * or parses the primary (then backup) and keeps nothing; no recovery or writes.
- */
-export async function peekDurableConfigs(projectPath: string): Promise<readonly DurableAgentConfig[]> {
-  const entry = configCache.get(projectPath);
-  if (entry) return entry.agents;
-  const { primary, backup } = await readStateFileWithBackup<{ agents: DurableAgentConfig[]; droppedInvalid: boolean }>(agentsConfigPath(projectPath), {
-    backupPath: agentsBackupPath(projectPath),
-    primary: {
-      read: async file => {
-        const raw = await readConfigFileIfPresent(file);
-        if (raw === null) throw Object.assign(new Error('Agent config file is missing'), { code: 'ENOENT' });
-        return raw;
-      },
-      parse: raw => {
-        const parsed: unknown = JSON.parse(raw);
-        if (!Array.isArray(parsed)) throw new Error('Invalid agent records');
-        const valid = parsed.filter(isAgentRecord);
-        if (!valid.length && parsed.length) throw new Error('No valid agent records');
-        return { agents: valid, droppedInvalid: valid.length !== parsed.length };
-      },
-    },
-  });
-  for (const result of [primary, backup]) {
-    if (!result) continue;
-    if (result.state === 'good') {
-      if (result.value.droppedInvalid || result === backup) chatTipUncertainProjects.add(projectPath);
-      return result.value.agents;
-    }
-    if (result.state !== 'missing') chatTipUncertainProjects.add(projectPath);
-  }
-  return [];
-}
-
-/**
- * peekDurableConfigs, also saying whether the agents could be read, for a
- * change that must not act on a project it can't see (D99). Not readable: the
- * project folder is missing or can't be read (an unmounted drive), or
- * agents.json or its backup is there but can't be read or doesn't parse into
- * agents. A readable folder with neither file has no agents. Strict reads bypass
- * the cache and refuse invalid primary rows rather than filtering or recovering
- * them. Changes nothing.
- */
-export async function peekDurableConfigsChecked(
-  projectPath: string, options: { strict?: boolean } = {},
-): Promise<{ agents: readonly DurableAgentConfig[]; readable: boolean }> {
-  const { agents, readable } = await inspectDurableConfigs(projectPath, options);
-  return { agents, readable };
-}
-
-/** Whether any loaded project's agents include this id. Synchronous: reads only what is loaded. */
-export function isLoadedDurableAgentId(agentId: string): boolean {
-  for (const entry of configCache.values()) {
-    if (entry.agents.some((agent) => agent.id === agentId)) return true;
-  }
-  return false;
-}
-
-/**
- * peekDurableConfigsChecked for a caller that must see every agent: complete only
- * when the agents came from a cache loaded without dropping rows (or flushed since), a fully valid primary, or a readable folder
- * with no agents file. A primary with rows it dropped, or a fallback to the backup,
- * isn't complete. Changes nothing.
- */
-export async function peekDurableConfigsComplete(projectPath: string): Promise<{ agents: readonly DurableAgentConfig[]; complete: boolean }> {
-  // A cache loaded from a read that dropped rows lists only what survived, until a flush commits it.
-  const cached = configCache.get(projectPath);
-  if (cached?.partial) return { agents: cached.agents, complete: false };
-  const { agents, readable, source } = await inspectDurableConfigs(projectPath);
-  return { agents, complete: readable && (source === 'primary' || source === 'cache' || source === 'none') };
-}
-
-/**
- * Where a checked read's agents came from. 'cache' and 'primary' are complete:
- * an agent they don't list is gone. 'none' is a readable folder with no agents
- * file. 'uncertain' covers everything else, such as an unreadable folder, the
- * backup, or a primary with rows that can't be used.
- */
-export type DurableSource = 'cache' | 'primary' | 'none' | 'uncertain';
-
-async function inspectDurableConfigs(
-  projectPath: string, options: { strict?: boolean } = {},
-): Promise<{ agents: readonly DurableAgentConfig[]; readable: boolean; source: DurableSource }> {
-  const entry = configCache.get(projectPath);
-  if (entry && !options.strict) {
-    return { agents: entry.agents, readable: true, source: entry.unfiled && entry.revision === 0 ? 'none' : 'cache' };
-  }
-  try {
-    if (!(await fsp.stat(projectPath)).isDirectory()) return { agents: [], readable: false, source: 'uncertain' };
-  } catch {
-    // telemetry-exempt: the caller is told the project couldn't be read
-    return { agents: [], readable: false, source: 'uncertain' };
-  }
-  let present = false;
-  const primary = agentsConfigPath(projectPath);
-  for (const file of [primary, agentsBackupPath(projectPath)]) {
-    let raw: string;
-    try {
-      raw = await fsp.readFile(file, 'utf-8');
-    } catch (err) {
-      // telemetry-exempt: no file is no agents; any other error means it couldn't be read, which the caller is told
-      const missing = options.strict ? (err as NodeJS.ErrnoException)?.code === 'ENOENT' : isMissingFileError(err);
-      if (!missing) {
-        if (options.strict) return { agents: [], readable: false, source: 'uncertain' };
-        present = true;
-      }
-      continue;
-    }
-    present = true;
-    if (options.strict && file !== primary) return { agents: [], readable: false, source: 'uncertain' };
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (!Array.isArray(parsed)) {
-        if (options.strict) return { agents: [], readable: false, source: 'uncertain' };
-        continue;
-      }
-      const valid = parsed.filter(isAgentRecord);
-      if (options.strict && (valid.length !== parsed.length
-        || valid.some((agent) => typeof agent.name !== 'string')
-        || validateAgentConfigs(valid).some((issue) => issue.severity === 'error')
-        || normalizeHelperFields(valid.map((agent) => ({ ...agent }))) > 0)) {
-        return { agents: [], readable: false, source: 'uncertain' };
-      }
-      if (valid.length > 0 || parsed.length === 0) {
-        return { agents: valid, readable: true, source: file === primary && valid.length === parsed.length ? 'primary' : 'uncertain' };
-      }
-    } catch {
-      // telemetry-exempt: a file that doesn't parse; the caller is told it couldn't be read
-      if (options.strict) return { agents: [], readable: false, source: 'uncertain' };
-    }
-  }
-  return { agents: [], readable: !present, source: present ? 'uncertain' : 'none' };
-}
 
 /** What the catalog said about a saved context choice, checked before an update touches the agent. */
 interface ContextWindowPreflight {
@@ -1247,85 +822,6 @@ async function removeAgentRecord(projectPath: string, agentId: string): Promise<
     logFailure('core:agent-config', 'Failed to release cross-project helpers for removed agent', err, { projectPath, agentId });
   }
   await afterDeletion(agentId);
-}
-
-/**
- * Delete an agent's branch if Clubhouse owns it (see ownsAgentBranch), and
- * only while it still points at its start commit or its tip is preserved in
- * its remote-tracking upstream, so work on it is never lost. The delete is
- * `git branch -D`, which refuses a branch that is checked out anywhere (a user may have checked out an agent's branch);
- * then the branch is kept. Records from before #2226 have no start commit and
- * use `git branch -d`, which also refuses unmerged work. A recorded start
- * commit that is not a full SHA is not trusted. Returns true when the branch
- * was deleted. Without an opt-in current fence this never throws; a retired
- * opt-in fence propagates so later membership writes cannot proceed.
- */
-export async function deleteAgentBranch(
-  projectPath: string,
-  agent: Pick<DurableAgentConfig, 'id' | 'branch' | 'branchOwned' | 'branchStartSha' | 'worktreePath'>,
-  report?: (outcome: NonNullable<DeleteResult['branch']>) => void,
-  stillCurrent?: () => void,
-): Promise<boolean> {
-  const branch = agent.branch;
-  const keep = (why: string, error?: unknown) => {
-    appLog('core:agent-config', error ? 'warn' : 'info', `Kept the agent branch: ${why}`, {
-      meta: { agentId: agent.id, branch, ...(error ? { error: errorText(error) } : {}) },
-    });
-    report?.({ status: 'kept', reason: why });
-    return false;
-  };
-  if (!branch) return false;
-  if (!ownsAgentBranch(agent)) return keep('Clubhouse did not create it');
-  if (agent.branchStartSha !== undefined && !SHA_PATTERN.test(agent.branchStartSha)) return keep('its recorded start commit is not a commit id');
-  let guardFailure: unknown, guardFailed = false;
-  const check = () => { try { stillCurrent?.(); } catch (error) { guardFailure = error; guardFailed = true; report?.({ status: 'kept', reason: 'original authority changed before branch deletion' }); throw error; } };
-  try {
-    if (agent.branchStartSha) {
-      let tip = '';
-      try {
-        tip = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], projectPath)).trim();
-      } catch {
-        check();
-        if (stillCurrent) return keep('its recorded start commit could not be verified');
-        // telemetry-exempt: a branch that no longer exists has nothing to delete.
-        report?.({ status: 'removed' });
-        return false;
-      }
-      check();
-      if (tip.toLowerCase() !== agent.branchStartSha.toLowerCase()) {
-        const read = async (args: string[]): Promise<string> => {
-          try {
-            return (await execGitFileAsync(['--no-replace-objects', ...args], projectPath)).trim();
-          } finally {
-            check();
-          }
-        };
-        try {
-          if (!SHA_PATTERN.test(tip)) return keep('its branch tip is not a commit id');
-          const upstream = await read(['rev-parse', '--symbolic-full-name', '--verify', '--quiet', '--end-of-options', `${branch}@{upstream}`]);
-          // Local (including self) upstreams do not prove the work was pushed.
-          if (!upstream.startsWith('refs/remotes/')) return keep('it has moved since the agent was created');
-          const remoteTip = await read(['rev-parse', '--verify', '--quiet', `${upstream}^{commit}`]);
-          if (!SHA_PATTERN.test(remoteTip)) return keep('its upstream commit could not be verified');
-          await read(['merge-base', '--is-ancestor', tip, remoteTip]);
-          // Do not delete a different tip from the one whose preservation we proved.
-          if (await read(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) !== tip) return keep('its branch tip changed before deletion');
-        } catch (error) {
-          if (guardFailed) throw guardFailure;
-          // telemetry-exempt: no verified remote copy means the branch is kept.
-          return keep('it has moved since the agent was created', error);
-        }
-      }
-    }
-    check();
-    await execGitFileAsync(['branch', agent.branchStartSha ? '-D' : '-d', '--', branch], projectPath);
-    report?.({ status: 'removed' });
-    return true;
-  } catch (err) {
-    if (guardFailed) throw guardFailure;
-    // telemetry-exempt: a kept branch is the safe outcome; logged for diagnosis.
-    return keep('git refused (checked out, or unmerged)', err);
-  }
 }
 
 /**
@@ -2108,155 +1604,6 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   if (branch) report?.(branch);
 }
 
-/** Remove an agent's worktree, its branch and any leftover directory, and then what was recorded about its files. */
-/**
- * `admitted` is the folder as the caller's checks saw it; without it, as it is
- * now. Nothing is removed once another folder has taken its place.
- */
-async function removeAgentWorktree(
-  projectPath: string, agent: DurableAgentConfig, admitted?: WorktreeWitness | null,
-): Promise<DeleteResult['branch']> {
-  const witness = admitted !== undefined ? admitted : agent.worktreePath ? await witnessWorktree(agent.worktreePath) : null;
-  try {
-    return await removeAgentWorktreeFiles(projectPath, agent, witness);
-  } finally {
-    // Only drops it when that worktree is really gone.
-    await forgetDeliveredFiles(witness);
-  }
-}
-
-async function removeAgentWorktreeFiles(
-  projectPath: string, agent: DurableAgentConfig, witness: WorktreeWitness | null,
-): Promise<DeleteResult['branch']> {
-  const worktreePath = agent.worktreePath;
-  if (!worktreePath) return;
-  const agentId = agent.id;
-  // Non-project controller helpers use an isolated non-git scratch dir under `<baseDir>/dispatcher-helpers/<helperId>` (#4749).
-  if (agent.controllerHelper && !agent.targetProjectPath && !agent.branch) {
-    if (isInsideDispatcherHelpersDir(worktreePath) && await pathExists(worktreePath)) {
-      await assertDeleteReview(projectPath, agentId);
-      noteDeleteReviewEffect();
-      assertRemoteManagementAuthority();
-      await assertSameWorktree(witness, worktreePath, { goneIsFine: true });
-      await fsp.rm(worktreePath, { recursive: true, force: true });
-    }
-    return;
-  }
-  const gitRoot = agent.controllerHelper && agent.targetProjectPath ? agent.targetProjectPath : projectPath;
-  const patch = savePatchScope.getStore();
-  patch?.check(projectPath, agentId, agent);
-  const hasGit = await isInsideGitRepo(gitRoot);
-  await assertDeleteReview(projectPath, agentId);
-  if (hasGit) await patch?.beforeRemoval();
-  await assertSameWorktree(witness, worktreePath, { goneIsFine: true });
-  if (hasGit) {
-    noteDeleteReviewEffect();
-    if (patch) patch.removalAttempted = true;
-    try {
-      await stepUnderFlow('clubhouse.git.worktree_remove', () => execGitFileAsync(['worktree', 'remove', '--force', '--', worktreePath], gitRoot));
-    } catch (err) {
-      logFailure('core:agent-config', 'Git worktree removal failed, will clean up manually', err, { agentId, worktreePath });
-    }
-  }
-
-  // Remove the folder if it is still there. A failure (EBUSY on Windows)
-  // throws before the branch goes, so a half-removed agent keeps its branch.
-  if (await pathExists(worktreePath)) {
-    await assertDeleteReview(projectPath, agentId);
-    // Also refuses when git removed only some of it.
-    await patch?.beforeRemoval();
-    await assertSameWorktree(witness, worktreePath, { goneIsFine: true, folderOnly: true });
-    noteDeleteReviewEffect();
-    assertRemoteManagementAuthority();
-    if (patch) patch.removalAttempted = true;
-    await fsp.rm(worktreePath, { recursive: true, force: true });
-  }
-  if (patch) patch.worktreeRemoved = !await orIfMissing(fsp.lstat(worktreePath), null);
-
-  // Remove the enclosing `<baseDir>/dispatcher-helpers/<helperId>` directory for project-targeted controller helpers.
-  if (agent.controllerHelper) {
-    const enclosing = path.dirname(worktreePath);
-    if (isInsideDispatcherHelpersDir(enclosing) && await pathExists(enclosing)) {
-      // Only an empty folder goes: anything in it now was not part of the worktree just removed.
-      await fsp.rmdir(enclosing).catch(() => { /* telemetry-exempt: it still holds something */ });
-    }
-  }
-
-  // Delete the branch only if Clubhouse created it, it has not moved and it is
-  // not checked out anywhere (#2226). Never throws; a kept branch is logged.
-  if (hasGit && agent.branch) {
-    let outcome: DeleteResult['branch'];
-    await deleteAgentBranch(gitRoot, agent, (value) => {
-      outcome = value;
-      if (patch) patch.branch = value;
-    }, patch && (() => patch.check(projectPath, agentId, agent)));
-    return outcome;
-  }
-}
-
-function parseStatusLine(line: string): GitStatusFile {
-  const xy = line.substring(0, 2);
-  const filePath = line.substring(3);
-  const staged = xy[0] !== ' ' && xy[0] !== '?';
-  return { path: filePath, status: xy.trim(), staged };
-}
-
-export async function getWorktreeStatus(projectPath: string, agentId: string, alsoDeletedBranches: string[] = []): Promise<WorktreeStatus> {
-  const agentsById = new Map((await peekDurableConfigs(projectPath)).map((agent) => [agent.id, agent]));
-  const agent = agentsById.get(agentId);
-  // Non-worktree agents have no worktree to inspect
-  if (!agent?.worktreePath) {
-    return { isValid: false, branch: '', uncommittedFiles: [], unpushedCommits: [], hasRemote: false };
-  }
-
-  // Fails closed like the dispose checks (#2245): a check that can't run is
-  // reported as such, never as a clean or already-removed worktree.
-  const wt = agent.worktreePath;
-  const branch = agent.branch || '';
-  const [wtExists, wtGitExists] = await Promise.all([
-    pathExists(wt),
-    pathExists(path.join(wt, '.git')),
-  ]);
-  const nothing = { branch, uncommittedFiles: [] as GitStatusFile[], unpushedCommits: [] as GitLogEntry[], hasRemote: false };
-  const couldNotCheck = (why: string, err: unknown): WorktreeStatus => {
-    const error = errorText(err);
-    appLog('core:agent-config', 'warn', 'Could not check worktree before delete', { meta: { agentId, error } });
-    return { isValid: wtExists, ...nothing, ...(!wtExists && { worktreeMissing: true }), checkError: `${why}: ${error}` };
-  };
-  if (wtExists && !wtGitExists) {
-    return couldNotCheck('its folder is not a git worktree', new Error(`${wt} has no .git`));
-  }
-  if (!wtExists) {
-    try {
-      // No worktree and no repository: nothing on disk to lose.
-      if (!(await probeGitWorkTree(projectPath))) return { isValid: false, ...nothing };
-    } catch (err) {
-      return couldNotCheck("couldn't read the project's repository", err);
-    }
-  }
-  // With the folder gone, the branch is checked from the project.
-  const cwd = wtExists ? wt : projectPath;
-
-  // Clubhouse's own config in the worktree is not the agent's work.
-  const [statusResult, commitsResult] = await Promise.allSettled([
-    wtExists ? uncommittedPorcelain(wt) : Promise.resolve([] as string[]),
-    commitsLostWith(agent, cwd, wtExists, alsoDeletedBranches),
-  ]);
-  if (statusResult.status === 'rejected') return couldNotCheck("couldn't read its uncommitted files", statusResult.reason);
-  if (commitsResult.status === 'rejected') return couldNotCheck("couldn't list the commits deleting it would lose", commitsResult.reason);
-  // The worktree folder and the branch are both gone already.
-  if (!commitsResult.value) return { isValid: false, ...nothing };
-
-  return {
-    isValid: true,
-    branch,
-    uncommittedFiles: statusResult.value.map(parseStatusLine),
-    unpushedCommits: commitsResult.value.commits,
-    hasRemote: commitsResult.value.hasRemote,
-    ...(!wtExists && { worktreeMissing: true }),
-  };
-}
-
 /** The worktree a delete has to save first. With nothing to save, the agent is deleted here and the result comes back instead. */
 async function worktreeToSave(projectPath: string, agentId: string): Promise<DeleteResult | { agent: DurableAgentConfig; wt: string }> {
   // Mid-create there is no finished worktree to save; deleting cancels the creation (#2226).
@@ -2368,28 +1715,6 @@ async function deleteWithCleanupBranchGuardedInner(projectPath: string, agentId:
   await deleteDurable(projectPath, agentId);
   return { ok: true, message: savedDeleteMessage(saved, cleanupBranch) };
 }
-
-/** A "Save as patch, then delete" under way, once its patch is written and proven. */
-interface SavePatchScope {
-  savePath: string;
-  /** The worktree folder as it was when the person was asked. */
-  witness: WorktreeWitness;
-  removalAttempted: boolean;
-  worktreeRemoved: boolean;
-  recordRemoved: boolean;
-  branch?: DeleteResult['branch'];
-  /**
-   * Throws unless this is the agent the patch was made for, unchanged and
-   * stopped, and the patch is on disk as proven. `row` is its record as just
-   * read, null when it's gone.
-   */
-  check(projectPath: string, agentId: string, row?: DurableAgentConfig | null): void;
-  /** Whether the patch on disk is still the proven one. */
-  patchIntact(): boolean;
-  /** Runs right before each removal: also throws when anything in the worktree changed since the patch. */
-  beforeRemoval(): Promise<void>;
-}
-const savePatchScope = new AsyncLocalStorage<SavePatchScope>();
 
 /** Saving a patch is for the person at this computer, not for a delete an agent asked for and someone reviewed. */
 function assertNotReviewed(): void {
@@ -2621,72 +1946,6 @@ export async function takeDisposedRows(
 // and session history with `disposedAt` set. The functions here that take a
 // parent's project only see helpers in that project; helper-index.ts finds
 // them in every project.
-
-/**
- * Release the live helpers of a deleted agent so none is left pointing at a
- * parent that no longer exists. Callers that want the helpers disposed do that
- * first through resolveHelpersForDelete; this is the safe fallback for every
- * other delete path (remote, plugins). Returns `agents` with copies where
- * something changed.
- */
-function releaseHelpersOf(agents: DurableAgentConfig[], deletedId: string, released?: string[]): DurableAgentConfig[] {
-  return releaseHelpers(agents, deletedId, (agent) => isLocalHelperOf(agent, deletedId), released);
-}
-
-/** A live helper of `parentId` whose parent is in the same project. */
-function isLocalHelperOf(agent: DurableAgentConfig, parentId: string): boolean {
-  return agent.parentAgentId === parentId && !agent.parentProjectPath;
-}
-
-/** `released` collects the ids let go, for {@link helpersEnded} once the result is written. */
-function releaseHelpers(
-  agents: DurableAgentConfig[],
-  deletedId: string,
-  isHelper: (agent: DurableAgentConfig) => boolean,
-  released: string[] = [],
-): DurableAgentConfig[] {
-  const result = agents.map((agent) => {
-    if (!isHelper(agent) || isDisposedAgent(agent)) return agent;
-    released.push(agent.id);
-    const copy = { ...agent };
-    clearHelperLink(copy);
-    return copy;
-  });
-  if (released.length > 0) {
-    appLog('core:agent-config', 'info', `Kept ${released.length} helper(s) of a deleted agent as ordinary agents`, {
-      meta: { deletedId, released },
-    });
-  }
-  return released.length > 0 ? result : agents;
-}
-
-/**
- * The cross-project half of releaseHelpersOf (#2511): release the live direct
- * helpers of a deleted agent that live in other projects. Best-effort: a
- * project that can't be written is logged and left as it is.
- */
-async function releaseForeignHelpersOf(projectPath: string, deletedId: string): Promise<void> {
-  const { listHelpersEverywhere } = await import('./helper-index');
-  const homeKey = await projectKey(projectPath);
-  const byProject = new Map<string, Set<string>>();
-  for (const { projectPath: helperPath, config } of await listHelpersEverywhere(projectPath, deletedId)) {
-    if (await projectKey(helperPath) === homeKey) continue;
-    const ids = byProject.get(helperPath) ?? new Set<string>();
-    ids.add(config.id);
-    byProject.set(helperPath, ids);
-  }
-  for (const [helperPath, ids] of byProject) {
-    try {
-      const released: string[] = [];
-      const agents = await readAgents(helperPath);
-      await writeAgents(helperPath, releaseHelpers(agents, deletedId, (agent) => ids.has(agent.id), released));
-      helpersEnded(released);
-    } catch (err) {
-      // telemetry-exempt: logged; the helper stays linked to a parent that is gone and can be released by hand.
-      logFailure('core:agent-config', 'Failed to release helpers in another project', err, { deletedId, helperProject: helperPath });
-    }
-  }
-}
 
 /**
  * The helpers of an agent in sidebar order: direct ones, or every live helper
@@ -3025,36 +2284,6 @@ async function setHelperStartFieldsInner(projectPath: string, agentId: string, f
   await writeAgents(projectPath, nextAgents);
   if (reroutedCli) noteProviderSelection(agentId, reroutedCli);
   return true;
-}
-
-/**
- * Rows no longer live helpers: disposed, deleted, removed from the list or
- * released to ordinary agents. Auto stops holding a provider for them (#2887).
- * Called once writeAgents has accepted the change into the config cache, which
- * every reader sees from then on; the disk flush is scheduled, not awaited, so a
- * crash before it can bring the row back on launch. That is safe here: the
- * reservation was in memory and is gone after a restart too. Only these changes
- * release: a row missing from a listing proves nothing.
- */
-function helpersEnded(ids: readonly string[]): void {
-  for (const id of ids) forgetAutoHelper(id);
-}
-
-let deletionCleanup: ((agentId: string) => Promise<void>) | undefined;
-
-/** What else ends with an agent that is deleted, or a helper that is disposed, before that is reported as done. Returns the undo. */
-export function setDeletionCleanup(cleanup: (agentId: string) => Promise<void>): () => void {
-  deletionCleanup = cleanup;
-  return () => { if (deletionCleanup === cleanup) deletionCleanup = undefined; };
-}
-
-async function afterDeletion(agentId: string): Promise<void> {
-  try {
-    await deletionCleanup?.(agentId);
-  } catch (err) {
-    // telemetry-exempt: logged; the agent is gone either way, and disposed-helper-cleanup tries again for a helper after the next start.
-    logFailure('core:agent-config', 'Could not finish cleaning up after a deleted agent', err, { agentId });
-  }
 }
 
 /**
