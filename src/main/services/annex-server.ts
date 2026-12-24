@@ -76,7 +76,7 @@ import { isSupportedRemotePtySize } from '../../shared/terminal-geometry';
 import { readSelectedDispatcherDetails } from './selected-dispatcher-details';
 import { isSelectedDispatcherActionsQuery, isSelectedDispatcherConnectionsQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteDetailsQuery } from '../../shared/remote-details-query';
-import { assertManagedProviderPlatform, managedProviderPlatformCapability } from './managed-provider-platform';
+import { managedProviderPlatformCapability } from './managed-provider-platform';
 import { readRemoteAgentSettings } from './remote-agent-settings';
 import { resolveReadOnlyQuickChatTarget } from './read-only-quick-target';
 import { readRemoteAgentDetails } from './remote-agent-details';
@@ -92,13 +92,10 @@ import { captureFederationControllerReplicaCurrent, federationControllerCapabili
 import { CONNECTION_DIRECTIONS_PAUSED, connectionDirectionsCapabilities, validateConnectionDirectionsCapabilities } from './connection-directions-network';
 import { isLinkedProject } from './linked-project-state-service';
 import { HandoffTransferBusy } from '../../shared/handoff-transfer';
-import { hasSessionCaptureFailure } from './session-capture-barrier';
-import { accessLevelsFor, isAccessLevel, legacyFreeAgentMode } from '../../shared/agent-access';
-import { agentAccess, getDefaultAccess, quickAgentAccess } from './free-agent-settings';
+import { agentAccess } from './free-agent-settings';
 import { waitForAgentStopped } from './agent-system';
 import { captureRemoteSessionHistoryBinding } from './remote-session-history-binding';
-import { previewAgentProvider, changeAgentProvider, persistGuidedSessionCapture, providerNextWake, verifyProviderStartPreview } from './agent-provider-control';
-import { providerStartReceipt } from './provider-start-receipt';
+import { previewAgentProvider, changeAgentProvider, persistGuidedSessionCapture } from './agent-provider-control';
 import { withAgentTransition } from './agent-transition';
 import * as http from 'http';
 import * as https from 'https';
@@ -233,6 +230,7 @@ import { gitEffectFence } from './annex-git-fence';
 import { resolveGitTarget, resolveConfinedWorktreeById, redactHomePath, GitTargetError, type GitTargetSelection, type WorktreeConfinementDeps } from './annex-git-target';
 import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
 import { readWorktrees, type GitReadReply } from './annex-git-read';
+import { MobileAgentStarts } from './mobile-agent-starts';
 import { createUploadRoutes } from './annex-upload-routes';
 import { answerGitRead, formatGitFailure, readGitByName, type GitReadName } from './annex-git-routes';
 import { shell, app } from 'electron';
@@ -270,13 +268,10 @@ import type { DigestSince } from '../../shared/group-project-types';
 import { decodeDigestSince, SINCE_CHANNELS_PARAM } from '../../shared/digest-since';
 import { getDispatcherPresence, onDispatcherPresenceChanged } from './dispatcher-presence';
 import { THEMES } from '../../renderer/themes';
-import { generateQuickName } from '../../shared/name-generator';
-import { generateQuickAgentId } from '../../shared/agent-id';
 import { HostAvailabilityError } from './host-availability';
 import { observeQuickAgents, startQuickAgent, type QuickAgentEntry } from './quick-agent-service';
 import { knownQuickAgents, observeQuickAgentRuntimes, quickAgentExitOutcome, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
 import { captureReadOnlyProjectWitness, captureReadOnlyAgentTargetWitness } from './read-only-agent-target-witness';
-import { resolveAgentConfigTarget } from './agent-config-reader';
 import { ANNEX_PROTOCOL_VERSION } from '../../shared/types';
 import { handshakeAttributes, parseTelemetryHello, telemetryHelloAck } from '../telemetry/annex-handshake';
 import { rememberAnnexIncidentPhone, rememberAnnexIncidentTrace } from '../telemetry/feedback-incident';
@@ -431,10 +426,28 @@ function readCallerOf(ctx: AnnexRouteContext): ReturnType<typeof callerOf> {
   return callerOf(ctx, () => epoch === mobileCommands.epoch);
 }
 
-const mobileStartingAgents = new Map<string, { cancelled: boolean }>();
-function finishMobileStart(agentId: string, start: { cancelled: boolean }): void {
-  if (mobileStartingAgents.get(agentId) === start) mobileStartingAgents.delete(agentId);
-}
+const mobileStarts = new MobileAgentStarts({
+  isRunning: isAgentRunning,
+  executionMode: getAgentExecutionMode,
+  trustOf: (fingerprint) => { const peer = findPairedPeer(fingerprint); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); },
+  quickStarting(entry) {
+    setTrackedQuickAgent(entry.id, entry);
+    broadcastAndBuffer('agent:spawned', quickAgentWireFields(entry));
+  },
+  quickStarted(entry) {
+    broadcastToAllWindows(IPC.ANNEX.AGENT_SPAWNED, { ...quickAgentWireFields(entry), headless: getAgentExecutionMode(entry.id) === 'headless' });
+    broadcastSnapshotRefresh();
+  },
+  quickFailed(agentId) {
+    untrackQuickAgent(agentId);
+    broadcastSnapshotRefresh();
+  },
+  savedStarted(projectId, agentId) {
+    noteAgentActivity(agentId);
+    broadcastAndBuffer('agent:woken', { agentId, source: 'annex-mobile' });
+    broadcastAgentChange(projectId, agentId);
+  },
+});
 let pairingServer: http.Server | null = null;
 let pairingPort = 0;
 
@@ -6792,7 +6805,7 @@ async function handleMobileChatRoute(ctx: AnnexRouteContext, match: RegExpMatchA
       metadata: {
         version: 1, epoch, agentId, sessionId: sessionId ?? null,
         ...(deltaRequested && { delta, gap: !delta, ...(gapReason && { gapReason }), afterSeq }),
-        canStart: !!durable && !isAgentRunning(agentId) && !mobileStartingAgents.has(agentId) && !isDispatcherOffForStart(agentId),
+        canStart: !!durable && !isAgentRunning(agentId) && !mobileStarts.isStarting(agentId) && !isDispatcherOffForStart(agentId),
         currentSessionId: runtime?.kind === 'chat' ? runtime.getSessionId?.() ?? null : null, readOnly: !live,
         displayRunId: live && admittedDesktopRead ? admittedDisplayId ?? null : null,
         ...(historyBinding && { historyBinding: historyBinding.value }),
@@ -7113,7 +7126,7 @@ const handleMobileHandoffTargetsRoute = mobileHandoffReadRoute(true);
 
 /** A durable agent awake, or being woken from a phone; undefined while it sleeps. */
 function mobileLiveState(agentId: string): 'running' | 'starting' | undefined {
-  if (mobileStartingAgents.has(agentId)) return 'starting';
+  if (mobileStarts.isStarting(agentId)) return 'starting';
   return isAgentRunning(agentId) ? 'running' : undefined;
 }
 
@@ -7405,78 +7418,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
     if (!changed) broadcastSnapshotRefresh();
     return { projectId: project.id, finishedQuickAgents: finishedQuickAgentList(project.id) };
   }
-  if (command.type === 'agent.spawn') {
-    // A human quick run may use a registered parent's defaults/worktree, but
-    // neither an arbitrary cwd nor that parent's model authority is delegated.
-    const projectGeneration = projectStore.projectRegistryMutationState().generation;
-    const configGeneration = agentConfig.agentConfigGeneration();
-    const trust = () => { const peer = principal && findPairedPeer(principal); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
-    const originalTrust = trust();
-    let targetCurrent = () => true, accessCurrent = () => true;
-    let starting: { cancelled: boolean } | undefined;
-    const current = () => {
-      assertAuthorized();
-      const registry = projectStore.projectRegistryMutationState();
-      if (principal && (!originalTrust || trust() !== originalTrust)) throw new MobileControlError('authorization_revoked', 403);
-      if (registry.pending || registry.generation !== projectGeneration || agentConfig.agentConfigGeneration() !== configGeneration || !targetCurrent() || !accessCurrent()) throw new MobileControlError('selection_changed', 409);
-      if (starting?.cancelled) throw new MobileControlError('start_cancelled', 409, 'failed');
-    };
-    current();
-    const registered = await projectStore.peekProjectsChecked({ strict: true });
-    current();
-    if (!registered.readable) throw new MobileControlError('project_unavailable', 503);
-    const project = registered.projects.find(project => project.id === command.projectId);
-    if (!project) throw new MobileControlError('project_not_found', 404);
-    const projectWitness = captureReadOnlyProjectWitness(project);
-    targetCurrent = projectWitness.current;
-    let parent: Awaited<ReturnType<typeof resolveAgentConfigTarget>> | undefined;
-    if (command.parentAgentId !== undefined) {
-      try { parent = await resolveAgentConfigTarget(command.parentAgentId, project.path, { strict: true }); }
-      catch { throw new MobileControlError('parent_not_found', 404); /* telemetry-exempt: no other project/agent details in a refused selection. */ }
-      current();
-      if (parent.agent.id !== command.parentAgentId || parent.project.id !== project.id || parent.project.path !== project.path || isDisposedAgent(parent.agent)) throw new MobileControlError('parent_not_found', 404);
-      const parentWitness = captureReadOnlyAgentTargetWitness(parent);
-      targetCurrent = () => projectWitness.current() && parentWitness.current();
-    }
-    const provider = await resolveOrchestrator(project.path, command.orchestrator ?? parent?.agent.orchestrator ?? project.orchestrator);
-    current();
-    const orchestrator = provider.id;
-    const defaults = parent?.agent.quickAgentDefaults;
-    const hostDefault = getDefaultAccess();
-    const parentSetsAccess = defaults && (isAccessLevel(defaults.access) || defaults.freeAgentMode !== undefined);
-    const access = provider.getCapabilities().permissions !== true ? 'ask'
-      : command.access ?? (parentSetsAccess ? quickAgentAccess(parent!.agent, project.path) : hostDefault);
-    if (command.access !== undefined && (!accessLevelsFor(orchestrator).includes(command.access) || access !== command.access)) throw new MobileControlError('access_unavailable', 409);
-    if (command.access === undefined && !parentSetsAccess) accessCurrent = () => getDefaultAccess() === hostDefault;
-    const cwd = parent?.agent.worktreePath || project.path;
-    const model = command.model && command.model !== 'default' ? command.model : defaults?.defaultModel || command.model;
-    current();
-    const id = generateQuickAgentId(), name = generateQuickName();
-    const tracked: QuickAgentEntry = { id, name, kind: 'quick', status: 'starting', prompt: command.prompt,
-      model: model ?? null, orchestrator, freeAgentMode: legacyFreeAgentMode(access), parentAgentId: parent?.agent.id ?? null, projectId: project.id, spawnedAt: Date.now() };
-    setTrackedQuickAgent(id, tracked);
-    broadcastAndBuffer('agent:spawned', quickAgentWireFields(tracked));
-    starting = { cancelled: false };
-    mobileStartingAgents.set(id, starting);
-    try {
-      await spawnAgent({ agentId: id, projectPath: project.path, cwd, kind: 'quick', name,
-        mission: command.prompt, model, orchestrator, access, freeAgentMode: legacyFreeAgentMode(access), interactive: true,
-        ...(parent && { parentAgentId: parent.agent.id, systemPrompt: defaults?.systemPrompt }),
-        quickOwner: { kind: 'user' }, chain: [], beforeCreate: current });
-      if (starting.cancelled) {
-        await killAgent(id, project.path, orchestrator);
-        throw new MobileControlError('start_cancelled', 409, 'failed');
-      }
-      tracked.status = isAgentRunning(id) ? 'running' : 'sleeping';
-      broadcastToAllWindows(IPC.ANNEX.AGENT_SPAWNED, { ...quickAgentWireFields(tracked), headless: getAgentExecutionMode(id) === 'headless' });
-      broadcastSnapshotRefresh();
-      return { agentId: id, name, state: tracked.status, executionMode: getAgentExecutionMode(id) };
-    } catch (err) {
-      untrackQuickAgent(id);
-      broadcastSnapshotRefresh();
-      throw err;
-    } finally { finishMobileStart(id, starting); }
-  }
+  if (command.type === 'agent.spawn') return mobileStarts.quick(command, principal, assertAuthorized);
   if (command.type === 'agent.create') {
     const project = await findProjectById(command.projectId);
     if (!project) throw new MobileControlError('project_not_found', 404);
@@ -7544,8 +7486,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
   assertAuthorized();
   assertLocalTarget();
   if (command.type === 'agent.stop') {
-    const starting = mobileStartingAgents.get(command.agentId);
-    if (starting) starting.cancelled = true;
+    mobileStarts.cancel(command.agentId);
     if (command.waitForStopped) {
       return withAgentTransition(command.agentId, async () => {
         assertAuthorized();
@@ -7563,71 +7504,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
     return { agentId: command.agentId, stopRequested: true };
   }
   if (!info) throw new MobileControlError('agent_not_found', 404);
-  if (command.type === 'agent.start' && command.contractVersion === 2) assertManagedProviderPlatform();
-  if (isAgentRunning(command.agentId) || mobileStartingAgents.has(command.agentId)) throw new MobileControlError('agent_already_running');
-  const start = async () => {
-  const starting = { cancelled: false };
-  mobileStartingAgents.set(command.agentId, starting);
-  let verifiedNextWake: ReturnType<typeof providerNextWake> | null = null;
-  let createdIdentity: string | undefined;
-  let createdAt: string | undefined;
-  let selectedForStart: string | null = null;
-  const startReceipt = (completed: boolean) => {
-    let running: boolean | null = null;
-    let sameCreatedRuntime = false;
-    let appSessionId: string | undefined;
-    let nativeProviderSessionId: string | undefined;
-    try {
-      running = isAgentRunning(command.agentId);
-      sameCreatedRuntime = !!createdIdentity && ptyManager.processIdentity(command.agentId) === createdIdentity;
-      const runtime = sameCreatedRuntime ? getAgentRuntime(command.agentId) : undefined;
-      appSessionId = runtime?.getSessionId?.(); nativeProviderSessionId = runtime?.getNativeSessionId?.();
-    } catch { /* telemetry-exempt: observation failure stays unknown, never erases immutable creation evidence. */ }
-    return providerStartReceipt({ agentId: command.agentId, commandId: command.commandId, hostEpoch: command.epoch,
-      configured: verifiedNextWake, completed, created: !!createdIdentity, selectedProvider: selectedForStart,
-      running, sameCreatedRuntime, appSessionId, nativeProviderSessionId, createdAt, observedAt: new Date(Date.now()).toISOString() });
-  };
-  try {
-    const v2 = command.contractVersion === 2;
-    const admission = v2 ? await verifyProviderStartPreview(project.path, command.agentId, command.expectedProvider!, command.expectedState!, command.expectedNextWake!,
-      { key: `phone:provider-control-v2:${command.epoch}:${principal}`, assertAuthorized, assertCommitAuthorized: assertAuthorized })
-      : null;
-    const config = admission ? admission.config : command.expectedProvider !== undefined ? await agentConfig.getDurableConfig(project.path, command.agentId, { forLaunch: true }) : info.config;
-    if (!config || isDisposedAgent(config)) throw new MobileControlError('agent_not_found', 404);
-    if (command.expectedProvider !== undefined) {
-      if (command.resume && hasSessionCaptureFailure(command.agentId)) throw new MobileControlError('session_capture_failed');
-      const provider = await resolveOrchestrator(project.path, config.orchestrator);
-      if (provider.id !== command.expectedProvider) throw new MobileControlError('stale_state');
-      if (command.resume && (!command.expectedSessionId || command.expectedSessionId !== config.lastSessionId
-        || config.sessionHistory?.find((entry) => entry.sessionId === command.expectedSessionId)?.orchestrator !== provider.id)) {
-        throw new MobileControlError('resume_unverified');
-      }
-      assertAuthorized();
-    }
-    if (v2) { verifiedNextWake = providerNextWake(config, command.expectedProvider!); selectedForStart = command.expectedProvider!; }
-    const resume = command.resume === true && !!config.lastSessionId;
-    await spawnAgent({ agentId: config.id, projectPath: project.path, cwd: config.worktreePath || project.path,
-      kind: 'durable', mission: command.message, model: config.model, orchestrator: config.orchestrator,
-      freeAgentMode: config.freeAgentMode, resume, strictResume: command.expectedProvider !== undefined && resume, sessionId: resume ? config.lastSessionId : undefined,
-      ...(v2 && { strictManagedDelivery: true, beforeCreate: () => { assertAuthorized(); admission!.assertBeforeCreate(); }, onRuntimeCreated: (identity: string) => { createdIdentity = identity; createdAt = new Date(Date.now()).toISOString(); } }) });
-    if (starting.cancelled) {
-      await killAgent(command.agentId, project.path, config.orchestrator);
-      throw new MobileControlError('start_cancelled', 409, 'failed');
-    }
-    noteAgentActivity(config.id);
-    broadcastAndBuffer('agent:woken', { agentId: config.id, source: 'annex-mobile' });
-    broadcastAgentChange(project.id, config.id);
-    return { agentId: config.id, executionMode: getAgentExecutionMode(config.id), ...(v2 && { contract: startReceipt(true) }) };
-  } catch (err) {
-    if (!createdIdentity && err instanceof MobileControlError && err.code === 'managed_platform_unsupported') throw err;
-    if (command.contractVersion === 2) {
-      const code = err instanceof MobileControlError ? err.code : createdIdentity ? 'start_post_create_failed' : 'start_failed';
-      throw new MobileControlError(code, err instanceof MobileControlError ? err.statusCode : 409, createdIdentity ? 'failed' : 'rejected', undefined, { contract: startReceipt(false) });
-    }
-    throw err;
-  } finally { finishMobileStart(command.agentId, starting); }
-  };
-  return command.expectedProvider !== undefined ? withAgentTransition(command.agentId, start) : start();
+  return mobileStarts.saved(command, info, principal, assertAuthorized);
 }
 
 /**
@@ -10252,7 +10129,7 @@ export function stop(): void {
   mobileSessionPeers.clear();
   devicesChanged();
   // Starts already accepted may still be awaiting a driver; stop them on completion.
-  for (const starting of mobileStartingAgents.values()) starting.cancelled = true;
+  mobileStarts.cancelAll();
 
   flushPeerObservations();
   appLog('core:annex', 'info', 'Annex server stopped');
