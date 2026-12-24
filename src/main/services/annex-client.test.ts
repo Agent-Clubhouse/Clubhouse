@@ -5942,13 +5942,14 @@ describe('annex-client', () => {
       const fs = await import('fs');
       const path = await import('path');
       const source = fs.readFileSync(path.join(__dirname, 'annex-client.ts'), 'utf8');
+      const pairing = fs.readFileSync(path.join(__dirname, 'annex-pairing-client.ts'), 'utf8');
       // The client's transport (#4406): its direct request spreads the route's options, which the client pins.
       const transport = fs.readFileSync(path.join(__dirname, 'annex-request.ts'), 'utf8');
       const outboundCalls = (text: string) => {
         const isComment = (index: number) => /^\s*(\*|\/\/)/.test(text.slice(text.lastIndexOf('\n', index) + 1, index));
         return [...text.matchAll(/(https\.(get|request)|new WebSocket)\(/g)].filter((m) => !isComment(m.index!));
       };
-      for (const text of [source, transport]) {
+      for (const text of [source, pairing, transport]) {
         expect(text).not.toMatch(/rejectUnauthorized:\s*false/);
         expect(text).not.toMatch(/createTlsClientOptions/);
       }
@@ -5961,6 +5962,7 @@ describe('annex-client', () => {
         expect(text, name).not.toMatch(/^import (?!type )[^;]*from ['"](node:)?https?['"]/m);
         expect(text, name).not.toMatch(/rejectUnauthorized:\s*false/);
       }
+      expect(outboundCalls(pairing)).toEqual([]);
       const calls = outboundCalls(source);
       // Only the socket is left (#4406): every request is made in annex-request.ts. It is checked below.
       expect(calls.length).toBeGreaterThanOrEqual(1);
@@ -5972,7 +5974,7 @@ describe('annex-client', () => {
       for (const call of transportCalls) {
         expect(transport.slice(call.index!, call.index! + 200)).toMatch(/\.\.\.(route\.)?tlsOptions,/);
       }
-      // The pins handed to requestOverRoute and pinnedPost are checked in annex-client.ts only. A new caller elsewhere needs this check extended to its file.
+      // The pins handed to requestOverRoute and pinnedPost are checked in annex-client.ts and annex-pairing-client.ts only. A new caller elsewhere needs this check extended to its file.
       const callers: string[] = [];
       const walk = (dir: string) => {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -5982,14 +5984,16 @@ describe('annex-client', () => {
         }
       };
       walk(path.join(__dirname, '..'));
-      expect(callers.sort()).toEqual(['annex-client.ts', 'annex-request.ts']);
+      expect(callers.sort()).toEqual(['annex-client.ts', 'annex-pairing-client.ts', 'annex-request.ts']);
       const directRoutes = [...source.matchAll(/via: 'direct', host: [^}]*tlsOptions: ([^,}]+)/g)].map((m) => m[1].trim());
       expect(directRoutes.length).toBeGreaterThan(0);
       for (const value of directRoutes) expect(value).toMatch(/^(tlsOptions|pinnedTlsOptionsFor\()/);
-      const assignments = [...source.matchAll(/const tlsOptions = ([^;]+);/g)].map((m) => m[1]);
-      expect(assignments.length).toBeGreaterThan(0);
-      for (const value of assignments) expect(value).toMatch(/^(pinnedTlsOptionsFor|annexTls\.createPinnedTlsClientOptions)\(/);
-      expect(source).toMatch(/function pinnedJsonPost\(host: string, port: number, urlPath: string, tlsOptions: tls\.ConnectionOptions/);
+      for (const text of [source, pairing]) {
+        const assignments = [...text.matchAll(/const tlsOptions = ([^;]+);/g)].map((m) => m[1]);
+        expect(assignments.length).toBeGreaterThan(0);
+        for (const value of assignments) expect(value).toMatch(/^(pinnedTlsOptionsFor|annexTls\.createPinnedTlsClientOptions)\(/);
+      }
+      expect(pairing).toMatch(/function pinnedJsonPost\(host: string, port: number, urlPath: string, tlsOptions: tls\.ConnectionOptions/);
     });
   });
 
