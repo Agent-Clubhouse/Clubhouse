@@ -1,6 +1,6 @@
 import { providerSessionHistory } from '../../shared/providers/descriptors';
 import { readMobileChatStat } from './annex-chat-stat';
-import { ANNEX_CHAT_PARITY_LIMITS, createDefaultAnnexChatParityHost, validateChatParityAgentId, type ChatParityReply } from './annex-chat-parity';
+import { ANNEX_CHAT_PARITY_LIMITS, createDefaultAnnexChatParityHost, type ChatParityReply } from './annex-chat-parity';
 import { ChatFileAccessError, MAX_STAT_PATHS } from './agent-runtime/chat-files';
 import { ManagedPayloadStaging } from './managed-payload-staging';
 import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
@@ -164,7 +164,7 @@ import { onGrantRequestsChanged } from './grant-requests';
 import { getAppUpdateStatus, onAppUpdateChanged, checkAppUpdate, requestAppUpdate, cancelAppUpdate } from './app-update-request';
 import { APP_UPDATE_CHANGED_EVENT, APP_UPDATE_IDLE_WAIT_MS } from '../../shared/app-update';
 import { onDisposeRequestsChanged } from './helper-dispose-requests';
-import { MOBILE_ATTACHMENTS_CAPABILITY, MobileAttachmentService, MobileUploadError, isFileUploadContentType, isUploadContentType, readCappedBody } from './mobile-attachments';
+import { MOBILE_ATTACHMENTS_CAPABILITY, MobileAttachmentService, MobileUploadError, readCappedBody } from './mobile-attachments';
 import { sniffImage } from './agent-runtime/chat-attachments';
 
 import type Bonjour from 'bonjour-service';
@@ -233,6 +233,7 @@ import { gitEffectFence } from './annex-git-fence';
 import { resolveGitTarget, resolveConfinedWorktreeById, redactHomePath, GitTargetError, type GitTargetSelection, type WorktreeConfinementDeps } from './annex-git-target';
 import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
 import { readWorktrees, type GitReadReply } from './annex-git-read';
+import { createUploadRoutes } from './annex-upload-routes';
 import { answerGitRead, formatGitFailure, readGitByName, type GitReadName } from './annex-git-routes';
 import { shell, app } from 'electron';
 import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from './session-reader';
@@ -241,7 +242,7 @@ import { getAgentRuntime, isChatAgent, onChatEvent } from './agent-runtime';
 import { heldAgentIdentityKey } from './held-agent-identity';
 import { localMemberObservation } from './group-project-member-status';
 import { chatDetailedStatus } from '../../shared/chat-agent-status';
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, type ChatEvent, type ChatSessionState, type AgentRuntime } from '../../shared/chat';
+import { type ChatEvent, type ChatSessionState, type AgentRuntime } from '../../shared/chat';
 import { deliverWithRuntime } from './deliver-with-runtime';
 import { injectPtyText } from './agent-runtime/pty-input';
 import { AgentStoppingError } from './agent-runtime/agent-stopping';
@@ -7855,196 +7856,17 @@ async function handleAgentRuntimeRoute(ctx: AnnexRouteContext, match: RegExpMatc
   }
 }
 
-/**
- * The running chat agent an upload is for, resolved before its body is read. `check` refuses once it is no longer
- * exactly that runtime and registration, or `assertAllowed` does; it is synchronous, so staging runs it inside its own
- * awaits. `close` lets go of the registration.
- */
-async function uploadTarget(agentId: string, images: boolean, assertAllowed: () => void, assertWhileResolving: () => void): Promise<{ check: () => void; close: () => Promise<void> | undefined }> {
-  const projectGeneration = projectStore.projectRegistryMutationState().generation;
-  const info = await findMobileAgent(agentId);
-  assertWhileResolving();
-  const quick = trackedQuickAgents.get(agentId);
-  if ((!info || isDisposedAgent(info.config)) && !quick) throw new MobileUploadError('agent_not_found', 404);
-  const runtime = getAgentRuntime(agentId);
-  const assertTakesUpload = () => {
-    if (!runtime || runtime.kind !== 'chat' || getAgentRuntime(agentId) !== runtime || !runtime.isRunning()) throw new MobileUploadError('not_chat', 409);
-    if (images && runtime.getCapabilities?.()?.images !== true) throw new MobileUploadError('images_not_supported', 409);
-  };
-  assertTakesUpload();
-  const registration = info && !isDisposedAgent(info.config) ? { project: info.project, createdAt: info.config.createdAt } : undefined;
-  let lease: agentConfig.DurableRegistrationLease | null = null;
-  const sameAgent = (): boolean => {
-    if (!registration) return !!quick && trackedQuickAgents.get(agentId) === quick;
-    const projects = projectStore.projectRegistryMutationState();
-    if (projects.pending || projects.generation !== projectGeneration) return false;
-    if (!isDispatcherProjectId(registration.project.id)) return !!lease?.isCurrent();
-    const current = activeDispatcher(agentId)?.config;
-    return !!current && !isDisposedAgent(current) && current.createdAt === registration.createdAt;
-  };
-  if (registration && !isDispatcherProjectId(registration.project.id)) {
-    lease = await agentConfig.readDurableRegistrationLease(registration.project.path, agentId, registration.createdAt);
-    try { assertWhileResolving(); } catch (error) { await lease?.close(); throw error; }
-    if (!lease) throw new MobileUploadError('agent_not_found', 404);
-  }
-  return {
-    check: () => {
-      assertAllowed();
-      assertTakesUpload();
-      if (!sameAgent()) throw new MobileUploadError('agent_not_found', 404);
-    },
-    close: () => lease?.close(),
-  };
-}
-
-/** Refuses an upload whose body, of at most `maxBytes`, may still be on its way. */
-function refuseUpload(ctx: AnnexRouteContext, maxBytes: number, bodyRead: boolean, status: number, error: string, retryAfterMs?: number): void {
-  if (ctx.res.destroyed || ctx.res.writableEnded) return;
-  if (retryAfterMs !== undefined) ctx.res.setHeader('Retry-After', String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
-  if (!bodyRead) {
-    // Discard a body within the cap so the client reads this answer. A bigger one is
-    // drained up to a bound while the answer goes out, then the connection closes.
-    const declared = Number(ctx.req.headers['content-length']);
-    if (Number.isFinite(declared) && declared <= maxBytes && status !== 413) ctx.req.resume();
-    else { sendJsonAndDrain(ctx.req, ctx.res, status, { version: 1, error }); return; }
-  }
-  sendJson(ctx.res, status, { version: 1, error });
-}
-
-/**
- * A phone uploads one image (raw bytes, image/* or application/octet-stream)
- * for a chat agent that takes images; chat.send then names it in
- * `attachmentIds` (#2453). Pinned mTLS like /mobile/commands, its own body
- * cap (the 1 MB readBody cap stays for everything else), and per-peer limits.
- */
-async function handleMobileAttachmentRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const principal = ctx.mobilePrincipal;
-  if (!principal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
-  const epoch = mobileCommands.epoch;
-  const authorized = () => mobileCommands.epoch === epoch && stillAuthorized(ctx.principal, authorizerDeps);
-  let target: Awaited<ReturnType<typeof uploadTarget>> | null = null;
-  let bodyRead = false;
-  const refuse = (status: number, error: string, retryAfterMs?: number) => refuseUpload(ctx, CHAT_IMAGE_MAX_BYTES, bodyRead, status, error, retryAfterMs);
-  try {
-    const agentId = decodeURIComponent(match[1]);
-    if (!isUploadContentType(ctx.req.headers['content-type'])) { refuse(415, 'unsupported_media_type'); return; }
-    mobileAttachments.checkLimits(principal, Math.min(Number(ctx.req.headers['content-length']) || 0, CHAT_IMAGE_MAX_BYTES));
-    target = await uploadTarget(agentId, true, () => {
-      if (!authorized() || ctx.principal?.via === 'reverse' && !reverseRequestLive(ctx.req)) throw new MobileUploadError('authorization_revoked', 403);
-    }, () => undefined);
-    const body = await readCappedBody(ctx.req, CHAT_IMAGE_MAX_BYTES);
-    bodyRead = true;
-    // A peer can be revoked while its body is streaming.
-    if (!authorized()) { refuse(403, 'authorization_revoked'); return; }
-    const result = await mobileAttachments.upload(principal, agentId, body, target.check);
-    try { target.check(); } catch (error) { await mobileAttachments.discard(principal, agentId, result.attachmentId); throw error; }
-    sendJson(ctx.res, 200, result);
-  } catch (err) {
-    // telemetry-exempt: bounded upload errors go to the caller; image bytes are never logged.
-    if (err instanceof MobileUploadError) refuse(err.statusCode, err.code, err.retryAfterMs);
-    else refuse(400, 'upload_failed');
-  } finally {
-    await target?.close();
-  }
-}
-
-const ATTACHMENT_NAME_HEADER = 'x-clubhouse-attachment-name';
-const MAX_ATTACHMENT_NAME_HEADER_BYTES = 512;
-
-function parseAttachmentNameHeader(raw: string | string[] | undefined): { ok: true; name?: string } | { ok: false } {
-  if (raw === undefined) return { ok: true };
-  if (Array.isArray(raw) || raw.length === 0 || raw.length > MAX_ATTACHMENT_NAME_HEADER_BYTES || /[\0\r\n]/.test(raw)) {
-    return { ok: false };
-  }
-  try {
-    const decoded = decodeURIComponent(raw);
-    if (!decoded || decoded.includes('\0')) return { ok: false };
-    return { ok: true, name: decoded };
-  } catch {
-    // telemetry-exempt: malformed header encoding returns 400 invalid_header.
-    return { ok: false };
-  }
-}
-
-/**
- * Paired-controller file attachment staging (#4668):
- * POST /api/v1/mobile/agents/:id/file-attachments.
- *
- * Behind pinned mTLS + `controlsThisMachine` + `withSettingsSurface`.
- * Matches local staging's content acceptance (0 bytes up to CHAT_FILE_MAX_BYTES = 20 MB),
- * shares the 20/min and 256 MB/day host-disk bound with image uploads, generates a
- * host-owned random UUID filename with a sanitized allowlisted extension (falling back
- * to `.bin`) stored 0600 inside `attachmentsDir(agentId)`, and rechecks authorization
- * AT COMMIT (immediately before the atomic rename; returning 409 `{committed:true}`
- * if revoked or failing after commit).
- */
-async function handleMobileFileAttachmentRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (!ctx.res.destroyed && !ctx.res.writableEnded) ctx.res.setHeader('Cache-Control', 'no-store');
-  if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const replyJson = (status: number, body: unknown) => {
-    if (ctx.res.destroyed || ctx.res.writableEnded) return;
-    sendJson(ctx.res, status, body);
-  };
-  const caller = callerOf(ctx), { principal } = caller, authorized = caller.waiting;
-  const peer = findPairedPeer(principal.fingerprint);
-  if (!peer) {
-    if (!ctx.res.destroyed && !ctx.res.writableEnded) sendJsonAndDrain(ctx.req, ctx.res, 403, { version: 1, error: 'peer_role_not_allowed' });
-    return;
-  }
-  let target: Awaited<ReturnType<typeof uploadTarget>> | null = null;
-  let bodyRead = false;
-  let committed = false;
-  const refuse = (status: number, error: string, retryAfterMs?: number) => refuseUpload(ctx, CHAT_FILE_MAX_BYTES, bodyRead, status, error, retryAfterMs);
-  const assertAllowed = () => { if (!authorized()) throw new MobileUploadError('authorization_revoked', 403); };
-  try {
-    const query = new URL(ctx.url, 'http://localhost').searchParams;
-    if ([...query.keys()].length > 0) { refuse(400, 'invalid_query'); return; }
-    const agentId = validateChatParityAgentId(match[1]);
-    if (!agentId) { refuse(400, 'invalid_id'); return; }
-    if (!isFileUploadContentType(ctx.req.headers['content-type'])) { refuse(415, 'unsupported_media_type'); return; }
-    const nameHeader = parseAttachmentNameHeader(ctx.req.headers[ATTACHMENT_NAME_HEADER]);
-    if (!nameHeader.ok) { refuse(400, 'invalid_header'); return; }
-    const declared = Number(ctx.req.headers['content-length']);
-    if (Number.isFinite(declared) && declared > CHAT_FILE_MAX_BYTES) { refuse(413, 'too_large'); return; }
-    mobileAttachments.checkLimits(principal.fingerprint, Math.min(Number.isFinite(declared) && declared > 0 ? declared : 0, CHAT_FILE_MAX_BYTES));
-    target = await uploadTarget(agentId, false, assertAllowed, assertAllowed);
-    const body = await readCappedBody(ctx.req, CHAT_FILE_MAX_BYTES);
-    bodyRead = true;
-    if (!authorized()) { refuse(403, 'authorization_revoked'); return; }
-    const uploadOpts = {
-      ...(nameHeader.name !== undefined && { name: nameHeader.name }),
-      commit: { beforeCommit: target.check, onCommitted: () => { committed = true; } },
-    };
-    const result = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
-      mobileAttachments.uploadFile(principal.fingerprint, agentId, body, uploadOpts),
-    );
-    if (!authorized()) {
-      if (committed) { replyJson(409, { version: 1, error: 'authorization_revoked', committed: true }); return; }
-      replyJson(403, { version: 1, error: 'authorization_revoked' });
-      return;
-    }
-    if (Buffer.byteLength(JSON.stringify(result), 'utf8') > ANNEX_CHAT_PARITY_LIMITS.maxResponseBytes) {
-      replyJson(500, { version: 1, error: 'response_too_large', ...(committed ? { committed: true } : {}) });
-      return;
-    }
-    replyJson(200, result);
-  } catch (err) {
-    // telemetry-exempt: bounded upload errors only; never log file paths or bytes.
-    if (committed) {
-      if (!authorized() || (err instanceof MobileUploadError && err.code === 'authorization_revoked')) {
-        replyJson(409, { version: 1, error: 'authorization_revoked', committed: true });
-        return;
-      }
-      replyJson(409, { version: 1, error: 'upload_failed', committed: true });
-      return;
-    }
-    if (err instanceof MobileUploadError) refuse(err.statusCode, err.code, err.retryAfterMs);
-    else if (!authorized()) refuse(403, 'authorization_revoked');
-    else refuse(500, 'upload_failed');
-  } finally {
-    await target?.close();
-  }
-}
+const uploadRoutes = createUploadRoutes({
+  attachments: mobileAttachments,
+  callerOf: (ctx) => callerOf(ctx),
+  serverRun: () => mobileCommands.epoch,
+  controls: (principal) => stillAuthorized(principal, authorizerDeps),
+  requestLive: reverseRequestLive,
+  findAgent: findMobileAgent,
+  quickAgent: (agentId) => trackedQuickAgents.get(agentId),
+  findPeer: findPairedPeer,
+  surfaceOf: controllerSurface,
+});
 
 let fileWatchHost: RemoteFileWatches | undefined;
 function getFileWatchHost(): RemoteFileWatches {
@@ -8247,8 +8069,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?#]+)\/handoff-policy$/, handler: (ctx, match) => handleHandoffPolicyRoute(ctx, 'read', match) },
   { method: 'POST', pattern: /^\/api\/v1\/project-handoff-policy\/operations$/, handler: (ctx, match) => handleHandoffPolicyRoute(ctx, 'submit', match) },
   { method: 'GET', pattern: /^\/api\/v1\/project-handoff-policy\/operations\/([^/?#]+)\/([^/?#]+)$/, handler: (ctx, match) => handleHandoffPolicyRoute(ctx, 'status', match) },
-  { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/attachments$/, handler: handleMobileAttachmentRoute },
-  { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/file-attachments(\?.*)?$/, handler: handleMobileFileAttachmentRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/attachments$/, handler: uploadRoutes.image },
+  { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/file-attachments(\?.*)?$/, handler: uploadRoutes.file },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/attachments\/([^/?]+)(\?.*)?$/, handler: handleSentFileRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/stat(\?.*)?$/, handler: handleMobileStatRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/run-transcript(\?.*)?$/, handler: handleRunTranscriptRoute },
