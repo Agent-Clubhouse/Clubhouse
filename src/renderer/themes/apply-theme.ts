@@ -30,12 +30,13 @@ const HLJS_KEYS = [
   'tag', 'attribute', 'symbol', 'meta', 'addition', 'deletion', 'property', 'punctuation',
 ] as const satisfies readonly (keyof HljsColors)[];
 
-/** The color variables a theme sets, as space-separated RGB channels. The mascot brand tints (#2019) are optional. */
+/** The color variables a theme sets, as space-separated RGB channels. Chat emphasis and the mascot brand tints (#2019) are optional. */
 function colorVars({ colors }: ThemeDefinition): Record<string, string | undefined> {
   const hexes: Record<string, string | undefined> = {
     ...Object.fromEntries(COLOR_KEYS.map((key) => [`--ctp-${key}`, colors[key]])),
     // Text on accent-filled buttons and tiles (#3086).
     '--ctp-on-accent': onAccentColor(colors),
+    '--ctp-emphasis': colors.emphasis,
     '--brand-claude': colors.brandClaude,
     '--brand-claude-ink': colors.brandClaudeInk,
     '--brand-copilot': colors.brandCopilot,
@@ -109,7 +110,8 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
 
 /** Generate CSS variable overrides as a style object for scoped theme application (zones). */
 export function themeToStyleVars(theme: ThemeDefinition): Record<string, string> {
-  // A zone's own text color, so Codex flips with the zone's theme.
-  const vars = { ...colorVars(theme), '--brand-codex': hexToRgbChannels(theme.colors.brandCodex ?? theme.colors.text) };
+  const { text, brandCodex, emphasis } = theme.colors;
+  // The defaults that follow the text color use the zone's own, not the app theme's.
+  const vars = { ...colorVars(theme), '--brand-codex': hexToRgbChannels(brandCodex ?? text), '--ctp-emphasis': hexToRgbChannels(emphasis ?? text) };
   return Object.fromEntries(Object.entries(vars).filter((entry): entry is [string, string] => entry[1] !== undefined));
 }

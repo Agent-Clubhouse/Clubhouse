@@ -496,6 +496,7 @@
           "accent2": "#74c7ec",
           "base": "#1e1e2e",
           "crust": "#11111b",
+          "emphasis": "#fab387",
           "error": "#f38ba8",
           "info": "#89b4fa",
           "link": "#89b4fa",

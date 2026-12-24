@@ -181,3 +181,40 @@ describe('the finished message', () => {
     expect(view.container.innerHTML).toBe('<div class="chat-markdown "><p>One</p>\n<p>Two</p>\n</div>');
   });
 });
+
+describe('labels and callouts', () => {
+  const text = '**Changed**\n\n- **Packed Smart:** done in #5\n- plain **bold**\n\n**Needs you:** approve it.\n\nThis **Needs you:** is not one.';
+  const tagged = (container: HTMLElement) => ['.chat-section-label', '.chat-lead-in', '.chat-needs-you']
+    .map((selector) => [...container.querySelectorAll(selector)].map((el) => el.textContent));
+  const expected = [['Changed'], ['Changed', 'Packed Smart:', 'Needs you:'], ['Needs you: approve it.']];
+
+  it('are tagged while streaming, as each block completes, and in the finished message', async () => {
+    await setRich(true);
+    const message = stream('**Changed**\n\n- **Packed Sm');
+    expect(tagged(message.container)).toEqual([['Changed'], ['Changed'], []]);
+    message.to(text);
+    expect(blocksIn(message.container).length).toBeGreaterThan(1);
+    expect(tagged(message.container)).toEqual(expected);
+    message.finish();
+    expect(blocksIn(message.container)).toEqual([]);
+    expect(tagged(message.container)).toEqual(expected);
+  });
+
+  it.each([true, false])('stay when the repo resolves and the links are made again (streaming %s)', async (streaming) => {
+    await setRich(true);
+    resetGithubRefClient();
+    window.clubhouse.git.githubRepo = vi.fn(async () => 'me/proj');
+    useAgentStore.setState({ agents: { a1: { id: 'a1', projectId: 'p1', name: 'a', kind: 'durable', status: 'running', color: 'indigo' } as never } });
+    useProjectStore.setState({ projects: [{ id: 'p1', name: 'proj', path: '/repo' } as never] });
+    const { container } = render(<RichLinkProvider agentId="a1"><Markdown text={text} streaming={streaming} /></RichLinkProvider>);
+    await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+    expect(container.querySelector('a[data-gh-token]')?.getAttribute('href')).toBe('https://github.com/me/proj/issues/5');
+    expect(tagged(container)).toEqual(expected);
+  });
+
+  it.each([true, false])('are left alone with rich content off (streaming %s)', (streaming) => {
+    const { container } = render(<Markdown text={text} streaming={streaming} />);
+    expect(container.querySelectorAll('strong')).toHaveLength(5);
+    expect(tagged(container)).toEqual([[], [], []]);
+  });
+});
