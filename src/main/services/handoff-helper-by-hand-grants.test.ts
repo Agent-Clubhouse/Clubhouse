@@ -11,7 +11,7 @@ import type { HandoffByHandApproval } from './handoff-by-hand';
 const userData = vi.hoisted(() => ({ dir: '' }));
 vi.mock('electron', async (original) => {
   const actual = await original<typeof import('electron')>();
-  return { ...actual, app: { ...actual.app, getPath: (name: string) => (name === 'userData' && userData.dir ? userData.dir : actual.app.getPath(name)) } };
+  return { ...actual, app: { ...actual.app, getPath: (name: Parameters<typeof actual.app.getPath>[0]) => (name === 'userData' && userData.dir ? userData.dir : actual.app.getPath(name)) } };
 });
 const state = vi.hoisted(() => ({ template: [] as unknown[], build: vi.fn(), bootstrap: vi.fn() }));
 vi.mock('./read-only-agent-target-witness', () => ({ captureReadOnlyProjectWitness: () => ({ current: () => true }) }));

@@ -1897,7 +1897,8 @@ describe('the project and agent a call names are the ones its permission was che
   it('keeps an approved creation on the project the person was shown, and creates once', async () => {
     const createDurable = vi.spyOn(setupAgentConfig, 'createDurable');
     grantMock.granted = false;
-    await updateAgentGrantChanges('dispatcher', () => ({ changes: [{ action: 'agent.create', target: { kind: 'any' }, mode: 'ask' }] }));
+    // The Dispatcher's own row for creating agents. An Ask first on `any` would leave that row's Allow, which wins.
+    await updateAgentGrantChanges('dispatcher', () => ({ changes: [{ action: 'agent.create', target: { kind: 'project', project: 'any' }, mode: 'ask' }] }));
     try {
       registry([{ id: 'p1', name: 'Shared', path: '/first' }, { id: 'p2', name: 'Other', path: '/second' }], {});
       const args = { project: 'Shared', name: 'fresh' };
