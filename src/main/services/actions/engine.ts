@@ -49,30 +49,13 @@ import {
 import { parseAgentAddress } from '../../../shared/agent-address';
 import type { AppEvent } from '../app-event-bus';
 import { deadlineTimer } from '../timing';
-import type {
-  EngineDeps,
-  EngineObservation,
-  EngineState,
-  ObservationBody,
-  PersistedWait,
-  RunReasonCode,
-  StallDeliverySummary,
-  StallPendingSummary,
-} from './engine-ports';
+import { AgentActivity } from './agent-activity';
+import type { EngineDeps, EngineObservation, EngineState, ObservationBody, PersistedWait, RunReasonCode } from './engine-ports';
 import { agentSubject, delayMsOf, matchesSource, occurrenceDetail, occurrencesFor, recheckFields, type Occurrence } from './event-occurrences';
 import { ReadRights } from './read-rights';
 import type { ActionQueueSettlement, ActionQueueSettlementMeta } from '../../../shared/chat';
-import { scrubInteractionText, scrubStructuredDetail } from '../agent-runtime/pending-interaction-summary';
 
 export type * from './engine-ports';
-
-// actionMessage applies its tighter 1700-character envelope.
-const MAX_ALERT_SUMMARY_CHARS = 2000;
-function stallText(text: string, limit: number, structured = false): string {
-  const scrub = structured ? scrubStructuredDetail : scrubInteractionText;
-  const clean = scrub(text).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ');
-  return clean.length <= limit ? clean : `${clean.slice(0, limit - 12)}…[truncated]`;
-}
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
@@ -169,19 +152,6 @@ export class ActionsEngine {
   private suspendedAt: number | null = null;
   /** Actions with a run going, and what waits behind it. */
   private running = new Map<string, QueuedRun[]>();
-  /** When each agent last started a turn, for the idle re-check. */
-  private lastTurnStart = new Map<string, number>();
-  /**
-   * This session's awake/asleep state per agent and online/offline state per device, and since when
-   * (#5501). Unknown after a relaunch, so the first report then restarts a wait, as before.
-   */
-  private stateSince = new Map<string, { value: string; at: number }>();
-  /** When each agent's last turn ended in this session: with lastTurnStart, whether it is idle now (#5504). */
-  private lastTurnEnd = new Map<string, number>();
-  private lastAgentEvent = new Map<string, string>();
-  /** Includes repo-owner commits for the opt-in trigger, without changing existing idle summaries. */
-  private lastNoProgressEvent = new Map<string, string>();
-  private waitingSummaries = new Map<string, StallPendingSummary>();
   private stallDeliveries = new WeakMap<ActionRunTrigger, { agentId: string; summary: string }>();
   /** Live-only fixed windows. Ordinary events are never replayed after relaunch. */
   private turnBatches = new Map<string, EventBatch>();
@@ -194,10 +164,14 @@ export class ActionsEngine {
   private fullWrites = 0;
 
   private readonly reads: ReadRights;
+  private readonly activity: AgentActivity;
 
   constructor(private readonly deps: EngineDeps) {
     this.reads = new ReadRights({
       facts: deps.facts, rights: deps.rights, action: (id) => this.actions.get(id), subscriberOf: (owner) => this.subscriberOf(owner),
+    });
+    this.activity = new AgentActivity({
+      facts: deps.facts, now: () => this.now(), started: () => this.started, canReadAgent: (owner, agentId) => this.reads.canReadAgent(owner, agentId),
     });
     this.timer = deadlineTimer(() => {
       if (this.suspendedAt !== null) this.resume();
@@ -277,8 +251,7 @@ export class ActionsEngine {
     this.started = false;
     this.turnBatches.clear();
     this.branchChecks.clear();
-    this.waitingSummaries.clear();
-    this.lastAgentEvent.clear();
+    this.activity.clear();
     for (const id of this.running.keys()) {
       this.cancelQueued(id, 'shutdown', 'Clubhouse closed before it started');
     }
@@ -332,7 +305,7 @@ export class ActionsEngine {
         // Re-check even waits whose deadline is still ahead: a cleared condition ends on wake.
         // Unknown device presence is not evidence of a change (the usual finishWait rule).
         if (!(wait.device && this.deps.facts.deviceOnline?.(wait.device.id) === undefined)
-          && !this.conditionHolds(action, wait)) {
+          && !this.activity.conditionHolds(action, wait)) {
           this.settleWait(wait, false);
           continue;
         }
@@ -901,26 +874,8 @@ export class ActionsEngine {
       this.saveState();
       this.armTimer();
     }
-    this.noteState(event);
-    if ('agentId' in event && typeof event.agentId === 'string') {
-      this.lastAgentEvent.set(event.agentId, event.type);
-      this.lastNoProgressEvent.set(event.agentId, event.type);
-      if (event.type === 'agent.waiting') {
-        this.waitingSummaries.set(event.agentId, {
-          ...(event.pendingQuestion && { pendingQuestion: event.pendingQuestion }),
-          ...(event.pendingPermission && { pendingPermission: event.pendingPermission }),
-        });
-      } else if (event.type === 'turn.started' || event.type === 'turn.ended' || event.type === 'agent.asleep' || event.type === 'agent.deleted') {
-        this.waitingSummaries.delete(event.agentId);
-      }
-    }
-    if (event.type === 'git.commit') {
-      const agentId = event.agentId ?? this.deps.facts.repoOwner(event.repoPath).agentId;
-      if (agentId) this.lastNoProgressEvent.set(agentId, event.type);
-    }
-    if (event.type === 'turn.ended') this.lastTurnEnd.set(event.agentId, event.at);
+    this.activity.note(event);
     if (event.type === 'turn.started') {
-      this.lastTurnStart.set(event.agentId, event.at);
       // A new turn cancels an idle wait quietly; the next turn end starts it again.
       this.dropWaitsWhere((w) => w.agentId === event.agentId && this.waitsFor(w.actionId, 'agent.idle'), true);
     }
@@ -1016,48 +971,6 @@ export class ActionsEngine {
     return trigger?.kind === 'event' && trigger.event === event;
   }
 
-  private noteState(event: AppEvent): void {
-    const next = event.type === 'agent.awake' || event.type === 'agent.asleep' ? { key: `agent:${event.agentId}`, value: event.type }
-      : event.type === 'device.online' || event.type === 'device.offline' ? { key: `device:${event.device.id}`, value: event.type }
-        : undefined;
-    if (next && this.stateSince.get(next.key)?.value !== next.value) this.stateSince.set(next.key, { value: next.value, at: this.now() });
-  }
-
-  /**
-   * A repeated report of a state that has held since its wait began keeps the first deadline, so
-   * repeats can't postpone the run (#5501). Event-like kinds (turns, errors, posts, git, app and
-   * project events) restart the wait on each one, as a trailing debounce. No-progress waits keep
-   * the first deadline on turn starts and repeated wakes; only finished turns and commits reset it.
-   */
-  private keepsFirstDeadline(action: Action, wait: PersistedWait, occ: Occurrence): boolean {
-    if (action.trigger.kind !== 'event') return false;
-    const kind = action.trigger.event;
-    const heldSince = (key: string, value: string) => {
-      const since = this.stateSince.get(key);
-      return !!since && since.value === value && since.at <= wait.startedAt;
-    };
-    switch (kind) {
-      case 'agent.message_queued':
-        return true;
-      case 'agent.no_progress':
-        return !occ.progress && this.conditionHolds(action, wait);
-      // A new turn already drops an idle wait. Nothing reports the end of a wait on you, so its
-      // current state decides.
-      case 'agent.idle':
-      case 'agent.waiting':
-        return this.conditionHolds(action, wait);
-      case 'agent.slept':
-      case 'agent.woke':
-        return !!wait.agentId && heldSince(`agent:${wait.agentId}`, kind === 'agent.slept' ? 'agent.asleep' : 'agent.awake')
-          && this.conditionHolds(action, wait);
-      case 'device.online':
-      case 'device.offline':
-        return !!wait.device && heldSince(`device:${wait.device.id}`, kind) && this.conditionHolds(action, wait);
-      default:
-        return false;
-    }
-  }
-
   private onMatch(action: Action, trigger: EventTrigger, occ: Occurrence, chain: string[]): void {
     const machine = occ.agentId ? parseAgentAddress(occ.agentId).machine : undefined;
     if (machine && (this.state.offlineDevices?.[machine] || this.deps.facts.deviceOnline?.(machine) === false)) return;
@@ -1095,7 +1008,7 @@ export class ActionsEngine {
     }
     const now = this.now();
     const existing = this.state.waits.find((w) => w.actionId === action.id && w.agentId === occ.agentId && w.messageId === occ.messageId && w.device?.id === occ.device?.id);
-    if (existing && (existing.pausedAt !== undefined || this.keepsFirstDeadline(action, existing, occ))) return;
+    if (existing && (existing.pausedAt !== undefined || this.activity.keepsFirstDeadline(action, existing, occ))) return;
     const wait: PersistedWait = {
       actionId: action.id,
       ...(trigger.event === 'agent.deleted' && occ.deletionWitness && { deletionWitness: { ...occ.deletionWitness } }),
@@ -1185,73 +1098,6 @@ export class ActionsEngine {
     }, chain);
   }
 
-  /**
-   * Whether a delayed trigger's condition still holds when its wait ends. Every
-   * event kind is listed, so a new one has to choose. The rest fire on what
-   * happened. Group membership and project add or remove are checked against
-   * what the wait recorded (#5627); a branch switch is read from git, outside
-   * this synchronous check (see finishWait). A quiet board needs no check: a new
-   * post restarts its wait.
-   */
-  private conditionHolds(action: Action, wait: PersistedWait): boolean {
-    if (action.trigger.kind !== 'event') return false;
-    const f = this.deps.facts;
-    const agentId = wait.agentId;
-    const kind = action.trigger.event;
-    switch (kind) {
-      case 'device.online': return !!wait.device && f.deviceOnline?.(wait.device.id) === true;
-      case 'device.offline': return !!wait.device && f.deviceOnline?.(wait.device.id) === false;
-      case 'agent.message_queued': return !!agentId && !!wait.messageId && f.agentExists(agentId)
-        && f.isMessageStillQueued?.(agentId, wait.messageId) === true;
-      case 'agent.no_progress': return !!agentId && f.agentExists(agentId) && f.isRunning(agentId);
-      case 'agent.slept':
-      case 'agent.woke':
-      case 'agent.waiting': return !!agentId && this.agentStateHoldsNow(kind, agentId);
-      // Still idle: no newer turn, and running or asleep only because it was idle (an automatic idle
-      // sleep keeps e.g. the Dispatcher's idle upkeep). A Stop, another agent's sleep, a crash, an
-      // exit or a deletion ends it; so does a sleep whose reason isn't known, as after a restart (#5506).
-      case 'agent.idle': return !!agentId && f.agentExists(agentId)
-        && (!parseAgentAddress(agentId).machine || f.remoteIdle?.(agentId) === true)
-        && (this.lastTurnStart.get(agentId) ?? 0) <= wait.startedAt
-        && (f.isRunning(agentId) || f.sleepReason?.(agentId) === 'idle');
-      case 'agent.created': return !!agentId && f.agentExists(agentId);
-      case 'agent.deleted': return !!agentId && !f.agentExists(agentId);
-      case 'agent.turn_ended':
-      case 'agent.turn_failed':
-      case 'agent.error':
-      case 'agent.compacted':
-      case 'agent.quick_finished':
-      case 'helper.finished':
-      case 'group_project.message_posted':
-      case 'group_project.board_idle':
-      case 'git.commit':
-      case 'git.branch_switched':
-      case 'git.remote_updated':
-      case 'app.started':
-      case 'app.returned':
-        return true;
-      // Still a member after a join, still gone after a leave. A wait saved before #5627 names no
-      // member, and a membership that can't be told now is no evidence it changed: both fire.
-      case 'group_project.member_joined':
-      case 'group_project.member_left': {
-        if (!wait.groupProjectId || !wait.memberAddress) return true;
-        const member = f.isGroupMember?.(wait.groupProjectId, wait.memberAddress);
-        return member === undefined || member === (kind === 'group_project.member_joined');
-      }
-      // Still listed after an add; after a remove, neither the project nor its folder is back
-      // (adding the folder again makes a new project id). Older waits name no project and fire.
-      case 'project.added':
-      case 'project.removed': {
-        if (!wait.projectId || !f.projectExists) return true;
-        if (kind === 'project.added') return f.projectExists(wait.projectId);
-        return !f.projectExists(wait.projectId) && !(wait.projectPath && f.projectIdForPath(wait.projectPath));
-      }
-    }
-    // Without strictNullChecks a missing case would fall through unnoticed; this makes it a type error.
-    const unhandled: never = kind;
-    return unhandled;
-  }
-
   private finishWait(wait: PersistedWait, atLaunch = false): void {
     this.syncRemoteWaits();
     if (wait.pausedAt !== undefined) return;
@@ -1327,7 +1173,7 @@ export class ActionsEngine {
       this.fire(action, trigger, wait.chain); // Records only a redacted rights refusal.
       return;
     }
-    if (!branchHolds || !this.conditionHolds(action, wait)) {
+    if (!branchHolds || !this.activity.conditionHolds(action, wait)) {
       if (atLaunch || this.waitsFor(action.id, 'agent.no_progress')) {
         this.observe(action, { type: 'wait', what: 'dropped', ...(action.trigger.kind === 'event' && { event: action.trigger.event }) });
         return;
@@ -1339,45 +1185,10 @@ export class ActionsEngine {
     }
     this.observe(action, { type: 'wait', what: 'fired', ...(action.trigger.kind === 'event' && { event: action.trigger.event }) });
     if (wait.agentId && action.trigger.kind === 'event' && (action.trigger.event === 'agent.idle' || action.trigger.event === 'agent.no_progress' || action.trigger.event === 'agent.waiting')) {
-      const delay = delayMsOf(action.trigger);
-      // #5505 moves dueAt across sleep while startedAt stays fixed. Recover active elapsed
-      // from the remaining countdown, including ordinary timer lateness, without saved fields.
-      const quietMs = Math.max(0, delay + this.now() - wait.dueAt);
-      const id = stallText(wait.agentId, 200);
-      const name = this.deps.facts.agentName(wait.agentId);
-      const who = name ? `${stallText(name, 200)} (${id})` : id;
-      const context = action.trigger.event === 'agent.waiting' ? 'waiting on user input or permission' : action.trigger.event === 'agent.no_progress' ? 'no progress' : 'idle';
-      const last = (action.trigger.event === 'agent.no_progress' ? this.lastNoProgressEvent : this.lastAgentEvent).get(wait.agentId);
-      const summary = `${who} has been quiet for ${Math.floor(quietMs / 60_000)}m (${context}; trigger: ${action.trigger.event}).${last ? ` Last observed: ${last}.` : ''}`;
+      const summary = this.activity.quietSummary(wait.agentId, action.trigger, wait.dueAt);
       this.stallDeliveries.set(trigger, { agentId: wait.agentId, summary });
     }
     this.fire(action, trigger, wait.chain);
-  }
-
-  private async stallSummary(owner: ActionOwner, agentId: string, summary: string): Promise<StallDeliverySummary> {
-    const allowed = () => this.started && this.reads.canReadAgent(owner, agentId) && this.deps.facts.isWaiting?.(agentId) === true;
-    if (!allowed()) return { summary };
-    const sourceCurrent = this.deps.facts.stallAdmission?.(agentId) ?? (() => true);
-    const cached = this.waitingSummaries.get(agentId);
-    let pending: StallPendingSummary | undefined;
-    try {
-      pending = await this.deps.facts.pendingStallSummary?.(agentId);
-    } catch {
-      // telemetry-exempt: a transcript failure keeps the generic alert and still-waiting cached fallback.
-    }
-    // The transcript read may cross a permission change or a resolved question.
-    if (!allowed() || !sourceCurrent()) return { summary };
-    pending ??= this.waitingSummaries.get(agentId);
-    const question = pending?.pendingQuestion?.questions[0];
-    const permission = pending?.pendingPermission;
-    const admission = question || permission ? () => allowed() && sourceCurrent() && this.waitingSummaries.get(agentId) === cached : undefined;
-    if (question) {
-      summary += ` Pending question: ${question.header ? `${stallText(question.header, 200)}: ` : ''}${stallText(question.prompt, 1000)}`;
-      if (question.options?.length) summary += ` Options: ${question.options.slice(0, 4).map((option) => stallText(option.label, 200)).join(' | ')}`;
-    } else if (permission) {
-      summary += ` Pending permission: ${stallText(permission.title, 300, true)}${permission.detail ? ` — ${stallText(permission.detail, 600, true)}` : ''}`;
-    }
-    return { summary: stallText(summary, MAX_ALERT_SUMMARY_CHARS), ...(admission && { admission }) };
   }
 
   /**
@@ -1397,34 +1208,10 @@ export class ActionsEngine {
       : trigger.source.kind === 'project' ? f.agentsInProject?.(trigger.source.projectId) ?? [] : [];
     for (const agentId of agentIds) {
       if (trigger.source.kind === 'project' && !this.reads.canReadAgent(action.owner, agentId)) continue;
-      if (!f.agentExists(agentId) || !this.agentStateHoldsNow(trigger.event, agentId)) continue;
-      // The state holds now: with none seen this session, it counts from now, so a repeated report
-      // keeps this countdown's deadline (#5501) rather than restarting it.
-      if (trigger.event === 'agent.slept' || trigger.event === 'agent.woke') {
-        const key = `agent:${agentId}`;
-        if (!this.stateSince.has(key)) this.stateSince.set(key, { value: trigger.event === 'agent.slept' ? 'agent.asleep' : 'agent.awake', at: this.now() });
-      }
+      if (!f.agentExists(agentId) || !this.activity.agentStateHoldsNow(trigger.event, agentId)) continue;
+      // The state holds now, so with none seen this session it counts from now.
+      this.activity.noteHeld(trigger.event, agentId);
       this.onMatch(action, trigger, { kind: trigger.event, agentId, projectId: f.agentProjectId(agentId), subject: agentSubject(this.deps.facts, agentId) }, []);
-    }
-  }
-
-  /** Whether an agent is in the state an event kind reports, right now. False when it can't be told. */
-  private agentStateHoldsNow(kind: ActionEventKind, agentId: string): boolean {
-    const f = this.deps.facts;
-    switch (kind) {
-      case 'agent.slept': return parseAgentAddress(agentId).machine && f.remoteSleeping ? f.remoteSleeping(agentId) : !f.isRunning(agentId);
-      case 'agent.woke':
-      case 'agent.no_progress': return f.isRunning(agentId);
-      case 'agent.waiting': return f.isWaiting?.(agentId) === true;
-      case 'agent.idle': {
-        if (parseAgentAddress(agentId).machine) return f.remoteIdle?.(agentId) === true;
-        // #5506's idle: running, or asleep only because it went idle. And only if a turn ended in this
-        // session after the last one started, so an agent asleep since launch arms after its next turn.
-        const ended = this.lastTurnEnd.get(agentId);
-        return (f.isRunning(agentId) || f.sleepReason?.(agentId) === 'idle')
-          && ended !== undefined && ended >= (this.lastTurnStart.get(agentId) ?? 0);
-      }
-      default: return false;
     }
   }
 
@@ -1454,7 +1241,7 @@ export class ActionsEngine {
       const action = this.actions.get(wait.actionId);
       if (action && !this.reads.canReadProjectWait(action, wait)) {
         this.settleWait(wait, true);
-      } else if (action && this.waitsFor(wait.actionId, 'agent.message_queued') && !this.conditionHolds(action, wait)) {
+      } else if (action && this.waitsFor(wait.actionId, 'agent.message_queued') && !this.activity.conditionHolds(action, wait)) {
         this.dropWaitsWhere((w) => w === wait, true);
       } else if (wait.pausedAt === undefined && wait.dueAt <= now) this.finishWait(wait, true);
     }
@@ -1724,7 +1511,7 @@ export class ActionsEngine {
         const stall = this.stallDeliveries.get(trigger);
         result = await this.deps.steps.run(step, { action, runId, stepIndex, dispatcherAgentId: this.deps.facts.dispatcherAgentId?.(), chain: [...chain, actionId], trigger, deliveryChanged,
           ...(stall && {
-            stallSummary: () => this.stallSummary(action.owner, stall.agentId, stall.summary),
+            stallSummary: () => this.activity.stallSummary(action.owner, stall.agentId, stall.summary),
             stallGenericSummary: stall.summary,
           }),
         });
