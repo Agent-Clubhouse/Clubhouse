@@ -13,10 +13,7 @@ import { useProjectStore } from '../stores/projectStore';
 import { validateManifest } from './manifest-validator';
 import { isSameManifest } from '../../shared/manifest-validator';
 import { createPluginAPI, computeWorkspaceRoot } from './plugin-api-factory';
-import { endContext, forgetPermissionViolations, handlePermissionViolation } from './plugin-api-shared';
-import { isPluginIsolationEnabled } from './isolation/gate';
-import { IsolatedPluginModuleError, pluginFrameHost } from './isolation/frame-host';
-import { installIsolatedHostBridge } from './isolation/host-forwarder';
+import { endContext, forgetPermissionViolations } from './plugin-api-shared';
 import { pluginCommandRegistry } from './plugin-commands';
 import { pluginHotkeyRegistry } from './plugin-hotkeys';
 import { getBuiltinPlugins, getDefaultEnabledIds } from './builtin';
@@ -77,11 +74,6 @@ function preRegisterCanvasWidgets(manifest: PluginManifest): void {
 
 const PERMISSIONS_DECLINED = 'New permissions were not approved. To be asked again, turn the plugin off and then on.';
 
-/** Holds or releases a plugin's access in the main process. */
-async function setHeldInMain(pluginId: string, held: boolean): Promise<void> {
-  if (isPluginIsolationEnabled()) await window.clubhouse.plugin.setPendingApproval?.(pluginId, held);
-}
-
 /**
  * Keeps an external plugin from starting while it asks for permissions the
  * person hasn't accepted: it waits for approval, or stays off when they already
@@ -103,10 +95,7 @@ async function holdForApproval(pluginId: string, fence?: PluginEffectFence, star
     missing = await permissionsToApprove(entry.manifest);
     if (start && missing.length === 0) start.stopped = stopped;
   }
-  if (missing.length === 0) {
-    await setHeldInMain(pluginId, false);
-    return false;
-  }
+  if (missing.length === 0) return false;
   const store = usePluginStore.getState();
   if (wereDeclined(pluginId, missing)) {
     store.setPendingPermissions(pluginId, undefined);
@@ -118,38 +107,7 @@ async function holdForApproval(pluginId: string, fence?: PluginEffectFence, star
   rendererLog('core:plugins', 'info', `Not starting ${pluginId}: it asks for permissions that aren't approved`, {
     meta: { pluginId, permissions: missing },
   });
-  await setHeldInMain(pluginId, true);
   return true;
-}
-
-/**
- * With isolation on, the main process starts a plugin from its own manifest.
- * Reads that again and registers it here when it isn't the one checked before.
- * Returns whether the plugin may start; a read that fails is tried again later.
- */
-async function confirmManifestInMain(start: PluginStart, projectPath?: string): Promise<boolean> {
-  const { entry, projectId } = start;
-  const { id } = entry.manifest;
-  let inMain: PluginManifest | null;
-  try {
-    inMain = await withTimeout(`manifest read for "${id}"`, PLUGIN_IPC_TIMEOUT_MS, () => window.clubhouse.plugin.refreshManifestFromDisk(id));
-  } catch (err) {
-    // telemetry-exempt: shown on the plugin's row
-    if (wasOvertaken(start)) return false;
-    usePluginStore.getState().setPluginStatus(id, 'errored', `Could not read the plugin's manifest again: ${err instanceof Error ? err.message : String(err)}`);
-    recordActivationFailure(id, projectId, projectPath);
-    return false;
-  }
-  // None in main: its own start refuses the plugin.
-  if (!inMain || isSameManifest(inMain, entry.manifest)) return true;
-  const { valid, manifest, errors } = validateManifest(inMain);
-  const store = usePluginStore.getState();
-  if (!valid || !manifest) {
-    store.setPluginStatus(id, 'incompatible', errors.join('; '));
-    return false;
-  }
-  store.registerPlugin(manifest, entry.source, entry.pluginPath, 'registered');
-  return !await holdForApproval(id, undefined, start);
 }
 
 /**
@@ -184,26 +142,6 @@ const runsInProjects = ({ scope }: PluginManifest) => scope === 'project' || sco
 /** The context keys running for a plugin: app-level, and one per project. */
 function activeContextKeys(pluginId: string): string[] {
   return [...activeContexts.keys()].filter((key) => key === pluginId || key.startsWith(`${pluginId}:`));
-}
-
-// Host-state forwarding for isolated plugins (#4939 step 6). Installs on the
-// first isolated activation only, so nothing runs while isolation is off.
-pluginFrameHost.setOnFirstUse(() => installIsolatedHostBridge(pluginFrameHost));
-
-/** Clean up host-side context tracking when the main watchdog retires an isolated frame. */
-function cleanupRetiredIsolatedContext(contextKey: string, pluginId: string): void {
-  cleanupRetiredIsolatedSubscriptions(contextKey, pluginId);
-  // As in deactivatePlugin: once no context remains, drop the plugin's hotkeys,
-  // including manifest default bindings that point at the retired frame.
-  if (activeContextKeys(pluginId).length === 0) pluginHotkeyRegistry.clearPlugin(pluginId);
-}
-
-function cleanupRetiredIsolatedSubscriptions(contextKey: string, pluginId: string): void {
-  const ctx = activeContexts.get(contextKey);
-  if (!ctx) return;
-  disposeSubscriptions(ctx);
-  activeContexts.delete(contextKey);
-  usePluginStore.getState().bumpContextRevision();
 }
 
 /** Removes what a context that ends for good subscribed to and registered. */
@@ -247,9 +185,6 @@ const startsUnderWay = new Set<PluginStart>();
 /** The start each running context came from. */
 const contextStarts = new WeakMap<PluginContext, PluginStart>();
 
-/** The latest isolated start per context key, which is the one a frame under that key belongs to. */
-const latestIsolatedStart = new Map<string, PluginStart>();
-
 /** Whether a plugin is on: in the app and, for a project, there too. Built-ins are listed like any other plugin. */
 function isOn(pluginId: string, projectId?: string): boolean {
   const { appEnabled, projectEnabled } = usePluginStore.getState();
@@ -272,7 +207,7 @@ function wasOvertaken({ entry, projectId, cancelled }: PluginStart): boolean {
 
 /** The starts a plugin runs from: those of its running contexts first, then those under way that still count. */
 function liveStarts(pluginId: string): PluginStart[] {
-  const running = activeContextKeys(pluginId).flatMap((key) => contextStarts.get(activeContexts.get(key)!) ?? []);
+  const running = activeContextKeys(pluginId).flatMap((key): PluginStart | PluginStart[] => contextStarts.get(activeContexts.get(key)!) ?? []);
   const underWay = [...startsUnderWay].filter((start) => start.entry.manifest.id === pluginId && !start.undone && !wasOvertaken(start));
   return [...running, ...underWay];
 }
@@ -286,21 +221,10 @@ function cancelStarts(pluginId: string, projectId?: string): void {
   }
 }
 
-/** Runs one step of stopping a plugin. A step that fails or hangs is logged, and the rest goes on. */
-async function runStopStep(pluginId: string, step: string, work: () => unknown): Promise<void> {
-  try {
-    await withTimeout(`${step} for "${pluginId}"`, PLUGIN_DEACTIVATE_TIMEOUT_MS, async () => { await work(); });
-  } catch (err) {
-    // telemetry-exempt: logged; the plugin is stopped either way
-    rendererLog('core:plugins', 'error', `Error in ${step} for ${pluginId}`, {
-      meta: { pluginId, error: err instanceof Error ? err.message : String(err) },
-    });
-  }
-}
-
 /**
  * Lets go of what a start that ended shared with the plugin's other starts, and
- * calls its module's deactivate() unless one of them uses the same module.
+ * calls its module's deactivate() unless one of them uses the same module. One
+ * that fails or hangs is logged, and the plugin is stopped either way.
  * Everything but deactivate() is done before this returns.
  */
 async function releaseStart(start: PluginStart): Promise<void> {
@@ -323,26 +247,28 @@ async function releaseStart(start: PluginStart): Promise<void> {
     else store.removePluginModule(id);
   }
   if (start.entered && mod?.deactivate && !others.some((other) => other.entered && other.mod === mod)) {
-    await runStopStep(id, 'deactivate', () => mod.deactivate?.());
+    try {
+      await withTimeout(`deactivate for "${id}"`, PLUGIN_DEACTIVATE_TIMEOUT_MS, async () => { await mod.deactivate?.(); });
+    } catch (err) {
+      // telemetry-exempt: logged; the plugin is stopped either way
+      rendererLog('core:plugins', 'error', `Error in deactivate for ${id}`, {
+        meta: { pluginId: id, error: err instanceof Error ? err.message : String(err) },
+      });
+    }
   }
 }
 
 /**
- * Undoes a start that didn't lead to a running context: what it registered, and
- * its frame unless a newer start of the same context has it by now. The
+ * Undoes what a start that didn't lead to a running context registered. The
  * plugin's status, and any other start of it, stay as they are.
  */
 async function undoStart(start: PluginStart): Promise<void> {
-  const { entry: { manifest: { id } }, projectId, ctx, hotkeys } = start;
+  const { entry: { manifest: { id } }, ctx, hotkeys } = start;
   if (wasOvertaken(start)) rendererLog('core:plugins', 'info', `Stopping ${id}: it changed while it was starting`, { meta: { pluginId: id } });
   start.undone = true;
   if (ctx) disposeSubscriptions(ctx);
   for (const hotkey of hotkeys) hotkey.dispose();
   await releaseStart(start);
-  const contextKey = activationContextKey(id, projectId);
-  if (latestIsolatedStart.get(contextKey) === start) {
-    await runStopStep(id, 'frame removal', () => pluginFrameHost.deactivateIsolated(contextKey));
-  }
 }
 
 // ── Activation timeouts ───────────────────────────────────────────────
@@ -355,7 +281,7 @@ async function undoStart(start: PluginStart): Promise<void> {
 export const PLUGIN_IPC_TIMEOUT_MS = 10_000;
 /** Timeout for the plugin's own activate() hook. */
 export const PLUGIN_ACTIVATE_TIMEOUT_MS = 20_000;
-/** Timeout for one step of stopping a plugin, such as its own deactivate() hook. */
+/** Timeout for the plugin's own deactivate() hook. */
 export const PLUGIN_DEACTIVATE_TIMEOUT_MS = 10_000;
 
 export class PluginActivationTimeoutError extends Error {
@@ -920,8 +846,7 @@ type StartResult = 'running' | { error: string } | undefined;
 
 /** Carries out a start that activatePluginNow let through. Unless it says 'running', the caller undoes the start. */
 async function runStart(start: PluginStart, projectPath?: string, fence?: PluginEffectFence): Promise<StartResult> {
-  const { projectId } = start;
-  let { entry } = start;
+  const { entry, projectId } = start;
   const pluginId = entry.manifest.id;
   const contextKey = activationContextKey(pluginId, projectId);
 
@@ -933,13 +858,6 @@ async function runStart(start: PluginStart, projectPath?: string, fence?: Plugin
   // same project context.
   lastActivationAttempt.set(contextKey, { projectId, projectPath });
   lastAttemptByPlugin.set(pluginId, { projectId, projectPath });
-
-  const useIsolatedRuntime = entry.manifest.kind !== 'pack' && entry.source !== 'builtin' && isPluginIsolationEnabled();
-  // A reviewed request already compared the manifest it was given.
-  if (useIsolatedRuntime && !fence) {
-    if (!await confirmManifestInMain(start, projectPath)) return;
-    start.entry = entry = usePluginStore.getState().plugins[pluginId] ?? entry;
-  }
 
   const ctx: PluginContext = {
     pluginId,
@@ -994,56 +912,6 @@ async function runStart(start: PluginStart, projectPath?: string, fence?: Plugin
     await checkPluginEffect(fence);
     if (wasOvertaken(start)) return;
     const isPack = entry.manifest.kind === 'pack';
-
-    if (useIsolatedRuntime) {
-      const activationMode = (!projectId && entry.manifest.scope === 'dual') ? 'app' as const : undefined;
-      latestIsolatedStart.set(contextKey, start);
-
-      try {
-        await withTimeout(
-          `activate() for "${pluginId}"`,
-          PLUGIN_ACTIVATE_TIMEOUT_MS,
-          async (signal) => {
-            await checkPluginEffect(fence);
-            return pluginFrameHost.activateIsolated({
-              contextKey,
-              pluginId,
-              manifest: entry.manifest,
-              ctx,
-              mode: activationMode ?? (ctx.scope === 'app' ? 'app' : 'project'),
-              projectId,
-              projectPath,
-              signal,
-              onPermissionViolation: handlePermissionViolation,
-              onFrameRetired: cleanupRetiredIsolatedContext,
-            });
-          },
-        );
-      } catch (err) {
-        if (err instanceof PluginEffectFenceError) throw err;
-        if (err instanceof IsolatedPluginModuleError && err.phase === 'module') {
-          rendererLog('core:plugins', 'error', `Failed to load isolated module for plugin "${pluginId}"`, {
-            meta: { pluginId, error: err.message, stack: err.stack },
-          });
-          return { error: `Failed to load module due to module-graph resolution: ${err.message}` };
-        }
-        throw err;
-      }
-
-      await checkPluginEffect(fence);
-      if (wasOvertaken(start)) return;
-      // Commands were registered in its frame.
-      registerManifestHotkeys(start);
-
-      await checkPluginEffect(fence);
-      if (wasOvertaken(start)) return;
-      store.setPluginStatus(pluginId, 'activated');
-      contextStarts.set(ctx, start);
-      activeContexts.set(contextKey, ctx);
-      clearActivationFailure(pluginId, projectId);
-      store.bumpContextRevision();
-      return 'running';
-    }
 
     if (isPack) {
       // Pack plugins have no main.js — use an empty synthetic module.
@@ -1212,12 +1080,7 @@ export async function deactivatePlugin(pluginId: string, projectId?: string, fen
   if (activeContextKeys(pluginId).length === 0 && now.plugins[pluginId]?.status !== 'disabled') {
     now.setPluginStatus(pluginId, 'deactivated');
   }
-  // Its isolated frame, if it has one, closes side by side with the rest.
-  await Promise.all([
-    start && releaseStart(start),
-    pluginFrameHost.hasActiveFrame(contextKey)
-      && runStopStep(pluginId, 'frame removal', () => pluginFrameHost.deactivateIsolated(contextKey)),
-  ]);
+  if (start) await releaseStart(start);
   await checkPluginEffect(fence);
 }
 
@@ -1717,7 +1580,6 @@ async function releaseMissingPlugin(pluginId: string, pluginPath: string): Promi
 export function _resetActiveContexts(): void {
   activeContexts.clear();
   startsUnderWay.clear();
-  latestIsolatedStart.clear();
   _resetAcceptedPermissions();
   _resetActivationRetries();
 }

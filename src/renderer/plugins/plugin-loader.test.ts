@@ -18,7 +18,6 @@ const mockPlugin = {
   storageDelete: vi.fn(),
   storageList: vi.fn(),
   refreshManifestFromDisk: vi.fn(),
-  setPendingApproval: vi.fn(),
 };
 const mockFile = { read: vi.fn(), write: vi.fn(), delete: vi.fn(), readTree: vi.fn() };
 const mockGit = { info: vi.fn(), diff: vi.fn() };
@@ -101,8 +100,6 @@ import {
 import { acceptPermissions, forgetPlugin } from './accepted-permissions';
 import { getContextManifest } from './context-manifests';
 import { _resetEnforcedViolations, handlePermissionViolation } from './plugin-api-shared';
-import { _setPluginIsolationEnabledForTests } from './isolation/gate';
-import { pluginFrameHost } from './isolation/frame-host';
 import { pluginHotkeyRegistry } from './plugin-hotkeys';
 import { dynamicImportModule } from './dynamic-import';
 import { getBuiltinPlugins, getDefaultEnabledIds } from './builtin';
@@ -4070,137 +4067,6 @@ describe('plugin-loader', () => {
         await hotReloadPlugin('ext');
 
         expect(usePluginStore.getState().plugins.ext.source).toBe('marketplace');
-      });
-
-      describe('with isolation on', () => {
-        beforeEach(() => { _setPluginIsolationEnabledForTests(true); });
-        afterEach(() => { _setPluginIsolationEnabledForTests(null); });
-
-        it('releases and holds the plugin in the main process at startup', async () => {
-          onDisk(['storage'], { scope: 'project' });
-          await restart();
-          expect(mockPlugin.setPendingApproval).toHaveBeenLastCalledWith('ext', false);
-
-          onDisk(['storage', 'process'], { scope: 'project' });
-          await restart();
-          expect(mockPlugin.setPendingApproval).toHaveBeenLastCalledWith('ext', true);
-        });
-
-        it('releases a local plugin turned on for the first time, and holds a marketplace one', async () => {
-          fakeStorage.set('app-enabled', []);
-          onDisk(['storage']);
-          await restart();
-          await answerByTurningOn('ext');
-          expect(mockPlugin.setPendingApproval).toHaveBeenLastCalledWith('ext', false);
-
-          await forgetPlugin('ext');
-          onDisk(['storage'], {}, true);
-          await restart();
-          await answerByTurningOn('ext');
-          expect(mockPlugin.setPendingApproval).toHaveBeenLastCalledWith('ext', true);
-        });
-
-        it('checks the manifest the main process reads before starting', async () => {
-          fakeStorage.set('app-enabled', []);
-          onDisk(['storage']);
-          await restart();
-          await answerByTurningOn('ext');
-          usePluginStore.getState().enableApp('ext');
-          mockPlugin.refreshManifestFromDisk.mockResolvedValue(makeManifest({
-            id: 'ext', scope: 'app', version: '2.0.0', permissions: ['storage', 'process'], allowedCommands: ['node'],
-          }));
-
-          await activatePlugin('ext');
-
-          expect(status()).toBe('pending-approval');
-          expect(pending()).toEqual(['process']);
-        });
-
-        /** Turns the plugin on, with a frame that starts when `activate` settles. */
-        async function turnOn(activate: () => Promise<void>) {
-          fakeStorage.set('app-enabled', []);
-          onDisk(['storage']);
-          await restart();
-          await answerByTurningOn('ext');
-          usePluginStore.getState().enableApp('ext');
-          return {
-            activateIsolated: vi.spyOn(pluginFrameHost, 'activateIsolated').mockImplementation(activate),
-            deactivateIsolated: vi.spyOn(pluginFrameHost, 'deactivateIsolated').mockResolvedValue(undefined),
-          };
-        }
-
-        it('removes the frame of a start that is turned off meanwhile', async () => {
-          let finish!: () => void;
-          const { activateIsolated, deactivateIsolated } = await turnOn(() => new Promise<void>((resolve) => { finish = resolve; }));
-          const starting = activatePlugin('ext');
-          await vi.waitFor(() => expect(activateIsolated).toHaveBeenCalled());
-          usePluginStore.getState().disableApp('ext');
-
-          finish();
-          await starting;
-
-          expect(deactivateIsolated).toHaveBeenCalledWith('ext');
-          expect(getActiveContext('ext')).toBeUndefined();
-          expect(status()).toBe('registered');
-        });
-
-        it('runs when it is turned on again while its frame still closes', async () => {
-          const { activateIsolated, deactivateIsolated } = await turnOn(() => Promise.resolve());
-          await activatePlugin('ext');
-          let closed!: () => void;
-          deactivateIsolated.mockReturnValueOnce(new Promise<void>((resolve) => { closed = resolve; }));
-          const hasFrame = vi.spyOn(pluginFrameHost, 'hasActiveFrame').mockReturnValue(true);
-          usePluginStore.getState().disableApp('ext');
-          const stopping = stopPlugin('ext');
-          expect(deactivateIsolated).toHaveBeenCalledWith('ext');
-
-          usePluginStore.getState().enableApp('ext');
-          await activatePlugin('ext');
-          closed();
-          await stopping;
-          hasFrame.mockRestore();
-
-          expect(activateIsolated).toHaveBeenCalledTimes(2);
-          expect(getActiveContext('ext')).toBeDefined();
-          expect(status()).toBe('activated');
-        });
-
-        it('leaves the frame and hotkeys of a newer start alone', async () => {
-          let finish!: () => void;
-          const { activateIsolated, deactivateIsolated } = await turnOn(() => Promise.resolve());
-          activateIsolated.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
-          const starting = activatePlugin('ext');
-          await vi.waitFor(() => expect(activateIsolated).toHaveBeenCalled());
-          onDisk(['storage'], { version: '2.0.0' });
-          await hotReloadPlugin('ext');
-          expect(status()).toBe('activated');
-          const hotkey = pluginHotkeyRegistry.register('ext', 'run', 'Run', vi.fn(), 'Meta+Shift+9');
-
-          finish();
-          await starting;
-
-          expect(deactivateIsolated).not.toHaveBeenCalled();
-          expect(pluginHotkeyRegistry.getByPlugin('ext')).toHaveLength(1);
-          expect(status()).toBe('activated');
-          expect(getContextManifest(getActiveContext('ext')!)?.version).toBe('2.0.0');
-          hotkey.dispose();
-        });
-
-        it('tries again on its own when the manifest could not be read', async () => {
-          const { activateIsolated } = await turnOn(() => Promise.resolve());
-          mockPlugin.refreshManifestFromDisk.mockRejectedValueOnce(new Error('timed out'));
-          vi.useFakeTimers();
-          try {
-            await activatePlugin('ext');
-            expect(status()).toBe('errored');
-            expect(activateIsolated).not.toHaveBeenCalled();
-
-            await vi.advanceTimersByTimeAsync(ACTIVATION_RETRY_BASE_MS + 1);
-          } finally {
-            vi.useRealTimers();
-          }
-          await vi.waitFor(() => expect(status()).toBe('activated'));
-        });
       });
 
       it('takes the next start as the first one when the record could not be saved', async () => {
