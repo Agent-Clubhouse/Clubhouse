@@ -34,11 +34,13 @@ import {
   PROJECT_CHANNELS, destroyBulletinBoard, ensureInboxChannel, ensureProjectChannels, flushAllBulletinBoards,
   getBulletinBoard, normalizeChannelName, resolveInboxChannel, retireGroupCreationBoard,
 } from './group-project-bulletin';
+import { GroupProjectHostError, outcomeUnknown } from './group-project-host-error';
+import { APPLIED_TTL_MS, WRITE_FUTURE_SKEW_MS, WriteReceipts, type WriteProvenance } from './group-project-write-receipts';
 import { emptyMembership, readMembershipFile, validateMembership, writeMembershipFile, membershipRevisionWitness } from './group-project-membership-file';
 import * as fs from 'fs';
 import { AsyncLocalStorage } from 'async_hooks';
 import {
-  assertGroupProjectId, groupProjectDir, hostStatePath, networkAcceptedPath, networkAppliedPath, networkKeptToolsPath, networkOperationsPath, networkOutboxPath, networkRefusalsPath, replicaStatePath,
+  assertGroupProjectId, groupProjectDir, hostStatePath, networkAcceptedPath, networkKeptToolsPath, networkOperationsPath, networkOutboxPath, networkRefusalsPath, replicaStatePath,
   replicaTombstonesPath, tombstonesPath,
 } from './group-project-paths';
 import { createHash, randomBytes, randomUUID } from 'crypto';
@@ -47,7 +49,7 @@ import {
   removesDefaultTools, removesMemberTools, savedDefaultToolsOff, shownReason,
   type GroupProjectUpdateFields, type MemberSwitchChange, type MembershipPatch, type QueuedWrite, type ReplicaSnapshot, type SyncRequest, type SyncResponse, type WriteAuthor, type WriteOp, type WriteRequest, type WriteResponse, type WriteResult,
 } from '../../shared/group-project-network';
-import { checkedWrite, listFileRows, readJsonFile, StaleAnswerError, storedList, staleUnless, whileCurrent, writeJsonFile } from './group-project-json-file';
+import { checkedWrite, listFileRows, NETWORK_STATE, readJsonFile, StaleAnswerError, storedList, staleUnless, whileCurrent, writeJsonFile } from './group-project-json-file';
 import * as annexIdentity from './annex-identity';
 import { networkEnabled } from './annex-settings';
 import type { SettingsCommitPrecondition } from './settings-store';
@@ -77,6 +79,8 @@ import { bindGroupCopy, bindMembershipChange, groupMemberActive, keepInactiveMem
 import { bindCreatedRecords, capturePairing, recordActive, remotePeers } from './pairing-bindings';
 import { listenerSet } from '../util/listener-set';
 
+export { GroupProjectHostError, type GroupProjectHostErrorCode } from './group-project-host-error';
+
 let scopeProjectRevision = 0;
 let watchingScopeProjects = false;
 const scopeRecordIds = new WeakMap<GroupProject, string>();
@@ -94,11 +98,6 @@ export interface GroupScopeApplyWitness {
   bindingRemoved(binding: McpBinding): void;
 }
 
-export type GroupProjectHostErrorCode =
-  | 'not_found' | 'changed' | 'invalid' | 'network_unavailable' | 'out_of_scope'
-  /** #3363: only the host can do this; a copy whose host left; the host refused; too much waiting. */
-  | 'not_host' | 'read_only' | 'refused' | 'queue_full' | 'outcome_unknown';
-
 /**
  * A listed peer not yet trusted for new shared state: a vouched desktop still
  * pending reciprocal confirmation, or one that must pair again. An unlisted
@@ -108,15 +107,6 @@ function peerUnconfirmed(machine: string): boolean {
   const fp = machine.toLowerCase();
   const peer = annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === fp);
   return !!peer && (!!peer.networkPending || annexPeers.peerNeedsPairing(peer));
-}
-
-export class GroupProjectHostError extends Error {
-  /** For a change sent from a copy: its id in the change list. */
-  operationId?: string;
-  constructor(readonly code: GroupProjectHostErrorCode, message: string) {
-    super(message);
-    this.name = 'GroupProjectHostError';
-  }
 }
 
 /** Transient result of this update, never inferred from other queued writes or persisted in the record. */
@@ -289,38 +279,11 @@ const refusalReason = (write: WriteOp, reason: string): string => (
 interface OutboxAttempt { version: 1; batchId: string; since: string; sourceMachine: string; host: string; payloadHash: string }
 type OutboxItem = QueuedWrite & { host: string; attempt?: OutboxAttempt; membershipQualified?: true; unattributed?: string[] };
 const UNKNOWN_WRITE = GROUP_WRITE_UNKNOWN_MESSAGE;
-const outcomeUnknown = (reason = UNKNOWN_WRITE) => new GroupProjectHostError('outcome_unknown', reason);
 interface ReplicaState { version: 1; syncedAt?: string; hostRemoved?: boolean }
 /** A member's tools off by a change the host applied at `seq`. */
 interface AcceptedTools { groupProjectId: string; address: string; tools: string[]; seq: number }
 /** A copy this computer dropped: deleted on its host, or no longer shared as of `seq`. */
 interface ReplicaTombstone { groupProjectId: string; host: string; seq: number; at: string; kind: 'deleted' | 'unshared'; viewsPurged?: boolean }
-/** What a host answered a remote write, kept so a replayed write gets the same answer. */
-interface WriteProvenance {
-  version: 1; authorityKey: string; payloadHash: string; phase: 'claimed' | 'settled' | 'uncertain';
-  policy?: string; policyRevision?: string; memberWitness?: string;
-}
-interface AppliedWrite { machine: string; id: string; result: WriteResult; at: string; queuedAt?: string; provenance?: WriteProvenance }
-interface AppliedStore { version: 1; items: AppliedWrite[]; watermarks?: Record<string, number> }
-/** An in-flight or uncertain receipt is never an eviction candidate. */
-function protectedReceipt(record: AppliedWrite, now: number): boolean {
-  if (record.provenance && record.provenance.phase !== 'settled') return true;
-  if (record.result?.status === 'needs_approval') return !Number.isFinite(Date.parse(record.result.expiresAt)) || Date.parse(record.result.expiresAt) > now;
-  return record.result?.status !== 'applied' && record.result?.status !== 'refused';
-}
-function receiptQueueTime(record: AppliedWrite): number {
-  const queued = Date.parse(record.queuedAt ?? '');
-  // Older private records lack queuedAt. Admission allowed at most 30s future skew.
-  return Number.isFinite(queued) ? queued : Date.parse(record.at) + WRITE_FUTURE_SKEW_MS;
-}
-
-const APPLIED_MAX = 2000;
-const APPLIED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const WRITE_FUTURE_SKEW_MS = 30_000;
-// Admission uses sender queuedAt; receipts use host admission time. Retain beyond
-// the latest accepted future timestamp's entire request window before pruning.
-const APPLIED_RETENTION_MS = APPLIED_TTL_MS + 2 * WRITE_FUTURE_SKEW_MS;
-
 const OUTBOX_MAX_PER_PROJECT = 200;
 const OUTBOX_MAX_TOTAL = 1000;
 const OUTBOX_EXPIRY_MS = 24 * 60 * 60 * 1000;
@@ -356,9 +319,6 @@ function validSettled(value: unknown): GroupProjectOperation | null {
   if (outcome?.status === 'refused' && typeof outcome.reason === 'string') return { ...v, outcome: { ...outcome, reason: shownReason(outcome.reason) } } as GroupProjectOperation;
   return null;
 }
-
-/** What the network files here are called when one isn't readable. */
-const NETWORK_STATE = 'Group project network state';
 
 /** Rows of members' turned-off tools. One wrong row makes the file unreadable, so a copy holds its tools off. */
 function memberToolRows<T extends KeptTools>(rows: T[], valid: (row: T) => boolean = () => true): T[] {
@@ -517,13 +477,12 @@ class GroupProjectHostService {
   private hostQueue = keyedSerialQueue();
   /** Catch-up from one host, one at a time, whoever asks. */
   private syncQueue = keyedSerialQueue();
-  /** Every read-modify-write of the outbox, refusals and remote-write outcomes. */
+  /** Every read-modify-write of the outbox, refusals and change statuses. */
   private fileQueue = keyedSerialQueue();
   /** Writes from one sending computer, applied in order. */
   private senderQueue = keyedSerialQueue();
   private replicaTombstones = storedList<ReplicaTombstone>(replicaTombstonesPath, NETWORK_STATE);
-  private appliedWrites: AppliedWrite[] | null = null;
-  private appliedWatermarks: Record<string, number> = {};
+  private receipts = new WriteReceipts();
   private writeGeneration = 0;
   /** Changes made here that their hosts applied or refused, lately (#3550). Waiting ones are the outbox. */
   private settled = storedList<GroupProjectOperation>(networkOperationsPath, NETWORK_STATE, {
@@ -3190,54 +3149,6 @@ class GroupProjectHostService {
     });
   }
 
-  private async loadApplied(): Promise<AppliedWrite[]> {
-    if (!this.appliedWrites) {
-      const stored = await readJsonFile(networkAppliedPath(), (): AppliedStore => ({ version: 1, items: [], watermarks: {} }), (value): AppliedStore => {
-        const items = listFileRows<AppliedWrite>(value, NETWORK_STATE);
-        const watermarks = (value as AppliedStore).watermarks ?? {};
-        if (!watermarks || typeof watermarks !== 'object' || Array.isArray(watermarks)
-          || Object.values(watermarks).some(time => typeof time !== 'number' || !Number.isFinite(time))) throw new Error('The write receipt watermark is unreadable.');
-        return { version: 1, items, watermarks };
-      });
-      this.appliedWrites = stored.items;
-      this.appliedWatermarks = stored.watermarks;
-    }
-    return this.appliedWrites;
-  }
-
-  /** Atomically make bounded room and advance each evicted sender's replay barrier. */
-  private async saveAppliedRecord(record: AppliedWrite, check?: () => void): Promise<void> {
-    await this.fileQueue('applied', async () => {
-      const now = Date.now(), current = await this.loadApplied();
-      const replacing = current.some(item => item.machine === record.machine && item.id === record.id);
-      const marks = { ...this.appliedWatermarks };
-      const advance = (item: AppliedWrite) => {
-        const time = receiptQueueTime(item);
-        if (!Number.isFinite(time)) throw new Error('The old receipt cannot be safely retired.');
-        marks[item.machine] = Math.max(marks[item.machine] ?? -Infinity, time);
-      };
-      const items = current.filter(item => {
-        if (item.machine === record.machine && item.id === record.id) return false;
-        if (!protectedReceipt(item, now) && now - Date.parse(item.at) >= (item.provenance ? APPLIED_RETENTION_MS : APPLIED_TTL_MS)) { advance(item); return false; }
-        return true;
-      });
-      while (items.length >= APPLIED_MAX) {
-        let oldest = -1;
-        for (let index = 0; index < items.length; index++) {
-          if (protectedReceipt(items[index], now)) continue;
-          if (oldest < 0 || Date.parse(items[index].at) < Date.parse(items[oldest].at)) oldest = index;
-        }
-        if (oldest < 0) throw new GroupProjectHostError('queue_full', 'All native write receipts are pending or uncertain; this write was not started.');
-        advance(items[oldest]); items.splice(oldest, 1);
-      }
-      if (!replacing && receiptQueueTime(record) <= (marks[record.machine] ?? -Infinity)) throw outcomeUnknown('This request predates the sender replay watermark. It was not repeated; its old outcome is unavailable.');
-      // Once a watermark's entire original request window is expired, the age fence suffices.
-      for (const [machine, time] of Object.entries(marks)) if (now - time > APPLIED_TTL_MS + WRITE_FUTURE_SKEW_MS) delete marks[machine];
-      await writeJsonFile(networkAppliedPath(), { version: 1, items: [...items, record], watermarks: marks } satisfies AppliedStore, { precondition: checkedWrite(check) });
-      this.appliedWrites = [...items, record]; this.appliedWatermarks = marks;
-    });
-  }
-
   /**
    * Each write is answered once: its answer is saved, and a write sent again
    * (its response was lost) gets the same answer. A post made before a crash
@@ -3251,9 +3162,9 @@ class GroupProjectHostService {
       if (Number.isFinite(age) && age < -WRITE_FUTURE_SKEW_MS) {
         // A clock rollback can make a previously admitted identity look future-dated.
         // Only an absent receipt proves that this refusal precedes its first claim.
-        const known = (await this.loadApplied()).some(record => record.machine === machine && record.id === item.id);
+        const known = !!await this.receipts.find(machine, item.id);
         authority.assertRequest();
-        if (known || Date.parse(item.queuedAt) <= (this.appliedWatermarks[machine] ?? -Infinity)) throw outcomeUnknown('The sender clock is ahead and the original write may have been admitted. No effects were repeated.');
+        if (known || this.receipts.predates(machine, item.queuedAt)) throw outcomeUnknown('The sender clock is ahead and the original write may have been admitted. No effects were repeated.');
         return refused('The sender clock is more than 30 seconds ahead of this host. No write was admitted.');
       }
       if (!Number.isFinite(age) || age >= APPLIED_TTL_MS) throw outcomeUnknown('The original write is expired or unavailable; it was not resubmitted.');
@@ -3262,13 +3173,13 @@ class GroupProjectHostService {
       const address = item.author.agentId ? formatAgentAddress({ agentId: parseAgentAddress(item.author.agentId).agentId, machine }) : undefined;
       const policy = () => address ? hash(callerGrants(address)) : undefined;
       const policyRevision = () => address ? getAgentGrantRevision(address) : undefined;
-      const earlier = (await this.loadApplied()).find((record) => record.machine === machine && record.id === item.id);
+      const earlier = await this.receipts.find(machine, item.id);
       authority.assertRequest();
       if (earlier && (!earlier.provenance || earlier.provenance.authorityKey !== authority.key || earlier.provenance.payloadHash !== payloadHash
         || earlier.provenance.policy !== policy() || earlier.provenance.policyRevision !== policyRevision())) {
         throw outcomeUnknown('The original write authority or operation changed; no operation was resubmitted.');
       }
-      if (!earlier && Date.parse(item.queuedAt) <= (this.appliedWatermarks[machine] ?? -Infinity)) throw outcomeUnknown('This request predates the sender replay watermark; no operation was repeated.');
+      if (!earlier && this.receipts.predates(machine, item.queuedAt)) throw outcomeUnknown('This request predates the sender replay watermark; no operation was repeated.');
       const provenance: WriteProvenance = earlier?.provenance ? { ...earlier.provenance, phase: 'claimed' }
         : { version: 1, authorityKey: authority.key, payloadHash, phase: 'claimed', policy: policy(), policyRevision: policyRevision() };
       const link = this.link, generation = this.writeGeneration;
@@ -3332,7 +3243,7 @@ class GroupProjectHostService {
         scope.check();
         return earlier.result;
       });
-      const persist = async (result: WriteResult, phase: WriteProvenance['phase']) => this.saveAppliedRecord({
+      const persist = async (result: WriteResult, phase: WriteProvenance['phase']) => this.receipts.save({
         machine, id: item.id, result, queuedAt: item.queuedAt, at: new Date(now).toISOString(), provenance: { ...provenance, phase },
       }, phase === 'claimed' ? scope.check : undefined);
       // A durable pre-effect claim makes a lost/failed settlement non-replayable.
@@ -3360,10 +3271,10 @@ class GroupProjectHostService {
         return result;
       });
     });
-    const earlier = (await this.loadApplied()).find((a) => a.machine === machine && a.id === item.id);
+    const earlier = await this.receipts.find(machine, item.id);
     if (earlier?.provenance && earlier.provenance.phase !== 'settled') throw outcomeUnknown();
     if (earlier && earlier.result.status !== 'needs_approval') return earlier.result;
-    if (!earlier && Date.parse(item.queuedAt) <= (this.appliedWatermarks[machine] ?? -Infinity)) throw outcomeUnknown('This request predates the sender replay watermark.');
+    if (!earlier && this.receipts.predates(machine, item.queuedAt)) throw outcomeUnknown('This request predates the sender replay watermark.');
 
     const result = await this.applyRemoteWrite(machine, item, earlier?.result.status === 'needs_approval' ? earlier.result.requestId : undefined);
     if (result.status === 'applied') {
@@ -3372,7 +3283,7 @@ class GroupProjectHostService {
       await groupProjectRegistry.flush();
       await getBulletinBoard(item.groupProjectId).flush();
     }
-    await this.saveAppliedRecord({ machine, id: item.id, queuedAt: item.queuedAt, result, at: new Date().toISOString() });
+    await this.receipts.save({ machine, id: item.id, queuedAt: item.queuedAt, result, at: new Date().toISOString() });
 
     return result;
   }
