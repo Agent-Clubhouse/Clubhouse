@@ -8,7 +8,8 @@
 import type { AnnexDeliveryEpoch } from '../../shared/annex-delivery';
 import type { ConnectionDirection } from '../../shared/connection-grants';
 import { AGENT_CALL_VERSION, isNetworkComputer, selfFingerprint } from './annex-agent-call-peers';
-import type { AgentCallRefusal, AgentCallTransport, StartAgentCallsOptions } from './annex-agent-calls';
+import type { AgentCallRefusal } from './annex-agent-call-body';
+import type { AgentCallTransport, StartAgentCallsOptions } from './annex-agent-call-state';
 import { learnNames } from './annex-agent-names';
 import { onDevicePresenceChanged } from './annex-device-signal';
 import { isLinked, mergeRow, nameIn, pairOf, peersFor, sourcesOf, toWire, type RowOrigin } from './annex-direction-rows';

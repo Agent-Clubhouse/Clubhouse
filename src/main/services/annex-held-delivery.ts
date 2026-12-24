@@ -1,7 +1,7 @@
 /** Receiver-owned held messages. Grants are rechecked, never answered here. */
 import type { AnnexDeliveryStore, DurableAgentCall, ReceiverDelivery } from './annex-delivery-store';
 import { agentCallPayloadHash, boundedDeliveryResult } from './annex-delivery-store';
-import type { AgentToolRunResult } from './annex-agent-calls';
+import type { AgentToolRunResult } from './annex-agent-call-state';
 import type { SettingsCommitPrecondition } from './settings-store';
 
 export const HELD_MESSAGE_TTL_MS = 24 * 60 * 60_000;

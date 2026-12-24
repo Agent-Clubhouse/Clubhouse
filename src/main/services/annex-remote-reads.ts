@@ -14,7 +14,9 @@ import { randomUUID } from 'crypto';
 import { parseAgentAddress } from '../../shared/agent-address';
 import type { AnnexDeliveryEpoch } from '../../shared/annex-delivery';
 import { HANDOFF_STATES } from '../../shared/handoffs';
-import type { AgentCallRefusal, AgentCallTransport, RemoteCaller, StartAgentCallsOptions } from './annex-agent-calls';
+import type { AgentCallRefusal } from './annex-agent-call-body';
+import type { AgentCallTransport, StartAgentCallsOptions } from './annex-agent-call-state';
+import type { RemoteCaller } from './annex-remote-caller';
 import {
   AGENT_CALL_MAX_BYTES, directEpoch, directMember, isNetworkComputer, offlineAnswer, pairedPeerLifetimes, peerOf, remoteMachineOf, selfFingerprint,
 } from './annex-agent-call-peers';

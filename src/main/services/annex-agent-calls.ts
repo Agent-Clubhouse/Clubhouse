@@ -24,8 +24,12 @@ import { federationRequestRouter } from './dispatcher-federation-policy';
  *   back; reads say it's offline; other calls are refused (D235).
  */
 
-import { FEDERATION_MANAGEMENT_TOOLS, federationDirection, federationMessageDirection, federationStatus, type FederationPublicationGuard } from './dispatcher-federation-policy';
-import { AsyncLocalStorage } from 'async_hooks';
+import {
+  FEDERATION_MANAGEMENT_TOOLS,
+  federationDirection,
+  federationMessageDirection,
+  federationStatus,
+} from './dispatcher-federation-policy';
 import { randomUUID } from 'crypto';
 import { tel } from '../telemetry/facade';
 import { formatAgentAddress, parseAgentAddress, routeOf } from '../../shared/agent-address';
@@ -33,31 +37,45 @@ import { WAKE_TOOL, type AgentAddress as ConnectionEnd, type ConnectionDirection
 import type { McpToolResult } from './clubhouse-mcp/types';
 import * as annexPeers from './annex-peers';
 import {
-  AGENT_CALL_MAX_BYTES, AGENT_CALL_VERSION, CLOCK_SKEW_MS, directEpoch, directMember, isNetworkComputer, offlineAnswer, outgoingEpoch, pairedPeerLifetimes, peerOf, remoteMachineOf, selfFingerprint,
+  AGENT_CALL_MAX_BYTES,
+  AGENT_CALL_VERSION,
+  CLOCK_SKEW_MS,
+  directEpoch,
+  directMember,
+  isNetworkComputer,
+  offlineAnswer,
+  outgoingEpoch,
+  peerOf,
+  remoteMachineOf,
+  selfFingerprint,
 } from './annex-agent-call-peers';
-import {
-  createRemoteReads, type AuthorizedProjectCatalog, type DispatcherReadQuery, type DispatcherReadRequest, type ProjectCatalogQuery, type ProjectCatalogReadContext,
-} from './annex-remote-reads';
+import { createRemoteReads } from './annex-remote-reads';
 import { onDevicePresenceChanged } from './annex-device-signal';
 import { createDirectionExchange } from './annex-direction-exchange';
 import { peersFor } from './annex-direction-rows';
 import { onPairingRenewed } from './annex-pairing-renewal';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
-import { createPeerReconnectScheduler, type PeerReconnectScheduler, type PeerReconnectSubscription } from './peer-reconnect-scheduler';
+import { createPeerReconnectScheduler, type PeerReconnectSubscription } from './peer-reconnect-scheduler';
 import {
-  boundedDeliveryResult, createAnnexDeliveryStore, DeliveryStoreError, deliveryFailure, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS,
-  agentCallPayloadHash, validGroupAgentCallIntent, type GroupAgentCallIntent,
-  type AnnexDeliveryStore, type DeliveryOutboxItem, type DurableAgentCall, type ReceiverDelivery, type SenderDelivery,
+  boundedDeliveryResult,
+  DeliveryStoreError,
+  deliveryFailure,
+  deliveryHash,
+  DELIVERY_MAX_AGE_MS,
+  DELIVERY_RETENTION_MS,
+  validGroupAgentCallIntent,
+  type GroupAgentCallIntent,
+  type DeliveryOutboxItem,
+  type ReceiverDelivery,
+  type SenderDelivery,
 } from './annex-delivery-store';
-import { isRecord, onlyKeys } from '../../shared/records';
-import { closedRecord, copyFields, listOf, matching, oneOf, openRecord, optional, text, whole, type Checked } from '../../shared/shapes';
-import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexDeliveryReceipt, AnnexDeliveryStatus, AuthenticatedAnnexOrigin } from '../../shared/annex-delivery';
+import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryReceipt, AnnexDeliveryStatus } from '../../shared/annex-delivery';
 import {
   connectionAuthority, connectionDirectionActive, getConnectionDirection, listAllConnectionDirections, onConnectionGrantsChanged,
 } from './connection-grants-store';
-import type { GroupCallAdmission, GroupCallReceiver } from './annex-group-agent-calls';
-import type { WakeGrantAdmission, WakeGrantReceiver } from './annex-agent-wake-grants';
+import type { GroupCallAdmission } from './annex-group-agent-calls';
+import type { WakeGrantAdmission } from './annex-agent-wake-grants';
 import { GRANT_REQUEST_TTL_MS } from '../../shared/grant-requests';
 import {
   checkIncomingConfigurationRead, checkIncomingRemoteTool, checkRemoteToolRoute, isConfigurationReadTool,
@@ -78,7 +96,31 @@ import { peekCachedDurableConfig } from './agent-config';
 import * as heldPtyManager from './pty-manager';
 import { bindCreatedRecords, capturePairing, recordActive } from './pairing-bindings';
 import { textResult } from './clubhouse-mcp/tool-result';
+import {
+  hit, isReadTool, limits, LOOP_LIMIT, LOOP_MESSAGE, LOOP_TOOLS, OUTBOX_MAX_PER_MACHINE, OUTBOX_MAX_TOTAL, pairKey, QUEUED_TOOLS, RATE_LIMIT,
+} from './annex-agent-call-limits';
+import {
+  type AgentCallBody, type AgentCallOutcome, type AgentCallRefusal, type DirectCallDisposition, type DirectCallReceiptQuery, isApproval, isContext,
+  isReceiptQuery, parseBody, parseHeldMessageQuery, payloadHash, receiptOf,
+} from './annex-agent-call-body';
+import {
+  type AgentCallTransport, type AgentToolRunner, type AgentToolRunResult, captureControllerPublication, deliveries, type DeliveryAuthorization,
+  describe, lifecycle, logFlushError, nextLifecycle, type OutboxItem, renewRuntimeQueueSession, runtimeQueueSession, runTool, runWith,
+  savedMemberPairings, service, type StartAgentCallsOptions, transport, useDeliveryStore, wakePairings,
+} from './annex-agent-call-state';
+import { captureTrust, directPermission, receiveWakeAdmission, type RemoteCallAdmission, type RemoteCaller, remoteCallers } from './annex-remote-caller';
+import {
+  executeIdempotentForward, executeIdempotentReceive, type GroupCallRequestAuthority, receiverStoreFailure, replayReceipt, seenCalls,
+} from './annex-agent-call-once';
 
+export { LOOP_LIMIT, RATE_LIMIT } from './annex-agent-call-limits';
+export { guardedGroupAgentCallEnvelope, parseHeldMessageQuery } from './annex-agent-call-body';
+export type { AgentCallBody, AgentCallOutcome, AgentCallRefusal, DirectCallDisposition, DirectCallReceiptQuery } from './annex-agent-call-body';
+export { captureControllerPublication } from './annex-agent-call-state';
+export type { AgentCallTransport, AgentToolRunResult, AgentToolRunner, DispatcherAgentCallReceiver, StartAgentCallsOptions } from './annex-agent-call-state';
+export { captureHeldMessageInput, captureRemoteCallAdmission, currentRemoteCaller } from './annex-remote-caller';
+export type { RemoteCaller } from './annex-remote-caller';
+export type { GroupCallRequestAuthority } from './annex-agent-call-once';
 export type { WireDirection } from './connection-directions-network';
 export { AGENT_CALL_MAX_BYTES, isNetworkComputer, remoteMachineOf } from './annex-agent-call-peers';
 export { DISPATCHER_READ_ARGS_MAX_BYTES, validDispatcherReadArgs } from './annex-remote-reads';
@@ -91,151 +133,14 @@ export { rememberRemoteAgentName, remoteAgentName } from './annex-agent-names';
 /** Wake, across machines: a switch of its own on the connection, as each connection tool has (D232). */
 export { WAKE_TOOL };
 export { AGENT_CALL_TOOLS } from './clubhouse-mcp/grant-check';
-/** Tools whose call waits for an offline machine; the rest answer at once. */
-const QUEUED_TOOLS = new Set(['send_message', 'send_file', 'hand_off_request']);
-/** Tools that put something in front of the other agent, counted by the loop limit. */
-const LOOP_TOOLS = new Set(['send_message', 'send_file', 'hand_off_request', WAKE_TOOL]);
-const READ_TOOLS = new Set(['get_status', 'read_output', 'check_connectivity']);
-/** Reads leave no delivery receipt, and say so when the other computer is offline. */
-const isReadTool = (tool: string): boolean => READ_TOOLS.has(tool) || isConfigurationReadTool(tool);
-
-/** Per direction, on the receiving machine (D233). */
-export const RATE_LIMIT = { calls: 30, windowMs: 60_000 };
-/** Messages between one pair of agents, both ways, counted on both machines (D233). */
-export const LOOP_LIMIT = { messages: 40, windowMs: 10 * 60_000 };
-const OUTBOX_MAX_PER_MACHINE = 200;
 /** The receiver explicitly confirmed that a busy target accepted no input. */
 export const READINESS_RETRY_MS = 15_000;
 /** The connection changed under a capability check: nothing was sent, so ask again once the new one settles (#5816). */
 export const CONNECTION_CHANGED_RETRY_MS = 5_000;
 const deliveryBackoff = backoff(RETRY_MS, RETRY_MAX_MS);
-const OUTBOX_MAX_TOTAL = 2000;
 /** How long a queued message refused as "not connected" is tried again, in case the link hasn't arrived there yet. */
 const NOT_CONNECTED_GRACE_MS = 10 * 60_000;
 
-// ── Who is calling ──────────────────────────────────────────────────────────
-
-/** The sender of a call that came from another machine, while its tool runs here. */
-export interface RemoteCaller {
-  name: string;
-  machineName: string;
-  projectName?: string;
-  /** The name of the agent here it's calling, for the tool's answer. */
-  targetName?: string;
-  machineId: string;
-  agentId: string;
-  deliveryId: string;
-  context: AnnexCallContext;
-}
-
-interface RemoteCallAdmission {
-  heldMessage?: true;
-  targetId: string;
-  tool: string;
-  argsHash: string;
-  current(location?: DurableAgentLocation): boolean;
-  locate?(targetId: string): Promise<DurableAgentLocation | null>;
-}
-type RemoteWakeAdmissionCheck = ((location?: DurableAgentLocation) => boolean) & Pick<RemoteCallAdmission, 'locate'>;
-const remoteCallers = new AsyncLocalStorage<RemoteCaller & { admission?: RemoteCallAdmission }>();
-
-/** The other machine's agent this call is for, if the call came from one. */
-export function currentRemoteCaller(): RemoteCaller | undefined {
-  return remoteCallers.getStore();
-}
-
-/** Only a receiver-owned held attempt may add the input fence to send_message. */
-export function captureHeldMessageInput(targetId: string, args: Record<string, unknown>): (() => void) | undefined {
-  if (!remoteCallers.getStore()?.admission?.heldMessage) return undefined;
-  const check = captureRemoteCallAdmission(targetId, 'send_message', args);
-  return () => { if (!check?.()) throw new Error('held_message_authority_retired'); };
-}
-
-/** Main-only recipient authority captured by receiveAgentCall before its first await. */
-export function captureRemoteCallAdmission(targetId: string, tool: string, args: Record<string, unknown> = {}): RemoteWakeAdmissionCheck | undefined {
-  const caller = remoteCallers.getStore();
-  if (!caller) return undefined;
-  const admission = caller.admission;
-  // A handler cannot mint replacement authority after description/claim I/O,
-  // nor reuse this witness for a different operation or target.
-  const check: RemoteWakeAdmissionCheck = (location) => !!admission && admission.targetId === targetId && admission.tool === tool
-    && admission.argsHash === deliveryHash(args) && admission.current(location);
-  if (admission?.locate) check.locate = async (id) => {
-    if (id !== targetId || !check()) throw new Error('wake_authorization_retired');
-    return admission.locate!(id);
-  };
-  return check;
-}
-
-/** Whether `machine` is still paired under the keys, role, pairing and kind it has now. */
-function captureTrust(machine: string): () => boolean {
-  const trust = () => {
-    const peer = peerOf(machine);
-    return peer && deliveryHash([annexPeers.trustOf(peer), peer.kind]);
-  };
-  const original = trust();
-  return () => !!original && trust() === original;
-}
-
-function receiveWakeAdmission(machine: string, agentId: string, targetId: string, args: Record<string, unknown>): RemoteCallAdmission {
-  const publication = captureControllerPublication(machine);
-  const sameTrust = captureTrust(machine);
-  const needsMessage = args.message !== undefined && args.message !== null;
-  const from: ConnectionEnd = { agentId, machineId: machine };
-  const to: ConnectionEnd = { agentId: targetId };
-  const direction = deliveryHash(connectionAuthority(from, to));
-  return { targetId, tool: WAKE_TOOL, argsHash: deliveryHash(args), current: () => sameTrust() && publication.current()
-    && direction === deliveryHash(connectionAuthority(from, to))
-    && directPermission(machine, agentId, targetId, WAKE_TOOL, true)
-    && (!needsMessage || directPermission(machine, agentId, targetId, 'send_message', true)) };
-}
-
-// ── Transport and the tool runner (set at startup; tests set fakes) ────────
-
-export interface AgentCallTransport {
-  /** Whether this machine has a connection to `machine` it can send on now. */
-  connected(machine: string): boolean;
-  post(machine: string, path: string, body: Record<string, unknown>): Promise<{ status: number; body: unknown }>;
-  /** Dedicated direction replica transport with room for a bounded page response. */
-  postDirectionReplica?: AgentCallTransport['post'];
-  /** Dedicated GET uses cancellable, non-retained read semantics, never mutation replay. */
-  readActionsCatalog?(machine: string, query: ProjectCatalogQuery, options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }>;
-  readProjectCatalog?(machine: string, query: ProjectCatalogQuery, options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }>;
-  /** Dedicated GET for a controller's read-only Dispatcher tool on its paired computer, outside mutation replay. */
-  readDispatcher?(machine: string, query: DispatcherReadQuery, options: { signal: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }>;
-  /** Negotiated on the pinned peer before sending input; an old peer must not execute a retried durable call. */
-  supportsDurableDelivery(machine: string): Promise<boolean>;
-  /** When this computer last heard from `machine` (epoch ms, #3961), for an honest offline answer. Absent when unknown. */
-  lastHeardAt?(machine: string): number | undefined;
-  /** The current pinned connection's generation (#4131): a capability answer holds only for the connection that gave it. */
-  connectionGeneration?(machine: string): number | undefined;
-  /** A distinct pinned receiver contract; absence never falls back to an agent connection. */
-  supportsGroupCalls?(machine: string): Promise<boolean>;
-  supportsWakeGrants?(machine: string): Promise<boolean>;
-  supportsHeldMessages?(machine: string): Promise<boolean>;
-  checkHeldMessage?(machine: string, query: DirectCallReceiptQuery): Promise<{ status: number; body: unknown }>;
-  /** Existing authenticated state-only receipt GET; never submits input or approval. */
-  readDeliveryReceipt?(machine: string, query: DirectCallReceiptQuery): Promise<unknown>;
-  /** The name this machine knows `machine` by. */
-  machineName(machine: string): string | undefined;
-  /** Called each time a connection to a machine opens. */
-  onConnected(listener: (machine: string) => void): () => void;
-}
-
-/** Runs one of this machine's agent tools for a caller, as a local wire call would. */
-export type AgentToolRunResult = McpToolResult & {
-  /** retry_later is safe only when the handler knows no input was accepted. */
-  annexDelivery?: { state: AnnexDeliveryReceipt['state']; reason?: string };
-};
-export type AgentToolRunner = (tool: string, targetId: string, callerId: string, args: Record<string, unknown>) => Promise<AgentToolRunResult>;
-
-type DescribeAgent = (agentId: string) => Promise<{ name: string; projectName?: string } | undefined>;
-const describeNothing: DescribeAgent = async () => undefined;
-
-/** What the running service was started with; empty while it is stopped. */
-let service: Partial<StartAgentCallsOptions> = {};
-let transport: AgentCallTransport | null = null;
-let runTool: AgentToolRunner | null = null;
 let heldRecipient: HeldMessageRecipient | undefined;
 let heldQueue: HeldAgentDeliveryQueue | undefined;
 let heldTimer: ReturnType<typeof setTimeout> | undefined;
@@ -287,59 +192,10 @@ function sweepWakeCalls(all = false): void {
 }
 const pendingGroupCalls = new Map<string, { hash: string; admission: GroupCallAdmission; until: number }>();
 const sourceGroupCalls = new Map<string, { hash: string; callerId: string; current(): boolean; authorize(): boolean | Promise<boolean>; dispose?(): void; busy: boolean; requestIds?: string[]; expiresAt?: string }>();
-const savedMemberPairings = pairedPeerLifetimes();
-const wakePairings = pairedPeerLifetimes();
-
-export interface DispatcherAgentCallReceiver {
-  isTarget(id: string): boolean;
-  isAvailable(id: string): boolean;
-  duplicate?(origin: { machineId: string; agentId: string }, args: Record<string, unknown>, tool: string): Promise<void>;
-  receive(request: { origin: AuthenticatedAnnexOrigin; targetId: string; deliveryId: string; cause: AnnexCallContext; tool: string; args: Record<string, unknown> }): Promise<AgentToolRunResult>;
-}
-let lifecycle = 0;
 export function federationControllerForShare(): unknown { return service.federation?.local(); }
-
-/** Pairing and service incarnation that authenticated this publication. */
-export function captureControllerPublication(machine: string): FederationPublicationGuard {
-  const generation = lifecycle;
-  const owner = service.federation;
-  const epoch = Object.freeze(outgoingEpoch(machine));
-  return { epoch, current: () => generation === lifecycle && owner === service.federation && isNetworkComputer(machine)
-    && deliveryHash(epoch) === deliveryHash(outgoingEpoch(machine)) };
-}
-
-const describe = (agentId: string) => (service.describeLocalAgent ?? describeNothing)(agentId).catch((): undefined => undefined);
-
-// ── Limits ─────────────────────────────────────────────────────────────────
-
-const limits = new Map<string, number[]>();
-
-function hit(key: string, windowMs: number, max: number, now: number): boolean {
-  const times = (limits.get(key) ?? []).filter((t) => now - t < windowMs);
-  if (times.length >= max) { limits.set(key, times); return false; }
-  times.push(now);
-  limits.set(key, times);
-  // Keys of links gone quiet go, so the map stays as small as the links in use.
-  if (limits.size > 500) for (const [k, list] of limits) if (list.every((t) => now - t >= LOOP_LIMIT.windowMs)) limits.delete(k);
-  return true;
-}
-
-/** One pair of agents, the same key on both machines: each end as `machine/agent`. */
-function pairKey(a: { machine: string; agentId: string }, b: { machine: string; agentId: string }): string {
-  return `loop:${[`${a.machine}/${a.agentId}`, `${b.machine}/${b.agentId}`].sort().join('<>')}`;
-}
-
-const LOOP_MESSAGE = 'These two agents have sent each other many messages in a short time, so this connection is paused for a few minutes.';
 
 // ── Sending ────────────────────────────────────────────────────────────────
 
-let deliveries = createAnnexDeliveryStore();
-export type AgentCallBody = DurableAgentCall;
-type OutboxItem = DeliveryOutboxItem;
-/** `notReady`: the receiver hasn't published what this needs yet (#3829); nothing was sent and it waits, until expiry. */
-type DeliveryAuthorization = { allowed: true } | { allowed: false; reason: string; notReady?: true };
-
-const payloadHash = agentCallPayloadHash;
 const queuedResult = (callId: string, message: string): McpToolResult => {
   const delivery = deliveries.get().deliveries.find((record) => record.callId === callId);
   if (delivery && ['delivered', 'refused', 'expired', 'indeterminate'].includes(delivery.state)) {
@@ -359,26 +215,6 @@ const deliveryLane = (body: AgentCallBody) => JSON.stringify([body.from.agentId,
 export function agentDeliveryCapabilities(): { deliveryVersion: 1; receiptBoundary: 'runtime-accepted'; groupCallVersion?: 1; wakeGrantVersion?: 1; heldMessageVersion?: 1 } {
   deliveries.get();
   return { deliveryVersion: 1, receiptBoundary: 'runtime-accepted', ...(service.groupReceiver && { groupCallVersion: 1 as const }), ...(service.wakeReceiver && { wakeGrantVersion: 1 as const }), ...(heldRecipient && { heldMessageVersion: 1 as const }) };
-}
-
-/** Status-only reconciliation. Delivered describes the tool boundary, never model execution. */
-export interface DirectCallDisposition {
-  callId: string;
-  state: 'pending' | 'delivered' | 'refused' | 'indeterminate';
-  receiptAt: string;
-}
-
-/** Main-owned GET parameters, selected from retained provenance, never new tool input. */
-const isId = text(200, 1);
-const isLocalId = (value: unknown): value is string => isId(value) && !value.includes('@');
-const isReceiptQuery = closedRecord({
-  callId: isId, callerId: isLocalId, targetId: isLocalId, payloadHash: matching(/^[a-f0-9]{64}$/),
-  epoch: (value: unknown): value is AnnexDeliveryEpoch => directEpoch(value) && onlyKeys(value, ['sender', 'receiver']),
-});
-export type DirectCallReceiptQuery = Checked<typeof isReceiptQuery>;
-
-export function parseHeldMessageQuery(raw: unknown): DirectCallReceiptQuery | null {
-  return isReceiptQuery(raw) && isLocalId(raw.callId) ? structuredClone(raw) : null;
 }
 
 /** Source reauthorization for the original peer; an Ask receipt is atomically consumed once. */
@@ -564,17 +400,6 @@ function directClaimCurrent(claim: DirectCallProvenance | undefined, now: number
   return Number.isFinite(age) && age >= -CLOCK_SKEW_MS && age < DELIVERY_RETENTION_MS;
 }
 
-function directPermission(machine: string, caller: string, target: string, tool: string, incoming: boolean): boolean {
-  const from: ConnectionEnd = incoming ? { agentId: caller, machineId: machine } : { agentId: caller };
-  const to: ConnectionEnd = incoming ? { agentId: target } : { agentId: target, machineId: machine };
-  const direction = connectionAuthority(from, to);
-  // A retained claim does not confer a link or permission. Unrepresented
-  // Dispatcher policy cannot be inferred from its earlier successful call.
-  if (!remoteDirectionPermits(direction, tool, () => !!federationDirection(from, to))) return false;
-  if (incoming && service.remoteDispatcher?.isTarget(target) && !service.remoteDispatcher.isAvailable(target)) return false;
-  return true;
-}
-
 /**
  * Only an owned NEW direct mutation can be queried. The callback must be a
  * main-owned authenticated GET/status read; this method never dispatches,
@@ -696,38 +521,6 @@ export async function forwardAgentCall(callerId: string, targetId: string, targe
   const router = federationRequestRouter();
   if (tool === 'hand_off_request' && router) return router.offer(callerId, targetId, args);
   return forwardPreparedAgentCall(callerId, targetId, targetName, tool, args, now, context, undefined, undefined, (currentArgs = args) => router?.cause(callerId, currentArgs), authorize, undefined, heldApproval);
-}
-
-interface IdempotentForwardTemplate<Admission, Outcome> {
-  replay(): McpToolResult | undefined;
-  admit(): { admission: Admission } | { result: McpToolResult } | Promise<{ admission: Admission } | { result: McpToolResult }>;
-  dispatch(admission: Admission): Promise<Outcome>;
-  settle(outcome: Outcome, admission: Admission): McpToolResult | Promise<McpToolResult>;
-  release?(): void;
-}
-
-/**
- * One forward attempt, after kind-specific target/envelope preparation. A replay
- * exits before admission or dispatch; an admission refusal exits before dispatch.
- * The adapter owns its persistence and authority fences at each I/O boundary,
- * including inside an outbox drain. Settlement receives the original admission
- * and outcome without reinterpretation: uncertainty never starts another attempt.
- * Wake/group adapters can retain their one-shot approval leases through release;
- * queued calls keep scheduling and durable-receipt handling in the outbox owner.
- * Synchronous admission and settlement add no microtask hop of their own.
- */
-async function executeIdempotentForward<Admission, Outcome>(plan: IdempotentForwardTemplate<Admission, Outcome>): Promise<McpToolResult> {
-  try {
-    const replay = plan.replay();
-    if (replay) return replay;
-    // Synchronous adapters must prepare their envelope before the caller can mutate its arguments.
-    const admission = plan.admit();
-    const admitted = admission instanceof Promise ? await admission : admission;
-    if ('result' in admitted) return admitted.result;
-    const outcome = await plan.dispatch(admitted.admission);
-    const settled = plan.settle(outcome, admitted.admission);
-    return settled instanceof Promise ? await settled : settled;
-  } finally { plan.release?.(); }
 }
 
 /** Main-only transport entry. A model never supplies the causal context or prepared envelope. */
@@ -1123,10 +916,6 @@ function retryLater(machine: string, delay = RETRY_MS): void {
   reconnectSubscription?.scheduleRetry(machine, delay, { keepEarlier: true });
 }
 
-function logFlushError(err: unknown): void {
-  appLog('core:annex', 'error', 'Durable agent delivery failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
-}
-
 let notifyingFailures: Promise<void> | undefined;
 const noticeRetry = pendingCall(() => void notifyFailures().catch(logFlushError));
 
@@ -1208,15 +997,6 @@ async function revokeHeldSender(item: OutboxItem, reason: 'authorization_revoked
       result: textResult('Authorization was withdrawn. Cancellation is pending; prior input acceptance is not yet confirmed. No new input will be sent.', true) });
   });
   await notifyFailures();
-}
-
-function receiptOf(raw: unknown, callId: string): AnnexDeliveryReceipt | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const receipt = (raw as { delivery?: AnnexDeliveryReceipt }).delivery;
-  if (!receipt || receipt.callId !== callId || !['delivered', 'refused', 'retry_later', 'indeterminate'].includes(receipt.state)) return undefined;
-  if (receipt.reason !== undefined && (typeof receipt.reason !== 'string' || receipt.reason.length > 200)) return undefined;
-  if ((receipt.state === 'delivered' || receipt.state === 'refused') && !Number.isFinite(Date.parse(receipt.receiptAt ?? ''))) return undefined;
-  return receipt;
 }
 
 /** Local expiry never depends on a successful exchange with an offline peer. */
@@ -1524,15 +1304,6 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
 
 // ── Receiving ──────────────────────────────────────────────────────────────
 
-/** Main-only route witnesses, captured before reading the HTTP body. */
-export interface GroupCallRequestAuthority {
-  key: string;
-  assertOperation(): void;
-  assertRequest(): void;
-  /** Main-only original recipient admission for final response publication. */
-  bindPublication?(assertCurrent: () => void): void;
-}
-
 /** Refusal-only local liveness check; never grants, probes a peer or creates an Ask. */
 export function groupCallFollowUpRefusal(callerId: string, callId: unknown): { refuse: true; code: string; message: string } | undefined {
   if (callId === undefined) return undefined;
@@ -1688,55 +1459,6 @@ export function forwardGroupAgentCall(callerId: string, targetId: string, group:
   });
 }
 
-/** Per-kind policy stays ordered: validation, saved authority/conflict, in-flight, admission.
- * Only an admitted execution enters the shared running registry. Replays never claim again.
- */
-interface IdempotentReceiveTemplate<Admission> {
-  key: string;
-  hash: string;
-  store: AnnexDeliveryStore;
-  /** Held admission historically races through inspect/enqueue; only its queue deduplicates input. */
-  shareInFlight?: false;
-  validate?(): AgentCallOutcome | undefined;
-  saved?(record: ReceiverDelivery): AgentCallOutcome | undefined;
-  seen(call: { hash: string; outcome: Promise<AgentCallOutcome> }): AgentCallOutcome | Promise<AgentCallOutcome>;
-  admit(record: ReceiverDelivery | undefined): { admission: Admission } | { outcome: AgentCallOutcome | Promise<AgentCallOutcome> }
-    | { replay(): Promise<void>; outcome(): AgentCallOutcome };
-  execute(admission: Admission): Promise<AgentCallOutcome>;
-  lookupFailure?(error: unknown): AgentCallOutcome;
-  failure?(error: unknown): AgentCallOutcome;
-}
-
-async function executeIdempotentReceive<Admission>(template: IdempotentReceiveTemplate<Admission>): Promise<AgentCallOutcome> {
-  try {
-    const invalid = template.validate?.();
-    if (invalid) return invalid;
-    const { key, hash, store } = template;
-    let saved: ReceiverDelivery | undefined;
-    try { saved = store.get().inbox.find(record => record.key === key); }
-    catch (error) {
-      // telemetry-exempt: the per-kind boundary reports or classifies store failures.
-      if (template.lookupFailure) return template.lookupFailure(error);
-      throw error;
-    }
-    const refused = saved && template.saved?.(saved);
-    if (refused) return refused;
-    const seen = seenCalls.get(key);
-    if (seen && seen.shareOutcome !== false) return template.seen(seen);
-    const admitted = template.admit(saved);
-    if ('replay' in admitted) { await admitted.replay(); return admitted.outcome(); }
-    if ('outcome' in admitted) return admitted.outcome;
-    const running = template.execute(admitted.admission);
-    seenCalls.set(key, { hash, outcome: running, ...(template.shareInFlight === false && { shareOutcome: false as const }) });
-    try { return await running; }
-    finally { if (seenCalls.get(key)?.outcome === running) seenCalls.delete(key); }
-  } catch (error) {
-    // telemetry-exempt: held receipt classification is owned by its receiving boundary.
-    if (template.failure) return template.failure(error);
-    throw error;
-  }
-}
-
 function receiveGroupAgentCall(machine: string, body: AgentCallBody, authority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {
   try {
     const owner = service.groupReceiver, store = deliveries, generation = lifecycle;
@@ -1823,13 +1545,6 @@ function receiveGroupAgentCall(machine: string, body: AgentCallBody, authority?:
     return Promise.reject(error);
   }
 }
-
-export type AgentCallRefusal = { status: 400 | 403 | 404 | 429 | 503; error: string; message: string; delivery?: AnnexDeliveryReceipt };
-export type AgentCallOutcome = { result: McpToolResult; delivery?: AnnexDeliveryReceipt } | AgentCallRefusal;
-
-/** Call ids run here lately, running or done, so a sender's retry after a lost answer isn't run twice. */
-let runtimeQueueSession = randomUUID();
-const seenCalls = new Map<string, { hash: string; outcome: Promise<AgentCallOutcome>; shareOutcome?: false }>();
 
 /** A known pending Ask alone can continue; a missing in-memory lease never rebinds it. */
 function receiveWakeAgentCall(machine: string, body: AgentCallBody, authority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {
@@ -2008,48 +1723,6 @@ function receiveHeldMessage(machine: string, body: AgentCallBody, authority?: Gr
   }
 }
 
-const isApproval = listOf(isId, 2);
-const isIssued = (value: unknown): value is string => text(100, 1)(value) && Number.isFinite(Date.parse(value));
-const isIntent = closedRecord({ version: oneOf(1), issuedAt: isIssued });
-const isContext = closedRecord({ rootId: isId, depth: whole(0), parentId: optional(isId) });
-const senderFields = { agentId: isLocalId, name: isId, projectName: optional(isId) };
-const callFields = {
-  v: oneOf(AGENT_CALL_VERSION), callId: isId, to: isId, tool: text(100, 1), args: isRecord, from: openRecord(senderFields),
-  context: optional(isContext), epoch: optional(closedRecord({ sender: isId, receiver: isId })),
-  group: optional(validGroupAgentCallIntent), groupApproval: optional(isApproval), groupIssuedAt: optional(isIssued),
-  wake: optional(isIntent), wakeApproval: optional(isApproval), heldMessage: optional(isIntent),
-};
-const isCall = openRecord(callFields);
-
-/** A copy of the call's own fields, or null when it isn't one. A group, wake or held call has no other fields. */
-function parseBody(raw: unknown): AgentCallBody | null {
-  if (!isCall(raw)) return null;
-  const { group, wake, heldMessage } = raw;
-  const only = (...own: string[]) => onlyKeys(raw, ['v', 'callId', 'from', 'to', 'tool', 'args', 'context', 'epoch', ...own]);
-  if (group ? !raw.groupIssuedAt || !only('group', 'groupApproval', 'groupIssuedAt') : raw.groupIssuedAt || raw.groupApproval) return null;
-  if (wake ? raw.tool !== WAKE_TOOL || !directEpoch(raw.epoch) || !only('wake', 'wakeApproval') : raw.wakeApproval) return null;
-  if (raw.wakeApproval && !raw.wakeApproval.length) return null;
-  if (heldMessage) {
-    if (raw.tool !== 'send_message' || !directEpoch(raw.epoch) || !only('heldMessage')) return null;
-    const identifier = /^held_([0-9a-z]+)_[0-9a-f-]{36}$/.exec(raw.callId);
-    if (!identifier || parseInt(identifier[1], 36) !== Date.parse(heldMessage.issuedAt)) return null;
-  }
-  if (!!heldMessage !== (raw.args.hold_if_sleeping === true)) return null;
-  if ((group || heldMessage) && !onlyKeys(raw.from, Object.keys(senderFields))) return null;
-  const call = group || wake || heldMessage ? structuredClone(raw) : raw;
-  return copyFields<AgentCallBody>(callFields, { ...call, from: copyFields(senderFields, call.from) });
-}
-
-/** Cache protection only. Malformed/oversized/ambiguous envelopes never become replayable answers. */
-export function guardedGroupAgentCallEnvelope(body: string | undefined): boolean {
-  if (typeof body !== 'string' || Buffer.byteLength(body) > AGENT_CALL_MAX_BYTES) return true;
-  try {
-    const value = JSON.parse(body);
-    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.prototype.hasOwnProperty.call(value, 'group') || Object.prototype.hasOwnProperty.call(value, 'heldMessage') || value.tool === WAKE_TOOL) return true;
-    return parseBody(value) === null;
-  } catch { return true; }
-}
-
 /**
  * A call from an agent on `senderMachine` (the pinned peer that sent it, a
  * computer in the network) to one of this machine's agents. Runs it when this
@@ -2214,22 +1887,6 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
   }
 }
 
-function receiverStoreFailure(err: unknown): AgentCallRefusal {
-  logFlushError(err);
-  return { status: 503, error: 'delivery_store_unavailable', message: 'The receiving computer could not persist a delivery receipt. Retry only with the same call id.' };
-}
-
-function replayReceipt(body: AgentCallBody, record: ReceiverDelivery): AgentCallOutcome {
-  const queueLost = record.state === 'delivered' && record.reason === 'runtime_queued' && record.runtimeQueueSession !== runtimeQueueSession;
-  const state = record.state === 'claimed' || queueLost ? 'indeterminate' : record.state;
-  const reason = queueLost ? 'runtime_queue_lost' : record.state === 'claimed' ? 'receiver_interrupted' : record.reason;
-  const result = queueLost ? textResult('The receiver restarted after accepting input into its volatile runtime queue. Processing is unknown; this call will not be run again. Inspect the target before sending new work.', true) : record.result ?? textResult('The receiver restarted during this call. It will not run it again because input may already have been accepted. Inspect the target before sending new work.', true);
-  return {
-    result,
-    delivery: { callId: body.callId, state, receiptAt: record.updatedAt, ...(reason && { reason }) },
-  };
-}
-
 // ── Keeping both machines' copies of a direction ───────────────────────────
 
 let listDirections: () => ConnectionDirection[] = () => listAllConnectionDirections();
@@ -2244,56 +1901,18 @@ export const {
 
 // ── Startup ────────────────────────────────────────────────────────────────
 
-export interface StartAgentCallsOptions {
-  reconnect?: PeerReconnectScheduler;
-  groupReceiver?: GroupCallReceiver;
-  wakeReceiver?: WakeGrantReceiver;
-  /** Separate read callback; receives only the authenticated RemoteCaller context. */
-  actionsReader?: (assertAuthorized: () => void, context?: ProjectCatalogReadContext) => Promise<AuthorizedProjectCatalog>;
-  /** The receiving Dispatcher's own read-only tool for an authenticated controller. Refusals carry no private data. */
-  dispatcherReader?: (request: DispatcherReadRequest, assertAuthorized: () => void) => Promise<AuthorizedProjectCatalog | AgentCallRefusal>;
-  /** Unledgered host catalog read under the foreign principal's recipient grants. */
-  projectReader?: (machine: string, agentId: string, assertAuthorized: () => void, context?: ProjectCatalogReadContext) => Promise<AuthorizedProjectCatalog>;
-  /** Read-only setup host, separate from runtime input and its persisted delivery receipts. */
-  configReader?: {
-    isDispatcher(machine: string, agentId: string): boolean;
-    read(machine: string, agentId: string, targetId: string, tool?: 'read_agent_config' | 'list_settings' | 'read_settings', args?: Record<string, unknown>): Promise<McpToolResult>;
-  };
-  transport: AgentCallTransport;
-  heldRecipient?: HeldMessageRecipient;
-  runTool: AgentToolRunner;
-  describeLocalAgent: DescribeAgent;
-  /** Outgoing display name only; never used to establish a local connection endpoint. */
-  nameOfLocalSender?: (agentId: string) => string | undefined;
-  /** Every direction in the store (tests pass their own). */
-  listDirections?: () => ConnectionDirection[];
-  /** Recheck the sender's live grants and connection before every queued attempt. */
-  authorizeQueuedCall?: (item: OutboxItem) => Promise<DeliveryAuthorization>;
-  /** Idempotent by callId: queue a sender notice and record action history. */
-  onDeliveryFailure?: (notice: AnnexDeliveryFailure) => Promise<boolean | void>;
-  /** Tests may reopen the same persisted store to simulate another process. */
-  deliveryStore?: AnnexDeliveryStore;
-  /** Fixed controller capability; never selected by agent arguments or editable tool names. */
-  remoteDispatcher?: DispatcherAgentCallReceiver;
-  federation?: {
-    local(): unknown; learn(machine: string, raw: unknown, guard: FederationPublicationGuard): Promise<void>;
-  };
-}
-
 export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   const offGroupPairings = onDevicePresenceChanged(() => { savedMemberPairings.observe(); wakePairings.observe(); sweepWakeCalls(); kickHeldMessages(); });
   const offWakeGrants = onOrchestrationGateChange(() => sweepWakeCalls());
   remoteReads.clear();
-  const generation = ++lifecycle;
-  service = { ...options };
-  transport = options.transport;
-  runTool = options.runTool;
+  const generation = nextLifecycle();
+  runWith(options);
   const offWakeAuth = options.wakeReceiver ? agentRegistry.onAuthChange(() => sweepWakeCalls()) : () => {};
   const offWakeChanges = options.wakeReceiver?.onChange?.(() => sweepWakeCalls()) ?? (() => {});
   sweepWakeCalls(true);
   pendingGroupCalls.clear();
   for (const held of sourceGroupCalls.values()) held.dispose?.(); sourceGroupCalls.clear();
-  if (options.deliveryStore) deliveries = options.deliveryStore;
+  if (options.deliveryStore) useDeliveryStore(options.deliveryStore);
   heldQueue?.dispose();
   heldRecipient = options.heldRecipient;
   heldQueue = heldRecipient ? createHeldQueue(heldRecipient) : undefined;
@@ -2344,15 +1963,13 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     offHeldReady();
     offDirectionPause();
     if (generation !== lifecycle) return;
-    lifecycle++;
+    nextLifecycle();
     remoteReads.clear();
     stopReconnect?.();
     offReadPairings();
     offPairingRenewed();
     offChanged();
-    service = {};
-    transport = null;
-    runTool = null;
+    runWith({});
     heldRecipient = undefined; heldQueue?.dispose(); heldQueue = undefined;
     if (heldTimer) clearTimeout(heldTimer); heldTimer = undefined;
     sweepWakeCalls(true);
@@ -2371,7 +1988,7 @@ export async function _clearOutboxForTesting(): Promise<void> {
 /** For tests. */
 export function _resetAgentCallsForTesting(): void {
   sweepWakeCalls(true);
-  runtimeQueueSession = randomUUID();
+  renewRuntimeQueueSession();
   limits.clear();
   seenCalls.clear();
   flushing.clear();

@@ -3,7 +3,7 @@ import type { AnnexDeliveryEpoch } from '../../shared/annex-delivery';
 import { parseAgentAddress, routeOf } from '../../shared/agent-address';
 import { openRecord, text } from '../../shared/shapes';
 import type { AnnexPeer } from '../../shared/types';
-import type { AgentCallTransport } from './annex-agent-calls';
+import type { AgentCallTransport } from './annex-agent-call-state';
 import { HumanPairingLifetimes } from './annex-human-pairing';
 import * as annexIdentity from './annex-identity';
 import { ownPairing } from './annex-network-membership';

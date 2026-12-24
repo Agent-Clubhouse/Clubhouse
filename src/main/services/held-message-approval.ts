@@ -2,7 +2,7 @@ import { withTimeout } from './timing';
 /** Private source receipts for an already answered, exact held send. Never answers an approval. */
 import type { Grant } from '../../shared/agent-grants';
 import type { ConsumedCallApproval } from './grant-requests';
-import type { DirectCallReceiptQuery } from './annex-agent-calls';
+import type { DirectCallReceiptQuery } from './annex-agent-call-body';
 import type { AnnexDeliveryStore, DeliveryOutboxItem } from './annex-delivery-store';
 import { agentCallPayloadHash, deliveryHash } from './annex-delivery-store';
 import { readReadOnlyLaunchAgentPrimary } from './read-only-agent-target-witness';
