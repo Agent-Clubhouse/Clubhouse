@@ -40,7 +40,7 @@ import { ATTR } from '../../shared/telemetry/attributes';
 import type { AgentDeleteResult, DeleteResult, HelperDeleteChoice, HelperDisposeChecks, Project } from '../../shared/types';
 import { deleteAgent, isAgentDeleteMode } from '../services/agent-delete';
 import { saveLegacyPatchFromPreview } from './legacy-patch-preview-handlers';
-import { legacyPlainPatchRefusal } from '../services/legacy-plain-patch';
+import { savePatchRefusal } from '../services/save-patch-before-delete';
 import { disposeHelperForUser, reportDisposeDecision } from '../services/helper-dispose-decisions';
 import { listStartRequests } from '../services/helper-start-requests';
 import { approveHelperStart, declineHelperStart } from '../services/clubhouse-mcp/tools/helper-tools';
@@ -374,7 +374,7 @@ export function registerAgentHandlers(): void {
             dispatched = true; return deleteAgent(projectPath, agentId, { mode, savePath, helpers: helperChoice as HelperDeleteChoice | undefined }); });
           if (result?.ok || (result?.helpers?.helperIds?.length ?? 0) > 0) broadcastSnapshotRefresh();
           return result ?? { ok: false, message: 'cancelled' };
-        } catch (error) { return { ok: false, message: `${legacyPlainPatchRefusal(error).message} ${dispatched ? 'Deletion did not finish; its effects must be reconciled.' : 'Nothing was stopped or deleted.'}` }; }
+        } catch (error) { return { ok: false, message: `${savePatchRefusal(error).message} ${dispatched ? 'Deletion did not finish; its effects must be reconciled.' : 'Nothing was stopped or deleted.'}` }; }
       }
       if (mode === 'save-patch') return { ok: false, message: 'Refresh the original export preview before saving. Nothing was stopped or deleted.' };
       // The service records the clubhouse.agent.delete flow, as for a delete over MCP.

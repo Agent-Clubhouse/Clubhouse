@@ -55,7 +55,9 @@ export const PENDING_REF_PREFIX = 'refs/clubhouse/pending';
 /** Untracked files larger than this aren't checkpointed, so a revert never touches them. */
 export const MAX_UNTRACKED_BYTES = 10 * 1024 * 1024;
 /** Upper bound for one git command, so a hung process can't block a repository's queue forever. */
-const GIT_TIMEOUT_MS = 120_000;
+export const GIT_TIMEOUT_MS = 120_000;
+/** Before any file's last change, and not 0, which git takes for "unknown". */
+const LONG_AGO = new Date(1000);
 const SKIPPED_PREFIX = 'Skipped-large: ';
 const SKIPPED_REPO_PREFIX = 'Skipped-repo: ';
 
@@ -75,12 +77,22 @@ type SanitizedIndexOp =
   | { kind: 'replace-oid'; path: string; mode: string; oid: string }
   | { kind: 'replace-text'; path: string; mode: string; content: string };
 
+/** Inherited, these would point git at another repository, index or object store than the folder it runs in. */
+const REPOSITORY_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'];
+
+/** The environment git runs in here, with `extra` on top. */
+export function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env = cleanInheritedEnv({ ...process.env });
+  for (const name of REPOSITORY_ENV) delete env[name];
+  // English messages: some failures are recognised by their text.
+  return cleanSpawnEnv({ ...env, ...extra, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' });
+}
+
 function gitBuffer(cwd: string, args: string[], opts: GitOptions = {}): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const child = execFile('git', args, {
       cwd,
-      // English messages: some failures are recognised by their text.
-      env: cleanSpawnEnv({ ...cleanInheritedEnv({ ...process.env }), ...opts.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }),
+      env: gitEnv(opts.env),
       maxBuffer: 64 * 1024 * 1024,
       encoding: 'buffer',
       timeout: GIT_TIMEOUT_MS,
@@ -93,17 +105,24 @@ function gitBuffer(cwd: string, args: string[], opts: GitOptions = {}): Promise<
   });
 }
 
+/** Session config that can't be told apart into Clubhouse's part and the user's. */
+export class SessionConfigRefusal extends Error {
+  constructor(readonly file: string, reason: string) {
+    super(`Refusing session config ${file}: ${reason}`);
+  }
+}
+
 function decodeStrictUtf8(raw: Buffer, rel: string): string {
   if (raw.byteLength > MAX_SESSION_CONFIG_BYTES) {
-    throw new Error(`Refusing session config ${rel}: exceeds size limit`);
+    throw new SessionConfigRefusal(rel, 'exceeds size limit');
   }
   if (raw.includes(0)) {
-    throw new Error(`Refusing session config ${rel}: binary content`);
+    throw new SessionConfigRefusal(rel, 'binary content');
   }
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(raw);
   } catch {
-    throw new Error(`Refusing session config ${rel}: invalid UTF-8`);
+    throw new SessionConfigRefusal(rel, 'invalid UTF-8');
   }
 }
 
@@ -121,7 +140,7 @@ async function headFileEntry(root: string, rel: string): Promise<{ mode: string;
   const match = /^(100644|100755) blob ([0-9a-f]{40,64})\s+(\d+)\t([\s\S]+)$/.exec(entry);
   if (!match) return null;
   if (Number(match[3]) > MAX_SESSION_CONFIG_BYTES) {
-    throw new Error(`Refusing session config ${rel}: HEAD blob exceeds size limit`);
+    throw new SessionConfigRefusal(rel, 'HEAD blob exceeds size limit');
   }
   const blob = await gitBuffer(root, ['cat-file', 'blob', match[2]]);
   const text = decodeStrictUtf8(blob, rel);
@@ -133,7 +152,7 @@ async function reconcileOmitWithHead(root: string, rel: string): Promise<Sanitiz
   if (!head) return { kind: 'remove', path: rel };
   const headFiltered = sanitizeSessionConfig(rel, head.text);
   if (headFiltered.kind === 'refuse') {
-    throw new Error(`Refusing session config ${rel}: HEAD ${headFiltered.reason}`);
+    throw new SessionConfigRefusal(rel, `HEAD ${headFiltered.reason}`);
   }
   if (headFiltered.kind === 'unchanged' && isEmptySessionConfigSkeleton(rel, head.text)) {
     return { kind: 'replace-oid', path: rel, mode: head.mode, oid: head.oid };
@@ -162,13 +181,13 @@ async function stageSessionConfigPaths(root: string, env: Record<string, string>
     }
     if (!st.isFile()) continue;
     if (st.size > MAX_SESSION_CONFIG_BYTES) {
-      throw new Error(`Refusing to checkpoint ${rel}: exceeds session config size limit`);
+      throw new SessionConfigRefusal(rel, 'exceeds session config size limit');
     }
     const raw = await fsp.readFile(full);
     const decoded = decodeStrictUtf8(raw, rel);
     const filtered = sanitizeSessionConfig(rel, decoded);
     if (filtered.kind === 'refuse') {
-      throw new Error(`Refusing to checkpoint ${rel}: ${filtered.reason}`);
+      throw new SessionConfigRefusal(rel, filtered.reason);
     }
     if (filtered.kind === 'omit') {
       ops.push(await reconcileOmitWithHead(root, rel));
@@ -229,13 +248,13 @@ async function sanitizeTree(root: string, commitOrTree: string): Promise<string>
     if (!match || !isSessionConfigPath(match[4])) continue;
     const rel = match[4];
     if (Number(match[3]) > MAX_SESSION_CONFIG_BYTES) {
-      throw new Error(`Refusing session config ${rel}: exceeds size limit`);
+      throw new SessionConfigRefusal(rel, 'exceeds size limit');
     }
     const raw = await gitBuffer(root, ['cat-file', 'blob', match[2]]);
     const decoded = decodeStrictUtf8(raw, rel);
     const filtered = sanitizeSessionConfig(rel, decoded);
     if (filtered.kind === 'refuse') {
-      throw new Error(`Refusing session config ${rel}: ${filtered.reason}`);
+      throw new SessionConfigRefusal(rel, filtered.reason);
     }
     if (filtered.kind === 'unchanged') continue;
     if (filtered.kind === 'omit') ops.push(await reconcileOmitWithHead(root, rel));
@@ -250,7 +269,8 @@ async function sanitizeTree(root: string, commitOrTree: string): Promise<string>
   });
 }
 
-async function isWhollyAppManagedOnDisk(root: string, rel: string): Promise<boolean> {
+/** Whether the file on disk is session config with nothing of the user's in it, which a snapshot leaves out. */
+export async function isWhollyAppManagedOnDisk(root: string, rel: string): Promise<boolean> {
   if (!isSessionConfigPath(rel)) return false;
   const full = path.join(root, rel);
   const st = await lstatOrNull(full);
@@ -264,22 +284,23 @@ async function isWhollyAppManagedOnDisk(root: string, rel: string): Promise<bool
   }
 }
 
-interface GitOptions {
+export interface GitOptions {
   env?: Record<string, string>;
   /** Written to stdin. */
   input?: string;
 }
 
-async function git(cwd: string, args: string[], opts?: GitOptions): Promise<string> {
+export async function git(cwd: string, args: string[], opts?: GitOptions): Promise<string> {
   return (await gitBuffer(cwd, args, opts)).toString('utf-8');
 }
 
-function splitZ(raw: string): string[] {
+/** The entries of git's `-z` output. */
+export function splitZ(raw: string): string[] {
   return raw.split('\0').filter(Boolean);
 }
 
 /** Run `work` against a temporary index of its own, so the user's is never touched. */
-async function withTempIndex<T>(work: (env: { GIT_INDEX_FILE: string }) => Promise<T>): Promise<T> {
+export async function withTempIndex<T>(work: (env: { GIT_INDEX_FILE: string }) => Promise<T>): Promise<T> {
   const indexFile = path.join(os.tmpdir(), `clubhouse-checkpoint-${randomUUID()}.index`);
   try {
     return await work({ GIT_INDEX_FILE: indexFile });
@@ -325,16 +346,17 @@ async function lstatOrNull(file: string): Promise<Stats | null> {
   }
 }
 
-/** Seed a temporary index from a copy of the user's, so `add -A` only rehashes what changed. */
-async function seedIndex(root: string, indexFile: string): Promise<void> {
+/** Seed a temporary index from a copy of the user's, so `add -A` only rehashes what changed or, with `rereadAll`, every tracked file. */
+async function seedIndex(root: string, indexFile: string, rereadAll: boolean): Promise<void> {
   try {
     const userIndex = path.resolve(root, (await git(root, ['rev-parse', '--git-path', 'index'])).trim());
     const st = await fsp.stat(userIndex);
     await fsp.copyFile(userIndex, indexFile);
     // Keep the index's mtime: git re-hashes entries modified at or after it
     // ("racily clean"), and a fresh mtime would hide same-size edits made in
-    // the same second as the user's last index write.
-    await fsp.utimes(indexFile, st.atime, st.mtime);
+    // the same second as the user's last index write. A time before every
+    // entry makes git re-hash them all.
+    await fsp.utimes(indexFile, st.atime, rereadAll ? LONG_AGO : st.mtime);
     return;
   } catch {
     // No index yet: fall back to HEAD.
@@ -364,13 +386,15 @@ async function largeUntracked(root: string, env: Record<string, string>): Promis
   return large;
 }
 
-async function addOnce(root: string, env: Record<string, string>, excluded: string[]): Promise<void> {
+async function addOnce(root: string, env: Record<string, string>, excluded: string[], rereadAll: boolean): Promise<void> {
   const specs = [
     '.',
     ...SESSION_CONFIG_EXCLUDE_SPECS,
     ...excluded.map((p) => `:(exclude,literal)${p}`),
   ];
-  await git(root, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], { env, input: specs.join('\0') });
+  // Git's file watcher would vouch for files without a look at them.
+  const config = rereadAll ? ['-c', 'core.fsmonitor=false'] : [];
+  await git(root, [...config, 'add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], { env, input: specs.join('\0') });
 }
 
 /** Nested repositories `git add` refused because they have no commit yet. */
@@ -379,11 +403,11 @@ function reposWithoutCommits(message: string): string[] {
 }
 
 /** `git add -A`, leaving out large files, filtered session configs and any nested repository with no commits. Returns those repositories. */
-async function addAll(root: string, env: Record<string, string>, excludedBase: string[]): Promise<string[]> {
+async function addAll(root: string, env: Record<string, string>, excludedBase: string[], rereadAll: boolean): Promise<string[]> {
   const repos: string[] = [];
   for (;;) {
     try {
-      await addOnce(root, env, [...excludedBase, ...repos]);
+      await addOnce(root, env, [...excludedBase, ...repos], rereadAll);
       return repos;
     } catch (err) {
       const found = reposWithoutCommits(errorText(err)).filter((p) => !repos.includes(p));
@@ -402,13 +426,13 @@ export interface CheckpointTreeWitness {
 }
 
 /** Tree of the current working tree (tracked + untracked, minus ignored, large untracked files and app-managed session config). */
-function snapshotTree(root: string): Promise<CheckpointTreeWitness> {
+function snapshotTree(root: string, rereadAll = false): Promise<CheckpointTreeWitness> {
   return withTempIndex(async (env) => {
     const add = async () => {
       const skipped = await largeUntracked(root, env);
-      return { skipped, repos: await addAll(root, env, skipped) };
+      return { skipped, repos: await addAll(root, env, skipped, rereadAll) };
     };
-    await seedIndex(root, env.GIT_INDEX_FILE);
+    await seedIndex(root, env.GIT_INDEX_FILE, rereadAll);
     let left: Awaited<ReturnType<typeof add>>;
     try {
       left = await add();
@@ -420,6 +444,15 @@ function snapshotTree(root: string): Promise<CheckpointTreeWitness> {
     await stageSessionConfigPaths(root, env);
     return { tree: (await git(root, ['write-tree'], { env })).trim(), ...left };
   });
+}
+
+/**
+ * The tree a checkpoint would have now, with every tracked file read again.
+ * Git may call a file unchanged although what it stored for it is not what it
+ * would store today, for example after a filter was taken out of use.
+ */
+export function rereadTree(root: string): Promise<CheckpointTreeWitness> {
+  return inRepo(root, () => snapshotTree(root, true));
 }
 
 /** Inspect a tree and associated refs in the same queue used by restore operations. */

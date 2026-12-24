@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
@@ -6,8 +6,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { readOnlyRepositoryChanges } from './read-only-repository-changes';
-import { generateLegacyNonignoredPatch } from './delete-patch-generator';
-import { captureLegacyIgnoredSource } from './legacy-ignored-source';
+import { snapshotWorktree, writeProvenPatch } from './save-patch-before-delete';
 import { checkHandoffSnapshot, prepareHandoffSnapshot, verifyHandoffSnapshot } from './handoff-snapshot';
 import {
   CLUBHOUSE_FALLBACK_AGENT_ID_ENV,
@@ -15,7 +14,7 @@ import {
   CLUBHOUSE_NONCE_ENV,
 } from './clubhouse-mcp/injection';
 
-const posixOnly = process.platform === 'win32' ? it.skip : it;
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 const SYNTHETIC_SESSION_VALUE = 'fixture-export-0001-aaaa-bbbb-cccc';
 const SYNTHETIC_AGENT_ID = 'fixture-export-agent';
@@ -65,6 +64,13 @@ function write(file: string, content: unknown): void {
   fs.writeFileSync(full, typeof content === 'string' ? content : `${JSON.stringify(content, null, 2)}\n`);
 }
 
+/** What "Save as patch" writes for the repo as it is now. */
+async function exportPatch(base: string): Promise<string> {
+  const file = path.join(tempRoot, 'saved.patch');
+  await writeProvenPatch(repo, base, await snapshotWorktree(repo, base), file, []);
+  return fs.readFileSync(file, 'utf-8');
+}
+
 beforeEach(() => {
   tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-session-exports-'));
   repo = path.join(tempRoot, 'repo');
@@ -110,24 +116,22 @@ describe('worktree exports exclude app-managed session config', { timeout: 30_00
     expect(detail.patch?.text).not.toContain(SYNTHETIC_AGENT_ID);
   });
 
-  posixOnly('omits app-managed entries from patch exports while preserving user config', async () => {
+  it('omits app-managed entries from patch exports while preserving user config', async () => {
     const base = git('rev-parse', 'HEAD');
     write('src/app.ts', 'export const x = 2;\n');
     write('notes.txt', 'keep me\n');
     write('.github/mcp.json', { mcpServers: { clubhouse: currentBridgeEntry() } });
     write('.mcp.json', { mcpServers: { userTool: USER_SERVER, clubhouse: legacyBridgeEntry() } });
 
-    const ignored = await captureLegacyIgnoredSource(repo, () => {});
-    const legacy = await generateLegacyNonignoredPatch(repo, () => {}, base, ignored);
-    const legacyText = legacy.plainPatch.bytes.toString('utf-8');
-    expect(legacyText).toContain('export const x = 2;');
-    expect(legacyText).toContain('@example/user-mcp');
-    expect(legacyText).toContain('keep me');
-    expect(legacyText).not.toContain('.github/mcp.json');
-    expect(legacyText).not.toContain(SYNTHETIC_SESSION_VALUE);
-    expect(legacyText).not.toContain(SYNTHETIC_BRIDGE_PATH);
-    expect(legacyText).not.toContain(SYNTHETIC_PORT);
-    expect(legacyText).not.toContain(SYNTHETIC_AGENT_ID);
+    const patchText = await exportPatch(base);
+    expect(patchText).toContain('export const x = 2;');
+    expect(patchText).toContain('@example/user-mcp');
+    expect(patchText).toContain('keep me');
+    expect(patchText).not.toContain('.github/mcp.json');
+    expect(patchText).not.toContain(SYNTHETIC_SESSION_VALUE);
+    expect(patchText).not.toContain(SYNTHETIC_BRIDGE_PATH);
+    expect(patchText).not.toContain(SYNTHETIC_PORT);
+    expect(patchText).not.toContain(SYNTHETIC_AGENT_ID);
   });
 
   it('omits app-managed entries from handoff snapshot exports while preserving user MCP config and files', async () => {
@@ -166,20 +170,24 @@ describe('worktree exports exclude app-managed session config', { timeout: 30_00
     expect(verified.manifest.files.map((f) => f.path).sort()).toEqual(['.mcp.json', 'notes.txt', 'src/app.ts']);
   });
 
-  posixOnly('refuses patch exports when app-managed session config is staged or malformed', async () => {
+  it('omits staged app-managed entries from patch exports and refuses malformed session config', async () => {
     const base = git('rev-parse', 'HEAD');
     write('src/app.ts', 'export const x = 2;\n');
     write('.mcp.json', { mcpServers: { userTool: USER_SERVER, clubhouse: legacyBridgeEntry() } });
     git('add', '.mcp.json');
 
-    const ignored = await captureLegacyIgnoredSource(repo, () => {});
-    await expect(generateLegacyNonignoredPatch(repo, () => {}, base, ignored)).rejects.toMatchObject({ code: 'patch_session_config_staged' });
+    const patchText = await exportPatch(base);
+    expect(patchText).toContain('export const x = 2;');
+    expect(patchText).toContain('@example/user-mcp');
+    expect(patchText).not.toContain(SYNTHETIC_SESSION_VALUE);
+    expect(patchText).not.toContain(SYNTHETIC_BRIDGE_PATH);
+    expect(patchText).not.toContain(SYNTHETIC_PORT);
+    expect(patchText).not.toContain(SYNTHETIC_AGENT_ID);
 
     // Unstage and corrupt .mcp.json -> fails closed.
     git('reset', '-q', 'HEAD', '--', '.mcp.json');
     write('.mcp.json', '{ "mcpServers": broken');
-    const unstaged = await captureLegacyIgnoredSource(repo, () => {});
-    await expect(generateLegacyNonignoredPatch(repo, () => {}, base, unstaged)).rejects.toThrow();
+    await expect(snapshotWorktree(repo, base)).rejects.toMatchObject({ code: 'would_be_incomplete', reason: expect.stringContaining('“.mcp.json”') });
   });
 
   it('reconciles handoff snapshots with HEAD, omits app-only files before bounds, and refuses malformed or oversized session config', async () => {

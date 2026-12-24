@@ -51,15 +51,9 @@ import { dropGrantRequestsFor } from './grant-requests';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { assertDeleteReview, hasDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
 import { providerDescriptor } from '../../shared/providers/descriptors';
-import { removePatchWorktree, runPatchBranchDeletion } from './delete-patch-native-effects';
-import { readOnlyGit } from './read-only-repository-changes';
-import { prepareLegacyPlainPatch, LegacyPlainPatchError, legacyPlainPatchRefusal } from './legacy-plain-patch';
-import { captureLegacyPatchBase } from './legacy-patch-base';
-import { captureLegacyIgnoredSource } from './legacy-ignored-source';
-import { readDeletePatchReviewSource } from './delete-patch-generator';
-import { createReadOnlyMetadataBudget, readReadOnlyPrimaryMetadata } from './read-only-agent-target-witness';
-import { projectRegistryMutationState } from './project-store';
-import { getBaseDirPath } from './base-dir';
+import { SavePatchError, listIgnored, patchBase, savePatchRefusal, sharedGitDir, snapshotWorktree, worktreeHead, worktreeTree, writeProvenPatch } from './save-patch-before-delete';
+import { isWithin } from './managed-agents/worktree-paths';
+import { peekProjectsChecked } from './project-store';
 import { agentRegistry } from './agent-registry';
 import { AgentNotFoundError, ManagedAgentClubhouseFeaturesError } from './agent-errors';
 import { watchWithBackstop, type BackstopWatch } from './watch-with-backstop';
@@ -70,7 +64,7 @@ import { writeAgentIconFile } from './agent-icon-files';
 import { projectIdentity, reassignForeignAgentIds, syncAgentIdClaims, copyIconsForReassignedAgents, agentIdOwners, isSameProject, generateDurableId, projectKey } from './agent-ids';
 import { clubhouseDir, isInsideDispatcherHelpersDir, resolveAgentWorktreePath, agentsDir, type WorktreePlan, assertControllerHelperStore, planControllerHelperWorktree, planDurableWorktree } from './agent-worktree-plan';
 import { listenerSet } from '../util/listener-set';
-import { isMissingFileError } from '../util/missing-file';
+import { isMissingFileError, orIfMissing } from '../util/missing-file';
 import { inNamedOrder } from '../../shared/named-order';
 export { resolveAgentWorktreePath, branchFromProblem } from './agent-worktree-plan';
 export { projectKey, isSameProject } from './agent-ids';
@@ -2690,9 +2684,7 @@ export async function deleteAgentBranch(
   agent: Pick<DurableAgentConfig, 'id' | 'branch' | 'branchOwned' | 'branchStartSha' | 'worktreePath'>,
   report?: (outcome: NonNullable<DeleteResult['branch']>) => void,
   stillCurrent?: () => void,
-  retainedReadOnlyTip = false,
 ): Promise<boolean> {
-  if (retainedReadOnlyTip && !stillCurrent) throw new Error('patch_branch_original_authority_required');
   const branch = agent.branch;
   const keep = (why: string, error?: unknown) => {
     appLog('core:agent-config', error ? 'warn' : 'info', `Kept the agent branch: ${why}`, {
@@ -2710,24 +2702,19 @@ export async function deleteAgentBranch(
     if (agent.branchStartSha) {
       let tip = '';
       try {
-        const args = ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`];
-        tip = retainedReadOnlyTip
-          ? new TextDecoder('utf-8', { fatal: true }).decode(await readOnlyGit(projectPath, ['--no-replace-objects', ...args], 1024)).trim()
-          : (await execGitFileAsync(args, projectPath)).trim();
+        tip = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], projectPath)).trim();
       } catch {
-        if (retainedReadOnlyTip) check();
+        check();
         if (stillCurrent) return keep('its recorded start commit could not be verified');
         // telemetry-exempt: a branch that no longer exists has nothing to delete.
         report?.({ status: 'removed' });
         return false;
       }
-      if (retainedReadOnlyTip) check();
+      check();
       if (tip.toLowerCase() !== agent.branchStartSha.toLowerCase()) {
         const read = async (args: string[]): Promise<string> => {
           try {
-            return retainedReadOnlyTip
-              ? new TextDecoder('utf-8', { fatal: true }).decode(await readOnlyGit(projectPath, ['--no-replace-objects', ...args], 1024)).trim()
-              : (await execGitFileAsync(['--no-replace-objects', ...args], projectPath)).trim();
+            return (await execGitFileAsync(['--no-replace-objects', ...args], projectPath)).trim();
           } finally {
             check();
           }
@@ -2750,9 +2737,7 @@ export async function deleteAgentBranch(
       }
     }
     check();
-    const args = ['branch', agent.branchStartSha ? '-D' : '-d', '--', branch];
-    if (stillCurrent) await runPatchBranchDeletion(projectPath, args, check);
-    else await execGitFileAsync(args, projectPath);
+    await execGitFileAsync(['branch', agent.branchStartSha ? '-D' : '-d', '--', branch], projectPath);
     report?.({ status: 'removed' });
     return true;
   } catch (err) {
@@ -3517,14 +3502,15 @@ async function updateDurableInner(
 
 async function deleteDurableGuardedInner(projectPath: string, agentId: string, report?: (outcome: NonNullable<DeleteResult['branch']>) => void): Promise<void> {
   await assertDeleteReview(projectPath, agentId);
-  const legacy = legacyPatchScope.getStore(); legacy?.check(projectPath, agentId);
+  const patch = savePatchScope.getStore();
+  patch?.check(projectPath, agentId);
   // Deleting an agent that is still being created stops the creation, which
   // cleans up after itself. If it finished just before the stop took effect,
   // the record is still there and is deleted below like any other (#2226).
   await stopDurableCreation(projectPath, agentId);
   const { agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
-  legacy?.check(projectPath, agentId, agent ?? null);
+  patch?.check(projectPath, agentId, agent ?? null);
   if (!agent) return;
 
   if (agent.creation?.state === 'creating' && !activeCreations.has(agentId) && isCreationOwnedElsewhere(agent.creation)) {
@@ -3532,19 +3518,20 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   }
 
   await assertDeleteReview(projectPath, agentId);
-  const branch = agent.worktreePath ? await removeAgentWorktree(projectPath, agent) : undefined;
+  const branch = agent.worktreePath ? await removeAgentWorktree(projectPath, agent, patch?.witness) : undefined;
 
   // Re-read: the cache may have been replaced while git ran.
   const agents = await readAgents(projectPath);
-  legacy?.checkMembership(projectPath, agentId, agents.find(row => row.id === agentId));
+  patch?.check(projectPath, agentId, agents.find((row) => row.id === agentId) ?? null);
+  if (patch && !patch.worktreeRemoved) throw new SavePatchError('removal_not_observed');
   const released: string[] = [];
   noteDeleteReviewEffect();
   await writeAgents(projectPath, releaseHelpersOf(agents.filter((a) => a.id !== agentId), agentId, released));
-  if (legacy) legacy.membership = true;
+  if (patch) patch.recordRemoved = true;
   dropGrantRequestsFor(agentId);
   helpersEnded([agentId, ...released]);
   forgetDelivery(agentId);
-  if (!legacy) await releaseForeignHelpersOf(projectPath, agentId);
+  await releaseForeignHelpersOf(projectPath, agentId);
   // Its chat can't be opened any more, so nothing can show its images (#2828)
   // or its conversations (#4485).
   assertRemoteManagementAuthority();
@@ -3589,35 +3576,35 @@ async function removeAgentWorktreeFiles(
     return;
   }
   const gitRoot = agent.controllerHelper && agent.targetProjectPath ? agent.targetProjectPath : projectPath;
-  const legacy = legacyPatchScope.getStore(); legacy?.check(projectPath, agentId, agent);
+  const patch = savePatchScope.getStore();
+  patch?.check(projectPath, agentId, agent);
   const hasGit = await isInsideGitRepo(gitRoot);
   await assertDeleteReview(projectPath, agentId);
+  if (hasGit) await patch?.beforeRemoval();
   await assertSameWorktree(witness, worktreePath, { goneIsFine: true });
   if (hasGit) {
-    if (!legacy) noteDeleteReviewEffect();
+    noteDeleteReviewEffect();
+    if (patch) patch.removalAttempted = true;
     try {
-      if (legacy) await removePatchWorktree(legacy.original, () => legacy.beforeEffect(projectPath, agentId));
-      else await stepUnderFlow('clubhouse.git.worktree_remove', () => execGitFileAsync(['worktree', 'remove', '--force', '--', worktreePath], gitRoot));
+      await stepUnderFlow('clubhouse.git.worktree_remove', () => execGitFileAsync(['worktree', 'remove', '--force', '--', worktreePath], gitRoot));
     } catch (err) {
-      // A stale prepared export cannot be converted into recursive fallback removal.
-      if (legacy) { legacy.observe(); if (!legacy.attempts) throw err; if (!legacy.removalObserved) legacy.beforeFallback(); }
       logFailure('core:agent-config', 'Git worktree removal failed, will clean up manually', err, { agentId, worktreePath });
     }
-    legacy?.observe();
   }
 
   // Remove the folder if it is still there. A failure (EBUSY on Windows)
   // throws before the branch goes, so a half-removed agent keeps its branch.
   if (await pathExists(worktreePath)) {
     await assertDeleteReview(projectPath, agentId);
-    legacy?.beforeEffect(projectPath, agentId);
+    // Also refuses when git removed only some of it.
+    await patch?.beforeRemoval();
+    await assertSameWorktree(witness, worktreePath, { goneIsFine: true, folderOnly: true });
     noteDeleteReviewEffect();
     assertRemoteManagementAuthority();
-    await assertSameWorktree(witness, worktreePath, { goneIsFine: true, folderOnly: true });
+    if (patch) patch.removalAttempted = true;
     await fsp.rm(worktreePath, { recursive: true, force: true });
-    legacy?.observe();
   }
-  if (legacy && !legacy.removalObserved) throw new LegacyPlainPatchError('legacy_patch_removal_not_observed');
+  if (patch) patch.worktreeRemoved = !await orIfMissing(fsp.lstat(worktreePath), null);
 
   // Remove the enclosing `<baseDir>/dispatcher-helpers/<helperId>` directory for project-targeted controller helpers.
   if (agent.controllerHelper) {
@@ -3632,8 +3619,10 @@ async function removeAgentWorktreeFiles(
   // not checked out anywhere (#2226). Never throws; a kept branch is logged.
   if (hasGit && agent.branch) {
     let outcome: DeleteResult['branch'];
-    if (legacy) await deleteAgentBranch(gitRoot, agent, (value) => { outcome = value; legacy.branch = value; }, () => legacy.check(projectPath, agentId, agent), true);
-    else await deleteAgentBranch(gitRoot, agent, (value) => { outcome = value; });
+    await deleteAgentBranch(gitRoot, agent, (value) => {
+      outcome = value;
+      if (patch) patch.branch = value;
+    }, patch && (() => patch.check(projectPath, agentId, agent)));
     return outcome;
   }
 }
@@ -3813,204 +3802,185 @@ async function deleteWithCleanupBranchGuardedInner(projectPath: string, agentId:
   return { ok: true, message: savedDeleteMessage(saved, cleanupBranch) };
 }
 
-interface LegacyPatchScope {
-  original: Readonly<{ projectPath: string; path: string }>;
-  savePath: string; attempts: number; removalObserved: boolean; membership: boolean;
+/** A "Save as patch, then delete" under way, once its patch is written and proven. */
+interface SavePatchScope {
+  savePath: string;
+  /** The worktree folder as it was when the person was asked. */
+  witness: WorktreeWitness;
+  removalAttempted: boolean;
+  worktreeRemoved: boolean;
+  recordRemoved: boolean;
   branch?: DeleteResult['branch'];
+  /**
+   * Throws unless this is the agent the patch was made for, unchanged and
+   * stopped, and the patch is on disk as proven. `row` is its record as just
+   * read, null when it's gone.
+   */
   check(projectPath: string, agentId: string, row?: DurableAgentConfig | null): void;
-  beforeEffect(projectPath: string, agentId: string): void;
-  beforeFallback(): void;
-  observe(): void;
-  checkMembership(projectPath: string, agentId: string, row?: DurableAgentConfig): void;
+  /** Whether the patch on disk is still the proven one. */
+  patchIntact(): boolean;
+  /** Runs right before each removal: also throws when anything in the worktree changed since the patch. */
+  beforeRemoval(): Promise<void>;
 }
-const legacyPatchScope = new AsyncLocalStorage<LegacyPatchScope>();
-function legacyRefuse(code: string): never { throw new LegacyPlainPatchError(code); }
-function legacySaveContext(): void {
-  if (hasDeleteReview()) legacyRefuse('legacy_patch_guarded_context_unsupported');
+const savePatchScope = new AsyncLocalStorage<SavePatchScope>();
+
+/** Saving a patch is for the person at this computer, not for a delete an agent asked for and someone reviewed. */
+function assertNotReviewed(): void {
+  if (hasDeleteReview()) throw new SavePatchError('reviewed_delete');
 }
-function legacyPatchFailure(error: unknown, scope?: LegacyPatchScope): DeleteResult {
-  const refused = legacyPlainPatchRefusal(error);
+
+function savePatchFailure(error: unknown, scope?: SavePatchScope): DeleteResult {
+  const refused = savePatchRefusal(error);
   appLog('core:agent-config', 'info', 'Plain patch deletion refused', { meta: { reason: refused.code } });
-  const disposition = scope?.membership ? 'The worktree was removed and its agent record changed; later cleanup did not finish.'
-    : scope?.removalObserved ? 'Worktree removal was observed; agent membership cleanup remains pending.'
-      : scope?.attempts ? 'Removal was attempted; the original worktree disposition is unknown.' : 'Nothing was stopped or deleted.';
+  if (scope?.removalAttempted && !scope.worktreeRemoved && scope.patchIntact()) {
+    return {
+      ok: false,
+      message: `The patch at ${scope.savePath} is complete: it holds everything that was in the worktree when the removal started, except ignored files. The worktree was not removed completely; a file in it may still be open in another program. `
+        + 'Anything written there since then is not in the patch.',
+    };
+  }
+  const disposition = scope?.recordRemoved ? 'The worktree was removed and its agent record changed; later cleanup did not finish.'
+    : scope?.worktreeRemoved ? 'Worktree removal was observed; agent membership cleanup remains pending.'
+      : scope?.removalAttempted ? 'Removal was attempted; the original worktree disposition is unknown.' : 'Nothing was stopped or deleted.';
   return { ok: false, message: `${refused.message} ${disposition} Any saved patch was kept.`, ...(scope?.branch && { branch: structuredClone(scope.branch) }) };
 }
-const legacyIdentity = (directory: string) => {
-  const stat = fs.lstatSync(directory, { bigint: true });
-  if (!stat.isDirectory() || stat.isSymbolicLink()) return legacyRefuse('legacy_patch_original_directory_changed');
-  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
-};
-const legacyGitMarker = (file: string) => {
-  const stat = fs.lstatSync(file, { bigint: true });
-  if (stat.isSymbolicLink() || !stat.isFile() && !stat.isDirectory()) return legacyRefuse('legacy_patch_git_identity_changed');
-  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}:${stat.isFile() ? `${stat.size}:${stat.mode}:${stat.mtimeNs}:${stat.ctimeNs}` : ''}`;
-};
 
-/** Main-private preflight for the local save-patch path. It grants no new producer authority. */
-async function captureLegacySaveContext(projectPath: string, agentId: string, expected?: Readonly<DurableAgentConfig>, readOnly = false, originalWindowCurrent: () => void = () => {}) {
-  legacySaveContext(); originalWindowCurrent();
-  await assertDeleteReview(projectPath, agentId); originalWindowCurrent();
-  if (process.platform === 'win32') legacyRefuse('legacy_patch_platform_unsupported');
-  if (isDurableCreationActive(agentId)) legacyRefuse('legacy_patch_creation_in_progress');
-  // A producer must not trigger mutable loading/recovery of unrelated rows.
-  const cached = peekCachedDurableConfigs(projectPath), originalEntry = configCache.get(projectPath);
-  if (cached.state !== 'loaded' || !originalEntry || !cached.current()) legacyRefuse('legacy_patch_loaded_cache_required');
-  const registry = projectRegistryMutationState();
-  if (registry.pending) legacyRefuse('legacy_patch_registration_changed');
-  if (!cached.current()) legacyRefuse('legacy_patch_original_row_changed');
-  const agent = originalEntry.agentsById.get(agentId);
-  if (cached.agents.filter(row => row.id === agentId).length !== 1 || JSON.stringify(cached.agents.find(row => row.id === agentId)) !== JSON.stringify(agent)) legacyRefuse('legacy_patch_original_row_changed');
-  if (expected && JSON.stringify(agent) !== JSON.stringify(expected)) legacyRefuse('legacy_patch_original_row_changed');
-  if (!agent || isDisposedAgent(agent) || agent.creation?.state === 'creating' || !agent.worktreePath) legacyRefuse('legacy_patch_finished_worktree_required');
-  const original = cloneAgent(agent!), root = original.worktreePath!;
-  if (!path.isAbsolute(root) || !original.createdAt) legacyRefuse('legacy_patch_finished_worktree_required');
-  const targetIdentity = legacyIdentity(root), targetMarkerPath = path.join(root, '.git'), targetMarker = legacyGitMarker(targetMarkerPath);
-  const markerPath = path.join(projectPath, '.git'), markerIdentity = legacyGitMarker(markerPath);
-  const parents = new Map<string, string>();
-  for (let directory = path.dirname(root), depth = 0; ; directory = path.dirname(directory), depth++) {
-    if (depth > 128) legacyRefuse('legacy_patch_namespace_limit'); parents.set(directory, legacyIdentity(directory));
-    if (directory === path.dirname(directory)) break;
-  }
-  const parentsCurrent = () => { for (const [directory, identity] of parents) if (legacyIdentity(directory) !== identity) legacyRefuse('legacy_patch_original_directory_changed'); };
-  const registration = agentRegistry.get(agentId);
-  const runtimeIdentity = (value: typeof registration) => JSON.stringify(value && [value.projectPath, value.cwd, value.orchestrator, value.runtime, value.nonce]);
-  const originalRuntimeIdentity = runtimeIdentity(registration);
-  const runtimeCurrent = () => {
-    if (isDurableCreationActive(agentId) || isAgentRunning(agentId) || agentRegistry.get(agentId) !== registration
-      || runtimeIdentity(agentRegistry.get(agentId)) !== originalRuntimeIdentity) legacyRefuse('legacy_patch_stopped_original_required');
-    for (const [id, registered] of agentRegistry.getAllRegistrations()) {
-      if (!registered.cwd) continue;
-      const relative = path.relative(root, registered.cwd);
-      if ((!relative || relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) && isAgentRunning(id)) legacyRefuse('legacy_patch_stopped_original_required');
-    }
-  };
-  runtimeCurrent();
-  if (readOnly) { if (originalEntry.dirty || originalEntry.pendingFlush || originalEntry.flushTimer) legacyRefuse('legacy_patch_loaded_cache_required'); }
-  else await flushAgentConfig(projectPath);
-  runtimeCurrent();
-  if (!cached.current() || configCache.get(projectPath) !== originalEntry || JSON.stringify(originalEntry.agentsById.get(agentId)) !== JSON.stringify(original)) legacyRefuse('legacy_patch_original_row_changed');
-  const currentRegistry = projectRegistryMutationState();
-  if (currentRegistry.pending || currentRegistry.generation !== registry.generation) legacyRefuse('legacy_patch_registration_changed');
-  const budget = createReadOnlyMetadataBudget(), observations: Array<{ current(): boolean }> = [];
-  const registryRead = readReadOnlyPrimaryMetadata(getBaseDirPath(), 'projects.json', { budget }); observations.push(registryRead.receipt);
-  const raw = registryRead.raw as { version?: unknown; projects?: unknown };
-  const projects: unknown = Array.isArray(raw) ? raw : raw?.version === 1 ? raw.projects : undefined;
-  if (!Array.isArray(projects) || projects.length > 31 || projects.some(row => !row || typeof row.id !== 'string' || typeof row.path !== 'string' || !path.isAbsolute(row.path))
-    || new Set(projects.map(row => row.id)).size !== projects.length || new Set(projects.map(row => row.path)).size !== projects.length
-    || projects.filter(row => row.path === projectPath).length !== 1) legacyRefuse('legacy_patch_registration_unavailable');
+/** The folders of all registered projects. Refuses when one is in the worktree, because it would be deleted too. */
+async function projectsOutside(root: string, projectPath: string): Promise<string[]> {
+  const { projects, readable } = await peekProjectsChecked();
+  if (!readable || !projects.some((project) => project.path === projectPath)) throw new SavePatchError('projects_unreadable');
+  const realRoot = await fsp.realpath(root);
   for (const project of projects) {
-    const relative = path.relative(root, fs.realpathSync(project.path));
-    if (!relative || relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) legacyRefuse('legacy_patch_source_contains_registered_project');
+    if (isWithin(realRoot, await orIfMissing(fsp.realpath(project.path), project.path))) throw new SavePatchError('project_in_worktree');
   }
-  let count = 0; const ids = new Set<string>();
-  for (const project of projects as Array<{ id: string; path: string }>) {
-    const read = readReadOnlyPrimaryMetadata(project.path, '.clubhouse/agents.json', { budget }); observations.push(read.receipt);
-    const rows = read.raw;
-    if (!Array.isArray(rows) || !rows.every(isAgentRecord) || (count += rows.length) > 5_000) legacyRefuse('legacy_patch_inventory_unavailable');
-    for (const row of rows) { if (ids.has(row.id)) legacyRefuse('legacy_patch_inventory_unavailable'); ids.add(row.id); }
-    if (project.path === projectPath && JSON.stringify(rows) !== JSON.stringify(originalEntry.agents)) legacyRefuse('legacy_patch_original_row_changed');
-    if (rows.some(row => row.parentAgentId === agentId && (row.parentProjectPath ?? project.path) === projectPath)) legacyRefuse('legacy_patch_helpers_not_represented');
-  }
-  let live = true, originalRemovalObserved = false;
-  const current = () => {
-    originalWindowCurrent(); runtimeCurrent(); const state = projectRegistryMutationState();
-    parentsCurrent();
-    if (legacyGitMarker(markerPath) !== markerIdentity) legacyRefuse('legacy_patch_git_identity_changed');
-    if (!originalRemovalObserved && (legacyIdentity(root) !== targetIdentity || legacyGitMarker(targetMarkerPath) !== targetMarker)) legacyRefuse('legacy_patch_original_directory_changed');
-    if (!live || state.pending || state.generation !== registry.generation || cached.state !== 'loaded' || !cached.current()
-      || observations.some(receipt => !receipt.current())) legacyRefuse('legacy_patch_original_source_changed');
-  };
-  current();
-  if (await fsp.realpath(root) !== path.resolve(root)) legacyRefuse('legacy_patch_original_directory_changed'); current();
-  const pinnedBase = await captureLegacyPatchBase(root, original.branch, original.branchStartSha, current); current();
-  const base = pinnedBase.base;
-  const projectCommon = (await readOnlyGit(projectPath, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).toString().trim(); current();
-  const targetCommon = (await readOnlyGit(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).toString().trim(); current();
-  if (await fsp.realpath(projectCommon) !== await fsp.realpath(targetCommon)) legacyRefuse('legacy_patch_git_identity_changed'); current();
-  current();
-  return { projectPath, agentId, original, root, base, projectCommon, targetIdentity, projects: projects.map(project => project.path), parentsCurrent,
-    current, beforeSource: () => { current(); if (!originalRemovalObserved) pinnedBase.current(); },
-    observedRemoval: () => { originalRemovalObserved = true; }, retire: () => { live = false; } };
+  return projects.map((project) => project.path);
 }
 
-export async function captureLegacySavePreviewSource(projectPath: string, agentId: string, originalWindowCurrent: () => void = () => {}) {
-  const context = await captureLegacySaveContext(projectPath, agentId, undefined, true, originalWindowCurrent);
-  const ignored = await captureLegacyIgnoredSource(context.root, context.beforeSource);
-  const source = await readDeletePatchReviewSource(context.root, context.beforeSource, ignored);
-  context.beforeSource(); source.current();
-  return { context, ignored, source };
-}
-type LegacySavePreviewSource = Awaited<ReturnType<typeof captureLegacySavePreviewSource>>;
-const legacySavePreview = new AsyncLocalStorage<{ source: LegacySavePreviewSource; current(): void; admit(): void }>();
-/** Only the local original-window preview handler creates this private scope. */
-export function withLegacySavePreview<T>(source: LegacySavePreviewSource, current: () => void, operation: () => Promise<T>, admit: () => void = current) {
-  current(); source.context.beforeSource(); source.source.current();
-  return legacySavePreview.run({ source, current, admit }, operation);
-}
-
-/** Main-private preflight for local Save; preview data is main-owned, never renderer authority. */
-export async function prepareLegacySaveAsPatch(projectPath: string, agentId: string, savePath: string, expected?: Readonly<DurableAgentConfig>) {
-  legacySaveContext();
-  const preview = legacySavePreview.getStore();
-  const context = preview?.source.context ?? await captureLegacySaveContext(projectPath, agentId, expected);
-  const { original, root, base, projectCommon, targetIdentity, projects, parentsCurrent } = context;
-  if (context.projectPath !== projectPath || context.agentId !== agentId || expected && JSON.stringify(expected) !== JSON.stringify(original)) legacyRefuse('legacy_patch_original_row_changed');
-  const current = () => { preview?.current(); context.beforeSource(); };
-  current();
-  const ignored = preview?.source.ignored ?? await captureLegacyIgnoredSource(root, current);
-  if (!preview && ignored.summary.files + ignored.summary.folders > 0) legacyRefuse('legacy_patch_ignored_preview_required');
-  if (preview) preview.source.source.current();
-  let used = false;
-  const prepared = await prepareLegacyPlainPatch(root, base, current, projects, ignored); current();
-  if (await fsp.realpath(projectCommon) !== prepared.commonDir || original.branch !== prepared.branch) legacyRefuse('legacy_patch_git_identity_changed'); current();
-  const saved = await prepared.save(savePath); current();
-  const scope: LegacyPatchScope = {
-    original: Object.freeze({ projectPath, agentId, createdAt: original.createdAt, path: root, branch: original.branch,
-      head: prepared.head, registration: createHash('sha256').update(JSON.stringify([projectPath, original])).digest('hex') }),
-    savePath, attempts: 0, removalObserved: false, membership: false,
-    check(targetProject, targetAgent, row) {
-      current(); parentsCurrent(); saved.assertSavedSync();
-      if (targetProject !== projectPath || targetAgent !== agentId || row !== undefined && JSON.stringify(row) !== JSON.stringify(original)) legacyRefuse('legacy_patch_original_row_changed');
-    },
-    beforeEffect(targetProject, targetAgent) { scope.check(targetProject, targetAgent); if (scope.removalObserved) legacyRefuse('legacy_patch_effect_replay_refused'); saved.assertBeforeEffectSync(); if (!scope.attempts) preview?.admit(); if (legacyIdentity(root) !== targetIdentity) legacyRefuse('legacy_patch_original_directory_changed'); scope.attempts++; },
-    beforeFallback() { scope.check(projectPath, agentId); saved.assertBeforeEffectSync(); if (legacyIdentity(root) !== targetIdentity) legacyRefuse('legacy_patch_original_directory_changed'); },
-    observe() {
-      parentsCurrent();
-      try { if (legacyIdentity(root) !== targetIdentity) legacyRefuse('legacy_patch_original_directory_changed'); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; scope.removalObserved = true; if (scope.attempts) context.observedRemoval(); }
-      scope.check(projectPath, agentId);
-    },
-    checkMembership(targetProject, targetAgent, row) { scope.check(targetProject, targetAgent, row ?? null); if (!scope.removalObserved || !scope.attempts) legacyRefuse('legacy_patch_removal_not_observed'); },
+/** The agent and worktree a patch is saved from. Changes nothing; refuses an agent that can't be saved this way. */
+async function captureSavePatchSource(projectPath: string, agentId: string, expected?: Readonly<DurableAgentConfig>, windowCurrent: () => void = () => {}) {
+  assertNotReviewed();
+  windowCurrent();
+  await assertDeleteReview(projectPath, agentId);
+  if (isDurableCreationActive(agentId)) throw new SavePatchError('creation_in_progress');
+  const agent = (await readAgentsEntry(projectPath)).agentsById.get(agentId);
+  if (!agent?.worktreePath || isDisposedAgent(agent) || agent.creation?.state === 'creating') throw new SavePatchError('finished_worktree_required');
+  const root = agent.worktreePath, record = JSON.stringify(agent);
+  let retired = false;
+  const check = (row: DurableAgentConfig | null | undefined = configCache.get(projectPath)?.agentsById.get(agentId)) => {
+    windowCurrent();
+    if (retired || (row !== undefined && JSON.stringify(row) !== record)) throw new SavePatchError('agent_changed');
+    const running = [...agentRegistry.getAllRegistrations()].some(([id, { cwd }]) => cwd && isWithin(root, cwd) && isAgentRunning(id));
+    if (running || isAgentRunning(agentId) || isDurableCreationActive(agentId)) throw new SavePatchError('not_stopped');
   };
+  if (expected) check(expected);
+  check();
+  const witness = await witnessWorktree(root);
+  if (!witness?.identity) throw new SavePatchError('finished_worktree_required');
+  const { listHelpersEverywhere } = await import('./helper-index');
+  if ((await listHelpersEverywhere(projectPath, agentId)).length > 0) throw new SavePatchError('has_helpers');
+  // A repository of its own at that path would go with all its commits.
+  if (await sharedGitDir(projectPath) !== await sharedGitDir(root)) throw new SavePatchError('worktree_replaced');
+  const head = await worktreeHead(root);
+  if (head.ref !== (agent.branch ? `refs/heads/${agent.branch}` : 'HEAD')) throw new SavePatchError('other_branch');
+  const base = await patchBase(root, agent.branch, agent.branchStartSha);
+  const ignored = await listIgnored(root);
+  check();
   return {
-    current: () => { scope.check(projectPath, agentId); saved.assertBeforeEffectSync(); },
-    failure: (error: unknown) => legacyPatchFailure(error, scope),
+    projectPath, agentId, root, witness, base, ignored, check,
+    /** Every later check refuses. */
+    retire() { retired = true; },
+    /** The worktree as a tree, when its commit, its ignored files and the projects around it are as captured. */
+    async snapshot(): Promise<{ tree: string; projects: string[] }> {
+      const projects = await projectsOutside(root, projectPath);
+      if ((await worktreeHead(root)).commit !== head.commit || (await listIgnored(root)).digest !== ignored.digest) throw new SavePatchError('worktree_changed');
+      return { tree: await snapshotWorktree(root, base), projects };
+    },
+  };
+}
+type SavePatchSource = Awaited<ReturnType<typeof captureSavePatchSource>>;
+
+/** What the delete dialog shows before a patch is saved. Already refuses a worktree that no patch could hold. */
+export async function captureSavePatchPreview(projectPath: string, agentId: string, windowCurrent?: () => void): Promise<SavePatchSource> {
+  const source = await captureSavePatchSource(projectPath, agentId, undefined, windowCurrent);
+  await source.snapshot();
+  source.check();
+  return source;
+}
+
+const savePatchPreview = new AsyncLocalStorage<{ source: SavePatchSource; current(): void; admit(): void }>();
+/** Saves from what the dialog showed. Only the dialog's own window creates this scope; `admit` runs before the first removal. */
+export function withSavePatchPreview<T>(source: SavePatchSource, current: () => void, operation: () => Promise<T>, admit: () => void = current): Promise<T> {
+  current();
+  source.check();
+  return savePatchPreview.run({ source, current, admit }, operation);
+}
+
+/** Saves the patch and proves it. The delete itself only happens in `run`. */
+export async function prepareSaveAsPatch(projectPath: string, agentId: string, savePath: string, expected?: Readonly<DurableAgentConfig>) {
+  assertNotReviewed();
+  const preview = savePatchPreview.getStore();
+  const source = preview?.source ?? await captureSavePatchSource(projectPath, agentId, expected);
+  const isSource = (project: string, agent: string) => source.projectPath === project && source.agentId === agent;
+  if (!isSource(projectPath, agentId)) throw new SavePatchError('agent_changed');
+  if (expected) source.check(expected);
+  preview?.current();
+  if (!preview && source.ignored.summary.files + source.ignored.summary.folders > 0) throw new SavePatchError('preview_required');
+  const { tree, projects } = await source.snapshot();
+  const assertSaved = await writeProvenPatch(source.root, source.base, tree, savePath, projects);
+  const scope: SavePatchScope = {
+    savePath, witness: source.witness, removalAttempted: false, worktreeRemoved: false, recordRemoved: false,
+    check(project, agent, row) {
+      preview?.current();
+      if (!isSource(project, agent)) throw new SavePatchError('agent_changed');
+      source.check(row);
+      assertSaved();
+    },
+    patchIntact() {
+      try {
+        assertSaved();
+        return true;
+      } catch {
+        // telemetry-exempt: a patch that was changed or removed is an answer here; the delete's own failure is logged.
+        return false;
+      }
+    },
+    async beforeRemoval() {
+      // A snapshot's own checks can take a while, so the files are looked at once more after them.
+      if ((await source.snapshot()).tree !== tree || await worktreeTree(source.root) !== tree
+        || (await listIgnored(source.root)).digest !== source.ignored.digest) throw new SavePatchError('worktree_changed');
+      scope.check(projectPath, agentId);
+      if (!scope.removalAttempted) preview?.admit();
+    },
+  };
+  let used = false;
+  return {
+    current: () => scope.check(projectPath, agentId),
+    failure: (error: unknown) => savePatchFailure(error, scope),
     async run<T>(operation: () => Promise<T>): Promise<T> {
-      legacySaveContext();
-      scope.check(projectPath, agentId); if (used) legacyRefuse('legacy_patch_preparation_already_used'); used = true;
-      try { return await legacyPatchScope.run(scope, operation); }
-      finally { context.retire(); }
+      assertNotReviewed();
+      scope.check(projectPath, agentId);
+      if (used) throw new SavePatchError('patch_changed');
+      used = true;
+      return await savePatchScope.run(scope, operation);
     },
   };
 }
 
 async function deleteSaveAsPatchGuardedInner(projectPath: string, agentId: string, savePath: string): Promise<DeleteResult> {
-  const originalScope = legacyPatchScope.getStore();
+  const scope = savePatchScope.getStore();
   try {
-    legacySaveContext();
-    if (!originalScope) {
-      const prepared = await prepareLegacySaveAsPatch(projectPath, agentId, savePath);
+    if (!scope) {
+      const prepared = await prepareSaveAsPatch(projectPath, agentId, savePath);
       return await prepared.run(() => deleteSaveAsPatchGuardedInner(projectPath, agentId, savePath));
     }
-    originalScope.check(projectPath, agentId);
-    if (originalScope.savePath !== savePath) legacyRefuse('legacy_patch_destination_changed');
+    assertNotReviewed();
+    if (scope.savePath !== savePath) throw new SavePatchError('patch_changed');
     let branch: DeleteResult['branch'];
-    await deleteDurable(projectPath, agentId, value => { branch = value; });
-    if (!originalScope.removalObserved || !originalScope.membership) legacyRefuse('legacy_patch_cleanup_unconfirmed');
+    await deleteDurable(projectPath, agentId, (value) => { branch = value; });
+    if (!scope.worktreeRemoved || !scope.recordRemoved) throw new SavePatchError('removal_not_observed');
     return { ok: true, message: `Patch saved to ${savePath}`, ...(branch && { branch }) };
   } catch (error) {
-    return legacyPatchFailure(error, originalScope);
+    return savePatchFailure(error, scope);
   }
 }
 

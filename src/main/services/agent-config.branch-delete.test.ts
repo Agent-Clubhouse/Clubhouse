@@ -9,18 +9,7 @@ import * as path from 'path';
 // someone has checked out, nor unpushed work, nor one Clubhouse did not make.
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
-vi.mock('./read-only-repository-changes', async original => ({
-  ...await original<typeof import('./read-only-repository-changes')>(),
-  readOnlyGit: vi.fn((await original<typeof import('./read-only-repository-changes')>()).readOnlyGit),
-}));
-vi.mock('./delete-patch-native-effects', async original => ({
-  ...await original<typeof import('./delete-patch-native-effects')>(),
-  runPatchBranchDeletion: vi.fn(),
-}));
-
 import { deleteAgentBranch } from './agent-config';
-import { readOnlyGit } from './read-only-repository-changes';
-import { runPatchBranchDeletion } from './delete-patch-native-effects';
 
 let repo: string;
 const temps: string[] = [];
@@ -193,7 +182,6 @@ describe('pushed agent branch cleanup (#2247)', () => {
     };
     expect(await deleteAgentBranch(repo, agentFor(branch, sha), undefined, current)).toBe(false);
     expect(branchExists(branch)).toBe(true);
-    expect(runPatchBranchDeletion).not.toHaveBeenCalled();
   });
 
   it('propagates authority retirement after ancestry proof', async () => {
@@ -202,7 +190,6 @@ describe('pushed agent branch cleanup (#2247)', () => {
     const current = () => { if (++checks === 3) throw new Error('authority retired'); };
     await expect(deleteAgentBranch(repo, agentFor(branch, sha), undefined, current)).rejects.toThrow('authority retired');
     expect(branchExists(branch)).toBe(true);
-    expect(runPatchBranchDeletion).not.toHaveBeenCalled();
   });
 
   it('stops when the last check throws undefined, too', async () => {
@@ -210,28 +197,26 @@ describe('pushed agent branch cleanup (#2247)', () => {
     const report = vi.fn();
     await expect(deleteAgentBranch(repo, agentFor(branch, sha), report, () => { throw undefined; }).then(() => 'deleted', () => 'refused')).resolves.toBe('refused');
     expect(report).toHaveBeenCalledWith({ status: 'kept', reason: 'original authority changed before branch deletion' });
-    expect(runPatchBranchDeletion).not.toHaveBeenCalled();
   });
 
-  it('uses read-only no-replace checks for retained tips and the fenced deletion runner', async () => {
-    const { branch, sha } = pushedBranch();
-    const current = vi.fn();
-    vi.mocked(runPatchBranchDeletion).mockImplementation(async (_project, _args, check) => { check(); });
-    expect(await deleteAgentBranch(repo, agentFor(branch, sha), undefined, current, true)).toBe(true);
-    const calls = vi.mocked(readOnlyGit).mock.calls;
-    expect(calls).toHaveLength(5);
-    expect(calls.every(([, args]) => args[0] === '--no-replace-objects')).toBe(true);
-    expect(calls.some(([, args]) => args.includes('merge-base'))).toBe(true);
-    expect(current.mock.calls.length).toBeGreaterThanOrEqual(6);
-    expect(runPatchBranchDeletion).toHaveBeenCalledWith(repo, ['branch', '-D', '--', branch], expect.any(Function));
+  it('does not let a replacement ref pass off unpushed work as pushed', async () => {
+    const { branch, sha, tip } = pushedBranch();
+    git('checkout', '-q', branch);
+    git('commit', '-q', '--amend', '-m', 'unpushed-rewrite');
+    const rewritten = git('rev-parse', 'HEAD');
+    git('checkout', '-q', 'main');
+    git('replace', tip, git('commit-tree', `${tip}^{tree}`, '-p', rewritten, '-m', 'replacement'));
+    // With the replacement, git itself takes the unpushed commit for a pushed one.
+    expect(() => git('merge-base', '--is-ancestor', rewritten, `refs/remotes/origin/${branch}`)).not.toThrow();
+    expect(await deleteAgentBranch(repo, agentFor(branch, sha))).toBe(false);
+    expect(branchExists(branch)).toBe(true);
   });
 
-  it('rechecks retained authority immediately before launching deletion', async () => {
+  it('rechecks authority immediately before the deletion', async () => {
     const { branch, sha } = pushedBranch();
     let checks = 0;
-    const current = () => { if (++checks === 6) throw new Error('retained authority retired'); };
-    await expect(deleteAgentBranch(repo, agentFor(branch, sha), undefined, current, true)).rejects.toThrow('retained authority retired');
+    const current = () => { if (++checks === 6) throw new Error('authority retired'); };
+    await expect(deleteAgentBranch(repo, agentFor(branch, sha), undefined, current)).rejects.toThrow('authority retired');
     expect(branchExists(branch)).toBe(true);
-    expect(runPatchBranchDeletion).not.toHaveBeenCalled();
   });
 });

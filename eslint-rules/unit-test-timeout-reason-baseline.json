@@ -56,7 +56,6 @@
     "src/main/services/handoff-retention.test.ts": 1,
     "src/main/services/headless-manager.fake-cli.test.ts": 2,
     "src/main/services/headless-prompt.test.ts": 2,
-    "src/main/services/legacy-ignored-source.test.ts": 1,
     "src/main/services/managed-agents/downgrade.test.ts": 2,
     "src/main/services/managed-agents/restart.test.ts": 1,
     "src/main/services/managed-agents/retired-builtins.test.ts": 1,
