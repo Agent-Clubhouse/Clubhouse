@@ -83,6 +83,12 @@ describe('changeSavedCanvas', () => {
       expect(tab('c2')).toEqual(canvas('c2'));
     });
 
+    it('saves no stacking order for a card raised on a canvas that never had one', async () => {
+      storage.saved.set('canvas-instances', [canvas('c1', { nextZIndex: undefined })]);
+      await change({ type: 'focusView', viewId: 'v1' });
+      expect(JSON.parse(JSON.stringify(tab().views[0]))).not.toHaveProperty('zIndex');
+    });
+
     it('zooms, selects and moves the view, and clears a zoom or selection', async () => {
       await change({ type: 'zoomView', viewId: 'v1' });
       await change({ type: 'selectView', viewId: 'v2' });
@@ -97,6 +103,13 @@ describe('changeSavedCanvas', () => {
     storage.saved.clear();
     const written = await change({ type: 'addView', viewType: 'anchor', position: { x: 1, y: 1 } }, 'fresh');
     expect(written?.change).toMatchObject({ canvasId: 'fresh', activeCanvasId: 'fresh', views: [{ type: 'anchor', title: 'Anchor' }] });
+  });
+
+  it('counts a change it does not make, such as one to a zone, as saved and leaves the tabs as they were', async () => {
+    const before = structuredClone([...storage.saved]);
+    expect((await change({ type: 'removeZone', zoneId: 'z1', removeContents: false }))?.change).toMatchObject({ canvasId: 'c1' });
+    expect(storage.writeKey).toHaveBeenCalledTimes(2);
+    expect([...storage.saved]).toEqual(before);
   });
 
   it('writes nothing to a canvas that is gone', async () => {

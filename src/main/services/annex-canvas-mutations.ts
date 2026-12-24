@@ -125,7 +125,10 @@ function applyToCanvas(canvas: SavedCanvas, mutation: CanvasMutation): void {
     }
     case 'focusView': {
       const view = find(mutation.viewId);
-      if (view) view.zIndex = canvas.nextZIndex++;
+      if (view) {
+        view.zIndex = canvas.nextZIndex;
+        canvas.nextZIndex++;
+      }
       break;
     }
     case 'setViewport':
