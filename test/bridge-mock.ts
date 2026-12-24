@@ -990,12 +990,6 @@ export function createBridgeMock() {
     hookServer: {
       onAgentsNeedRestart: () => noop,
     },
-    mcpInstall: {
-      list: async () => [],
-      answer: async () => 'stale',
-      enter: async () => 'unavailable',
-      onChanged: () => noop,
-    },
     managed: {
       listParts: async () => ({ ok: true, value: [] }),
       getPart: async () => ({ ok: false, code: 'not_found' }),
@@ -1169,7 +1163,6 @@ export function createBridgeMock() {
       resume: async () => ({ ok: false }),
     },
     chat: {
-      mountView: () => noop,
       readTranscript: async () => [],
       listSessions: async () => [],
       sendMessage: async () => ({ delivery: 'prompt' }),

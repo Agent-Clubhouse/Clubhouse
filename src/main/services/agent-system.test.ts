@@ -12,7 +12,6 @@ import { app } from 'electron';
 import { getProvider, type OrchestratorConventions, type OrchestratorProvider } from '../orchestrators';
 import type { AgentRuntimeMode, ChatRuntimeSettings } from '../../shared/chat';
 import * as chatRuntimeSettings from './chat-runtime-settings';
-import { installationDelivery, type InstallationLaunch } from './mcp-installations/launch-plan';
 import { CHAT_DRIVER_PREFERENCE_CASES, RUNTIME_PREFERENCE_CASES, type RuntimePreferenceCase } from './dispatcher/__fixtures__/runtime-preference-cases';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { IPC } from '../../shared/ipc-channels';
@@ -5296,8 +5295,6 @@ describe('runtime preference from the launch plan (#5462)', () => {
   const providers = new Map<string, unknown>(
     [mockProvider, mockCodexProvider, mockCopilotProvider].map((p): [string, unknown] => [p.id, p]),
   );
-  /** The exact object: no `driver` key when there is none. */
-  const expected = (c: Pick<RuntimePreferenceCase, 'mode' | 'driver'>) => (c.driver ? { mode: c.mode, driver: c.driver } : { mode: c.mode });
   const casesFor = (provider: string): RuntimePreferenceCase[] => CASES.filter((c) => c.provider === provider);
 
   let chatEnabled: boolean;
@@ -5325,55 +5322,6 @@ describe('runtime preference from the launch plan (#5462)', () => {
     untrackAgent('agent-1');
     mockGetDurableConfig.mockReset();
     mockGetDurableConfig.mockImplementation(() => null);
-  });
-
-  /** Records the runtime the installation is planned with, and the one its route is checked with. */
-  function watchInstallation() {
-    const planned: Array<{ runtime: { mode: string; driver?: string }; settingsReads: number }> = [];
-    const route = vi.fn<InstallationLaunch['route']>();
-    vi.spyOn(installationDelivery, 'plan').mockImplementation((_agentId, read) => {
-      const before = settingsReads;
-      const facts = read();
-      planned.push({ runtime: 'driver' in facts ? { mode: facts.mode, driver: facts.driver } : { mode: facts.mode }, settingsReads: settingsReads - before });
-      return { route } as unknown as InstallationLaunch;
-    });
-    return { planned, route };
-  }
-
-  it.each(CLIS)('plans and routes an installation with the exact runtime on %s', async (provider) => {
-    const { planned, route } = watchInstallation();
-    mockTryStartChatAgent.mockResolvedValue('chat');
-    const cases = casesFor(provider);
-    expect(cases).toHaveLength(30);
-    for (const c of cases) {
-      use(c.chatEnabled, c.providerRuntime);
-      save({ orchestrator: provider }, c.runtimeMode);
-      planned.length = 0; route.mockClear();
-      await start({ orchestrator: provider });
-      expect(planned, c.name).toStrictEqual([{ runtime: expected(c), settingsReads: c.chatEnabled ? 1 : 0 }]);
-      expect(route.mock.calls, c.name).toStrictEqual([[provider, expected(c), false]]);
-      if (!c.chatEnabled) expect(settingsReads, c.name).toBe(0);
-    }
-  });
-
-  it.each([
-    { chat: true, runtimeMode: undefined, mode: 'chat', routed: 'terminal' },
-    { chat: true, runtimeMode: 'chat', mode: 'chat', routed: 'chat' },
-    { chat: true, runtimeMode: 'terminal', mode: 'terminal', routed: 'terminal' },
-    { chat: false, runtimeMode: undefined, mode: 'terminal', routed: 'terminal' },
-    { chat: false, runtimeMode: 'chat', mode: 'terminal', routed: 'terminal' },
-  ] as const)("plans an agent with no CLI at $mode with Chat $chat and override $runtimeMode, without the default CLI's setting", async ({ chat, runtimeMode, mode, routed }) => {
-    const { planned, route } = watchInstallation();
-    mockTryStartChatAgent.mockResolvedValue('chat');
-    for (const extra of [{}, { orchestrator: '' }]) {
-      use(chat, { 'claude-code': { mode: 'terminal', driver: 'claude_agent_sdk' } });
-      save({}, runtimeMode);
-      planned.length = 0; route.mockClear();
-      await start(extra);
-      expect(planned).toStrictEqual([{ runtime: { mode }, settingsReads: 0 }]);
-      // Once the CLI is resolved, its own setting counts.
-      expect(route.mock.calls).toStrictEqual([['claude-code', chat ? { mode: routed, driver: 'claude_agent_sdk' } : { mode: 'terminal' }, false]]);
-    }
   });
 
   it.each(CLIS)('refuses a strict resume that chat did not take only when %s prefers chat', async (provider) => {

@@ -164,7 +164,7 @@ describe('descriptors reproduce the former lists exactly', () => {
     ]);
   });
 
-  it('policy, MCP installation, terminal, session output and chat control behavior (#5489)', () => {
+  it('policy, terminal, session output and chat control behavior (#5489)', () => {
     expect(BUILTIN_PROVIDER_IDS.map((id) => {
       const d = providerDescriptor(id);
       return [id, d?.legacyAccessMapping, d?.quickToolsIgnoreAccess, d?.requiresBridgeAuthForTools, d?.terminalActivityFromScreen];
@@ -176,12 +176,12 @@ describe('descriptors reproduce the former lists exactly', () => {
     ]);
     expect(BUILTIN_PROVIDER_IDS.map((id) => {
       const d = providerDescriptor(id);
-      return [id, d?.sessionOutputInStateDir, d?.supportsMcpInstallations, d?.supportsContextTierRequest, d?.reportsSystemInitSkills];
+      return [id, d?.sessionOutputInStateDir, d?.supportsContextTierRequest, d?.reportsSystemInitSkills];
     })).toEqual([
-      ['claude-code', undefined, true, undefined, true],
-      ['codex-cli', undefined, undefined, undefined, undefined],
-      ['copilot-cli', true, undefined, true, undefined],
-      ['antigravity-cli', undefined, undefined, undefined, undefined],
+      ['claude-code', undefined, undefined, true],
+      ['codex-cli', undefined, undefined, undefined],
+      ['copilot-cli', true, true, undefined],
+      ['antigravity-cli', undefined, undefined, undefined],
     ]);
   });
 

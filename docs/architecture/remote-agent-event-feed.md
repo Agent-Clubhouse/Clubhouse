@@ -96,12 +96,11 @@ Each enriched publication captures a `LiveAudience` before any transcript await.
 It rechecks pairing incarnation, control authority, exact socket/connection,
 server generation and command epoch, project registry generation, durable
 identity/disposal, registration and nonce, runtime/session/native/display ids,
-and PTY process identity. Installation publications retain and intersect the
-original `captureInstallationChat` audience and its installation freshness check.
+and PTY process identity.
 Chat summaries obtain a trusted `captureObservationWitness()` directly from the
-runtime, binding the private live driver session, generation and installation
-ownership callback. This works when Annex starts after the runtime. Missing or
-stale witnesses withhold completeness; they never imply ordinary/fresh ownership.
+runtime, binding the private live driver session and generation. This works when
+Annex starts after the runtime. Missing or stale witnesses withhold completeness;
+they never imply fresh ownership.
 Revoked, replaced, retired and newly connected viewers cannot inherit an older
 read. Every eligible desktop socket's snapshot is encoded against its own captured lease,
 including reverse virtual sockets; no enriched state is shared between viewers.
@@ -119,10 +118,10 @@ chat/PTY awake/asleep/turn/waiting transitions, zero periodic current-peer statu
 requests across time advances, the older-peer 30-second poll, changed pending
 cards, disconnect/reconnect, lost admission and audience/catalog removal, frozen
 sanitization, PTY subscriptions and expiry, per-socket snapshots, and asynchronous
-revocation/identity/installation fences. The two-desktop mixed-version harness
+revocation/identity fences. The two-desktop mixed-version harness
 also checks a nonce-less older-shaped producer cannot claim complete coverage
 while the existing v2 status read remains usable. Stacked review regressions cover
-Annex starting after a pending installation question, ownership lost mid-read,
+Annex starting after a pending question, the driver session lost mid-read,
 new target registration without a snapshot, invalid sequence/cursor rejection,
 reverse end/auth-loss followed by a fresh lifecycle baseline, and desktop-only
 observation isolation from phone/bearer snapshots and replay cursors. Pause

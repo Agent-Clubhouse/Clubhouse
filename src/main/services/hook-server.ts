@@ -16,7 +16,6 @@ import { nonceMatches } from '../util/nonce-match';
 import * as annexEventBus from './annex-event-bus';
 import { clearHookWait, holdHookWait, publishFromHookEvent } from './app-event-bus';
 import { noteAgentToolCall } from './git-command-log';
-import { installationDelivery } from './mcp-installations/launch-plan';
 import * as permissionQueue from './annex-permission-queue';
 import { recordHookEvent, recordPermission } from '../telemetry/agent-signals';
 import { noteHookSessionId } from './hook-session-ids';
@@ -227,8 +226,6 @@ function handlePermissionRequest(
     normalized.message,
   );
 
-  if (!requestId) return refusePermission(res);
-
   // Tell the desktop UI about the pending request. The generic hook event
   // broadcast above carries no requestId, so without this the renderer can
   // flag "needs permission" but has nothing to resolve (issue #1553).
@@ -386,7 +383,6 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
 
     const admitted = () => {
       try {
-        installationDelivery.require(agentId);
         return (runtime === 'pty' || runtime === 'headless')
           && registration?.runtime === runtime && registration.projectPath === projectPath
           && !!nonce && registration.nonce === nonce && readAgentNonce(agentId) === nonce && agentRegistry.get(agentId) === registration

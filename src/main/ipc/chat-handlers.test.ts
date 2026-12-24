@@ -55,24 +55,30 @@ vi.mock('../services/agent-runtime/chat-media', async (importOriginal) => ({
   ...await importOriginal<typeof import('../services/agent-runtime/chat-media')>(),
   readMedia: async () => ({ data: new Uint8Array([1, 2]), mimeType: 'image/png' }),
 }));
+const chatBus = vi.hoisted(() => ({ listener: undefined as ((event: unknown) => void) | undefined, status: vi.fn(), checkpoint: vi.fn() }));
 vi.mock('../services/agent-runtime', () => ({
   getAgentRuntime: () => runtime,
   isChatAgent: () => true,
   readChatTranscript: vi.fn(),
   listChatSessions: vi.fn(),
-  onChatEvent: () => () => {},
+  onChatEvent: (listener: (event: unknown) => void) => { chatBus.listener = listener; return () => {}; },
   resolveChatDriver: vi.fn(),
 }));
 vi.mock('../services/agent-runtime/runtime-info', () => ({
   getAgentRuntimeInfo: vi.fn(async () => ({ chat: true, live: false, chatAvailable: true })),
 }));
-vi.mock('../services/agent-runtime/chat-status-bridge', () => ({ createStatusBridge: () => ({ handle: vi.fn() }) }));
+vi.mock('../services/agent-runtime/chat-status-bridge', () => ({ createStatusBridge: () => chatBus.status }));
+vi.mock('../services/agent-runtime/checkpoint-tracker', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/agent-runtime/checkpoint-tracker')>(),
+  handleChatEventForCheckpoints: chatBus.checkpoint,
+}));
 vi.mock('../services/chat-runtime-settings', () => ({ loadSettings: vi.fn(), saveSettings: vi.fn(), isChatEnabled: () => true, getSettings: () => ({}) }));
 vi.mock('../services/annex-event-bus', () => ({ emitHookEvent: vi.fn() }));
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 import { retryAgentHandshake } from '../services/agent-runtime/handshake-retry';
 import { ipcMain } from 'electron';
+import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { IPC } from '../../shared/ipc-channels';
 import { registerChatHandlers, RICH_CHAT_CALLS_GLOBAL, RICH_CHAT_CHANNELS } from './chat-handlers';
 import { HOST_SENDER_REFUSED_ERROR } from './validation';
@@ -109,6 +115,14 @@ beforeEach(() => {
 
 afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+it('sends each chat event to every window, the status bridge and checkpoints', () => {
+  const event = { agentId: 'agent-1', type: 'session_state', data: { state: 'running' } };
+  chatBus.listener!(event);
+  expect(broadcastToAllWindows).toHaveBeenCalledExactlyOnceWith(IPC.CHAT.EVENT, event);
+  expect(chatBus.status).toHaveBeenCalledExactlyOnceWith(event);
+  expect(chatBus.checkpoint).toHaveBeenCalledExactlyOnceWith(event);
 });
 
 describe('explicit local handshake recovery IPC', () => {

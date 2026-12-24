@@ -1,5 +1,5 @@
 import { withLocalCausalCall } from '../dispatcher-federation-local-work';
-import { isInstallationTool } from '../mcp-installations/review';
+import { isInstallationTool } from '../mcp-installations/selection';
 /**
  * Tool Registry — manages tool definitions and generates scoped tool lists
  * based on an agent's current bindings.
@@ -901,7 +901,7 @@ export async function callTool(
     // Checked at call time too: the client's tool list may be stale.
     const groupRefusal = refuseIfToolGroupOff(agentId, toolName, globalTool.group);
     if (groupRefusal) return groupRefusal;
-    // Installation handlers check exact grants and host review before any call key or generic Ask.
+    // Installation handlers check exact grants before any call key or generic Ask.
     if (isInstallationTool(toolName)) {
       if (access !== 'open' || !isDispatcherAgent(agentId)) return refuse('tool_denied', DISPATCHER_ONLY_MESSAGE);
       return globalTool.handler(agentId, args);

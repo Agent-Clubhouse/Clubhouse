@@ -1,4 +1,3 @@
-import { installationDelivery } from './mcp-installations/launch-plan';
 import * as signals from '../telemetry/agent-signals';
 import { terminalPromptState } from './terminal-prompt-state';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -626,9 +625,9 @@ describe('hook-server', () => {
     });
 
     it.each([
-      ['pty', 'absent'], ['pty', 'replaced'], ['pty', 'nonce'], ['pty', 'missing nonce'], ['pty', 'unknown'],
+      ['pty', 'absent'], ['pty', 'replaced'], ['pty', 'nonce'], ['pty', 'missing nonce'],
       ['headless', 'absent'], ['headless', 'replaced'], ['headless', 'nonce'], ['headless', 'missing nonce'],
-      ['headless', 'unknown'], ['headless', 'runtime change'], ['chat', 'chat owner'],
+      ['headless', 'runtime change'], ['chat', 'chat owner'],
     ] as const)('requires current ordinary permission admission (%s, %s)', async (runtime, change) => {
       realRegistry.setRuntime('agent-1', runtime);
       const canary = 'synthetic-hook-prompt';
@@ -636,9 +635,7 @@ describe('hook-server', () => {
       const decisions = vi.spyOn(signals, 'recordPermission');
       const events: AppEvent[] = [];
       const off = onAppEvent(event => events.push(event));
-      const admission = vi.spyOn(installationDelivery, 'require');
       try {
-        if (change === 'unknown') admission.mockImplementation(() => { throw new Error(canary); });
         mockResolveOrchestrator.mockImplementationOnce(async () => {
           await Promise.resolve();
           if (change === 'absent') realRegistry.untrack('agent-1');
@@ -656,7 +653,6 @@ describe('hook-server', () => {
         expect(JSON.stringify(mockAppLog.mock.calls)).not.toContain(canary);
       } finally {
         off();
-        admission.mockRestore();
         telemetry.mockRestore();
         decisions.mockRestore();
       }
@@ -668,7 +664,6 @@ describe('hook-server', () => {
       const canary = 'synthetic-untracked-hook-prompt';
       const telemetry = vi.spyOn(signals, 'recordHookEvent');
       const decisions = vi.spyOn(signals, 'recordPermission');
-      const admission = vi.spyOn(installationDelivery, 'require');
       const events: AppEvent[] = [];
       const off = onAppEvent(event => events.push(event));
       try {
@@ -678,8 +673,8 @@ describe('hook-server', () => {
         }, { 'X-Clubhouse-Nonce': VALID_NONCE });
         // The native hook transport acknowledges ignored requests; nonce refusal has no decision body.
         expect(response).toEqual({ status: 200, body: '' });
-        expect([mockResolveOrchestrator, admission, telemetry, decisions, mockSend, mockEmitHookEvent, mockCreatePermission]
-          .map(fn => fn.mock.calls.length)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+        expect([mockResolveOrchestrator, telemetry, decisions, mockSend, mockEmitHookEvent, mockCreatePermission]
+          .map(fn => fn.mock.calls.length)).toEqual([0, 0, 0, 0, 0, 0]);
         expect(events).toEqual([]);
         expect(mockAppLog.mock.calls).toEqual([[
           'core:hook-server', 'warn', 'Rejected hook event — no nonce registered for agent', { meta: { agentId: 'agent-1' } },
@@ -688,7 +683,6 @@ describe('hook-server', () => {
         expect(JSON.stringify(mockAppLog.mock.calls)).not.toContain(VALID_NONCE);
       } finally {
         off();
-        admission.mockRestore();
         telemetry.mockRestore();
         decisions.mockRestore();
       }

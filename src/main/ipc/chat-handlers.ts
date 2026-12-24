@@ -26,7 +26,6 @@ import { fetchRemoteImage, mediaFilePath, readMedia } from '../services/agent-ru
 import { importChatImage, MAX_STAT_PATHS, readChatFilePreview, resolveChatFile, resolveChatLink, statChatPaths } from '../services/agent-runtime/chat-files';
 import { isGraduatedFeatureOn } from '../services/experimental-settings';
 import { isDispatcherChatLockedByVoice, VOICE_CALL_ACTIVE_MESSAGE } from '../services/voice/voice-busy';
-import { captureDesktopChat, captureDesktopTerminal, setChatView } from './installation-chat-views';
 
 /** Classify remote intent before any local resolution, including malformed namespaces. */
 const remoteImageTarget = (agentId: string) => remoteRunTarget(agentId, 'Invalid remote image target');
@@ -186,10 +185,8 @@ export function registerChatHandlers(): void {
     broadcastToAllWindows(IPC.CHAT.EVENT, event);
     statusBridge(event);
     handleChatEventForCheckpoints(event);
-  }, captureDesktopChat, captureDesktopTerminal);
+  });
   const handleRich = richHandlerRegistrar();
-
-  handleWithEvent(IPC.CHAT.VIEW_MOUNT, [stringArg({ maxLength: 512 }), numberArg({ integer: true, min: 1 }), booleanArg()], setChatView);
 
   handle(IPC.CHAT.READ_TRANSCRIPT,
     [stringArg(), numberArg({ integer: true, min: 1, optional: true }), stringArg({ optional: true })],

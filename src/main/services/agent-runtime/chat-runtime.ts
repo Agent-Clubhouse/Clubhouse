@@ -84,9 +84,7 @@ import { readPassiveChatTranscript } from './passive-chat-transcript';
 import { ChatDetailsRecorder } from './chat-details-evidence';
 import { currentRequestTraceparent } from '../../telemetry/facade';
 import { captureChatTrace, stampChatTrace, type ChatTraceContext } from '../../telemetry/chat-trace-context';
-import { captureInstallationOutput, publishChatEvent, publishInstallationTerminal } from './chat-event-bus';
-import { getAgentRuntime } from './index';
-import { installationDelivery } from '../mcp-installations/launch-plan';
+import { publishChatEvent } from './chat-event-bus';
 import * as permissionQueue from '../annex-permission-queue';
 import { isCliOwnCheck, permissionDenialReason } from '../../chat/claude/permission-reason';
 import { canonical } from '../../../shared/canonical';
@@ -119,7 +117,6 @@ export function formatIdle(ms: number): string {
 }
 /** Longest a pre-prompt hook (checkpoint) may delay a prompt. */
 const BEFORE_PROMPT_TIMEOUT_MS = 5000;
-const INSTALLATION_STREAM_FAILURE = 'The chat driver stream ended unexpectedly.';
 /** Chat permission requests wait for the user; the queue entry only needs to outlive them. */
 const CHAT_PERMISSION_QUEUE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 type PermissionAsk = Extract<ChatEventDraft, { type: 'permission_request' }>;
@@ -145,10 +142,6 @@ export interface ChatAgentRuntimeOptions {
   provider: string;
   driverId: ChatDriverId;
   cwd: string;
-  /** Synchronous ownership and lease check for the original installation channel. */
-  installationOwnsOutput?: () => boolean;
-  /** Main-only admission for this launch. Never part of a driver event. */
-  permissionLaunch?: permissionQueue.PermissionLaunch;
   /** Whether rich chat content (inline images) is on; read per event. Off when absent. */
   richMedia?: () => boolean;
   /**
@@ -664,7 +657,6 @@ export class ChatAgentRuntime implements AgentRuntime {
     // How the driver says its CLI ended. The runtime writes the one
     // session_ended itself, from this, when the stream finishes (#4357).
     let reported: ChatEventDataMap['session_ended'] | undefined;
-    let streamFailed = false;
     const record = this.recordOf(session);
     record.pumping = true;
     try {
@@ -704,10 +696,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           }
           // A person sees it from here, however soon it is answered. One routed to the parent is not theirs.
           if (draft.type === 'question' && !draft.data.routedTo) this.lastDenied = undefined;
-          // Installation prompts have a dedicated live projection and no chat history row.
-          if ((draft.type !== 'permission_request' && draft.type !== 'permission_resolved') || this.ordinaryPermissions()) {
-            await this.emit(draft, session);
-          }
+          await this.emit(draft, session);
           if (this.closingForClear) await this.closingForClear;
           if (this.session !== session) break;
           if (draft.type === 'turn_started' && draft.data.trigger !== 'system' && this.turnId) this.applyInputReceipt(session, this.turnId);
@@ -717,11 +706,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     } catch (err) { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */
       if (this.closingForClear) await this.closingForClear;
       if (this.session === session) {
-        streamFailed = true;
-        const owns = this.opts.installationOwnsOutput;
-        const message = owns ? INSTALLATION_STREAM_FAILURE : errorText(err);
-        await this.emit({ type: 'error', data: { code: 'driver_stream_failed', message, fatal: true } },
-          owns ? session : undefined);
+        await this.emit({ type: 'error', data: { code: 'driver_stream_failed', message: errorText(err), fatal: true } });
         // Don't leave the CLI running behind a session we're about to end.
         await session.close().catch((): void => undefined);
       }
@@ -733,11 +718,10 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (record.stoppedForRestart) return;
     if (this.session === session && !this.ended) {
       this.session = undefined;
-      const crashed = reported?.reason === 'error' || (!!this.opts.installationOwnsOutput && streamFailed);
-      const exitCode = this.opts.installationOwnsOutput && !Number.isSafeInteger(reported?.exitCode) ? undefined : reported?.exitCode;
+      const crashed = reported?.reason === 'error';
       this.retireSession(session, 'session_close', crashed ? 'error' : 'process_exit');
-      await this.end(crashed ? 'error' : 'process_exit', crashed ? exitCode : exitCode ?? 0,
-        this.opts.installationOwnsOutput ? undefined : reported?.message, session.hasExited?.() === true);
+      await this.end(crashed ? 'error' : 'process_exit', crashed ? reported?.exitCode : reported?.exitCode ?? 0,
+        reported?.message, session.hasExited?.() === true);
     }
   }
 
@@ -1164,7 +1148,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   /** The runtime's own record of an answer, preserving only the request's proven turn ownership (#5261). */
   private async emitAnswer(draft: Extract<ChatEventDraft, { type: 'permission_resolved' | 'question_resolved' }>): Promise<void> {
-    if (draft.type !== 'permission_resolved' || this.ordinaryPermissions()) await this.emit(draft);
+    await this.emit(draft);
   }
 
   private toolCallKey(toolCallId: string, subagentId?: string): string {
@@ -1454,15 +1438,9 @@ export class ChatAgentRuntime implements AgentRuntime {
     question.routedTo = route;
   }
 
-  /** Only the final runtime transition closes local installation viewers. */
-  private retireRuntime(state: 'ended' | 'sleeping' | 'error'): void {
+  private retireRuntime(): void {
     this.ended = true;
     clearAnnexChatTail(this);
-    if (!this.opts.installationOwnsOutput || getAgentRuntime(this.agentId) !== this) return;
-    publishInstallationTerminal(Object.freeze({
-      agentId: this.agentId, sessionId: this.sessionId, generation: this.generation,
-      isRuntime: (candidate: unknown) => candidate === this,
-    }), state);
   }
 
   /**
@@ -1473,7 +1451,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private async end(reason: SessionEndReason, exitCode: number | undefined, message?: string, processExitConfirmed = false): Promise<void> {
     if (processExitConfirmed) this.recordRestartExit();
     if (this.ended) return;
-    this.retireRuntime(reason === 'error' || exitCode ? 'error' : 'sleeping');
+    this.retireRuntime();
     this.turnPublication?.release();
     this.stopping = false;
     this.detailsRecorder = undefined;
@@ -1559,19 +1537,10 @@ export class ChatAgentRuntime implements AgentRuntime {
     return this.sessionId;
   }
 
-  /** Capture live output authority directly, even before an Annex listener exists. */
+  /** Whether this exact live driver session is still the one running, for a reader outside the runtime. */
   captureObservationWitness(): (() => boolean) | undefined {
-    const session = this.session, generation = this.generation, owns = this.opts.installationOwnsOutput;
-    if (this.opts.permissionLaunch?.kind === 'installation' && !owns) return undefined;
-    const current = (): boolean => {
-      try {
-        return this.isSameLiveSession(session) && this.generation === generation
-          && this.opts.installationOwnsOutput === owns && (!owns || owns() === true);
-      } catch {
-        appLog('core:chat', 'warn', 'Chat observation ownership unavailable');
-        return false;
-      }
-    };
+    const session = this.session, generation = this.generation;
+    const current = (): boolean => this.isSameLiveSession(session) && this.generation === generation;
     return current() ? current : undefined;
   }
 
@@ -1718,7 +1687,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
     const pendingPermissionIds = [...this.permissions.values()]
       .filter((p) => !p.settled)
-      .map((p) => this.permissionOrigins.get(p)?.kind === 'ordinary' ? p.chatRequestId : '');
+      .map((p) => p.chatRequestId);
     return {
       pendingPermissionIds,
       pendingQuestionIds: [...this.questions],
@@ -2600,7 +2569,7 @@ export class ChatAgentRuntime implements AgentRuntime {
    */
   private async failAfterHandOff(session: ChatDriverSession, error: unknown): Promise<void> {
     if (this.session !== session || this.ended) return;
-    const message = this.opts.installationOwnsOutput ? INSTALLATION_STREAM_FAILURE : errorText(error);
+    const message = errorText(error);
     this.session = undefined;
     this.failing = true;
     this.retireSession(session, 'session_close', 'error');
@@ -2610,7 +2579,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       await session.close().catch((): void => undefined);
     } finally {
       // No exit code: the CLI did not exit on its own; listeners read 1.
-      await this.end('error', undefined, this.opts.installationOwnsOutput ? undefined : message, session.hasExited?.() === true);
+      await this.end('error', undefined, message, session.hasExited?.() === true);
     }
   }
 
@@ -2823,7 +2792,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (next.voiceContext) this.voiceTranscript.restore(next.voiceContext);
       // telemetry-exempt: shown to the user as a notice below.
       await this.emitQueueState([next.messageId], 'failed');
-      const reason = this.opts.installationOwnsOutput ? 'delivery failed' : errorText(err);
+      const reason = errorText(err);
       await this.emit({ type: 'notice', data: { level: 'warn', code: 'queued_send_failed', message: `A queued message could not be sent: ${reason}` } });
       return 'next';
     } finally {
@@ -2855,7 +2824,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.cancelOpening();
     if (this.ended) return this.returnedRestartCustody ?? this.restartCustody;
     appLog('core:chat', 'info', 'Abandoning chat start', { meta: { agentId: this.agentId, driver: this.opts.driverId, sessionOpen: !!this.session } });
-    this.retireRuntime('ended');
+    this.retireRuntime();
     this.turnPublication?.release();
     this.detailsRecorder = undefined;
     this.displayRunId = undefined;
@@ -2870,7 +2839,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.session = undefined;
     if (session) {
       await this.uncertainSettled();
-      await this.emit({ type: 'session_ended', data: { reason: 'fallback', ...(!this.opts.installationOwnsOutput && { message: 'Chat start failed; using the Terminal view' }) } });
+      await this.emit({ type: 'session_ended', data: { reason: 'fallback', message: 'Chat start failed; using the Terminal view' } });
       await this.emitChain;
       await session.close().catch((): void => undefined);
     }
@@ -3132,7 +3101,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       turnLive: this.turnId !== undefined,
       lastRealProgressAt: this.lastRealProgressAt,
       toolOrHelperRunning: this.inFlightTools.size > 0 || !!evidence?.values.subagents?.some(agent => agent.status === 'running') || (evidence?.omitted.subagents ?? 0) > 0,
-      personVisibleRequestWaiting: this.hasUnroutedQuestions() || this.ordinaryPermissions() && [...this.permissions.values()].some(permission => !permission.settled && this.permissionOrigins.get(permission)?.kind === 'ordinary'),
+      personVisibleRequestWaiting: this.hasUnroutedQuestions() || [...this.permissions.values()].some(permission => !permission.settled),
       messagesWaiting: waiting.size,
     };
   }
@@ -3363,7 +3332,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (!this.nativeSessionId) {
           await this.addNotice({ level: 'warn', code: 'context_clear_failed', message: 'Could not start a new session. Waking this agent may resume the previous conversation.' });
         }
-        await this.end('error', 1, this.opts.installationOwnsOutput ? undefined : errorText(err));
+        await this.end('error', 1, errorText(err));
       }
       throw err;
     } finally {
@@ -3382,79 +3351,13 @@ export class ChatAgentRuntime implements AgentRuntime {
     });
   }
 
-  private readonly permissionOrigins = new WeakMap<PendingPermission, permissionQueue.ChatPermissionOrigin>();
-  private readonly seenInstallationRequests = new Set<string>();
-
-  private ordinaryRefused = false;
-
-  /** Both the launch tag and current host admission must name an ordinary runtime. */
-  private ordinaryPermissions(): boolean {
-    const launch = this.opts.permissionLaunch;
-    if (this.ordinaryRefused) return false;
-    if (!this.opts.installationOwnsOutput && launch?.kind === 'ordinary' && launch.agentId === this.agentId) {
-      try { installationDelivery.require(this.agentId); return true; }
-      catch { /* telemetry-exempt: admission unavailable for this runtime. */ }
-    }
-    this.ordinaryRefused = true;
-    return false;
-  }
-
-  private capturePermission(pending: PendingPermission): permissionQueue.ChatPermissionOrigin | undefined {
-    const agentId = this.agentId;
-    if (this.ordinaryPermissions()) {
-      const admitted = permissionQueue.capturePermission({ kind: 'ordinary', agentId });
-      if (!admitted) this.ordinaryRefused = true;
-      return admitted;
-    }
-    const launch = this.opts.permissionLaunch, owns = this.opts.installationOwnsOutput;
-    const registration = agentRegistry.get(agentId), session = this.session;
-    if (!owns || launch?.kind !== 'installation' || launch.agentId !== agentId || !session
-      || !registration?.nonce || registration.runtime !== 'chat') return;
-    const installation = launch.installation;
-    const { nonce, projectPath } = registration;
-    const { generation, sessionId, nativeSessionId, displayRunId } = this;
-    const id = pending.chatRequestId;
-    try {
-      installationDelivery.require(agentId, installation);
-      if (!installation || installation.agentId !== agentId || installation.ownsOutput !== owns) return;
-      const receipt = installation.receipt;
-      const [entry] = receipt.plan.entries;
-      if (receipt.plan.entries.length !== 1 || !receipt.launch || !receipt.session || !entry.agentIncarnation || !entry.installationId
-        || !Number.isSafeInteger(entry.generation) || entry.generation < 1 || !entry.enabled) return;
-      const { agentIncarnation, installationId, generation: installationGeneration } = entry;
-      const { launch: launchId, session: receiptSession } = receipt;
-      const current = () => {
-        try {
-          return this.opts.permissionLaunch === launch && launch.installation === installation && installation.receipt === receipt
-            && receipt.launch === launchId && receipt.session === receiptSession
-            && receipt.plan.entries.length === 1 && receipt.plan.entries[0] === entry
-            && entry.generation === installationGeneration && entry.installationId === installationId
-            && entry.agentIncarnation === agentIncarnation && entry.enabled === true
-            && this.opts.installationOwnsOutput === owns && owns() === true
-            && this.isSameLiveSession(session) && this.generation === generation && this.sessionId === sessionId
-            && this.nativeSessionId === nativeSessionId && this.displayRunId === displayRunId
-            && agentRegistry.get(agentId) === registration && registration.runtime === 'chat'
-            && registration.nonce === nonce && registration.projectPath === projectPath
-            && this.permissions.get(id) === pending && !pending.settled;
-        } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ return false; } // telemetry-exempt: unavailable prompt authority.
-      };
-      return permissionQueue.capturePermission(Object.freeze({
-        kind: 'installation', agentId, sessionId, generation, current, requestGeneration: Symbol(),
-        agentIncarnation, installationId, installationGeneration, launch: launchId, isRuntime: (candidate: unknown) => candidate === this,
-      }));
-    } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ return undefined; } // telemetry-exempt: unavailable launch.
-  }
-
   /** Copies of live pending cards only, bound to the live runtime session. */
   getPendingAsks(): ChatPendingAsksSnapshot | undefined {
     if (this.ended || !this.session) return undefined;
     return structuredClone({
       runId: this.requestRunId,
       sessionId: this.sessionId,
-      permissions: [...this.permissionRequests.values()].filter((p) => {
-        const live = this.permissions.get(p.requestId);
-        return live && this.permissionOrigins.get(live)?.kind === 'ordinary';
-      }).map((p) => ({ requestId: p.requestId, title: p.title, description: p.description, content: p.content, contentUnavailable: p.contentUnavailable, toolKind: p.toolKind, toolCallReported: p.toolCallReported, locations: p.locations, toolName: p.toolName, rawInput: p.rawInput, options: [...p.options], reason: p.reason, toolCallId: p.toolCallId, subagentId: p.subagentId, ts: p.createdAt, turnId: this.permissions.get(p.requestId)?.turnId })),
+      permissions: [...this.permissionRequests.values()].filter((p) => this.permissions.has(p.requestId)).map((p) => ({ requestId: p.requestId, title: p.title, description: p.description, content: p.content, contentUnavailable: p.contentUnavailable, toolKind: p.toolKind, toolCallReported: p.toolCallReported, locations: p.locations, toolName: p.toolName, rawInput: p.rawInput, options: [...p.options], reason: p.reason, toolCallId: p.toolCallId, subagentId: p.subagentId, ts: p.createdAt, turnId: this.permissions.get(p.requestId)?.turnId })),
       questions: [...this.questionRequests.values()].filter((q) => !this.routedQuestions.has(q.requestId)),
     });
   }
@@ -3465,7 +3368,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     return [...this.permissionRequests.values()]
       .filter((r) => {
         const live = this.permissions.get(r.requestId);
-        return !!live && !live.settled && this.permissionOrigins.get(live)?.kind === 'ordinary';
+        return !!live && !live.settled;
       })
       .map((r) => ({ ...r, options: r.options.map((o) => ({ ...o })) }));
   }
@@ -3474,21 +3377,6 @@ export class ChatAgentRuntime implements AgentRuntime {
     // IDs and option kinds survive projection, so native settlement is unchanged.
     const display = this.telemetryExportDisplay.project({ type: 'permission_request', data });
     if (display.type === 'permission_request') data = display.data;
-    if (!this.ordinaryPermissions()) {
-      const previous = this.permissions.get(data.requestId);
-      if (previous) this.settlePermission(data.requestId, 'ask');
-      if (!data.requestId || this.seenInstallationRequests.has(data.requestId)) return;
-      this.seenInstallationRequests.add(data.requestId);
-      try {
-        data = structuredClone(data);
-        JSON.stringify(data);
-        if (typeof data.title !== 'string' || (data.toolName !== undefined && typeof data.toolName !== 'string')
-          || (data.rawInput != null && typeof data.rawInput !== 'object')
-          || !Array.isArray(data.options) || !data.options.length
-          || data.options.some(option => !option.optionId)
-          || new Set(data.options.map(option => option.optionId)).size !== data.options.length) return;
-      } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ return; } // telemetry-exempt: no serializable prompt.
-    }
     if (!this.permissions.has(data.requestId)) {
       this.permissions.set(data.requestId, {
         chatRequestId: data.requestId,
@@ -3497,9 +3385,6 @@ export class ChatAgentRuntime implements AgentRuntime {
         settled: false,
       });
     }
-    const pending = this.permissions.get(data.requestId)!;
-    const origin = this.capturePermission(pending);
-    if (origin) this.permissionOrigins.set(pending, origin);
     const { requestId, title, description, content, contentUnavailable, toolKind, toolCallReported, locations, toolName, rawInput, subagentId, reason, toolCallId } = data;
     this.permissionRequests.set(requestId, {
       provider: this.opts.provider,
@@ -3514,7 +3399,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   getPendingPermissionOptions(requestId: string): readonly PermissionOption[] | undefined {
     const pending = this.permissions.get(requestId);
-    return pending && !pending.settled && this.permissionOrigins.get(pending)?.kind === 'ordinary' ? pending.options : undefined;
+    return pending && !pending.settled ? pending.options : undefined;
   }
 
   /**
@@ -3528,9 +3413,6 @@ export class ChatAgentRuntime implements AgentRuntime {
     const pending = this.permissions.get(requestId);
     // A competing answer must be reported as refused, never as a successful response.
     if (!pending || pending.settled) throw new PendingChatRequestError();
-    const origin = this.permissionOrigins.get(pending);
-    // A native id alone carries no launch or queue generation.
-    if (origin?.kind !== 'ordinary' || !this.ordinaryPermissions()) throw new PendingChatRequestError();
     const claim = pending.queueRequestId ? permissionQueue.claimPermission(pending.queueRequestId, this.agentId) : undefined;
     if (claim === 'busy') throw new PendingChatRequestError();
     // The queue dropped it (cleared or expired) while the provider still waits: answer from chat.
@@ -3584,7 +3466,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private async denyUnattended(native: PermissionAsk, shown: PermissionAsk): Promise<boolean> {
     const { requestId, toolName, rawInput, reason, options } = native.data;
     if (!providerDescriptor(this.opts.provider)?.asksAtFullAccess || this.liveLevel !== 'full_access' || !this.opts.unattended?.()) return false;
-    if (!this.ordinaryPermissions() || !isCliOwnCheck(reason) || (toolName && PERSON_TOOLS.has(toolName))) return false;
+    if (!isCliOwnCheck(reason) || (toolName && PERSON_TOOLS.has(toolName))) return false;
     // Only a plain refusal: "always" would save a rule, and stopping the turn would stop the work.
     const option = options.find((o) => o.kind === 'reject_once');
     if (!option) return false;
@@ -3794,15 +3676,6 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private emit(draft: ChatEventDraft, origin?: ChatDriverSession): Promise<void> {
-    // Runtime echoes, diagnostics and transitions can carry driver content too.
-    // Bind every installation publication before queueing, even without a driver origin.
-    const owns = this.opts.installationOwnsOutput;
-    const session = origin ?? this.session;
-    const generation = this.generation;
-    const publicationStale = owns && (() => !this.isSameLiveSession(session) || generation !== this.generation || owns() !== true);
-    // Only driver output is discarded locally on retirement. The runtime must still
-    // record lifecycle and queue changes (including session_ended after detachment).
-    const stale = origin && publicationStale;
     draft = this.telemetryExportDisplay.project(draft);
     if (draft.type === 'user_message') {
       // Model-only transcript parts must stay out of live events, persisted
@@ -3811,22 +3684,17 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (draft.data.content.length > 0 && content.length === 0) return this.emitChain;
       if (content.length !== draft.data.content.length) draft = { ...draft, data: { ...draft.data, content } };
     }
-    if (!stale) this.noteActivity(this.now());
+    this.noteActivity(this.now());
     // Plumbing between agents that share an identity (#3036): never in the transcript, a window or a phone.
     if (draft.type === 'tool_call' && isConcealedTool(this.agentId, draft.data.toolName)) {
       this.concealedToolCalls.add(draft.data.toolCallId);
       return this.emitChain;
     }
     if (draft.type === 'tool_call_update' && this.concealedToolCalls.has(draft.data.toolCallId)) return this.emitChain;
-    const deliveries = publicationStale && !publicationStale() ? captureInstallationOutput(Object.freeze({
-      agentId: this.agentId, sessionId: this.sessionId, generation, stale: publicationStale,
-      isRuntime: (candidate: unknown) => candidate === this,
-    })) : undefined;
     const displayRecorder = this.detailsRecorder, displayRunId = this.displayRunId;
     const traceContext = draft.type === 'user_message'
       ? captureChatTrace(currentRequestTraceparent()) : this.turnTrace;
     const next = this.emitChain.then(async () => {
-      if (stale?.()) return;
       const sessionId = this.sessionId;
       const prepared = await this.media.apply(draft).catch((err: unknown) => {
         // Never lose the event: write it without its images instead.
@@ -3836,7 +3704,6 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (!prepared) return;
       draft = prepared.type === 'user_message' && prepared.data.content.some(block => block.type === 'file')
         ? await withSentFileAttachments(this.agentId, sessionId, prepared) : prepared;
-      if (stale?.()) return;
       // A setLevel may have finished while this waited. From here to the append nothing else runs.
       const current = origin ? this.withoutStaleLevel(origin, draft) : draft;
       if (!current) return;
@@ -3851,21 +3718,13 @@ export class ChatAgentRuntime implements AgentRuntime {
         type: draft.type,
         data: draft.data,
       } as ChatEvent;
-      if (!stale) this.noteActivity(event.ts);
+      this.noteActivity(event.ts);
       if (event.type === 'queue_state') this.publishedQueueState = { queuedMessageIds: [...event.data.queuedMessageIds], queueStateSeq: event.seq };
-      if (!stale) this.noteControlEvent(event);
-      // History commits to the append at this synchronous handoff. Retirement before it drops
-      // the event. Retirement later fences live publication but cannot undo a persisted append.
-      if (stale?.()) return;
+      this.noteControlEvent(event);
       try {
         await appendChatEvent(event);
       } catch (err) { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */
         logFailure('core:chat', 'Transcript append failed', err, { agentId: this.agentId }, 'error');
-      }
-      if (stale?.()) return;
-      if (stale) {
-        this.noteActivity(this.now());
-        this.noteControlEvent(event);
       }
       appendAnnexChatTail(this, event);
       stampChatTrace(event, traceContext);
@@ -3875,12 +3734,10 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (event.type === 'session_state' && event.data.state === 'error' || event.type === 'error' && event.data.fatal) this.detailsRecorder = undefined;
         if (this.detailsRecorder === displayRecorder && this.displayRunId === displayRunId) displayRecorder?.observe(event);
       } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ /* Passive display must never change event delivery or runtime behavior. */ this.detailsRecorder = undefined; }
-      if (!publicationStale) publishChatEvent(event);
+      publishChatEvent(event);
       for (const listener of this.eventListeners) {
-        if (stale?.()) return;
         try { listener(event); } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ /* consumers must not break the runtime */ }
       }
-      if (publicationStale && !publicationStale()) publishChatEvent(event, publicationStale, deliveries);
     });
     this.emitChain = next.catch((): void => undefined);
     return next;
@@ -3958,29 +3815,15 @@ export class ChatAgentRuntime implements AgentRuntime {
     // The live entry is made as the request is recorded (before it is published); reuse it.
     const originSession = this.session;
     if (!originSession) return;
-    const pending: PendingPermission = this.permissions.get(chatRequestId) ?? { chatRequestId, options, settled: false };
-    if (pending.settled || !this.permissionRequests.has(chatRequestId)) return;
-    this.permissions.set(chatRequestId, pending);
-    const origin = this.permissionOrigins.get(pending);
-    if (!origin || (origin.kind === 'ordinary' && !this.ordinaryPermissions())) return;
-    const scoped = origin.kind === 'installation';
-    if (scoped) {
-      if (!origin.current()) return;
-      const recorded = this.permissionRequests.get(chatRequestId)!;
-      toolName = recorded.toolName ?? recorded.title;
-      rawInput = recorded.rawInput;
-      title = recorded.title;
-      reason = recorded.reason;
-      options = pending.options;
-    }
+    const pending = this.permissions.get(chatRequestId);
+    if (!pending || pending.settled || !this.permissionRequests.has(chatRequestId)) return;
     const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : undefined;
-    const { requestId, decision, decisionCurrent } = permissionQueue.createChatPermission(
-      origin, chatRequestId, toolName, input, title, CHAT_PERMISSION_QUEUE_TIMEOUT_MS, reason,
+    const { requestId, decision } = permissionQueue.createPermission(
+      this.agentId, toolName, input, title, CHAT_PERMISSION_QUEUE_TIMEOUT_MS, reason, chatRequestId,
     );
-    if (!requestId) return;
     pending.queueRequestId = requestId;
     // The desktop prompt is driven by these broadcasts, as for hook-driven requests.
-    if (!scoped) broadcastToAllWindows(IPC.AGENT.PERMISSION_PENDING, this.agentId, {
+    broadcastToAllWindows(IPC.AGENT.PERMISSION_PENDING, this.agentId, {
       requestId,
       chatRequestId,
       agentId: this.agentId,
@@ -3992,7 +3835,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       timeoutMs: CHAT_PERMISSION_QUEUE_TIMEOUT_MS,
     });
     void decision.then(async (d) => {
-      if (pending.settled || (scoped && (this.permissions.get(chatRequestId) !== pending || pending.queueRequestId !== requestId))) return;
+      if (pending.settled) return;
       // Cleared or expired without a decision: chat can still answer it.
       if (d === 'timeout') {
         this.detachMirror(pending, 'no decision from the queue');
@@ -4003,19 +3846,18 @@ export class ChatAgentRuntime implements AgentRuntime {
         ? options.find((o) => o.kind === 'allow_once') ?? options.find((o) => o.kind === 'allow_session')
         : options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind === 'reject_always') ?? options.find((o) => o.kind === 'cancel_turn');
       if (!option) {
-        if (!scoped) appLog('core:chat', 'warn', 'No permission option matches the queued decision', {
+        appLog('core:chat', 'warn', 'No permission option matches the queued decision', {
           meta: { agentId: this.agentId, requestId: chatRequestId, decision: d, optionKinds: options.map((o) => o.kind) },
         });
         this.detachMirror(pending, 'no option matches the decision');
         return;
       }
-      if (scoped && (!decisionCurrent?.() || !origin.current())) return;
       pending.settled = true;
-      if (!scoped) broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, { requestId, agentId: this.agentId, decision: d });
+      broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, { requestId, agentId: this.agentId, decision: d });
       const undo = this.answerHere('p', chatRequestId, originSession);
       try {
         await originSession.respondPermission(chatRequestId, option.optionId);
-        if (!this.isSameLiveSession(originSession) || (scoped && this.permissions.get(chatRequestId) !== pending)) return;
+        if (!this.isSameLiveSession(originSession)) return;
         this.closedInFlight.delete(chatRequestId);
         const ownerTurn = pending.turnId;
         if (this.permissions.get(chatRequestId) === pending) {
@@ -4037,7 +3879,6 @@ export class ChatAgentRuntime implements AgentRuntime {
             pending.settled = false;
           }
         }
-        if (scoped) return;
         const failure = this.telemetryExportDisplay.permissionError(chatRequestId, err);
         logFailure('core:chat', 'Applying queued permission decision failed', failure, { agentId: this.agentId, requestId: chatRequestId });
       }
@@ -4053,7 +3894,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (!queueRequestId) return;
     pending.queueRequestId = undefined;
     permissionQueue.cancelPermission(queueRequestId, reason, this.agentId);
-    if (this.permissionOrigins.get(pending)?.kind === 'ordinary') broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, {
+    broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, {
       requestId: queueRequestId, agentId: this.agentId, decision,
     });
   }

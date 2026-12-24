@@ -235,7 +235,6 @@ import { shell, app } from 'electron';
 import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from './session-reader';
 import { isSessionCapable, getProvider } from '../orchestrators';
 import { getAgentRuntime, isChatAgent, onChatEvent } from './agent-runtime';
-import type { ChatEventListener, InstallationOutput } from './agent-runtime/chat-event-bus';
 import { heldAgentIdentityKey } from './held-agent-identity';
 import { localMemberObservation } from './group-project-member-status';
 import { chatDetailedStatus } from '../../shared/chat-agent-status';
@@ -2966,61 +2965,6 @@ function observePtyAgent(agentId: string): void {
   ptyObservationListeners.set(agentId, runtime.onStateChange(() => pushAgentObservation(agentId)));
 }
 
-/** The chat an event came from, held to this server run, its project, its saved agent, its registration and its session. Undefined unless all are live. */
-function captureLiveChat(server: WebSocketServer, origin: Pick<InstallationOutput, 'agentId' | 'sessionId' | 'isRuntime'>) {
-  const { agentId, sessionId } = origin, generation = serverGeneration, epoch = mobileCommands.epoch;
-  const runtime = getAgentRuntime(agentId), registration = agentRegistry.get(agentId);
-  if (!tlsServer || runtime?.kind !== 'chat' || !origin.isRuntime(runtime)
-    || registration?.runtime !== 'chat' || !registration.nonce) return undefined;
-  const { nonce, projectPath } = registration;
-  const projects = projectStore.projectRegistryMutationState();
-  const durable = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-  if (projects.pending || !durable || durable.id !== agentId || isDisposedAgent(durable) || durable.controllerHelper) return undefined;
-  const identity = heldAgentIdentityKey(durable);
-  const current = () => {
-    const now = projectStore.projectRegistryMutationState();
-    const agent = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-    return !!tlsServer && wss === server && generation === serverGeneration && epoch === mobileCommands.epoch
-      && !now.pending && now.generation === projects.generation && agent?.id === agentId && !isDisposedAgent(agent)
-      && !agent.controllerHelper && heldAgentIdentityKey(agent) === identity && agentRegistry.get(agentId) === registration
-      && registration.nonce === nonce && registration.projectPath === projectPath && registration.runtime === 'chat'
-      && getAgentRuntime(agentId) === runtime && runtime.agentId === agentId && runtime.isRunning()
-      && !['sleeping', 'error'].includes(runtime.getState()) && runtime.getSessionId?.() === sessionId;
-  };
-  return { runtime, current };
-}
-
-// Chat read authority = current pairing + controller auth + exact agent/session.
-// Bind the registered durable by id and project, never a name or event-provided recipient.
-function captureInstallationChat(origin: InstallationOutput): ChatEventListener | undefined {
-  const { agentId, sessionId } = origin;
-  const server = wss, generation = serverGeneration;
-  if (!server) return;
-  // Account for missed live output at publication even if every socket was
-  // excluded at capture. Never carry an old cursor into a restarted server.
-  const gap = () => {
-    if (wss === server && generation === serverGeneration) pushWithheldEvent('controllers');
-  };
-  if (!server.clients.size) return gap;
-  const chat = captureLiveChat(server, origin);
-  if (!chat) return gap;
-  const { runtime } = chat, native = runtime.getNativeSessionId?.(), display = runtime.getDisplayRunId?.();
-  const readable = () => chat.current() && runtime.getNativeSessionId?.() === native && runtime.getDisplayRunId?.() === display && !origin.stale();
-  const audience = new Map<WebSocket, () => boolean>();
-  for (const ws of server.clients) {
-    const socket = captureSocket(server, ws);
-    if (!socket) continue;
-    const current = () => socket.same() && controlStillAllowed(ws) && readable();
-    if (current()) audience.set(ws, current);
-  }
-  if (!audience.size) return gap;
-  return event => {
-    if (event.agentId === agentId && event.sessionId === sessionId && [...audience.values()].some(current => current())) {
-      publishAnnexChat(event, audience);
-    } else gap();
-  };
-}
-
 /**
  * A check that this socket is still open with the connection, peer and pairing it has now; undefined without a known peer.
  * Each reverse subscription owns a distinct virtual socket, just like a direct connection.
@@ -4231,27 +4175,6 @@ async function handlePermissionResponse(
 
   if (!requestId) {
     sendJson(res, 400, { error: 'missing_request_id' });
-    return;
-  }
-
-  const scoped = permissionQueue.installationPrompt(agentId, requestId, principal);
-  if (scoped !== undefined) {
-    const pairing = captureRoutePairing(ctx);
-    const authorized = () => !!principal && principal === ctx.principal?.fingerprint && !!pairing?.current()
-      && !isRefusal(ctx.reauthorize()) && stillAuthorized(ctx.principal, authorizerDeps);
-    if (!scoped || !authorized() || !scoped.current()) {
-      sendJson(res, 404, { error: 'request_not_found' });
-      return;
-    }
-    if (decision === 'allow' && incompleteInstallationPrompt(scoped.request)) {
-      sendJson(res, 409, { error: 'incomplete_representation', message: 'This approval cannot be completed on this viewer.' });
-      return;
-    }
-    if (!scoped.decide(decision, authorized)) {
-      sendJson(res, 404, { error: 'request_not_found' });
-      return;
-    }
-    sendJson(res, 200, { ok: true });
     return;
   }
 
@@ -5853,47 +5776,6 @@ const handleSessionSummaryRoute = sessionReadRoute('get_summary_failed', [{ maxB
   sendJson(ctx.res, 200, buildSessionSummary(events, providerId));
 });
 
-function incompleteInstallationPrompt(request: permissionQueue.PendingPermission): boolean {
-  return !!boundToolInput(request.toolInput).toolInputTruncated
-    || Buffer.byteLength(request.toolName) > 1024 || Buffer.byteLength(request.message ?? '') > 4096;
-}
-
-/** Bind a live prompt to this server run, registered durable, runtime and original paired viewers. */
-function captureInstallationPermission(origin: permissionQueue.InstallationPermissionOrigin) {
-  const { agentId } = origin, server = wss;
-  if (!server) return;
-  const chat = captureLiveChat(server, origin);
-  if (!chat) return;
-  const currentAgent = () => chat.current() && !isDisabledDispatcherId(agentId) && !activeDispatcher(agentId)
-    && !mobileDispatcherHelpers.isKnownHelperId(agentId) && origin.current();
-  if (!currentAgent()) return;
-  const viewers = new Map<WebSocket, { fingerprint: string; current: () => boolean }>();
-  for (const ws of server.clients) {
-    const socket = captureSocket(server, ws);
-    if (!socket) continue;
-    const current = () => socket.same() && controlStillAllowed(ws) && currentAgent();
-    if (current()) viewers.set(ws, { fingerprint: socket.fingerprint, current });
-  }
-  return {
-    readable: (fingerprint: string) => [...viewers.values()].some(viewer => viewer.fingerprint === fingerprint && viewer.current()),
-    deliver(request: permissionQueue.PendingPermission, current: () => boolean) {
-      const audience = new Map<WebSocket, () => boolean>();
-      for (const [ws, viewer] of viewers) audience.set(ws, () => viewer.current() && current());
-      if (![...audience.values()].some(check => check())) return;
-      const incomplete = incompleteInstallationPrompt(request);
-      const payload = {
-        requestId: request.requestId, agentId,
-        toolName: Buffer.byteLength(request.toolName) <= 1024 ? request.toolName : 'Tool',
-        ...boundToolInput(request.toolInput),
-        message: incomplete ? 'This approval cannot be completed on this viewer.' : request.message,
-        timeout: request.timeoutMs, deadline: request.createdAt + request.timeoutMs,
-        remainingMs: Math.max(0, request.createdAt + request.timeoutMs - Date.now()),
-      };
-      broadcastFrame('permission:request', JSON.stringify({ type: 'permission:request', payload }), undefined, undefined, audience);
-    },
-  };
-}
-
 /** Whole queued request, fetched over the same authenticated pinned route as its answer. */
 async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
@@ -5902,29 +5784,8 @@ async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: Re
   let agentId: string, requestId: string;
   try { agentId = decodeURIComponent(match[1]); requestId = decodeURIComponent(match[2]); }
   catch { sendJson(ctx.res, 400, { error: 'invalid_path' }); return; } // telemetry-exempt: malformed path has no request content to log.
-  const scoped = permissionQueue.installationPrompt(agentId, requestId, principal);
-  const pairing = scoped && captureRoutePairing(ctx);
   if (await refusedAsDispatcherHelper(ctx.res, agentId, {}, ctx)) return;
   if (refuseIfAccessEnded(ctx)) return;
-  if (scoped !== undefined) {
-    const current = () => ctx.principal?.via === 'direct' && principal === ctx.principal.fingerprint
-      && !!pairing?.current() && !isRefusal(ctx.reauthorize()) && stillAuthorized(ctx.principal, authorizerDeps)
-      && scoped?.current() === true;
-    if (!scoped || !current()) { sendJson(ctx.res, 404, { error: 'request_not_found' }); return; }
-    try {
-      const body = JSON.stringify({ version: 1, request: scoped.request });
-      const bytes = Buffer.byteLength(body);
-      if (!current()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      if (bytes > FULL_EVENT_MAX_BYTES) { sendJson(ctx.res, 413, { error: 'event_too_large' }); return; }
-      ctx.res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-      ctx.res.end(current() ? body : undefined);
-    } catch {
-      // telemetry-exempt: private responses never log transport or serialization errors.
-      if (!ctx.res.headersSent) sendJson(ctx.res, 404, { error: 'request_not_found' });
-      else ctx.res.destroy();
-    }
-    return;
-  }
   const request = permissionQueue.listPending().find(item => item.requestId === requestId && item.agentId === agentId);
   if (!request) { sendJson(ctx.res, 404, { error: 'request_not_found' }); return; }
   const event = queuedPermissionReview(request);
@@ -10609,11 +10470,11 @@ function startServer(strict = false): Promise<void> {
     broadcastAndBuffer('pty:data', { agentId, data, ...(outputSeq !== undefined && { outputSeq }) });
   }));
 
-  eventSubscriptions.push(onChatEvent(publishAnnexChat, captureInstallationChat));
+  eventSubscriptions.push(onChatEvent(publishAnnexChat));
   eventSubscriptions.push(onAppEvent(event => {
     if ('agentId' in event && typeof event.agentId === 'string') {
       observePtyAgent(event.agentId);
-      // Chat output must retain its captured installation audience above.
+      // A chat agent's observation is pushed with its chat events above.
       if (getAgentRuntime(event.agentId)?.kind !== 'chat') pushAgentObservation(event.agentId);
     }
   }));
@@ -10678,7 +10539,6 @@ function startServer(strict = false): Promise<void> {
     }
   }));
 
-  eventSubscriptions.push(permissionQueue.onInstallationPermission(captureInstallationPermission));
   eventSubscriptions.push(permissionQueue.onPermissionRequest((permission) => {
     broadcastAndBuffer('permission:request', {
       requestId: permission.requestId,
