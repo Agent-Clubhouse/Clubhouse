@@ -23,7 +23,7 @@ import { isMcpCallerScribe, mcpCallAccess } from './mcp-call-gate';
 import { MCP_CALLER_UNKNOWN_MESSAGE } from '../../../shared/orchestration-policy';
 import {
   callerGrants, checkToolGrant, checkToolGrantWithEvidence, checkWireToolGrant,
-  connectionWakeOn, DISPATCHER_ONLY_MESSAGE, groupOffersDispatcherActions, isListable, keepsFirstToolList,
+  connectionWakeOn, groupOffersDispatcherActions, isListable, keepsFirstToolList,
   setDispatcherConnectionCheck, setHandoffParticipantCheck as setGrantHandoffParticipantCheck, toolGroupAllows, toolGroupRefusal,
   wireToolEligible,
   type GrantCheck, type GrantCheckWire, type ToolGroups,
