@@ -103,7 +103,7 @@ import * as annexIdentity from './annex-identity';
 import * as annexTls from './annex-tls';
 import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
-import * as headlessTerminal from './pty-headless-terminal';
+import { RemoteTerminals, type RemoteBufferSnapshot, type SatelliteBuffer } from './annex-remote-terminals';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
 import { backoff, pendingCall } from './timing';
@@ -130,8 +130,6 @@ import {
   type AnnexProblemCode,
 } from '../../shared/annex-problems';
 import { ANNEX_BUFFER_HEADERS, windowsPtyForHost } from '../../shared/annex-pty';
-import { unseenPtySuffix } from '../../shared/pty-seq';
-import type { WindowsPtyInfo } from '../../shared/windows-pty';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { currentTraceparent, tel } from '../telemetry/facade';
 import {
@@ -394,7 +392,7 @@ function satelliteRequestCurrent(lease: SatelliteRequestLease): boolean {
   if (!lease.satellite) return false;
   return satelliteFor(lease.fingerprint) === lease.satellite
     && (lease.updateRecovery ? updateRecoveryDirectReady(lease.satellite) && lease.satellite.host === lease.updateRecovery.host && lease.satellite.mainPort === lease.updateRecovery.port : lease.satellite?.state === 'connected')
-    && (connectionEpochs.get(lease.satellite.id) ?? 0) === lease.connectionEpoch;
+    && remoteTerminals.connection(lease.satellite.id) === lease.connectionEpoch;
 }
 
 function abortSatelliteRequests(fingerprint?: string, reverseOnly = false): void {
@@ -423,11 +421,9 @@ function retireSatelliteStream(sat: SatelliteConnectionInternal): void {
   publishRemoteAgentEvent(sat.fingerprint, 'connection');
   if (stream.via === 'reverse') {
     stream.subscription?.close();
-    for (const key of remoteStreams.keys()) {
-      if (key.startsWith(`${sat.id}:`)) headlessTerminal.dispose(`remote:${key}`);
-    }
+    remoteTerminals.dropScreens(sat.id);
   }
-  markRemoteBuffersForReseed(sat.id);
+  remoteTerminals.disconnected(sat.id);
   satelliteEpochs.delete(sat.fingerprint);
 }
 
@@ -599,173 +595,27 @@ const REMOTE_ICON_MAX_BYTES = ICON_SERVED_MAX_BYTES * 2;
 export const HEARTBEAT_INTERVAL_MS = 30_000;  // 30s ping
 export const PONG_TIMEOUT_MS = 30_000;        // 30s pong timeout → dead (a pong can wait behind a snapshot on a slow link)
 
-// ---------------------------------------------------------------------------
-// Remote PTY buffer cache
-//
-// The controller caches remote agent PTY data locally using headless terminals
-// so that switching away from a remote agent tab and back restores the terminal
-// instantly without a network round-trip to the satellite. Without this cache,
-// the HTTPS buffer fetch to the satellite may fail silently (timeout, TLS issue,
-// etc.), leaving the terminal blank.
-// ---------------------------------------------------------------------------
+/** Terminals on other computers, cached here so views restore at once. */
+const remoteTerminals = new RemoteTerminals({
+  canReach: (satelliteId) => satellites.has(satelliteId) && canRequestSatellite(satelliteId),
+  fetchBuffer: (satelliteId, agentId) => fetchSatelliteBuffer(satellites.get(satelliteId)!, agentId),
+  // xterm's `windowsPty` hint for a satellite's PTYs, from its snapshot (#2352).
+  windowsPty: (satelliteId) => windowsPtyForHost(satellites.get(satelliteId)?.snapshot?.ptyHost),
+});
 
-/** Namespace prefix for remote buffer keys to avoid collision with local agents. */
-function remoteBufferKey(satelliteId: string, agentId: string): string {
-  return `remote:${satelliteId}:${agentId}`;
-}
+export const cacheRemotePtyData = remoteTerminals.feed;
+export const resizeRemoteBuffer = remoteTerminals.resize;
 
-/** Track which remote agents have had their local cache seeded from the satellite. */
-const seededBuffers = new Set<string>();
-
-/** A remote agent's buffer as the renderer replays it (#2324). */
-export interface RemoteBufferSnapshot {
-  data: string;
-  /**
-   * Controller-side output seq `data` includes. Every forwarded `pty:data`
-   * carries the same counter as `seq`, so the renderer can drop live chunks
-   * already in the snapshot, as it does for local PTYs.
-   */
-  seq: number;
-}
-
-interface RemoteStreamState {
-  /** Running count of UTF-16 code units received for this agent. */
-  seq: number;
-  /** Chunks received while a seed fetch is in flight, else null. */
-  seeding: Array<{ data: string; outputSeq?: number }> | null;
-  /**
-   * Highest satellite output seq in the cache, once seeded from a satellite
-   * that sends seqs. WebSocket and HTTPS are separate connections, so a chunk
-   * the /buffer response already holds can still arrive after it; this lets
-   * that chunk be dropped (#2324). Cleared on disconnect, since a restarted
-   * satellite counts from zero again.
-   */
-  satelliteSeq?: number;
-  /** Live tail received while the host captures a shell reattach screen. */
-  reattaching?: { chunks: Array<{ data: string; outputSeq?: number }>; timer: ReturnType<typeof setTimeout> };
-}
-
-/**
- * Keyed like `seededBuffers`, one per cached mirror. Kept across disconnects so
- * the seq never goes backwards for a renderer holding an older snapshot;
- * dropped, with the mirror, once the session ends or the computer is gone.
- */
-const remoteStreams = new Map<string, RemoteStreamState>();
-const seedsInFlight = new Map<string, { epoch: number; promise: Promise<void> }>();
-/** Bumped on every disconnect, so a seed that straddles one is discarded. */
-const connectionEpochs = new Map<string, number>();
-/**
- * Highest seq of an ended session's dropped mirror. New streams start here, so
- * an id that comes back (a shell restarted under it, a woken agent) never
- * counts backwards either.
- */
-let endedSeqHighWater = 0;
-
-function remoteStream(key: string): RemoteStreamState {
-  let state = remoteStreams.get(key);
-  if (!state) {
-    state = { seq: endedSeqHighWater, seeding: null };
-    remoteStreams.set(key, state);
-  }
-  return state;
-}
-
-/** xterm's `windowsPty` hint for a satellite's PTYs, from its snapshot (#2352). */
-function satelliteWindowsPty(satelliteId: string): WindowsPtyInfo | undefined {
-  return windowsPtyForHost(satellites.get(satelliteId)?.snapshot?.ptyHost);
-}
-
-/**
- * Cache incoming PTY data for a remote agent in a local headless terminal.
- * Called whenever a pty:data event arrives via WebSocket. `outputSeq` is the
- * satellite's seq for the chunk, when it sends one. Returns the part of the
- * chunk not already cached (empty if all of it was) and the controller-side
- * seq at its end.
- */
-export function cacheRemotePtyData(
-  satelliteId: string, agentId: string, data: string, outputSeq?: number,
-): { data: string; seq: number } {
-  const key = `${satelliteId}:${agentId}`;
-  const state = remoteStream(key);
-  if (state.satelliteSeq !== undefined && outputSeq !== undefined) {
-    data = unseenPtySuffix(data, outputSeq, state.satelliteSeq);
-    state.satelliteSeq = Math.max(state.satelliteSeq, outputSeq);
-    if (!data) return { data, seq: state.seq };
-  }
-  state.seq += data.length;
-  state.seeding?.push({ data, outputSeq });
-  state.reattaching?.chunks.push({ data, outputSeq });
-  const bufferKey = remoteBufferKey(satelliteId, agentId);
-  // A new cache (first output, or the old one was disposed) has no history.
-  if (headlessTerminal.ensure(bufferKey, { windowsPty: satelliteWindowsPty(satelliteId) })) {
-    seededBuffers.delete(key);
-  }
-  headlessTerminal.feedData(bufferKey, data, state.seq);
-  return { data, seq: state.seq };
-}
-
-/**
- * Resize the local headless terminal cache for a remote agent.
- * Should be called whenever the renderer resizes a remote agent's terminal.
- */
-export function resizeRemoteBuffer(satelliteId: string, agentId: string, cols: number, rows: number): void {
-  headlessTerminal.resize(remoteBufferKey(satelliteId, agentId), cols, rows);
-}
-
-/**
- * A connection to this satellite ended: its mirrors stay, so views restore
- * while it's away, and each is seeded again once it's back.
- */
-function markRemoteBuffersForReseed(satelliteId: string): void {
-  for (const key of seededBuffers) {
-    if (key.startsWith(`${satelliteId}:`)) {
-      seededBuffers.delete(key);
-    }
-  }
-  for (const [key, state] of remoteStreams) {
-    if (key.startsWith(`${satelliteId}:`)) {
-      state.satelliteSeq = undefined;
-      if (state.reattaching) clearTimeout(state.reattaching.timer);
-      delete state.reattaching;
-    }
-  }
-  connectionEpochs.set(satelliteId, (connectionEpochs.get(satelliteId) ?? 0) + 1);
-}
-
-/** Drop one mirror and everything tracked for it. A seed still fetching finds its stream gone. */
-function disposeMirror(key: string): void {
-  const reattaching = remoteStreams.get(key)?.reattaching;
-  if (reattaching) clearTimeout(reattaching.timer);
-  remoteStreams.delete(key);
-  seededBuffers.delete(key);
-  seedsInFlight.delete(key);
-  headlessTerminal.dispose(`remote:${key}`);
-}
-
-/** A session on a satellite is over: its mirror is of no more use (#4349). */
-function disposeEndedMirror(satelliteId: string, agentId: string): void {
-  const key = `${satelliteId}:${agentId}`;
-  const state = remoteStreams.get(key);
-  if (!state) return;
-  endedSeqHighWater = Math.max(endedSeqHighWater, state.seq);
-  disposeMirror(key);
-}
-
-/** The satellite is forgotten: drop all its mirrors and per-computer entries. */
-function disposeMirrors(satelliteId: string): void {
-  for (const key of [...remoteStreams.keys()]) {
-    if (key.startsWith(`${satelliteId}:`)) disposeMirror(key);
-  }
-  connectionEpochs.delete(satelliteId);
+/** The satellite is forgotten: drop what is kept for it. */
+function forgetKept(satelliteId: string): void {
+  remoteTerminals.forget(satelliteId);
   deliverySupport.delete(satelliteId.toLowerCase());
   lastConfirmed.delete(satelliteId.toLowerCase());
 }
 
-/** `disposeMirrors` for every satellite. */
-function disposeAllMirrors(): void {
-  for (const key of [...remoteStreams.keys()]) disposeMirror(key);
-  seededBuffers.clear();
-  connectionEpochs.clear();
+/** `forgetKept` for every satellite. */
+function forgetAllKept(): void {
+  remoteTerminals.forgetAll();
   deliverySupport.clear();
   lastConfirmed.clear();
 }
@@ -783,24 +633,11 @@ function disposeMirrorsEndedBySnapshot(satelliteId: string, previous: SatelliteS
     ...[...rows(previous?.agents), ...rows(previous?.quickAgents)].filter((row) => !listed.has(row.id)),
     ...rows(incoming.quickAgents).filter((row) => row.status === 'completed' || row.status === 'failed' || row.status === 'cancelled'),
   ];
-  for (const { id } of ended) if (typeof id === 'string') disposeEndedMirror(satelliteId, id);
+  for (const { id } of ended) if (typeof id === 'string') remoteTerminals.end(satelliteId, id);
 }
 
 /** Host answers to a shell reattach or close that mean the shell no longer exists for us. */
 const SHELL_GONE_CODES: ReadonlySet<unknown> = new Set(['session_not_found', 'session_exited', 'session_expired']);
-
-/** Shown in place of a terminal's history when its satellite can't send it. */
-const TERMINAL_UNAVAILABLE_NOTICE = '[Clubhouse: this terminal\'s earlier output is too large to load here. New output appears below, and its screen may be out of step until it next redraws.]\r\n';
-
-interface SatelliteBuffer {
-  data: string;
-  /** Satellite output seq the buffer includes; absent from older satellites. */
-  seq?: number;
-  cols?: number;
-  rows?: number;
-  /** The satellite can't send this terminal's state. */
-  unavailable?: boolean;
-}
 
 function headerInt(res: Pick<http.IncomingMessage, 'headers'>, name: string): number | undefined {
   const raw = res.headers[name];
@@ -863,110 +700,6 @@ function fetchSatelliteBuffer(sat: SatelliteConnectionInternal, agentId: string)
     appLog('core:annex-client', 'warn', 'Agent buffer request failed', { meta: { satelliteId: sat.id, fingerprint: sat.fingerprint, agentId, error: String(error) } });
     return null;
   });
-}
-
-/** What the chunks that arrived during a fetch add to a buffer that ends at `seq`. Notes how far the stream has come. */
-function unseenOutput(state: RemoteStreamState, during: Array<{ data: string; outputSeq?: number }>, seq: number): string {
-  let unseen = '';
-  state.satelliteSeq = seq;
-  for (const chunk of during) {
-    unseen += unseenPtySuffix(chunk.data, chunk.outputSeq, seq);
-    if (chunk.outputSeq !== undefined) state.satelliteSeq = Math.max(state.satelliteSeq, chunk.outputSeq);
-  }
-  return unseen;
-}
-
-/**
- * Replace the local cache with the satellite's buffer plus the live chunks
- * that arrived during the fetch and are not in it.
- *
- * Replacing rather than appending matters: chunks cached before or during
- * the fetch are already in the satellite's buffer, so feeding the buffer on
- * top would hold them twice (#2324).
- */
-async function seedFromSatellite(satelliteId: string, agentId: string): Promise<void> {
-  const key = `${satelliteId}:${agentId}`;
-  const sat = satellites.get(satelliteId);
-  // Can't reach satellite: serve whatever local cache we have, and seed on
-  // a later request once connected.
-  if (!sat || !canRequestSatellite(satelliteId)) return;
-
-  const state = remoteStream(key);
-  const epoch = connectionEpochs.get(satelliteId) ?? 0;
-  state.seeding = [];
-  let fetched: SatelliteBuffer | null = null;
-  try {
-    fetched = await fetchSatelliteBuffer(sat, agentId);
-  } catch (err) {
-    // telemetry-exempt: logged; the cache keeps serving the live stream
-    logFailure('core:annex-client', 'Agent buffer seed failed', err, { satelliteId, agentId });
-  }
-  const during = state.seeding ?? [];
-  state.seeding = null;
-  // Disconnected during the fetch: output may be missing from both the
-  // buffer and the cache, so seed again on a later request. A mirror
-  // disposed meanwhile must not come back.
-  if (remoteStreams.get(key) !== state || (connectionEpochs.get(satelliteId) ?? 0) !== epoch || seededBuffers.has(key)) return;
-  seededBuffers.add(key);
-  const bufferKey = remoteBufferKey(satelliteId, agentId);
-  if (fetched?.unavailable) {
-    // Live output still arrives, so the terminal works, but it can't look like the whole story.
-    headlessTerminal.reset(bufferKey, { windowsPty: satelliteWindowsPty(satelliteId) });
-    headlessTerminal.feedData(bufferKey, `${TERMINAL_UNAVAILABLE_NOTICE}${during.map((chunk) => chunk.data).join('')}`, state.seq);
-    return;
-  }
-  if (!fetched?.data) {
-    // Nothing to seed. An empty cache marks the agent seeded, so the next
-    // request does not fetch again.
-    headlessTerminal.ensure(bufferKey, { windowsPty: satelliteWindowsPty(satelliteId) });
-    return;
-  }
-
-  let replay = fetched.data;
-  if (fetched.seq !== undefined) {
-    replay += unseenOutput(state, during, fetched.seq);
-  }
-  // An older satellite's buffer has no seq. Chunks that arrived during the
-  // fetch are then most likely in it already; they are dropped, since a
-  // duplicated TUI frame stays on screen while a gap is redrawn over.
-  headlessTerminal.reset(bufferKey, {
-    ...(fetched.cols && fetched.rows && { cols: fetched.cols, rows: fetched.rows }),
-    windowsPty: satelliteWindowsPty(satelliteId),
-  });
-  headlessTerminal.feedData(bufferKey, replay, state.seq);
-}
-
-/**
- * The cached buffer for a remote agent, seeded from the satellite on first
- * access. Concurrent callers share one seed fetch.
- */
-async function getRemoteBufferSnapshot(satelliteId: string, agentId: string, retryStaleSeed = true): Promise<RemoteBufferSnapshot> {
-  const key = `${satelliteId}:${agentId}`;
-  const bufferKey = remoteBufferKey(satelliteId, agentId);
-  // A seeded key whose cache has gone is seeded again.
-  if (!seededBuffers.has(key) || !headlessTerminal.getSize(bufferKey)) {
-    let seed = seedsInFlight.get(key);
-    if (!seed) {
-      const started = { epoch: connectionEpochs.get(satelliteId) ?? 0, promise: Promise.resolve() };
-      seedsInFlight.set(key, started);
-      // Only its own entry: disposing the mirror may have let a newer seed start.
-      started.promise = seedFromSatellite(satelliteId, agentId).finally(() => {
-        if (seedsInFlight.get(key) === started) seedsInFlight.delete(key);
-      });
-      seed = started;
-    }
-    await seed.promise;
-    // A reconnecting view can join a seed from the old connection. That seed
-    // is discarded, so fetch once more, but don't loop if the peer keeps flapping.
-    if (seed.epoch !== (connectionEpochs.get(satelliteId) ?? 0) && canRequestSatellite(satelliteId)) {
-      appLog('core:annex-client', retryStaleSeed ? 'info' : 'warn', 'Agent buffer seed crossed a reconnect', {
-        meta: { satelliteId, agentId, retrying: retryStaleSeed },
-      });
-      if (retryStaleSeed) return getRemoteBufferSnapshot(satelliteId, agentId, false);
-    }
-  }
-  const snap = await headlessTerminal.snapshot(bufferKey);
-  return { data: snap?.data ?? '', seq: snap?.seq ?? remoteStreams.get(key)?.seq ?? endedSeqHighWater };
 }
 
 // ---------------------------------------------------------------------------
@@ -1052,7 +785,7 @@ function toPublicConnection(s: SatelliteConnectionInternal): SatelliteConnection
     ...pickFields(s, ['id', 'icon', 'color', 'fingerprint', 'host', 'mainPort', 'pairingPort', 'snapshot', 'lastError']),
     alias,
     state,
-    connectionGeneration: connectionEpochs.get(s.id) ?? 0,
+    connectionGeneration: remoteTerminals.connection(s.id),
     ...(s.snapshotReceipt && snapshotAdmissionCurrent(s) && { snapshotReceipt: s.snapshotReceipt }),
     ...(s.snapshot && s.snapshotAt !== undefined && { snapshotAt: s.snapshotAt }),
     ...(s.snapshotUnavailable && { snapshotUnavailable: true }),
@@ -1085,7 +818,7 @@ function setState(
     const confirmed = lastConfirmed.get(sat.fingerprint.toLowerCase());
     if (confirmed !== undefined) annexPeers.recordLastSeen(sat.fingerprint, new Date(confirmed));
     if (sat.stream) retireSatelliteStream(sat);
-    else markRemoteBuffersForReseed(sat.id);
+    else remoteTerminals.disconnected(sat.id);
     satelliteEpochs.delete(sat.fingerprint);
     // Membership follows /ws; the separately authenticated control route owns its lifetime.
     networkChannel.closeFor(sat.fingerprint, 'out');
@@ -1596,13 +1329,11 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
     case 'error': {
       const shellError = msg.payload as { op?: unknown; sessionId?: unknown; message?: unknown } | undefined;
       if (shellError?.op === 'pty:reattach-shell' && typeof shellError.sessionId === 'string') {
-        const state = remoteStreams.get(`${sat.id}:${shellError.sessionId}`);
-        if (state?.reattaching) clearTimeout(state.reattaching.timer);
-        delete state?.reattaching;
+        remoteTerminals.cancelReattach(sat.id, shellError.sessionId);
       }
       if ((shellError?.op === 'pty:reattach-shell' || shellError?.op === 'pty:close')
         && typeof shellError.sessionId === 'string' && SHELL_GONE_CODES.has(shellError.message)) {
-        disposeEndedMirror(sat.id, shellError.sessionId);
+        remoteTerminals.end(sat.id, shellError.sessionId);
       }
       if ((msg.payload as { message?: unknown } | undefined)?.message === 'snapshot_failed') {
         sat.snapshotUnavailable = true;
@@ -1618,24 +1349,11 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
     case 'pty:reattach-shell:ack': {
       const shell = msg.payload as { sessionId?: unknown; buffer?: unknown; outputSeq?: unknown; cols?: unknown; rows?: unknown };
       if (typeof shell.sessionId === 'string' && typeof shell.buffer === 'string') {
-        const key = `${sat.id}:${shell.sessionId}`;
-        const state = remoteStream(key);
-        const bufferKey = remoteBufferKey(sat.id, shell.sessionId);
-        const during = state.reattaching?.chunks ?? [];
-        if (state.reattaching) clearTimeout(state.reattaching.timer);
-        delete state.reattaching;
-        let replay = shell.buffer;
-        if (typeof shell.outputSeq === 'number') {
-          replay += unseenOutput(state, during, shell.outputSeq);
-        } else state.satelliteSeq = undefined;
-        state.seq += shell.buffer.length;
-        state.seeding = null;
-        headlessTerminal.reset(bufferKey, {
+        remoteTerminals.finishReattach(sat.id, shell.sessionId, {
+          data: shell.buffer,
+          ...(typeof shell.outputSeq === 'number' && { seq: shell.outputSeq }),
           ...(typeof shell.cols === 'number' && typeof shell.rows === 'number' && { cols: shell.cols, rows: shell.rows }),
-          windowsPty: satelliteWindowsPty(sat.id),
         });
-        headlessTerminal.feedData(bufferKey, replay, state.seq);
-        seededBuffers.add(key);
       }
       broadcastSatelliteEvent(sat.id, type, msg.payload);
       break;
@@ -1660,7 +1378,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
       // An exit names an agent or shell; a close ack, the shell this computer closed.
       const ended = msg.payload as { agentId?: unknown; sessionId?: unknown } | undefined;
       const id = type === 'pty:exit' ? ended?.agentId : ended?.sessionId;
-      if (typeof id === 'string') disposeEndedMirror(sat.id, id);
+      if (typeof id === 'string') remoteTerminals.end(sat.id, id);
       break;
     }
 
@@ -2368,7 +2086,7 @@ export function forgetSatellite(fingerprint: string): void {
     disconnectSatellite(sat);
     satellites.delete(fingerprint);
   }
-  disposeMirrors(fingerprint);
+  forgetKept(fingerprint);
   annexPeers.removePeer(fingerprint);
   networkChannel.closeFor(fingerprint);
   annexControl.closeFor(fingerprint, 'both', true);
@@ -2398,11 +2116,7 @@ export function sendToSatellite(fingerprint: string, message: Record<string, unk
   if (message.type === 'pty:reattach-shell') {
     const sessionId = (message.payload as { sessionId?: unknown } | undefined)?.sessionId;
     if (typeof sessionId === 'string') {
-      const state = remoteStream(`${fingerprint}:${sessionId}`);
-      if (state.reattaching) clearTimeout(state.reattaching.timer);
-      const timer = setTimeout(() => { if (state.reattaching?.timer === timer) delete state.reattaching; }, 20_000);
-      timer.unref();
-      state.reattaching = { chunks: [], timer };
+      remoteTerminals.startReattach(fingerprint, sessionId);
     }
   }
   const action = message.type === 'agent:spawn' ? 'spawn' : message.type === 'agent:wake' ? 'wake' : undefined;
@@ -2452,7 +2166,7 @@ function isReverseClientFrame(message: Record<string, unknown>): message is Reco
  * temporarily unreachable.
  */
 export async function requestPtyBuffer(fingerprint: string, agentId: string): Promise<string> {
-  return (await getRemoteBufferSnapshot(fingerprint, agentId)).data;
+  return (await remoteTerminals.snapshot(fingerprint, agentId)).data;
 }
 
 /**
@@ -2460,7 +2174,7 @@ export async function requestPtyBuffer(fingerprint: string, agentId: string): Pr
  * forwarded `pty:data` events (#2324).
  */
 export function requestPtyBufferSnapshot(fingerprint: string, agentId: string): Promise<RemoteBufferSnapshot> {
-  return getRemoteBufferSnapshot(fingerprint, agentId);
+  return remoteTerminals.snapshot(fingerprint, agentId);
 }
 
 /**
@@ -2636,7 +2350,7 @@ function captureTransport(host: string): SatelliteRequestLease | undefined {
   const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
   const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
   return via && { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
-    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
+    connectionEpoch: satellite ? remoteTerminals.connection(satellite.id) : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
 }
 function currentTransport(host: string, retired: string): SatelliteRequestLease {
   const lease = captureTransport(host);
@@ -2755,7 +2469,7 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
     ...(recoveryDirect && route.via === 'direct' && { updateRecovery: { host: sat.host, port: sat.mainPort } }),
     fingerprint: key, via: route.via, trust: controllerReadTrust(key),
     linkEpoch: annexControl.getAcceptedLinkEpoch(key), satellite: sat,
-    connectionEpoch: sat ? connectionEpochs.get(sat.id) ?? 0 : 0, controller: new AbortController(),
+    connectionEpoch: sat ? remoteTerminals.connection(sat.id) : 0, controller: new AbortController(),
   };
   const signal = input.signal ? AbortSignal.any([input.signal, lease.controller.signal]) : lease.controller.signal;
   const requestId = randomUUID();
@@ -2891,7 +2605,7 @@ function deliveryConnection(machine: string): string {
   const sat = satelliteFor(machine);
   const key = sat?.fingerprint ?? machine.toLowerCase();
   return JSON.stringify([
-    controllerReadTrust(key) ?? null, sat ? connectionEpochs.get(sat.id) ?? 0 : 0,
+    controllerReadTrust(key) ?? null, sat ? remoteTerminals.connection(sat.id) : 0,
     directSatelliteReady(key) ? 'direct' : annexControl.getAcceptedLinkEpoch(key),
   ]);
 }
@@ -3068,7 +2782,7 @@ function captureDetailsRead(sat: SatelliteConnectionInternal): (() => boolean) |
   const fingerprint = sat.fingerprint;
   const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
   if (!via) return undefined;
-  const epoch = connectionEpochs.get(sat.id) ?? 0, stream = sat.stream, ws = sat.link.socket;
+  const epoch = remoteTerminals.connection(sat.id), stream = sat.stream, ws = sat.link.socket;
   const trust = controllerReadTrust(fingerprint), peer = annexPeers.getPeer(fingerprint);
   const role = peer?.role, kind = peer?.kind, pending = peer?.networkPending;
   const observation = via === 'reverse' ? getControllerReadObservation(fingerprint) : undefined;
@@ -3076,7 +2790,7 @@ function captureDetailsRead(sat: SatelliteConnectionInternal): (() => boolean) |
   return () => {
     const now = annexPeers.getPeer(fingerprint);
     if (satelliteFor(fingerprint) !== sat || sat.stream !== stream || sat.link.socket !== ws || sat.link.needsPairing
-      || (connectionEpochs.get(sat.id) ?? 0) !== epoch || controllerReadTrust(fingerprint) !== trust
+      || remoteTerminals.connection(sat.id) !== epoch || controllerReadTrust(fingerprint) !== trust
       || now?.role !== role || now?.kind !== kind || now?.networkPending !== pending) return false;
     if (via === 'direct') return sat.state === 'connected';
     const current = getControllerReadObservation(fingerprint);
@@ -3941,7 +3655,7 @@ function pinnedJsonPost(host: string, port: number, urlPath: string, tlsOptions:
 export function forgetAllSatellites(): void {
   appLog('core:annex-client', 'info', 'Forgetting all satellites');
   for (const sat of satellites.values()) disconnectSatellite(sat);
-  disposeAllMirrors();
+  forgetAllKept();
   satellites.clear();
   reachableMachines.clear();
   networkChannel.closeAll('out');
@@ -4060,7 +3774,7 @@ export function stopClient(): void {
   annexControl.setConnectionSource(null);
   // Disconnect all satellites
   for (const sat of satellites.values()) disconnectSatellite(sat);
-  disposeAllMirrors();
+  forgetAllKept();
   satellites.clear();
   reachableMachines.clear();
   discoveredServices.clear();
@@ -4309,7 +4023,7 @@ export function captureAnnexStreamScope(host: string): { token: string; via: 'di
   const token = stream && privateStreamScopes.get(stream);
   if (!satellite || !stream || !token || !satelliteStreamCurrent(satellite, stream) || !snapshotAdmissionCurrent(satellite)) throw new Error('annex_stream_scope_unavailable');
   const lease: SatelliteRequestLease = { fingerprint, via: stream.via, trust: controllerReadTrust(fingerprint), satellite,
-    connectionEpoch: connectionEpochs.get(satellite.id) ?? 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
+    connectionEpoch: remoteTerminals.connection(satellite.id), linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
   const current = () => satelliteRequestCurrent(lease) && satelliteStreamCurrent(satellite, stream) && satellite.stream === stream && privateStreamScopes.get(stream) === token;
   return { token, via: stream.via, current, onRetired(listener) {
     if (!current()) throw new Error('annex_stream_scope_unavailable');
