@@ -6,7 +6,7 @@
  *
  * Models come from the Auto mapping (shared/helper-routing.ts): each level
  * names an Auto level per role, and the provider's mapping turns that into a
- * model and effort (services/helper-routing.ts resolveAutoLevel). A provider
+ * model and effort (services/helper-routing-cells.ts resolveAutoLevel). A provider
  * with no mapping (any provider without presets) keeps the model it has, and
  * the frequencies still apply.
  *
