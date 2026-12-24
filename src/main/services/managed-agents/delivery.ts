@@ -14,287 +14,47 @@ import { hasExecutionPolicy } from '../../../shared/execution-policy';
  * already reads (the provider's instructions file, skills folder and MCP
  * file) and hands the MCP servers to the existing launch merge points.
  */
-import { agentAccess } from '../free-agent-settings';
-import { resolveLaunchRuntimePreference } from '../agent-runtime/launch-runtime-preference';
-import { accessLevelsFor, isAccessLevel, startableAccess } from '../../../shared/agent-access';
 import { constants as fsConstants } from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { randomBytes } from 'crypto';
 import { sameExactFileIdentity, type ExactFileIdentity } from '../../util/exact-file-identity';
-import { composeInstructions } from '../asset-catalog/composer';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { replaceManagedWildcards } from '../../../shared/wildcard-replacer';
-import { buildWildcardContext } from '../agent-wildcards';
 import { appLog } from '../log-service';
 import { MAX_QUICK_RUN_CHANGES, type DurableAgentConfig, type McpServerDef, type QuickRunChanges } from '../../../shared/types';
 import type { OrchestratorProvider } from '../../orchestrators/types';
 import {
-  CLUBHOUSE_MCP_PART_ID,
-  GRANT_GATED_SKILL_IDS,
-  type ExecutionPlanDigest,
-  type ManagedAgentSetup,
-  type ManagedMcpContent,
-  type ManagedNativeInputPreflightReport,
-  type ManagedPluginProjectionSummary,
-  type ManagedPreview,
-  type ManagedRunningSnapshot,
-  type ManagedSettingsRow,
-  type ManagedSkillContent,
+  CLUBHOUSE_MCP_PART_ID, GRANT_GATED_SKILL_IDS, type ManagedAgentSetup, type ManagedNativeInputPreflightReport, type ManagedPluginProjectionSummary,
+  type ManagedPreview, type ManagedRunningSnapshot,
 } from '../../../shared/managed-agents-types';
-import { managedSettingsSummary } from '../../../shared/managed-settings-summary';
-import { resolveOrchestrationPolicy } from '../../../shared/orchestration-policy';
 import { builtinPart, ManagedError, withClubhouseSetup, type ManagedAgentsService } from './service';
 import { BUILTIN_BLOCK_IDS, withWorkingIdentity } from './builtins';
 import { MANAGED_SKILLS_MANIFEST, skillsFolderOf } from '../../../shared/skills-folder';
-import { helperTemplateFor } from './helpers';
 import { ANTIGRAVITY_GLOBAL_MCP_PATH, ANTIGRAVITY_PATHS } from '../../../shared/providers/antigravity';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import {
-  commitAntigravityInstructions,
-  planAntigravityInstructions,
-  removeAntigravityInstructionsBlock,
-  type AntigravityInstructionsReceipt,
+  commitAntigravityInstructions, planAntigravityInstructions, removeAntigravityInstructionsBlock, type AntigravityInstructionsReceipt,
 } from './antigravity-instructions';
 import { isManagedStartRefused, ManagedStartRefused } from './start-refused';
-import { withCodexHelperNote } from './codex-helper-note';
-import {
-  blockingErrorMessage,
-  loadStandaloneParts,
-  materializeProjectionSummary,
-  planManagedPluginProjection,
-  type LoadedPluginEntry,
-} from './projection';
+import { blockingErrorMessage, materializeProjectionSummary } from './projection';
 import { enforceNativeInputPreflight, inspectNativeInputs } from './native-preflight';
 import { insideWithoutLinks, isWithin, trackedFiles } from './worktree-paths';
+import { CLAUDE_CODE_ID, COPILOT_ID, copilotRepoInstructions, displayPath, forwardSlashes, insideDir, instructionsFileRel, isTrackedFile } from './delivery-files';
+import {
+  composeManagedText, grantedSkippedNote, managedSettingsRows, mcpServersOf, renderManagedInstructions, type Resolved, resolveSetup,
+  wildcardContextFor,
+} from './resolved-setup';
+import { excludePatterns, localSettingsPath, parentInstructionFiles, readLocalSettings, removeManagedClaudeExcludes, writeClaudeExcludes } from './claude-excludes';
+
+export { instructionsFileRel, rootFileCandidates, rootFileExcludes } from './delivery-files';
+export { grantedSkippedNote, managedGrantedSkillIds, managedSettingsRows, mcpServersOf, renderManagedInstructions, setGrantedSkills } from './resolved-setup';
+export { EXCLUDES_MANIFEST, isSameFolder, parentInstructionFiles, removeManagedClaudeExcludes } from './claude-excludes';
+export type { ParentInstructionFile } from './claude-excludes';
 
 /** Written beside the managed skills so a later start removes only what Clubhouse put there. */
 export const SKILLS_MANIFEST = MANAGED_SKILLS_MANIFEST;
-/** In the worktree: the `claudeMdExcludes` entries Clubhouse added, so it replaces only those (D49). Git-excluded. */
-export const EXCLUDES_MANIFEST = '.clubhouse-managed-excludes.json';
-
-interface Resolved {
-  blocks: Array<{ id: string; name: string; builtin: boolean; revision: number; content: string; pluginId?: string; constituentKey?: string }>;
-  /** `retiredCopy`: the person's copy of a retired built-in (D99), which a project's own folder still wins over (D74). */
-  skills: Array<{ id: string; name: string; revision: number; builtin: boolean; retiredCopy?: true; content: ManagedSkillContent; pluginId?: string; constituentKey?: string; contributors?: string[] }>;
-  /** `droppedEnvValues`: env names the part stored literal values for, which now come from the environment (D46). */
-  mcps: Array<{ id: string; name: string; revision: number; builtin: boolean; content: ManagedMcpContent; droppedEnvValues: string[] }>;
-  missing: string[];
-  /**
-   * Grant-gated built-ins not delivered because a skill the person chose
-   * installs to the same folder (#3344, like D75): the person's skill wins.
-   */
-  grantedSkipped?: Array<{ name: string; folder: string; keptName: string }>;
-  /** Canonical desired projection, including known-empty plugin selections (#6004). */
-  pluginProjection?: ManagedPluginProjectionSummary;
-  /** Content-addressed digest of the resolved canonical projection plan. */
-  executionPlanDigest?: ExecutionPlanDigest;
-  /** Opaque plan digest hex string included in setupFingerprint when any plugin is enabled. */
-  pluginPlan?: string;
-}
-
-/**
- * Built-in skills an agent gets from what it may do, never from its setup
- * (#3344): prepare-handoff while it holds handoff.offer. Set at startup from
- * the grants; none until then, and none without an agent (a template).
- */
-let grantedSkills: (agent: DurableAgentConfig) => readonly string[] = () => [];
-/** Synchronous final-boundary check; delivery still resolves these normally. */
-export function managedGrantedSkillIds(agent: DurableAgentConfig): readonly string[] { return grantedSkills(agent); }
-export function setGrantedSkills(provider: (agent: DurableAgentConfig) => readonly string[]): () => void {
-  grantedSkills = provider;
-  return () => { if (grantedSkills === provider) grantedSkills = () => []; };
-}
-
-/** "<A> uses <folder>/, so the built-in <B> isn't delivered. Rename one to get both." */
-export function grantedSkippedNote(skipped: { name: string; folder: string; keptName: string }): string {
-  return `${skipped.keptName} uses ${skipped.folder}/, so the built-in ${skipped.name} skill isn't delivered. Rename one to get both.`;
-}
-
-async function resolveSetup(
-  service: ManagedAgentsService,
-  saved: ManagedAgentSetup,
-  agent?: DurableAgentConfig,
-  opts?: { projectPath?: string; provider?: OrchestratorProvider },
-): Promise<Resolved> {
-  // Both sides of the delivery fingerprint (delivered and current) resolve here,
-  // so a setup saved before the Clubhouse part was required fingerprints the same.
-  const base = withClubhouseSetup(saved);
-  // A setup never chooses a grant-gated skill: what the agent may do decides it, after the person's own skills.
-  const setup = { ...base, skills: base.skills.filter((id) => !GRANT_GATED_SKILL_IDS.includes(id)) };
-  const granted = agent ? grantedSkills(agent).filter((id) => GRANT_GATED_SKILL_IDS.includes(id)) : [];
-  const out: Resolved = await loadStandaloneParts(setup, (id) => service.headContent(id));
-  const plugins = setup.plugins ?? [];
-  // A resolved managed setup has known desired evidence even after its final plugin is removed.
-  const loadedPlugins = new Map<string, LoadedPluginEntry>();
-  for (const selection of plugins) {
-    if (!loadedPlugins.has(selection.id)) {
-      loadedPlugins.set(selection.id, service.readPluginBundle ? await service.readPluginBundle(selection.id) : { missing: true });
-    }
-  }
-  const projectId = service.projectIdForPath
-    ? await service.projectIdForPath(opts?.projectPath ?? '', agent?.worktreePath)
-    : undefined;
-  const targetProvider = opts?.provider?.id ?? agent?.orchestrator ?? 'claude-code';
-  const renderInstructions = opts?.projectPath && agent
-    ? (raw: string) => withCodexHelperNote(replaceManagedWildcards(raw, wildcardContextFor(opts.projectPath!, agent)), agent, targetProvider)
-    : undefined;
-  const conventions = opts?.provider?.conventions;
-  const completeProjectionConventions = conventions && typeof conventions.configDir === 'string'
-    && typeof conventions.legacyInstructionsFile === 'string'
-    && (typeof conventions.skillsRoot === 'string' || typeof conventions.skillsDir === 'string');
-  if (opts?.provider && !completeProjectionConventions && plugins.length > 0) {
-    throw new ManagedStartRefused('plugin_projection_blocked', 'Managed plugin delivery requires complete provider projection conventions.');
-  }
-  // A plugin setup from a newer app may mean something this one can't read, so it is never delivered in part.
-  if (plugins.length > 0 && opts?.projectPath && agent?.managed && agent.managed.version !== 1 && agent.managed.version !== 2) {
-    throw new ManagedError('invalid', 'This managed setup version is unsupported.');
-  }
-  const plan = planManagedPluginProjection({
-    standaloneBlocks: out.blocks,
-    standaloneSkills: out.skills,
-    standaloneMcps: out.mcps,
-    selections: plugins,
-    loadedPlugins,
-    target: {
-      provider: targetProvider,
-      runtime: resolveLaunchRuntimePreference(targetProvider, agent?.runtimeMode).mode,
-      ...(opts?.provider && completeProjectionConventions && {
-        conventions: {
-          instructionsFile: instructionsFileRel(opts.provider),
-          skillsRoot: skillsFolderOf(opts.provider.conventions),
-        },
-      }),
-    },
-    projectId,
-    ...(renderInstructions && { renderInstructions }),
-  });
-  out.blocks = plan.blocks;
-  out.skills = plan.skills;
-  // Bundled plugin MCPs never enter out.mcps in Phase 1B.
-  out.mcps = plan.mcps;
-  out.pluginProjection = plan.summary;
-  out.executionPlanDigest = plan.executionPlanDigest;
-  // Canonical plugin plan identity independent of worktree wildcard expansion or provider conventions,
-  // so deliverManagedSetup and statusFor/resolveSetupForStatus always compute identical fingerprints (#6004).
-  const enabledPlugins = plan.summary.plugins.filter((p) => p.enabled);
-  if (enabledPlugins.length > 0) {
-    out.pluginPlan = canonicalHash(enabledPlugins.map((p) => ({
-      id: p.id,
-      revision: p.revision,
-      bundleSha256: p.bundleSha256,
-      excludedConstituents: p.excludedConstituents,
-      constituents: plan.summary.constituents
-        .filter((c) => c.pluginId === p.id)
-        .map((c) => ({
-          key: c.constituentKey,
-          assetId: c.constituentAssetId,
-          revision: c.constituentRevision,
-          sha256: c.sha256,
-          selected: c.selected,
-        })),
-    })));
-  }
-  for (const id of granted) {
-    const head = await service.headContent(id);
-    if (!head || head.content.kind !== 'skill') { out.missing.push(id); continue; }
-    const folder = head.content.skillName;
-    // Two skills never share a folder (D75). The person's standalone or plugin skill wins; the built-in steps aside.
-    const kept = out.skills.find((s) => s.content.skillName.toLowerCase() === folder.toLowerCase());
-    if (kept) { (out.grantedSkipped ??= []).push({ name: head.entry.name, folder, keptName: kept.name }); continue; }
-    out.skills.push({ id, name: head.entry.name, revision: head.entry.headRevision, builtin: true, content: head.content });
-  }
-  return out;
-}
-
-/**
- * The wildcard context for a managed agent's text, the same for delivery and
- * Preview. Only @@AgentName, @@StandbyBranch, @@Path and @@ScratchPath are filled
- * (MANAGED_WILDCARDS): @@SourceControlProvider, @@BuildCommand, @@TestCommand
- * and @@LintCommand stay as written (#2902), like @@If blocks (D10) and
- * @@Mission and @@Persona (D60).
- */
-function wildcardContextFor(projectPath: string, agent: DurableAgentConfig) {
-  return buildWildcardContext(agent, projectPath);
-}
-
-/** The blocks joined in order, wildcards as written. */
-function composeManagedText(resolved: Resolved): string {
-  const composed = composeInstructions(resolved.blocks.map((b) => ({ content: b.content })));
-  if (composed.ok === false) throw new Error(composed.code);
-  return composed.text;
-}
-
-/**
- * What the setup renders to, with wildcards filled in for this agent. A Codex
- * helper also gets its tool-access note (#3781). `providerId` is the CLI it
- * starts on; left out, its saved CLI decides.
- */
-export async function renderManagedInstructions(projectPath: string, agent: DurableAgentConfig, resolved: Resolved, providerId?: string): Promise<string> {
-  return withCodexHelperNote(replaceManagedWildcards(composeManagedText(resolved), wildcardContextFor(projectPath, agent)), agent, providerId);
-}
-
-/**
- * Preview's settings summary for an agent: CLI, model, effort, Access,
- * orchestration and helpers. The helper template is named only when
- * it orchestrates; a template that can't be read is left out.
- */
-export async function managedSettingsRows(service: ManagedAgentsService, agent: DurableAgentConfig, provider: OrchestratorProvider | undefined, projectPath?: string): Promise<ManagedSettingsRow[]> {
-  const helper = !!agent.parentAgentId;
-  let helperTemplateName: string | undefined;
-  if (resolveOrchestrationPolicy(agent.orchestration, { helper }).orchestrate) {
-    try {
-      const { templateId } = await helperTemplateFor(service, agent.helperTemplateId);
-      helperTemplateName = (await service.getTemplate(templateId)).name;
-    } catch {
-      // telemetry-exempt: the summary leaves the helper template out.
-    }
-  }
-  // The level the start uses (#3004), as the spawn does: in the terminal the nearest lower level its
-  // CLI has a start flag for; in chat the driver's (one without the level asks first). A record saved
-  // before #2761 starts as it always did, so it gets no note.
-  const access = agentAccess(agent, projectPath);
-  const runtime = provider && isAccessLevel(agent.access) ? resolveLaunchRuntimePreference(provider.id, agent.runtimeMode ?? undefined).mode : undefined;
-  const startsAt = !provider || !runtime ? access
-    : runtime === 'terminal' ? startableAccess(access, provider.id, 'terminal')
-      : accessLevelsFor(provider.id, 'chat').includes(access) ? access : 'ask';
-  return managedSettingsSummary({
-    cliName: provider?.displayName ?? agent.orchestrator,
-    model: agent.model,
-    effort: agent.effort,
-    contextWindow: agent.contextWindow,
-    access,
-    ...(agent.sandbox && { sandbox: agent.sandbox }),
-    ...(agent.approvalPolicy && { approvalPolicy: agent.approvalPolicy }),
-    ...(startsAt !== access && { accessStartsAt: { level: startsAt, runtime: runtime! } }),
-    orchestration: agent.orchestration,
-    helperTemplateName,
-    helper,
-  });
-}
-
-/** The MCP servers a managed agent gets, as the providers' launch code takes them. The Clubhouse bridge is separate. */
-export function mcpServersOf(resolved: Resolved): Record<string, McpServerDef> {
-  const servers: Record<string, McpServerDef> = {};
-  for (const mcp of resolved.mcps) {
-    if (mcp.id === CLUBHOUSE_MCP_PART_ID || mcp.content.serverKey === 'clubhouse') continue;
-    const c = mcp.content;
-    const def: McpServerDef = c.transport === 'stdio'
-      ? { command: c.command, ...(c.args && c.args.length > 0 && { args: [...c.args] }) }
-      : { type: c.transport, url: c.url };
-    // Names only: values come from the signed-in environment, never from Clubhouse (D46).
-    if (c.envVars && c.envVars.length > 0) def.env_vars = [...c.envVars];
-    servers[c.serverKey] = def;
-  }
-  return servers;
-}
-
-function insideDir(dir: string, rel: string): string {
-  const target = path.resolve(dir, rel);
-  if (target !== dir && !target.startsWith(dir + path.sep)) throw new Error(`skill file escapes its folder: ${rel}`);
-  return target;
-}
 
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 
@@ -905,277 +665,6 @@ async function writeSkills(worktree: string, provider: OrchestratorProvider, ski
 
 // ── Instruction files the CLI reads besides Clubhouse's ────────────────
 
-const CLAUDE_CODE_ID = 'claude-code';
-const COPILOT_ID = 'copilot-cli';
-
-function forwardSlashes(p: string): string {
-  return p.replace(/\\/g, '/');
-}
-
-/** An absolute path as a picomatch pattern that matches only itself. */
-function literalPattern(abs: string): string | null {
-  const p = forwardSlashes(abs);
-  if (!/[*?[\]{}()!+@]/.test(p)) return p;
-  // A backslash escape means a path separator on Windows: leave such a file out rather than guess.
-  if (process.platform === 'win32') return null;
-  return p.replace(/[*?[\]{}()!+@]/g, '\\$&');
-}
-
-/**
- * Whether two paths are the same folder: compared after resolving links (a
- * path that can't be resolved is compared as written), and ignoring case on
- * Windows.
- */
-export async function isSameFolder(a: string, b: string, platform: NodeJS.Platform = process.platform): Promise<boolean> {
-  const real = (p: string) => fsp.realpath(p).catch((): string => path.resolve(p));
-  const [ra, rb] = await Promise.all([real(a), real(b)]);
-  return platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
-}
-
-export interface ParentInstructionFile {
-  /** Absolute path. */
-  path: string;
-  /** The same path with symlinks resolved, when it differs: the CLI may see either. */
-  realPath?: string;
-  /** A `.claude/rules` folder rather than a file. */
-  folder: boolean;
-}
-
-/**
- * The instruction files above the agent's folder that Claude Code reads as
- * project memory: CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md and
- * .claude/rules in every parent folder up to the root. The home folder's
- * .claude is the person's user memory and is left out (D49).
- */
-export async function parentInstructionFiles(worktree: string): Promise<ParentInstructionFile[]> {
-  const out: ParentInstructionFile[] = [];
-  const home = os.homedir();
-  let dir = path.dirname(path.resolve(worktree));
-  for (;;) {
-    const isHome = await isSameFolder(dir, home);
-    const candidates: ParentInstructionFile[] = [
-      { path: path.join(dir, 'CLAUDE.md'), folder: false },
-      { path: path.join(dir, 'CLAUDE.local.md'), folder: false },
-      ...(isHome ? [] : [
-        { path: path.join(dir, '.claude', 'CLAUDE.md'), folder: false },
-        { path: path.join(dir, '.claude', 'rules'), folder: true },
-      ]),
-    ];
-    for (const c of candidates) {
-      try {
-        const st = await fsp.stat(c.path);
-        if (!(c.folder ? st.isDirectory() : st.isFile())) continue;
-        const real = await fsp.realpath(c.path).catch((): string => c.path);
-        out.push(real !== c.path ? { ...c, realPath: real } : c);
-      } catch { /* telemetry-exempt: not there, so not read */ }
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return out;
-}
-
-function excludePatterns(files: ParentInstructionFile[]): { patterns: string[]; unmatched: ParentInstructionFile[] } {
-  const patterns: string[] = [];
-  const unmatched: ParentInstructionFile[] = [];
-  for (const f of files) {
-    const each = [f.path, ...(f.realPath ? [f.realPath] : [])].map(literalPattern);
-    if (each.some((p) => p === null)) { unmatched.push(f); continue; }
-    for (const p of each as string[]) patterns.push(f.folder ? `${p}/**` : p);
-  }
-  return { patterns, unmatched };
-}
-
-function localSettingsPath(worktree: string, provider: OrchestratorProvider): string {
-  const conv = provider.conventions;
-  return path.join(worktree, conv.configDir, conv.localSettingsFile || 'settings.local.json');
-}
-
-/** The local settings file as an object; null when it exists but isn't a JSON object Clubhouse can safely add to. */
-async function readLocalSettings(file: string): Promise<{ settings: Record<string, unknown>; exists: boolean } | null> {
-  let raw: string;
-  try {
-    raw = await fsp.readFile(file, 'utf-8');
-  } catch {
-    // telemetry-exempt: no local settings yet
-    return { settings: {}, exists: false };
-  }
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    const settings = parsed as Record<string, unknown>;
-    if (settings.claudeMdExcludes !== undefined && (!Array.isArray(settings.claudeMdExcludes) || settings.claudeMdExcludes.some((x) => typeof x !== 'string'))) return null;
-    return { settings, exists: true };
-  } catch {
-    // telemetry-exempt: the person's file doesn't parse; it is left alone and Preview says the files are read.
-    return null;
-  }
-}
-
-interface ExcludesManifest {
-  /** The local settings file, relative to the worktree with forward slashes. */
-  settingsFile: string;
-  /** The `claudeMdExcludes` entries Clubhouse added. Entries the person added aren't listed. */
-  entries: string[];
-  /** Clubhouse created the settings file, so it may remove it once nothing else is in it. */
-  createdFile?: boolean;
-}
-
-async function readExcludesManifest(worktree: string): Promise<ExcludesManifest | null> {
-  try {
-    const raw = JSON.parse(await fsp.readFile(path.join(worktree, EXCLUDES_MANIFEST), 'utf-8')) as Partial<ExcludesManifest> | null;
-    if (!raw || typeof raw.settingsFile !== 'string' || !Array.isArray(raw.entries)) return null;
-    insideDir(worktree, raw.settingsFile);
-    return {
-      settingsFile: raw.settingsFile,
-      entries: raw.entries.filter((x: unknown): x is string => typeof x === 'string'),
-      ...(raw.createdFile === true && { createdFile: true }),
-    };
-  } catch {
-    // telemetry-exempt: no manifest yet (or one that doesn't parse), so Clubhouse owns no entries.
-    return null;
-  }
-}
-
-/**
- * Make Clubhouse's `claudeMdExcludes` entries in `settingsFile` exactly
- * `wanted`: the ones it added before (per the manifest) are removed, the
- * wanted ones added, and entries the person added are never touched (D49).
- * False when the settings file isn't a JSON object Clubhouse can safely change.
- */
-async function replaceClubhouseExcludes(worktree: string, settingsFile: string, wanted: string[]): Promise<boolean> {
-  const manifest = await readExcludesManifest(worktree);
-  const owned = manifest && manifest.settingsFile === settingsFile ? manifest.entries : [];
-  const file = insideDir(worktree, settingsFile);
-  const current = await readLocalSettings(file);
-  if (!current) return false;
-  const before = (current.settings.claudeMdExcludes as string[] | undefined) ?? [];
-  const theirs = before.filter((e) => !owned.includes(e));
-  const added = [...new Set(wanted.filter((p) => !theirs.includes(p)))];
-  const next = [...theirs, ...added];
-  const createdFile = current.exists ? (owned.length > 0 && manifest?.createdFile === true) : added.length > 0;
-  if (next.length !== before.length || next.some((e, i) => e !== before[i])) {
-    const settings: Record<string, unknown> = { ...current.settings };
-    if (next.length > 0) settings.claudeMdExcludes = next;
-    else delete settings.claudeMdExcludes;
-    if (Object.keys(settings).length === 0 && createdFile) {
-      assertRemoteManagementAuthority();
-      await fsp.rm(file, { force: true });
-    } else {
-      assertRemoteManagementAuthority();
-      await fsp.mkdir(path.dirname(file), { recursive: true });
-      assertRemoteManagementAuthority();
-      await fsp.writeFile(file, JSON.stringify(settings, null, 2), 'utf-8');
-    }
-  }
-  const manifestFile = path.join(worktree, EXCLUDES_MANIFEST);
-  if (added.length > 0) {
-    const record: ExcludesManifest = { settingsFile, entries: added, ...(createdFile && { createdFile: true }) };
-    assertRemoteManagementAuthority();
-    await fsp.writeFile(manifestFile, JSON.stringify(record, null, 2), 'utf-8');
-  } else {
-    assertRemoteManagementAuthority();
-    await fsp.rm(manifestFile, { force: true });
-  }
-  return true;
-}
-
-/**
- * Remove the `claudeMdExcludes` entries Clubhouse added, and its manifest,
- * keeping the rest of the settings file. For unmanage, and for a start on a
- * CLI other than Claude Code.
- */
-export async function removeManagedClaudeExcludes(worktree: string): Promise<void> {
-  const manifest = await readExcludesManifest(worktree);
-  if (!manifest) {
-    assertRemoteManagementAuthority();
-    await fsp.rm(path.join(worktree, EXCLUDES_MANIFEST), { force: true });
-    return;
-  }
-  if (!(await replaceClubhouseExcludes(worktree, manifest.settingsFile, []))) {
-    // The manifest stays, so a later managed start can still remove them.
-    appLog('core:managed', 'warn', 'Local settings are not a JSON object; the CLAUDE.md excludes Clubhouse added were left in', { meta: { entries: manifest.entries.length } });
-  }
-}
-
-/**
- * Claude Code reads CLAUDE.md files in parent folders, so the project's own
- * reaches an agent in `<project>/.clubhouse/agents/<name>`. Its
- * `claudeMdExcludes` setting turns them off (D49): the paths go into the
- * worktree's local settings, replacing the entries Clubhouse added at the
- * last start and keeping the person's. Returns the files still read.
- */
-async function writeClaudeExcludes(worktree: string, provider: OrchestratorProvider): Promise<ParentInstructionFile[]> {
-  const files = await parentInstructionFiles(worktree);
-  const { patterns, unmatched } = excludePatterns(files);
-  const settingsFile = forwardSlashes(path.relative(worktree, localSettingsPath(worktree, provider)));
-  const manifest = await readExcludesManifest(worktree);
-  // Entries in another settings file from an earlier start come out first.
-  if (manifest && manifest.settingsFile !== settingsFile) await removeManagedClaudeExcludes(worktree);
-  if (!(await replaceClubhouseExcludes(worktree, settingsFile, patterns))) {
-    appLog('core:managed', 'warn', 'Local settings are not a JSON object; parent CLAUDE.md files are not excluded', { meta: { files: files.length } });
-    return files;
-  }
-  return unmatched;
-}
-
-/** Where the CLI's instructions file is, relative to the worktree with forward slashes: Copilot's is in its config folder, the others' at the root. */
-export function instructionsFileRel(provider: OrchestratorProvider): string {
-  const conv = provider.conventions;
-  const inConfigFolder = provider.id === COPILOT_ID && conv.configDir && conv.legacyInstructionsFile;
-  return inConfigFolder ? forwardSlashes(path.join(conv.configDir, conv.legacyInstructionsFile)) : conv.legacyInstructionsFile;
-}
-
-/**
- * The root files Clubhouse delivers for a CLI, relative to the worktree with
- * forward slashes: the instructions file, the MCP file for a JSON-format CLI
- * (Codex gets its servers as launch flags), and Claude Code's local settings,
- * which hold the `claudeMdExcludes` entries (D49).
- */
-export function rootFileCandidates(provider: OrchestratorProvider): string[] {
-  const conv = provider.conventions;
-  const rels = [instructionsFileRel(provider)];
-  if (conv.settingsFormat !== 'toml') rels.push(forwardSlashes(conv.mcpConfigFile));
-  if (provider.id === CLAUDE_CODE_ID) rels.push(forwardSlashes(path.join(conv.configDir, conv.localSettingsFile)));
-  return rels;
-}
-
-/**
- * The `.git/info/exclude` patterns that keep the root files Clubhouse
- * delivers out of commits (D97), leaving out any the worktree tracks:
- * excluding a tracked file does nothing. Anchored to the root, since the
- * exclude file is shared by every worktree and the main checkout, and a bare
- * name would hide every untracked file of that name at any depth. When git
- * can't say, all of them are listed, as a pattern for a tracked file is harmless.
- */
-export async function rootFileExcludes(worktree: string, provider: OrchestratorProvider): Promise<string[]> {
-  const rels = rootFileCandidates(provider);
-  const listed = await trackedFiles(worktree, rels);
-  if (listed.ok === false) {
-    appLog('core:managed', 'warn', 'git could not say whether the delivered root files are tracked; they are excluded', { meta: { code: listed.code } });
-    return rels.map((r) => `/${r}`);
-  }
-  return rels.filter((r) => !listed.files.includes(r)).map((r) => `/${r}`);
-}
-
-/** Instruction files in the worktree, other than the one Clubhouse writes, that Copilot also reads. Only the ones git tracks: Clubhouse wrote none of them. */
-async function copilotRepoInstructions(worktree: string, provider: OrchestratorProvider): Promise<string[]> {
-  const own = instructionsFileRel(provider);
-  const listed = await trackedFiles(worktree, ['CLAUDE.md', 'AGENTS.md', '.claude/rules']);
-  const tracked = listed.ok ? listed.files : [];
-  return tracked.filter((f) => f !== own).sort((a, b) => a.localeCompare(b));
-}
-
-/** A parent file for showing: relative to the project when inside it, else with the home folder as ~. */
-function displayPath(projectPath: string, abs: string, folder: boolean): string {
-  const rel = path.relative(projectPath, abs);
-  const shown = rel && !rel.startsWith('..') && !path.isAbsolute(rel)
-    ? rel
-    : abs.startsWith(os.homedir() + path.sep) ? `~${abs.slice(os.homedir().length)}` : abs;
-  return forwardSlashes(shown) + (folder ? '/' : '');
-}
-
 /** JSON-format CLIs read MCP from a file in the worktree. TOML (Codex) gets its servers as launch flags instead. */
 async function writeMcpFile(worktree: string, provider: OrchestratorProvider, servers: Record<string, McpServerDef>, delivery: ClubhouseDelivery): Promise<void> {
   const conv = provider.conventions;
@@ -1399,12 +888,6 @@ export async function deliverManagedSetup(params: {
     ...(resolved.pluginProjection && { pluginProjection: materializeProjectionSummary(resolved.pluginProjection, deliveredSkillFolders) }),
     nativeInputPreflight,
   };
-}
-
-/** Whether git tracks `rel` in `worktree`; null when git can't say. */
-async function isTrackedFile(worktree: string, rel: string): Promise<boolean | null> {
-  const listed = await trackedFiles(worktree, [rel]);
-  return listed.ok ? listed.files.includes(rel) : null;
 }
 
 /**
