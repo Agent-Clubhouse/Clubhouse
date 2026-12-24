@@ -176,6 +176,7 @@ import * as annexIdentity from './annex-identity';
 import * as annexTls from './annex-tls';
 import * as annexSettings from './annex-settings';
 import { devicesChanged, onDevicesChanged, resetDeviceSignalForTests } from './annex-device-signal';
+import { resetAnnexStatusSignalForTests } from './annex-status-signal';
 import { onHostRosterChanged, resetGroupChangeSignalForTests } from './group-change-signal';
 import { CONTROLLER_CHAT_MAX_BYTES } from '../../shared/controller-chat';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
@@ -3052,6 +3053,8 @@ describe('annex-client', () => {
     afterEach(() => {
       vi.mocked(ipcMain.handle).mockRestore();
       resetDeviceSignalForTests();
+      // Left listening, it would arm a timer in later tests, timed from this process's real age.
+      resetAnnexStatusSignalForTests();
     });
 
     it('REMOVE_PEER retires sends and late frames without reviving its outgoing owner', async () => {
@@ -8810,6 +8813,7 @@ describe('annex-client', () => {
         afterEach(() => {
           vi.mocked(ipcMain.handle).mockRestore();
           resetDeviceSignalForTests();
+          resetAnnexStatusSignalForTests();
         });
 
         it.each(['sequential', 'overlapping'] as const)('retires the old lease across %s network disable/re-enable without injecting a device event', async (order) => {
