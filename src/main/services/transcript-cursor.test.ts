@@ -95,14 +95,15 @@ describe('readTranscriptChunk', () => {
     const tail = Buffer.from(rest);
     const size = length + tail.length;
     const close = vi.fn(async () => {});
-    const read = vi.fn(async (buf: Buffer, offset: number, wanted: number, at: number) => {
+    // Not a mock: one would keep every 64 MB buffer it was given.
+    const read = async (buf: Buffer, offset: number, wanted: number, at: number) => {
       const bytesRead = Math.max(0, Math.min(wanted, size - at));
       buf.fill('x', offset, offset + bytesRead);
       const from = Math.max(at, length);
       if (from < at + bytesRead) tail.copy(buf, offset + from - at, from - length, at + bytesRead - length);
       return { bytesRead, buffer: buf };
-    });
-    return { size, read, close, open: async () => ({ stat: async () => ({ size }), read, close }) as unknown as FileHandle };
+    };
+    return { close, open: async () => ({ stat: async () => ({ size }), read, close }) as unknown as FileHandle };
   }
   const PAGE = 64 * 1024 * 1024;
 

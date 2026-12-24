@@ -57,7 +57,9 @@ it('reads the connections of exactly the selected agent', async () => {
   await expect(client.read(odd)).resolves.toMatchObject({ revision: 'r1', readToken: 'read-1' });
   const [method, path] = request.mock.calls[1] as [string, string];
   expect(method).toBe('GET');
-  expect(Object.fromEntries(new URL(path, 'http://host').searchParams)).toEqual(odd);
+  const { pathname, searchParams } = new URL(path, 'http://host');
+  expect(pathname).toBe('/api/v1/relationships/view');
+  expect(Object.fromEntries(searchParams)).toEqual(odd);
 });
 it.each([
   ['another agent', { selection: { ...selection, agentId: 'other' } }],
