@@ -23,7 +23,16 @@ import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { AssetCatalogError, installBuiltinAsset, removeBuiltinAsset, type AssetCatalogStore, type AssetCatalogWritePrecondition } from '../asset-catalog/store';
 import { auditChanged, auditChanges, currentSettingsOrigin, withSettingsSurface } from '../settings-audit';
 import { appLog } from '../log-service';
-import type { HookAssetPayload, ManagedPluginPayload, AssetPayload, AssetSource, BlockAssetPayload, CatalogEntry, McpAssetPayload, RuleAssetPayload, SkillAssetPayload } from '../../../shared/asset-catalog-types';
+import type {
+  HookAssetPayload,
+  ManagedPluginPayload,
+  AssetPayload,
+  AssetSource,
+  CatalogEntry,
+  McpAssetPayload,
+  RuleAssetPayload,
+  SkillAssetPayload,
+} from '../../../shared/asset-catalog-types';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { buildWildcardContext } from '../agent-wildcards';
@@ -50,10 +59,8 @@ import { carriedAgentGrants, templateLayerGrants } from '../agent-grants-service
 import {
   CLUBHOUSE_MCP_PART_ID,
   CLUBHOUSE_PART_ALWAYS_ON,
-  findSkillFolderClash,
   isListed,
   type ManagedAgentSetup,
-  type ManagedErrorCode,
   type ManagedHelperChanges,
   type ManagedPart,
   type ManagedPartConsumer,
@@ -65,7 +72,6 @@ import {
   type ManagedTemplateChange,
   type ManagedTemplatePushTarget,
   type ManagedTemplateSettings,
-  skillFolderClashMessage,
 } from '../../../shared/managed-agents-types';
 import { builtinParts, builtinTemplates, DEFAULT_HELPER_TEMPLATE_ID, type BuiltinPart } from './builtins';
 import type { ManagedState, ManagedStateStore } from './state-store';
@@ -74,57 +80,21 @@ import type { ManagedRestartReceipt } from './activation-receipts';
 import { replaceAsciiControl } from '../../../shared/ascii-control';
 import { pickTruthy } from '../../../shared/records';
 import { errorText } from '../../../shared/error-text';
+import { ManagedError, ManagedPartCreationError, ManagedPartDeletionError, type ManagedPartCreationReceipt } from './managed-errors';
+import { contentToPayload, freeName, payloadToContent, previewOf, refuseEnvValues, refuseSkillFolderClash } from './part-content';
+import {
+  isKind, KINDS, LIST_OF_KIND, listOf, mapLists, replaceIn, sameParts, withClubhousePart, withClubhousePartIn, withClubhouseSetup, type SetupParts,
+} from './setup-lists';
 
-export class ManagedError extends Error {
-  /**
-   * What the remote write mapper goes by. It covers subclasses, and the packaged
-   * build renames classes, so a class name can't be relied on.
-   */
-  readonly isManagedError = true;
-  readonly telemetryName = 'ManagedError';
-
-  constructor(readonly code: ManagedErrorCode, message?: string) {
-    super(message ?? code);
-  }
-}
+export { ManagedError, ManagedPartCreationError } from './managed-errors';
+export { freeName, payloadToContent } from './part-content';
+export { withClubhousePart, withClubhouseSetup } from './setup-lists';
 
 /** Optional main-owned guards for the catalogue, metadata and a fork's agent selection. */
 export interface ManagedPartWritePrecondition {
   catalog?: AssetCatalogWritePrecondition;
   metadata?: SettingsCommitPrecondition;
   setup?: import('../agent-config').ManagedSetupCommitPrecondition;
-}
-
-export interface ManagedPartCreationReceipt {
-  partId: string;
-  revision: number;
-  catalog: 'committed';
-  metadata: 'saved' | 'not_saved';
-  unfinishedStage: 'metadata' | 'readback';
-  recovery: string;
-}
-
-export class ManagedPartCreationError extends ManagedError {
-  constructor(readonly receipt: ManagedPartCreationReceipt) {
-    super('failed', `Library part ${receipt.partId} was created, but ${receipt.unfinishedStage} did not finish. Do not retry creation. ${receipt.recovery}`);
-  }
-}
-
-/**
- * A delete that stopped after the part left the catalog (#5393). Its content is
- * gone, so deleting again can't finish the work: the message says what is done
- * and what is left.
- */
-export class ManagedPartDeletionError extends ManagedError {
-  constructor(left: { name: string; updated: string[]; notUpdated: string[]; unusedCopies: string[]; templates: string[] }) {
-    super('failed', [
-      `${left.name} was deleted from the library, but the cleanup didn't finish.`,
-      left.updated.length > 0 && `Agents updated: ${left.updated.join(', ')}.`,
-      left.notUpdated.length > 0 && `Not updated: ${left.notUpdated.join(', ')}. It's skipped when they start.`,
-      left.unusedCopies.length > 0 && `Copies made but not given to an agent: ${left.unusedCopies.join(', ')}.`,
-      left.templates.length > 0 && `Templates that still list it: ${left.templates.join(', ')}.`,
-    ].filter(Boolean).join(' '));
-  }
 }
 
 export interface ManagedAgentsDeps {
@@ -159,10 +129,6 @@ export interface ManagedAgentsDeps {
   onSetupRemapped?(projectPath: string, agent: DurableAgentConfig, before: ManagedAgentSetup, after: ManagedAgentSetup): Promise<void>;
 }
 
-/** The three part lists of a setup, an agent's or a template's. */
-type PartLists = Pick<ManagedAgentSetup, 'blocks' | 'skills' | 'mcps'>;
-const LIST_OF_KIND = { block: 'blocks', skill: 'skills', mcp: 'mcps' } as const satisfies Record<ManagedPartKind, keyof PartLists>;
-const KINDS = Object.keys(LIST_OF_KIND) as ManagedPartKind[];
 const BUILTINS = new Map(builtinParts().map((p) => [p.id, p]));
 const BUILTIN_TEMPLATES = new Map(builtinTemplates().map((t) => [t.id, t]));
 
@@ -179,33 +145,6 @@ export function measuredInstructions(providerId: string | undefined, agent: Dura
   return { renderInstructions: (raw) => replaceManagedWildcards(raw, buildWildcardContext(agent, projectPath)) };
 }
 
-function isKind(kind: string): kind is ManagedPartKind {
-  return (KINDS as string[]).includes(kind);
-}
-
-/**
- * The Clubhouse MCP part is in every managed setup and template, first, and
- * can't be left out: the Clubhouse MCP always runs (the maintainer, 2026-11-07).
- */
-export function withClubhousePart(mcps: readonly string[]): string[] {
-  return mcps.includes(CLUBHOUSE_MCP_PART_ID) ? [...mcps] : [CLUBHOUSE_MCP_PART_ID, ...mcps];
-}
-
-/**
- * A saved setup as every reader sees it: one saved before the part was
- * required reads as having it, so the delivery fingerprint, status, "used
- * by" counts and get_agent_setup all agree with what the next save writes.
- */
-export function withClubhouseSetup(setup: ManagedAgentSetup): ManagedAgentSetup {
-  if (setup.version !== 1 && setup.version !== 2) throw new ManagedError('invalid', 'This managed setup version is unsupported.');
-  const plugins = managedPluginSelections(setup.plugins);
-  return { ...setup, version: plugins.length ? 2 : setup.version, plugins, mcps: withClubhousePart(setup.mcps) };
-}
-
-function withClubhousePartIn<T extends { setup: PartLists }>(t: T): T {
-  return t.setup.mcps.includes(CLUBHOUSE_MCP_PART_ID) ? t : { ...t, setup: { ...t.setup, mcps: withClubhousePart(t.setup.mcps) } };
-}
-
 /**
  * Who a write is attributed to when it isn't the person (D90): the caller's
  * own name for it, else "Dispatcher" for a write that runs under the
@@ -214,97 +153,6 @@ function withClubhousePartIn<T extends { setup: PartLists }>(t: T): T {
 export function actorOf(explicit?: string): string | undefined {
   if (explicit) return explicit;
   return currentSettingsOrigin().surface === 'dispatcher' ? 'Dispatcher' : undefined;
-}
-
-type SetupParts = PartLists & Pick<ManagedAgentSetup, 'plugins'>;
-
-function sameParts(a: SetupParts, b: SetupParts): boolean {
-  const key = (x: SetupParts) => JSON.stringify([x.blocks, x.skills, withClubhousePart(x.mcps), x.plugins ?? []]);
-  return key(a) === key(b);
-}
-
-function listOf(setup: PartLists, kind: ManagedPartKind): string[] {
-  return setup[LIST_OF_KIND[kind]];
-}
-
-function mapLists<T extends PartLists>(setup: T, change: (ids: string[]) => string[]): T {
-  return { ...setup, blocks: change(setup.blocks), skills: change(setup.skills), mcps: change(setup.mcps) };
-}
-
-function replaceIn<T extends PartLists>(setup: T, from: string, to: string | null): T {
-  return mapLists(setup, (ids) => {
-    const out: string[] = [];
-    for (const id of ids) {
-      const next = id === from ? to : id;
-      if (next && !out.includes(next)) out.push(next);
-    }
-    return out;
-  });
-}
-
-/** `wanted`, or with a number after it when that name is taken. `taken` holds lowercase names. */
-export function freeName(wanted: string, taken: ReadonlySet<string>): string {
-  if (!taken.has(wanted.toLowerCase())) return wanted;
-  for (let n = 2; n < 1000; n++) if (!taken.has(`${wanted} ${n}`.toLowerCase())) return `${wanted} ${n}`;
-  return `${wanted} ${Date.now()}`;
-}
-
-/**
- * A part's content as Clubhouse uses it. `droppedEnvValues` names the MCP
- * env entries that were stored with literal values: those values are no
- * longer used, so the person must set them in their environment (D46).
- */
-export function payloadToContent(kind: ManagedPartKind, payload: AssetPayload): { content: ManagedPartContent; droppedEnvValues: string[] } {
-  if (kind === 'block') return { content: { kind, content: (payload as BlockAssetPayload).content }, droppedEnvValues: [] };
-  if (kind === 'skill') {
-    const p = payload as SkillAssetPayload;
-    return { content: { kind, skillName: p.skillName, files: p.files.map((f) => ({ ...f })) }, droppedEnvValues: [] };
-  }
-  const p = payload as McpAssetPayload;
-  // Env values never leave the catalog (D46): a part saved with literal values
-  // reads, forks and delivers as their names, taken from the signed-in environment.
-  const droppedEnvValues = Object.keys(p.env ?? {});
-  const envVars = [...new Set([...(p.envVars ?? []), ...droppedEnvValues])];
-  return {
-    content: {
-      kind,
-      serverKey: p.serverKey,
-      transport: p.transport,
-      ...(p.command !== undefined && { command: p.command }),
-      ...(p.args && { args: [...p.args] }),
-      ...(p.url !== undefined && { url: p.url }),
-      ...((p.envVars || envVars.length > 0) && { envVars }),
-    },
-    droppedEnvValues,
-  };
-}
-
-/** Managed MCP parts keep env names only. Values come from the person's signed-in environment. */
-function refuseEnvValues(content: ManagedPartContent | undefined): void {
-  if (content?.kind !== 'mcp' || !content.env) return;
-  const names = Object.keys(content.env);
-  if (names.length === 0) return;
-  throw new ManagedError('invalid', `MCP servers keep variable names only, never values. List ${names.join(', ')} under Environment (envVars) and set the values in your environment.`);
-}
-
-function contentToPayload(content: ManagedPartContent): AssetPayload {
-  if (content.kind === 'block') return { content: content.content };
-  if (content.kind === 'skill') return { skillName: content.skillName, files: content.files.map((f) => ({ ...f })) };
-  return {
-    serverKey: content.serverKey,
-    transport: content.transport,
-    ...(content.command !== undefined && { command: content.command }),
-    ...(content.args && { args: content.args }),
-    ...(content.url !== undefined && { url: content.url }),
-    ...(content.envVars && content.envVars.length > 0 && { envVars: content.envVars }),
-    ...(content.env && Object.keys(content.env).length > 0 && { env: content.env }),
-  } as McpAssetPayload;
-}
-
-function previewOf(content: ManagedPartContent): string {
-  if (content.kind === 'block') return content.content.replace(/\s+/g, ' ').trim().slice(0, 200);
-  if (content.kind === 'skill') return `${content.files.length} file${content.files.length === 1 ? '' : 's'}: ${content.files.map((f) => f.path).slice(0, 4).join(', ')}`;
-  return content.transport === 'stdio' ? [content.command, ...(content.args ?? [])].filter(Boolean).join(' ') : content.url ?? '';
 }
 
 function mapCatalogError(err: unknown): never {
@@ -2206,11 +2054,6 @@ function describeAlready(change: ManagedTemplateChange): string {
   if (change.kind === 'remove') return `already has no ${change.name}`;
   if (change.kind === 'order') return 'order not pushed';
   return `${change.label ?? change.key} already ${change.to}`;
-}
-
-function refuseSkillFolderClash(skills: Array<{ name: string; skillName: string }>): void {
-  const clash = findSkillFolderClash(skills);
-  if (clash) throw new ManagedError('invalid', skillFolderClashMessage(clash.a, clash.b, clash.folder));
 }
 
 /** A retired built-in part (D71): its name is free for new parts, since nothing lists it. */
