@@ -3,7 +3,21 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-const h = vi.hoisted(() => ({ file: '' }));
+const h = vi.hoisted(() => ({ file: '', holdNextRead: null as Promise<void> | null, onRead: () => {} }));
+vi.mock('fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof import('fs/promises')>();
+  return {
+    ...real,
+    readFile: async (file: string, encoding: 'utf-8') => {
+      const text = await real.readFile(file, encoding);
+      const hold = h.holdNextRead;
+      h.holdNextRead = null;
+      h.onRead();
+      await hold;
+      return text;
+    },
+  };
+});
 vi.mock('./group-project-paths', () => ({ networkAppliedPath: () => h.file }));
 
 import { APPLIED_TTL_MS, WriteReceipts, type WriteReceipt } from './group-project-write-receipts';
@@ -18,6 +32,8 @@ const seed = (items: WriteReceipt[], watermarks?: unknown) => fs.writeFileSync(h
 
 let dir: string;
 beforeEach(() => {
+  h.holdNextRead = null;
+  h.onRead = () => {};
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'write-receipts-'));
   h.file = path.join(dir, 'network-applied.json');
   vi.spyOn(Date, 'now').mockReturnValue(NOW);
@@ -48,6 +64,24 @@ describe('WriteReceipts', () => {
     const later = new WriteReceipts();
     expect(await later.find('aa', 'w1')).toBeDefined();
     expect(await later.find('bb', 'w2')).toBeDefined();
+  });
+
+  it('keeps a receipt saved while the first read was still under way', async () => {
+    seed([applied('w1', 1000)]);
+    let finishRead!: () => void;
+    h.holdNextRead = new Promise((resolve) => { finishRead = resolve; });
+    const hasOldText = new Promise<void>((resolve) => { h.onRead = resolve; });
+    const receipts = new WriteReceipts();
+
+    const slow = receipts.find('aa', 'w1');
+    await hasOldText;
+    await receipts.save(applied('w2', 0, { machine: 'bb' }));
+    finishRead();
+    expect(await slow).toBeDefined();
+
+    expect(await receipts.find('bb', 'w2')).toBeDefined();
+    await receipts.save(applied('w3', 0));
+    expect(onDisk().items.map((item) => item.id)).toEqual(['w1', 'w2', 'w3']);
   });
 
   it('makes room by dropping the oldest answer, and from then on refuses writes that old from its sender', async () => {

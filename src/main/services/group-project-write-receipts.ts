@@ -61,8 +61,11 @@ export class WriteReceipts {
           || Object.values(watermarks).some(time => typeof time !== 'number' || !Number.isFinite(time))) throw new Error('The write receipt watermark is unreadable.');
         return { version: 1, items, watermarks };
       });
-      this.items = stored.items;
-      this.watermarks = stored.watermarks;
+      // Another sender's write may have read the file and saved a receipt meanwhile: that list is newer.
+      if (!this.items) {
+        this.items = stored.items;
+        this.watermarks = stored.watermarks;
+      }
     }
     return this.items;
   }
