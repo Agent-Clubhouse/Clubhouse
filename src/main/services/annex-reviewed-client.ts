@@ -3,8 +3,10 @@
  * windows show first: group boards, scope, roles and deletion, an agent's instructions,
  * managed parts, skills, MCP servers, permissions, checkpoints and icon, and app settings.
  *
- * Each is bound to the connection it was read on, and most to the window too. A submit uses
- * its review once, and a lost reply is recovered by a read only, never sent again.
+ * A submit goes only over the connection its review was made on, uses the review once, and
+ * recovers a lost reply by a read only, never by sending again. Most are also bound to the
+ * window and to the connection of the read. Checkpoints, icons, folder settings and helper
+ * templates are not.
  */
 import { createHash, randomUUID } from 'crypto';
 import type { GroupProjectScope } from '../../shared/group-project-types';
