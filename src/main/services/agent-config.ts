@@ -17,7 +17,6 @@ import { type DurableConfigFailureStage, type DurableConfigPersistence, type Dur
 import { isDisposedAgent, isEffortValue, parentLinkError } from '../../shared/agent-helpers';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
-import { forgetAutoHelper } from './helper-auto-state';
 import { accessForNewAgent, agentAccess, getPermissionMode } from './free-agent-settings';
 import { accessForLegacyToggle, isAccessLevel, legacyFreeAgentMode, type AccessLevel } from '../../shared/agent-access';
 import { tagError } from '../telemetry/types';
@@ -57,7 +56,7 @@ import { errorText } from '../../shared/error-text';
 import { currentCreationGit, ensureCreationDirectory, assertAgentMutationAuthority, withDurableCreationGit, ownsAgentBranch, execGitFileAsync, creationInsideGitRepo } from './agent-git';
 import { type SavedBeforeDelete, saveWorktreeBeforeDelete, saveRefusedMessage, savedDeleteMessage, planWorktreeSessionConfigSave, SAVE_MAX_BUFFER, assertTreeSessionConfigClassifiable, assertNoUnpushedSessionConfigCommits, gitFailureText } from './save-worktree-before-delete';
 import { writeAgentIconFile } from './agent-icon-files';
-import { agentIdOwners, isSameProject, generateDurableId, projectKey } from './agent-ids';
+import { agentIdOwners, isSameProject, generateDurableId } from './agent-ids';
 import { clubhouseDir, isInsideDispatcherHelpersDir, resolveAgentWorktreePath, agentsDir, type WorktreePlan, assertControllerHelperStore, planControllerHelperWorktree, planDurableWorktree } from './agent-worktree-plan';
 import { listenerSet } from '../util/listener-set';
 import { orIfMissing } from '../util/missing-file';
@@ -69,7 +68,6 @@ import {
   agentsConfigPath,
   baselineOf,
   type CacheEntry,
-  clearHelperLink,
   cloneAgent,
   cloneAgents,
   configCache,
@@ -89,6 +87,7 @@ import {
   writeAgents,
 } from './agent-config-store';
 import { getDurableConfig, peekDurableConfigs, peekDurableConfigsComplete } from './agent-config-queries';
+import { afterDeletion, helpersEnded, isLocalHelperOf, releaseForeignHelpersOf, releaseHelpersOf } from './agent-ending';
 export { resolveAgentWorktreePath, branchFromProblem } from './agent-worktree-plan';
 export { projectKey, isSameProject } from './agent-ids';
 export { readAgentIconData, agentIconFilePath, writeAgentIconFile } from './agent-icon-files';
@@ -107,6 +106,7 @@ export {
   peekDurableConfigsComplete, readDurableRegistrationLease, restoreFromBackup, type CachedDurableConfigsSnapshot,
   type DurableRegistrationLease, type DurableSource,
 } from './agent-config-queries';
+export { setDeletionCleanup } from './agent-ending';
 export { AgentNotFoundError, ManagedAgentClubhouseFeaturesError };
 
 setCreationRecovery(recoverInterruptedCreations);
@@ -2197,72 +2197,6 @@ export async function takeDisposedRows(
 // them in every project.
 
 /**
- * Release the live helpers of a deleted agent so none is left pointing at a
- * parent that no longer exists. Callers that want the helpers disposed do that
- * first through resolveHelpersForDelete; this is the safe fallback for every
- * other delete path (remote, plugins). Returns `agents` with copies where
- * something changed.
- */
-function releaseHelpersOf(agents: DurableAgentConfig[], deletedId: string, released?: string[]): DurableAgentConfig[] {
-  return releaseHelpers(agents, deletedId, (agent) => isLocalHelperOf(agent, deletedId), released);
-}
-
-/** A live helper of `parentId` whose parent is in the same project. */
-function isLocalHelperOf(agent: DurableAgentConfig, parentId: string): boolean {
-  return agent.parentAgentId === parentId && !agent.parentProjectPath;
-}
-
-/** `released` collects the ids let go, for {@link helpersEnded} once the result is written. */
-function releaseHelpers(
-  agents: DurableAgentConfig[],
-  deletedId: string,
-  isHelper: (agent: DurableAgentConfig) => boolean,
-  released: string[] = [],
-): DurableAgentConfig[] {
-  const result = agents.map((agent) => {
-    if (!isHelper(agent) || isDisposedAgent(agent)) return agent;
-    released.push(agent.id);
-    const copy = { ...agent };
-    clearHelperLink(copy);
-    return copy;
-  });
-  if (released.length > 0) {
-    appLog('core:agent-config', 'info', `Kept ${released.length} helper(s) of a deleted agent as ordinary agents`, {
-      meta: { deletedId, released },
-    });
-  }
-  return released.length > 0 ? result : agents;
-}
-
-/**
- * The cross-project half of releaseHelpersOf (#2511): release the live direct
- * helpers of a deleted agent that live in other projects. Best-effort: a
- * project that can't be written is logged and left as it is.
- */
-async function releaseForeignHelpersOf(projectPath: string, deletedId: string): Promise<void> {
-  const { listHelpersEverywhere } = await import('./helper-index');
-  const homeKey = await projectKey(projectPath);
-  const byProject = new Map<string, Set<string>>();
-  for (const { projectPath: helperPath, config } of await listHelpersEverywhere(projectPath, deletedId)) {
-    if (await projectKey(helperPath) === homeKey) continue;
-    const ids = byProject.get(helperPath) ?? new Set<string>();
-    ids.add(config.id);
-    byProject.set(helperPath, ids);
-  }
-  for (const [helperPath, ids] of byProject) {
-    try {
-      const released: string[] = [];
-      const agents = await readAgents(helperPath);
-      await writeAgents(helperPath, releaseHelpers(agents, deletedId, (agent) => ids.has(agent.id), released));
-      helpersEnded(released);
-    } catch (err) {
-      // telemetry-exempt: logged; the helper stays linked to a parent that is gone and can be released by hand.
-      logFailure('core:agent-config', 'Failed to release helpers in another project', err, { deletedId, helperProject: helperPath });
-    }
-  }
-}
-
-/**
  * The helpers of an agent in sidebar order: direct ones, or every live helper
  * below it with `recursive`. Disposed ones only when asked (never recursive).
  */
@@ -2599,36 +2533,6 @@ async function setHelperStartFieldsInner(projectPath: string, agentId: string, f
   await writeAgents(projectPath, nextAgents);
   if (reroutedCli) noteProviderSelection(agentId, reroutedCli);
   return true;
-}
-
-/**
- * Rows no longer live helpers: disposed, deleted, removed from the list or
- * released to ordinary agents. Auto stops holding a provider for them (#2887).
- * Called once writeAgents has accepted the change into the config cache, which
- * every reader sees from then on; the disk flush is scheduled, not awaited, so a
- * crash before it can bring the row back on launch. That is safe here: the
- * reservation was in memory and is gone after a restart too. Only these changes
- * release: a row missing from a listing proves nothing.
- */
-function helpersEnded(ids: readonly string[]): void {
-  for (const id of ids) forgetAutoHelper(id);
-}
-
-let deletionCleanup: ((agentId: string) => Promise<void>) | undefined;
-
-/** What else ends with an agent that is deleted, or a helper that is disposed, before that is reported as done. Returns the undo. */
-export function setDeletionCleanup(cleanup: (agentId: string) => Promise<void>): () => void {
-  deletionCleanup = cleanup;
-  return () => { if (deletionCleanup === cleanup) deletionCleanup = undefined; };
-}
-
-async function afterDeletion(agentId: string): Promise<void> {
-  try {
-    await deletionCleanup?.(agentId);
-  } catch (err) {
-    // telemetry-exempt: logged; the agent is gone either way, and disposed-helper-cleanup tries again for a helper after the next start.
-    logFailure('core:agent-config', 'Could not finish cleaning up after a deleted agent', err, { agentId });
-  }
 }
 
 /**
