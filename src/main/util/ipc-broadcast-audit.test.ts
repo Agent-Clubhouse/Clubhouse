@@ -43,8 +43,7 @@ const ALLOWED_FILES: Record<string, string> = {
   'ipc/project-handlers.ts': 'getFocusedWindow used as dialog parent for showOpenDialog',
   // Recovery files are private to the original human main window. Focus is a
   // Save admission check, never a destination for a broadcast or private reply.
-  'ipc/delete-patch-controller-window.ts': 'getFocusedWindow validates the original main window for its explicit retained-file Save; no broadcast',
-  'ipc/delete-patch-handlers.ts': 'getFocusedWindow refuses local recovery Save from a different window; native dialog stays on the captured original window',
+  'ipc/delete-patch-controller-window.ts': 'getFocusedWindow checks that the original main window still asks for the patch export; no broadcast',
 
   // The feedback capture shortcut (#2101) screenshots the window the user was in
   // first; the review it opens goes to the main window, not a broadcast.

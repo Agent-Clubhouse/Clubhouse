@@ -35,7 +35,6 @@ import { AgentNotFoundError, OrchestratorNotFoundError } from './agent-errors';
 import * as agentGrants from './agent-grants-service';
 import { grantToolMap } from './clubhouse-mcp/tool-registry';
 import { isDispatcherIdentityAgentId, isDispatcherPath } from './dispatcher/dispatcher-service';
-import { removeDisposedHelpersOf } from './disposed-helper-cleanup';
 import { listHelpersEverywhere } from './helper-index';
 import { dispatcherFolderProject } from './mobile-dispatcher';
 import * as orchestrationPolicy from './orchestration-policy';
@@ -60,7 +59,6 @@ const DEFAULT_DEPS = {
   listHelpersEverywhere: (projectPath: string, agentId: string, options?: { recursive?: boolean; includeDisposed?: boolean }) =>
     listHelpersEverywhere(projectPath, agentId, options),
   grantToolMap: () => grantToolMap(),
-  removeDisposedHelpersOf: (projectPath: string, orchestratorId: string) => removeDisposedHelpersOf(projectPath, orchestratorId),
   isDispatcherAgent: (projectPath: string, agentId: string) => isDispatcherPath(projectPath) || isDispatcherIdentityAgentId(agentId),
   broadcastSnapshotRefresh: () => {},
 };
@@ -216,17 +214,14 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps) {
       return { status: 200, body: info ? { ...info, backupAgents: info.backupAgents.map(redactDurableConfigForRemote) } : null };
     });
 
-  /** Forgets a deleted agent and its deleted helpers. Null when it is already gone. `removed` is told as soon as it is. */
+  /** Forgets a deleted agent. Null when it is already gone. `removed` is told as soon as it is. */
   async function forgetDisposed({ step }: ParityAccess, projectPath: string, agentId: string, removed: () => void): Promise<{ ok: boolean; message: string } | null> {
     const config = await step(() => deps.getDurableConfig(projectPath, agentId));
     if (!config) return null;
     if (!isDisposedAgent(config)) return { ok: false, message: redactSecretValues(`${config.name} isn't deleted`) };
     // From here on it is finished, even if access ends halfway.
     const result = await deps.deleteUnregister(projectPath, agentId);
-    if (result.ok) {
-      removed();
-      await deps.removeDisposedHelpersOf(projectPath, agentId);
-    }
+    if (result.ok) removed();
     return { ok: result.ok, message: redactSecretValues(result.message) };
   }
 

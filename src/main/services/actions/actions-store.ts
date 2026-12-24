@@ -37,6 +37,13 @@ function isGroupsOwn({ owner }: Pick<ActionRun, 'owner'>, groupProjectId: string
   return owner?.kind === 'group_project' && owner.groupProjectId === groupProjectId;
 }
 
+/** An owner that says whose it is. */
+function isOwner(raw: unknown): raw is Action['owner'] {
+  return isRecord(raw) && (raw.kind === 'user' || raw.kind === 'dispatcher' || raw.kind === 'app'
+    || (raw.kind === 'agent' && typeof raw.agentId === 'string')
+    || (raw.kind === 'group_project' && typeof raw.groupProjectId === 'string' && !!raw.groupProjectId.trim()));
+}
+
 interface StoredActions {
   version: 1;
   actions: Action[];
@@ -68,13 +75,10 @@ export function sanitizeActions(raw: unknown): Action[] {
   if (!Array.isArray(raw)) return [];
   const out: Action[] = [];
   for (const item of raw) {
-    if (!isRecord(item) || typeof item.id !== 'string' || !isRecord(item.owner)) continue;
+    if (!isRecord(item) || typeof item.id !== 'string' || !isOwner(item.owner)) continue;
     const valid = validateActionInput(item, { allowPastEndsAt: true });
     if (!valid.ok) continue;
-    const owner = item.owner as Action['owner'];
-    if (!['user', 'dispatcher', 'agent', 'group_project', 'app'].includes(owner.kind)) continue;
-    if (owner.kind === 'agent' && typeof owner.agentId !== 'string') continue;
-    if (owner.kind === 'group_project' && (typeof owner.groupProjectId !== 'string' || !owner.groupProjectId.trim())) continue;
+    const owner = item.owner;
     out.push({
       id: item.id,
       name: valid.value.name ?? 'Action',
@@ -273,17 +277,12 @@ function sanitizeRun(raw: unknown): ActionRun | null {
   const steps = Array.isArray(raw.steps)
     ? raw.steps.filter((s): s is ActionRun['steps'][number] => isRecord(s) && ACTION_STEP_KINDS.includes(s.kind as never) && (s.outcome === 'done' || s.outcome === 'failed') && typeof s.detail === 'string')
     : [];
-  const owner = isRecord(raw.owner)
-    && (raw.owner.kind === 'user' || raw.owner.kind === 'dispatcher' || raw.owner.kind === 'app'
-      || (raw.owner.kind === 'agent' && typeof raw.owner.agentId === 'string')
-      || (raw.owner.kind === 'group_project' && typeof raw.owner.groupProjectId === 'string' && !!raw.owner.groupProjectId.trim()))
-    ? raw.owner as Action['owner'] : undefined;
   const trigger = raw.trigger as unknown as ActionRun['trigger'];
   return {
     id: raw.id,
     actionId: raw.actionId,
     ...((raw.externalSource === 'annex_delivery' || raw.externalSource === 'handoff_secret') && { externalSource: raw.externalSource }),
-    ...(owner && { owner }),
+    ...(isOwner(raw.owner) && { owner: raw.owner }),
     trigger: {
       ...trigger,
       ...(raw.trigger.device !== undefined && { device: sanitizeDevice(raw.trigger.device) }),

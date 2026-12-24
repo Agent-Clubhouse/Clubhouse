@@ -1,3 +1,6 @@
+/** How much `warning` tints the fill of chat's "Needs you" callout. index.css has the same number (`.chat-needs-you`): body text must keep 4.5:1 on it. */
+export const CALLOUT_FILL_ALPHA = 0.04;
+
 function relativeLuminance(hex: string): number {
   const h = hex.replace('#', '').slice(0, 6);
   const [r, g, b] = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255)

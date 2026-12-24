@@ -182,6 +182,7 @@ describe('plugin pack themes without accent2/overlay* (#2472)', () => {
       overlay: '#5d5d83',
       overlay0: '#434365',
       overlay1: '#5d5d83',
+      emphasis: NEON_CYBERPUNK_THEME.colors.text,
     });
   });
 });

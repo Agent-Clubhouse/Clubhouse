@@ -27,14 +27,6 @@ import {
   withHostValidatedListener,
   stringArg,
 } from './validation';
-import {
-  HOST_ONLY_PLUGIN_MANAGEMENT_CHANNELS,
-  HOST_SENDER_GUARD_EXEMPTIONS,
-  isHostOnlyPluginManagementChannel,
-  isHostSenderGuardExempt,
-  PLUGIN_IPC_CHANNEL_CLASSIFICATION,
-} from '../../shared/plugin-ipc-classification';
-import { IPC } from '../../shared/ipc-channels';
 import { appLog } from '../services/log-service';
 import { createMockHostEvent, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
 
@@ -78,7 +70,7 @@ describe('assertHostSender (#4939)', () => {
 
   it('refuses an OOPIF or same-process subframe sender (senderFrame !== mainFrame)', () => {
     const subframeEvent = createMockHostEvent({
-      subframeUrl: 'clubhouse-plugin-sandbox://probe-plugin-a/runtime.html',
+      subframeUrl: 'https://frame.example/page.html',
     });
     expect(() => assertHostSender(subframeEvent, 'plugin:storage-read')).toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(appLog).toHaveBeenCalledWith(
@@ -134,10 +126,10 @@ describe('assertHostSender (#4939)', () => {
   it('refuses a main frame navigated away from the app entry URL', () => {
     const otherFile = createMockHostEvent({ url: 'file:///tmp/evil.html' });
     const remoteHttp = createMockHostEvent({ url: 'https://evil.example/' });
-    const sandbox = createMockHostEvent({ url: 'clubhouse-plugin-sandbox://p1/runtime.html' });
+    const otherScheme = createMockHostEvent({ url: 'other-app://p1/page.html' });
     expect(() => assertHostSender(otherFile)).toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(() => assertHostSender(remoteHttp)).toThrow(HOST_SENDER_REFUSED_ERROR);
-    expect(() => assertHostSender(sandbox)).toThrow(HOST_SENDER_REFUSED_ERROR);
+    expect(() => assertHostSender(otherScheme)).toThrow(HOST_SENDER_REFUSED_ERROR);
   });
 
   it('fails closed when no host entry URL is configured', () => {
@@ -157,7 +149,7 @@ describe('assertHostSender (#4939)', () => {
     expect(isHostGuardedHandler(() => {})).toBe(false);
 
     // Invalid arg + subframe sender must fail on sender guard BEFORE arg validation and log meta.channel.
-    const subframe = createMockHostEvent({ subframeUrl: 'clubhouse-plugin-sandbox://p/runtime.html' });
+    const subframe = createMockHostEvent({ subframeUrl: 'https://frame.example/page.html' });
     expect(() => wrapped(subframe, 123 as unknown as string)).toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(inner).not.toHaveBeenCalled();
     expect(appLog).toHaveBeenCalledWith(
@@ -190,7 +182,7 @@ describe('assertHostSender (#4939)', () => {
     expect(isHostGuardedHandler(wrapped)).toBe(true);
     expect(isHostGuardedHandler(rawWrapped)).toBe(true);
 
-    const subframe = createMockHostEvent({ subframeUrl: 'clubhouse-plugin-sandbox://p/runtime.html' });
+    const subframe = createMockHostEvent({ subframeUrl: 'https://frame.example/page.html' });
     expect(isHostSender(subframe, 'pty:write')).toBe(false);
     expect(appLog).toHaveBeenCalledWith(
       'core:security',
@@ -222,46 +214,5 @@ describe('assertHostSender (#4939)', () => {
     const hostEvent = createMockHostEvent();
     wrapped(hostEvent, 'ok');
     expect(inner).toHaveBeenCalledWith(hostEvent, 'ok');
-  });
-});
-
-describe('plugin IPC channel classification (#4939)', () => {
-  it('classifies every channel in IPC.PLUGIN', () => {
-    const allPluginChannels = Object.values(IPC.PLUGIN).sort();
-    const classified = Object.keys(PLUGIN_IPC_CHANNEL_CLASSIFICATION).sort();
-    expect(classified).toEqual(allPluginChannels);
-  });
-
-  it('marks uninstall, injections, orphan listing, manifest refresh, and startup markers as host-management (never broker-eligible)', () => {
-    const requiredHostOnly = [
-      IPC.PLUGIN.UNINSTALL,
-      IPC.PLUGIN.LIST_PROJECT_INJECTIONS,
-      IPC.PLUGIN.CLEANUP_PROJECT_INJECTIONS,
-      IPC.PLUGIN.LIST_ORPHANED_PLUGIN_IDS,
-      IPC.PLUGIN.REFRESH_MANIFEST_FROM_DISK,
-      IPC.PLUGIN.STARTUP_MARKER_WRITE,
-      IPC.PLUGIN.STARTUP_MARKER_CLEAR,
-      IPC.PLUGIN.SAFE_MODE_ACTIVE,
-    ];
-    for (const ch of requiredHostOnly) {
-      expect(HOST_ONLY_PLUGIN_MANAGEMENT_CHANNELS).toContain(ch);
-      expect(isHostOnlyPluginManagementChannel(ch)).toBe(true);
-      expect(PLUGIN_IPC_CHANNEL_CLASSIFICATION[ch].brokerEligible).toBe(false);
-    }
-    // Legacy plugin data channels are distinct from host-management channels.
-    expect(isHostOnlyPluginManagementChannel(IPC.PLUGIN.STORAGE_READ)).toBe(false);
-    expect(isHostOnlyPluginManagementChannel(IPC.PLUGIN.MKDIR)).toBe(false);
-  });
-
-  it('keeps the typed host-sender guard exemption list explicit and valid', () => {
-    expect(HOST_SENDER_GUARD_EXEMPTIONS).toEqual([]);
-    for (const entry of HOST_SENDER_GUARD_EXEMPTIONS) {
-      expect(entry.channel.length).toBeGreaterThan(0);
-      expect(entry.reason.trim().length).toBeGreaterThan(0);
-      expect(isHostSenderGuardExempt(entry.kind, entry.channel)).toBe(true);
-    }
-    expect(isHostSenderGuardExempt('handle', IPC.PLUGIN.UNINSTALL)).toBe(false);
-    expect(isHostSenderGuardExempt('handle', IPC.APP.GET_VERSION)).toBe(false);
-    expect(isHostSenderGuardExempt('on', IPC.PTY.WRITE)).toBe(false);
   });
 });

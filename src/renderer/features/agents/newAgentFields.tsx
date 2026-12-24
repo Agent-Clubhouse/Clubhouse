@@ -1,4 +1,4 @@
-/** What the forms that make an agent share: the New agent page, its builder and the two dialogs. */
+/** What the forms that make an agent share: the New agent page, its builder and the Add agent dialog. */
 import { useEffect, useState, type ReactNode } from 'react';
 import type { McpCatalogEntry, OrchestratorInfo } from '../../../shared/types';
 import { readThen } from '../../hooks/useRead';
@@ -31,17 +31,15 @@ export function useProjectMcps(projectPath: string | undefined) {
 }
 
 /** A dialog's labelled choice. `children` are its options, `after` what else sits under it. */
-export function DialogSelect({ label, value, onChange, children, after, as: Wrapper = 'label' }: {
+export function DialogSelect({ label, value, onChange, children, after }: {
   label: string;
   value: string | undefined;
   onChange: (value: string) => void;
   children: ReactNode;
   after?: ReactNode;
-  /** A `div` keeps clicks on another control in `after` from going to the select. */
-  as?: 'label' | 'div';
 }) {
   return (
-    <Wrapper className="block mb-3">
+    <label className="block mb-3">
       <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">{label}</span>
       <select
         value={value}
@@ -51,6 +49,6 @@ export function DialogSelect({ label, value, onChange, children, after, as: Wrap
         {children}
       </select>
       {after}
-    </Wrapper>
+    </label>
   );
 }

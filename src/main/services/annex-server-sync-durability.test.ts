@@ -553,7 +553,7 @@ describe('mobile:replay', () => {
     expect(types(ask(phone, since))).toEqual(['replay:start', 'seq:skipped', 'replay:end']);
   });
 
-  it('is still a gap for a phone that may read the installation chat it missed', async () => {
+  it('is still a gap for a phone that may read the chat it missed', async () => {
     const phone = await connected('mobile', PHONE);
     const since = replay.pushEvent('agent:status', { agentId: 'a' });
     replay.pushEvent('chat:event', null, undefined, undefined, 'controllers');

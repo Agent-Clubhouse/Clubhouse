@@ -1,16 +1,13 @@
-import { deriveOperationRequest, operationClientRefusal, operationDefinition } from '../../shared/annex-operation-binding';
 import { selectedHostRequest, selectedHostErrorCode, marketplaceErrorCode } from './annex-selected-host-request';
 import { withTransport } from './annex-parity-call';
 import { agentParityCalls } from './annex-agent-parity-client';
 import { projectParityCalls } from './annex-project-parity-client';
 import { appParityCalls } from './annex-app-parity-client';
 import { telemetryParityCalls } from './annex-telemetry-parity-client';
-import { groupParityCalls } from './annex-group-parity-client';
 import { boardCalls } from './annex-board-client';
 import { gitCalls } from './annex-git-client';
 import { answerIf, answerOfStatus, detailsAnswer, detailsParams } from './annex-details-answer';
 import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER } from './backoff-constants';
-import { isRemoteHookRequest, isRemoteHookReply, HOOK_REMOTE_LIMITS, type RemoteHookRequest, type RemoteHookReply } from '../../shared/remote-managed-hooks';
 import { canvasesAfterChange, type CanvasChange } from '../../shared/canvas-change';
 import type { VoiceBrokerHeartbeat } from '../../shared/voice-broker';
 import { MANAGED_MCPS_PREFIX, isManagedMcpHeader, isLocalManagedMcpChange, isManagedMcpAdmission, isManagedMcpReceipt } from '../../shared/remote-managed-mcps';
@@ -26,13 +23,10 @@ import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS, isManagedPartTarget, sameMa
 import { MANAGED_SETUP_PREFIX, MANAGED_SETUP_LIMITS, isManagedSetupTarget, sameManagedSetupTarget, isManagedSetupView, isManagedSetupChange, isManagedSetupAdmission, isManagedSetupReceipt, type ManagedSetupTarget } from '../../shared/remote-managed-setup';
 import { isAgentLaunchCatalogTarget, isAgentLaunchCatalogView, LAUNCH_CATALOG_PREFIX, LAUNCH_CATALOG_LIMITS, type AgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
 import type { RemoteLaunchWrapperWriteResult } from '../../shared/remote-project-management';
-import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES } from '../../shared/delete-patch-recovery';
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS, isCheckpointView, isCheckpointAdmission, isCheckpointReceipt, sameCheckpointTarget, type CheckpointTarget } from '../../shared/remote-checkpoint-operation';
-import { notePairingRenewed } from './annex-pairing-renewal';
 import { isAgentSessionResumeResult, type AgentSessionResumeResult } from '../../shared/agent-session-resume';
 import { UPDATE_RECOVERY_PATH, isUpdateRecovery, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
-import { freshSavedPairing } from './annex-pairing-incarnation';
 import { AnnexOperationClient } from './annex-operation-client';
 import { DESKTOP_CLIENT_APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type AgentRuntimeSwitchResult, type RuntimeMode } from '../../shared/agent-runtime-switch';
@@ -60,7 +54,7 @@ import { readRemoteCliConfigScopes } from './annex-agent-reads-client';
 import {
   readRemoteMcpServers,
   readRemoteProjectConfigBreakdown,
-  } from './annex-agent-config-parity-client';
+} from './annex-agent-config-parity-client';
 import {
   deleteRemoteSourceAgentTemplate,
   deleteRemoteSourceSkill,
@@ -72,7 +66,6 @@ import {
 } from './annex-plugin-agent-config-client';
 import { isSelectedDispatcherDetails, isSelectedDispatcherPage, isSelectedDispatcherPageQuery, type SelectedDispatcherDetails, type SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteDetailsQuery, type RemoteDetailsQuery } from '../../shared/remote-details-query';
-import { isRemoteAgentSettings, REMOTE_SETTINGS_MAX_BYTES, type RemoteAgentSettings } from '../../shared/remote-agent-settings';
 import { REMOTE_DETAILS_MAX_BYTES, type RemoteAgentDetails } from '../../shared/remote-agent-details';
 import { isRemoteAgentChanges, isRemoteChangesQuery, REMOTE_CHANGES_MAX_BYTES, type RemoteAgentChanges } from '../../shared/remote-agent-changes';
 /**
@@ -87,11 +80,12 @@ import { applyFetchedIcons, carryRemoteIcons, fetchLeftOutIcons, iconVersionOf, 
 import { ANNEX_FRAME_MAX_BYTES, ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import type * as http from 'http';
-import { bracketHost, pinnedPost, plainGet, requestOnce, requestOverRoute } from './annex-request';
+import { bracketHost, plainGet, requestOnce, requestOverRoute } from './annex-request';
 import * as tls from 'tls';
 import type Bonjour from 'bonjour-service';
 import type { Browser, Service as RemoteService } from 'bonjour-service';
 import { createBonjour, stopMdnsPart } from './annex-mdns';
+import { refusedUpgradeCode } from './annex-wire';
 import { annexNetworkProfile } from './annex-network-profile';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
@@ -99,7 +93,7 @@ import { annexLinkHealth, annexLinkId, annexTransport, type AnnexLiveLink } from
 import { peerRoutes, selectRequestRoute } from './annex-routes';
 import * as membership from './annex-network-membership';
 import {
-  formatAddress, parseTypedHost, rankAddresses, reachCandidates, rememberHost, routeCollision, savedLoopbackRoutes,
+  formatAddress, parseTypedHost, rankAddresses, reachCandidates, routeCollision, savedLoopbackRoutes,
   type ReachAddress, type RouteCollision,
 } from './annex-reach';
 import { WebSocket } from 'ws';
@@ -107,16 +101,19 @@ import * as annexIdentity from './annex-identity';
 import * as annexTls from './annex-tls';
 import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
-import * as headlessTerminal from './pty-headless-terminal';
+import { RemoteTerminals, type RemoteBufferSnapshot, type SatelliteBuffer } from './annex-remote-terminals';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
-import { backoff, pendingCall, socketLiveness } from './timing';
+import { backoff, pendingCall } from './timing';
+import { SatelliteLink, type LinkHalt } from './annex-satellite-link';
+import { pairingCalls, type PairingClient } from './annex-pairing-client';
+import { listenerSet } from '../util/listener-set';
 
 import { parseRemoteAgentState, REMOTE_AGENT_OBSERVATION_VERSION, publishRemoteAgentEvent } from './remote-agent-event-feed';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { IPC } from '../../shared/ipc-channels';
 import { CONTROLLER_CHAT_PATH, CONTROLLER_CHAT_MAX_BYTES, type ControllerChatQuery, type ControllerChatPage, type ControllerChatSessions, type ControllerReadResult } from '../../shared/controller-chat';
-import { normalizeCertFingerprint, parsePairingUrl } from './annex-pairing-url';
+import { parsePairingUrl } from './annex-pairing-url';
 import { devicesChanged, onDevicesChanged, onDevicePresenceChanged } from './annex-device-signal';
 import { annexStatusChanged } from './annex-status-signal';
 import { hostRosterChanged, markRosterChanged } from './group-change-signal';
@@ -127,13 +124,10 @@ import {
   classifyConnectionError,
   classifyRefusal,
   describeAnnexProblem,
-  isAnnexLoopback,
   type AnnexProblem,
   type AnnexProblemCode,
 } from '../../shared/annex-problems';
 import { ANNEX_BUFFER_HEADERS, windowsPtyForHost } from '../../shared/annex-pty';
-import { unseenPtySuffix } from '../../shared/pty-seq';
-import type { WindowsPtyInfo } from '../../shared/windows-pty';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { currentTraceparent, tel } from '../telemetry/facade';
 import {
@@ -144,8 +138,6 @@ import {
   resetConnectLoop,
   disconnectReasonFor,
   connectErrorFor,
-  pairFlow,
-  pairResultFor,
   recordDisconnect,
   recordDiscover,
   recordHeartbeatRtt,
@@ -177,8 +169,7 @@ import { AGENT_PROVIDER_MCP, type AgentProviderMcpTarget } from '../../shared/re
 import { AGENT_PERMISSIONS, type AgentPermissionsTarget } from '../../shared/remote-agent-permissions';
 import { AGENT_PROVIDER_SKILLS, isAgentProviderSkillsInventory, type AgentProviderSkillsAgent, type AgentProviderSkillsTarget } from '../../shared/remote-agent-provider-skills';
 import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
-import { RemoteDeletePatchClient } from './remote-delete-patch-client';
-import { DELETE_PATCH_RESPONSE_BYTES } from '../../shared/delete-patch-wire';
+import { pickFields } from '../../shared/records';
 import { savedPairingIncarnation } from './annex-pairing-incarnation';
 
 const reconnectBackoff = backoff(RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER);
@@ -199,9 +190,6 @@ export function lastConfirmedConnectivity(machine: string): string | undefined {
 function confirmConnectivity(sat: SatelliteConnectionInternal): void {
   lastConfirmed.set(sat.fingerprint.toLowerCase(), Date.now());
 }
-
-/** Telemetry: when the last heartbeat ping was sent, per satellite connection. */
-const pingSentAt = new WeakMap<object, number>();
 
 // ---------------------------------------------------------------------------
 // Types
@@ -308,7 +296,7 @@ function reverseControllerReadReady(fingerprint: string): boolean {
   const peer = annexPeers.getPeer(fingerprint);
   const sat = satelliteFor(fingerprint);
   return controllerReadsRunning && settings.enableClient && annexSettings.networkEnabled(settings)
-    && !pausedControllerReads.has(fingerprint) && !sat?.halt && !sat?.needsPairing
+    && !pausedControllerReads.has(fingerprint) && !sat?.link.halt
     && peer?.role === 'member' && peer.kind === 'desktop' && !peer.networkPending
     && !!peer.tlsCertificateFingerprint && !annexPeers.peerNeedsPairing(peer)
     && annexControl.getLinkReadiness(fingerprint).acceptedHere;
@@ -400,7 +388,7 @@ function satelliteRequestCurrent(lease: SatelliteRequestLease): boolean {
   if (!lease.satellite) return false;
   return satelliteFor(lease.fingerprint) === lease.satellite
     && (lease.updateRecovery ? updateRecoveryDirectReady(lease.satellite) && lease.satellite.host === lease.updateRecovery.host && lease.satellite.mainPort === lease.updateRecovery.port : lease.satellite?.state === 'connected')
-    && (connectionEpochs.get(lease.satellite.id) ?? 0) === lease.connectionEpoch;
+    && remoteTerminals.connection(lease.satellite.id) === lease.connectionEpoch;
 }
 
 function abortSatelliteRequests(fingerprint?: string, reverseOnly = false): void {
@@ -411,8 +399,8 @@ function abortSatelliteRequests(fingerprint?: string, reverseOnly = false): void
 
 function satelliteStreamCurrent(sat: SatelliteConnectionInternal, stream: SatelliteStream): boolean {
   if (satellites.get(sat.fingerprint) !== sat || sat.stream !== stream) return false;
-  if (stream.via === 'direct') return sat.state === 'connected' && sat.ws === stream.ws;
-  return sat.state !== 'connected' && sat.ws?.readyState !== WebSocket.OPEN
+  if (stream.via === 'direct') return sat.state === 'connected' && sat.link.socket === stream.ws;
+  return sat.state !== 'connected' && sat.link.socket?.readyState !== WebSocket.OPEN
     && reverseControllerReadReady(sat.fingerprint) && controllerReadTrust(sat.fingerprint) === stream.trust
     && annexControl.getAcceptedLinkEpoch(sat.fingerprint) === stream.linkEpoch;
 }
@@ -429,19 +417,17 @@ function retireSatelliteStream(sat: SatelliteConnectionInternal): void {
   publishRemoteAgentEvent(sat.fingerprint, 'connection');
   if (stream.via === 'reverse') {
     stream.subscription?.close();
-    for (const key of remoteStreams.keys()) {
-      if (key.startsWith(`${sat.id}:`)) headlessTerminal.dispose(`remote:${key}`);
-    }
+    remoteTerminals.dropScreens(sat.id);
   }
-  markRemoteBuffersForReseed(sat.id);
+  remoteTerminals.disconnected(sat.id);
   satelliteEpochs.delete(sat.fingerprint);
 }
 
 function directSatelliteStream(sat: SatelliteConnectionInternal): SatelliteStream | undefined {
   if (sat.state !== 'connected') return undefined;
-  if (sat.stream?.via !== 'direct' || sat.stream.ws !== sat.ws) {
+  if (sat.stream?.via !== 'direct' || sat.stream.ws !== sat.link.socket) {
     retireSatelliteStream(sat);
-    sat.stream = { via: 'direct', ws: sat.ws, snapshotAccepted: false };
+    sat.stream = { via: 'direct', ws: sat.link.socket, snapshotAccepted: false };
   }
   return sat.stream;
 }
@@ -504,7 +490,7 @@ function reconcileSatelliteStreams(): void {
   noteReachability();
 }
 
-const reachableListeners = new Set<(machine: string) => void>();
+const reachableListeners = listenerSet<[machine: string]>();
 interface ReachablePeriod {
   /** Routes up now. */
   direct: boolean;
@@ -542,15 +528,7 @@ function noteReachability(): void {
   }
   reachableMachines.clear();
   for (const [machine, period] of now) reachableMachines.set(machine, period);
-  for (const machine of changed) {
-    for (const listener of [...reachableListeners]) {
-      try {
-        listener(machine);
-      } catch {
-        // telemetry-exempt: one listener failing must not stop the others
-      }
-    }
-  }
+  for (const machine of changed) reachableListeners.emitToCurrent(machine);
 }
 
 /**
@@ -563,21 +541,13 @@ export function canReachMachine(machine: string): boolean {
 }
 
 /** Told each time requests to a machine become possible, or a route that dropped while it stayed reachable opens again, with its lowercased fingerprint (#3613). */
-export function onMachineReachable(listener: (machine: string) => void): () => void {
-  reachableListeners.add(listener);
-  return () => { reachableListeners.delete(listener); };
-}
+export const onMachineReachable = reachableListeners.on;
 
 /** Discovered but unpaired services visible on the LAN. */
-export interface DiscoveredService {
-  fingerprint: string;
-  alias: string;
-  icon: string;
-  color: string;
+export interface DiscoveredService extends RemoteIdentity {
   host: string;
   mainPort: number;
   pairingPort: number;
-  publicKey: string;
 }
 
 let nextStatusConnection = 0;
@@ -595,16 +565,9 @@ interface SatelliteConnectionInternal extends SatelliteRecord {
   snapshotAt?: number;
   /** The classified reason behind `lastError`. */
   problem?: { code: AnnexProblemCode; status?: number; port?: number } | null;
-  ws: WebSocket | null;
-  /** Owns deferred upgrade-refusal work even after that socket has been detached. */
-  connectionAttempt?: symbol;
-  reconnectTimer: ReturnType<typeof setTimeout> | null;
+  /** Its socket, heartbeat and retry timer, and why retries stopped. */
+  readonly link: SatelliteLink;
   reconnectAttempt: number;
-  /** Refused as not (or no longer) paired: no automatic reconnects until it's paired again. */
-  needsPairing: boolean;
-  /** Why automatic reconnects stopped, if they did. A mismatch may still try a newly announced address once. */
-  halt?: 'pairing' | 'mismatch' | 'clock' | null;
-  heartbeat: ReturnType<typeof socketLiveness> | null;
   /** What Bonjour announced for it while this machine has been running (#3058). */
   discovered?: ReachAddress | null;
   /** Which of its candidate addresses the current attempt uses. */
@@ -628,173 +591,27 @@ const REMOTE_ICON_MAX_BYTES = ICON_SERVED_MAX_BYTES * 2;
 export const HEARTBEAT_INTERVAL_MS = 30_000;  // 30s ping
 export const PONG_TIMEOUT_MS = 30_000;        // 30s pong timeout → dead (a pong can wait behind a snapshot on a slow link)
 
-// ---------------------------------------------------------------------------
-// Remote PTY buffer cache
-//
-// The controller caches remote agent PTY data locally using headless terminals
-// so that switching away from a remote agent tab and back restores the terminal
-// instantly without a network round-trip to the satellite. Without this cache,
-// the HTTPS buffer fetch to the satellite may fail silently (timeout, TLS issue,
-// etc.), leaving the terminal blank.
-// ---------------------------------------------------------------------------
+/** Terminals on other computers, cached here so views restore at once. */
+const remoteTerminals = new RemoteTerminals({
+  canReach: (satelliteId) => satellites.has(satelliteId) && canRequestSatellite(satelliteId),
+  fetchBuffer: (satelliteId, agentId) => fetchSatelliteBuffer(satellites.get(satelliteId)!, agentId),
+  // xterm's `windowsPty` hint for a satellite's PTYs, from its snapshot (#2352).
+  windowsPty: (satelliteId) => windowsPtyForHost(satellites.get(satelliteId)?.snapshot?.ptyHost),
+});
 
-/** Namespace prefix for remote buffer keys to avoid collision with local agents. */
-function remoteBufferKey(satelliteId: string, agentId: string): string {
-  return `remote:${satelliteId}:${agentId}`;
-}
+export const cacheRemotePtyData = remoteTerminals.feed;
+export const resizeRemoteBuffer = remoteTerminals.resize;
 
-/** Track which remote agents have had their local cache seeded from the satellite. */
-const seededBuffers = new Set<string>();
-
-/** A remote agent's buffer as the renderer replays it (#2324). */
-export interface RemoteBufferSnapshot {
-  data: string;
-  /**
-   * Controller-side output seq `data` includes. Every forwarded `pty:data`
-   * carries the same counter as `seq`, so the renderer can drop live chunks
-   * already in the snapshot, as it does for local PTYs.
-   */
-  seq: number;
-}
-
-interface RemoteStreamState {
-  /** Running count of UTF-16 code units received for this agent. */
-  seq: number;
-  /** Chunks received while a seed fetch is in flight, else null. */
-  seeding: Array<{ data: string; outputSeq?: number }> | null;
-  /**
-   * Highest satellite output seq in the cache, once seeded from a satellite
-   * that sends seqs. WebSocket and HTTPS are separate connections, so a chunk
-   * the /buffer response already holds can still arrive after it; this lets
-   * that chunk be dropped (#2324). Cleared on disconnect, since a restarted
-   * satellite counts from zero again.
-   */
-  satelliteSeq?: number;
-  /** Live tail received while the host captures a shell reattach screen. */
-  reattaching?: { chunks: Array<{ data: string; outputSeq?: number }>; timer: ReturnType<typeof setTimeout> };
-}
-
-/**
- * Keyed like `seededBuffers`, one per cached mirror. Kept across disconnects so
- * the seq never goes backwards for a renderer holding an older snapshot;
- * dropped, with the mirror, once the session ends or the computer is gone.
- */
-const remoteStreams = new Map<string, RemoteStreamState>();
-const seedsInFlight = new Map<string, { epoch: number; promise: Promise<void> }>();
-/** Bumped on every disconnect, so a seed that straddles one is discarded. */
-const connectionEpochs = new Map<string, number>();
-/**
- * Highest seq of an ended session's dropped mirror. New streams start here, so
- * an id that comes back (a shell restarted under it, a woken agent) never
- * counts backwards either.
- */
-let endedSeqHighWater = 0;
-
-function remoteStream(key: string): RemoteStreamState {
-  let state = remoteStreams.get(key);
-  if (!state) {
-    state = { seq: endedSeqHighWater, seeding: null };
-    remoteStreams.set(key, state);
-  }
-  return state;
-}
-
-/** xterm's `windowsPty` hint for a satellite's PTYs, from its snapshot (#2352). */
-function satelliteWindowsPty(satelliteId: string): WindowsPtyInfo | undefined {
-  return windowsPtyForHost(satellites.get(satelliteId)?.snapshot?.ptyHost);
-}
-
-/**
- * Cache incoming PTY data for a remote agent in a local headless terminal.
- * Called whenever a pty:data event arrives via WebSocket. `outputSeq` is the
- * satellite's seq for the chunk, when it sends one. Returns the part of the
- * chunk not already cached (empty if all of it was) and the controller-side
- * seq at its end.
- */
-export function cacheRemotePtyData(
-  satelliteId: string, agentId: string, data: string, outputSeq?: number,
-): { data: string; seq: number } {
-  const key = `${satelliteId}:${agentId}`;
-  const state = remoteStream(key);
-  if (state.satelliteSeq !== undefined && outputSeq !== undefined) {
-    data = unseenPtySuffix(data, outputSeq, state.satelliteSeq);
-    state.satelliteSeq = Math.max(state.satelliteSeq, outputSeq);
-    if (!data) return { data, seq: state.seq };
-  }
-  state.seq += data.length;
-  state.seeding?.push({ data, outputSeq });
-  state.reattaching?.chunks.push({ data, outputSeq });
-  const bufferKey = remoteBufferKey(satelliteId, agentId);
-  // A new cache (first output, or the old one was disposed) has no history.
-  if (headlessTerminal.ensure(bufferKey, { windowsPty: satelliteWindowsPty(satelliteId) })) {
-    seededBuffers.delete(key);
-  }
-  headlessTerminal.feedData(bufferKey, data, state.seq);
-  return { data, seq: state.seq };
-}
-
-/**
- * Resize the local headless terminal cache for a remote agent.
- * Should be called whenever the renderer resizes a remote agent's terminal.
- */
-export function resizeRemoteBuffer(satelliteId: string, agentId: string, cols: number, rows: number): void {
-  headlessTerminal.resize(remoteBufferKey(satelliteId, agentId), cols, rows);
-}
-
-/**
- * A connection to this satellite ended: its mirrors stay, so views restore
- * while it's away, and each is seeded again once it's back.
- */
-function markRemoteBuffersForReseed(satelliteId: string): void {
-  for (const key of seededBuffers) {
-    if (key.startsWith(`${satelliteId}:`)) {
-      seededBuffers.delete(key);
-    }
-  }
-  for (const [key, state] of remoteStreams) {
-    if (key.startsWith(`${satelliteId}:`)) {
-      state.satelliteSeq = undefined;
-      if (state.reattaching) clearTimeout(state.reattaching.timer);
-      delete state.reattaching;
-    }
-  }
-  connectionEpochs.set(satelliteId, (connectionEpochs.get(satelliteId) ?? 0) + 1);
-}
-
-/** Drop one mirror and everything tracked for it. A seed still fetching finds its stream gone. */
-function disposeMirror(key: string): void {
-  const reattaching = remoteStreams.get(key)?.reattaching;
-  if (reattaching) clearTimeout(reattaching.timer);
-  remoteStreams.delete(key);
-  seededBuffers.delete(key);
-  seedsInFlight.delete(key);
-  headlessTerminal.dispose(`remote:${key}`);
-}
-
-/** A session on a satellite is over: its mirror is of no more use (#4349). */
-function disposeEndedMirror(satelliteId: string, agentId: string): void {
-  const key = `${satelliteId}:${agentId}`;
-  const state = remoteStreams.get(key);
-  if (!state) return;
-  endedSeqHighWater = Math.max(endedSeqHighWater, state.seq);
-  disposeMirror(key);
-}
-
-/** The satellite is forgotten: drop all its mirrors and per-computer entries. */
-function disposeMirrors(satelliteId: string): void {
-  for (const key of [...remoteStreams.keys()]) {
-    if (key.startsWith(`${satelliteId}:`)) disposeMirror(key);
-  }
-  connectionEpochs.delete(satelliteId);
+/** The satellite is forgotten: drop what is kept for it. */
+function forgetKept(satelliteId: string): void {
+  remoteTerminals.forget(satelliteId);
   deliverySupport.delete(satelliteId.toLowerCase());
   lastConfirmed.delete(satelliteId.toLowerCase());
 }
 
-/** `disposeMirrors` for every satellite. */
-function disposeAllMirrors(): void {
-  for (const key of [...remoteStreams.keys()]) disposeMirror(key);
-  seededBuffers.clear();
-  connectionEpochs.clear();
+/** `forgetKept` for every satellite. */
+function forgetAllKept(): void {
+  remoteTerminals.forgetAll();
   deliverySupport.clear();
   lastConfirmed.clear();
 }
@@ -812,24 +629,11 @@ function disposeMirrorsEndedBySnapshot(satelliteId: string, previous: SatelliteS
     ...[...rows(previous?.agents), ...rows(previous?.quickAgents)].filter((row) => !listed.has(row.id)),
     ...rows(incoming.quickAgents).filter((row) => row.status === 'completed' || row.status === 'failed' || row.status === 'cancelled'),
   ];
-  for (const { id } of ended) if (typeof id === 'string') disposeEndedMirror(satelliteId, id);
+  for (const { id } of ended) if (typeof id === 'string') remoteTerminals.end(satelliteId, id);
 }
 
 /** Host answers to a shell reattach or close that mean the shell no longer exists for us. */
 const SHELL_GONE_CODES: ReadonlySet<unknown> = new Set(['session_not_found', 'session_exited', 'session_expired']);
-
-/** Shown in place of a terminal's history when its satellite can't send it. */
-const TERMINAL_UNAVAILABLE_NOTICE = '[Clubhouse: this terminal\'s earlier output is too large to load here. New output appears below, and its screen may be out of step until it next redraws.]\r\n';
-
-interface SatelliteBuffer {
-  data: string;
-  /** Satellite output seq the buffer includes; absent from older satellites. */
-  seq?: number;
-  cols?: number;
-  rows?: number;
-  /** The satellite can't send this terminal's state. */
-  unavailable?: boolean;
-}
 
 function headerInt(res: Pick<http.IncomingMessage, 'headers'>, name: string): number | undefined {
   const raw = res.headers[name];
@@ -892,110 +696,6 @@ function fetchSatelliteBuffer(sat: SatelliteConnectionInternal, agentId: string)
     appLog('core:annex-client', 'warn', 'Agent buffer request failed', { meta: { satelliteId: sat.id, fingerprint: sat.fingerprint, agentId, error: String(error) } });
     return null;
   });
-}
-
-/** What the chunks that arrived during a fetch add to a buffer that ends at `seq`. Notes how far the stream has come. */
-function unseenOutput(state: RemoteStreamState, during: Array<{ data: string; outputSeq?: number }>, seq: number): string {
-  let unseen = '';
-  state.satelliteSeq = seq;
-  for (const chunk of during) {
-    unseen += unseenPtySuffix(chunk.data, chunk.outputSeq, seq);
-    if (chunk.outputSeq !== undefined) state.satelliteSeq = Math.max(state.satelliteSeq, chunk.outputSeq);
-  }
-  return unseen;
-}
-
-/**
- * Replace the local cache with the satellite's buffer plus the live chunks
- * that arrived during the fetch and are not in it.
- *
- * Replacing rather than appending matters: chunks cached before or during
- * the fetch are already in the satellite's buffer, so feeding the buffer on
- * top would hold them twice (#2324).
- */
-async function seedFromSatellite(satelliteId: string, agentId: string): Promise<void> {
-  const key = `${satelliteId}:${agentId}`;
-  const sat = satellites.get(satelliteId);
-  // Can't reach satellite: serve whatever local cache we have, and seed on
-  // a later request once connected.
-  if (!sat || !canRequestSatellite(satelliteId)) return;
-
-  const state = remoteStream(key);
-  const epoch = connectionEpochs.get(satelliteId) ?? 0;
-  state.seeding = [];
-  let fetched: SatelliteBuffer | null = null;
-  try {
-    fetched = await fetchSatelliteBuffer(sat, agentId);
-  } catch (err) {
-    // telemetry-exempt: logged; the cache keeps serving the live stream
-    logFailure('core:annex-client', 'Agent buffer seed failed', err, { satelliteId, agentId });
-  }
-  const during = state.seeding ?? [];
-  state.seeding = null;
-  // Disconnected during the fetch: output may be missing from both the
-  // buffer and the cache, so seed again on a later request. A mirror
-  // disposed meanwhile must not come back.
-  if (remoteStreams.get(key) !== state || (connectionEpochs.get(satelliteId) ?? 0) !== epoch || seededBuffers.has(key)) return;
-  seededBuffers.add(key);
-  const bufferKey = remoteBufferKey(satelliteId, agentId);
-  if (fetched?.unavailable) {
-    // Live output still arrives, so the terminal works, but it can't look like the whole story.
-    headlessTerminal.reset(bufferKey, { windowsPty: satelliteWindowsPty(satelliteId) });
-    headlessTerminal.feedData(bufferKey, `${TERMINAL_UNAVAILABLE_NOTICE}${during.map((chunk) => chunk.data).join('')}`, state.seq);
-    return;
-  }
-  if (!fetched?.data) {
-    // Nothing to seed. An empty cache marks the agent seeded, so the next
-    // request does not fetch again.
-    headlessTerminal.ensure(bufferKey, { windowsPty: satelliteWindowsPty(satelliteId) });
-    return;
-  }
-
-  let replay = fetched.data;
-  if (fetched.seq !== undefined) {
-    replay += unseenOutput(state, during, fetched.seq);
-  }
-  // An older satellite's buffer has no seq. Chunks that arrived during the
-  // fetch are then most likely in it already; they are dropped, since a
-  // duplicated TUI frame stays on screen while a gap is redrawn over.
-  headlessTerminal.reset(bufferKey, {
-    ...(fetched.cols && fetched.rows && { cols: fetched.cols, rows: fetched.rows }),
-    windowsPty: satelliteWindowsPty(satelliteId),
-  });
-  headlessTerminal.feedData(bufferKey, replay, state.seq);
-}
-
-/**
- * The cached buffer for a remote agent, seeded from the satellite on first
- * access. Concurrent callers share one seed fetch.
- */
-async function getRemoteBufferSnapshot(satelliteId: string, agentId: string, retryStaleSeed = true): Promise<RemoteBufferSnapshot> {
-  const key = `${satelliteId}:${agentId}`;
-  const bufferKey = remoteBufferKey(satelliteId, agentId);
-  // A seeded key whose cache has gone is seeded again.
-  if (!seededBuffers.has(key) || !headlessTerminal.getSize(bufferKey)) {
-    let seed = seedsInFlight.get(key);
-    if (!seed) {
-      const started = { epoch: connectionEpochs.get(satelliteId) ?? 0, promise: Promise.resolve() };
-      seedsInFlight.set(key, started);
-      // Only its own entry: disposing the mirror may have let a newer seed start.
-      started.promise = seedFromSatellite(satelliteId, agentId).finally(() => {
-        if (seedsInFlight.get(key) === started) seedsInFlight.delete(key);
-      });
-      seed = started;
-    }
-    await seed.promise;
-    // A reconnecting view can join a seed from the old connection. That seed
-    // is discarded, so fetch once more, but don't loop if the peer keeps flapping.
-    if (seed.epoch !== (connectionEpochs.get(satelliteId) ?? 0) && canRequestSatellite(satelliteId)) {
-      appLog('core:annex-client', retryStaleSeed ? 'info' : 'warn', 'Agent buffer seed crossed a reconnect', {
-        meta: { satelliteId, agentId, retrying: retryStaleSeed },
-      });
-      if (retryStaleSeed) return getRemoteBufferSnapshot(satelliteId, agentId, false);
-    }
-  }
-  const snap = await headlessTerminal.snapshot(bufferKey);
-  return { data: snap?.data ?? '', seq: snap?.seq ?? remoteStreams.get(key)?.seq ?? endedSeqHighWater };
 }
 
 // ---------------------------------------------------------------------------
@@ -1068,8 +768,8 @@ function broadcastSatelliteEvent(satelliteId: string, type: string, payload: unk
 function snapshotAdmissionCurrent(sat: SatelliteConnectionInternal): boolean {
   const stream = sat.stream;
   return !!stream && stream.snapshotAccepted && satelliteStreamCurrent(sat, stream)
-    && (stream.via === 'reverse' || sat.ws?.readyState === WebSocket.OPEN)
-    && !sat.needsPairing && !sat.snapshotUnavailable
+    && (stream.via === 'reverse' || sat.link.socket?.readyState === WebSocket.OPEN)
+    && !sat.link.needsPairing && !sat.snapshotUnavailable
     && !!sat.snapshot && acceptsSnapshotVersion(sat.snapshot.protocolVersion, sat.snapshot.snapshotVersions) && !sat.snapshot.sessionPaused;
 }
 
@@ -1078,22 +778,14 @@ function toPublicConnection(s: SatelliteConnectionInternal): SatelliteConnection
   const liveStream = s.stream && s.stream.snapshotAccepted && satelliteStreamCurrent(s, s.stream);
   const state = liveStream ? 'connected' : s.state;
   return {
-    id: s.id,
+    ...pickFields(s, ['id', 'icon', 'color', 'fingerprint', 'host', 'mainPort', 'pairingPort', 'snapshot', 'lastError']),
     alias,
-    icon: s.icon,
-    color: s.color,
-    fingerprint: s.fingerprint,
     state,
-    host: s.host,
-    mainPort: s.mainPort,
-    pairingPort: s.pairingPort,
-    snapshot: s.snapshot,
-    connectionGeneration: connectionEpochs.get(s.id) ?? 0,
+    connectionGeneration: remoteTerminals.connection(s.id),
     ...(s.snapshotReceipt && snapshotAdmissionCurrent(s) && { snapshotReceipt: s.snapshotReceipt }),
     ...(s.snapshot && s.snapshotAt !== undefined && { snapshotAt: s.snapshotAt }),
-    lastError: s.lastError,
     ...(s.snapshotUnavailable && { snapshotUnavailable: true }),
-    ...(s.needsPairing && { needsPairing: true }),
+    ...(s.link.needsPairing && { needsPairing: true }),
     ...(state === 'connected' && annexControl.peerAgreedFeature(s.fingerprint, GROUP_CHANGE_EVENTS_FEATURE) && { groupChangeEvents: true }),
     ...(state === 'connected' && annexControl.peerAgreedFeature(s.fingerprint, IMPORT_CHANGE_EVENTS_FEATURE) && { importChangeEvents: true }),
     ...(s.problem && s.lastError && { problem: describeAnnexProblem(s.problem.code, alias, { ...s.problem, host: s.host }) }),
@@ -1122,7 +814,7 @@ function setState(
     const confirmed = lastConfirmed.get(sat.fingerprint.toLowerCase());
     if (confirmed !== undefined) annexPeers.recordLastSeen(sat.fingerprint, new Date(confirmed));
     if (sat.stream) retireSatelliteStream(sat);
-    else markRemoteBuffersForReseed(sat.id);
+    else remoteTerminals.disconnected(sat.id);
     satelliteEpochs.delete(sat.fingerprint);
     // Membership follows /ws; the separately authenticated control route owns its lifetime.
     networkChannel.closeFor(sat.fingerprint, 'out');
@@ -1141,44 +833,27 @@ function setState(
   });
   publishRemoteAgentEvent(sat.fingerprint, 'connection');
   broadcastSatellitesChanged();
-  if (prev !== 'connected' && state === 'connected') {
-    for (const listener of [...connectedListeners]) {
-      try {
-        listener(sat.fingerprint.toLowerCase());
-      } catch {
-        // telemetry-exempt: one listener failing must not stop the others
-      }
-    }
-  }
+  if (prev !== 'connected' && state === 'connected') connectedListeners.emitToCurrent(sat.fingerprint.toLowerCase());
   noteReachability();
 }
 
-const connectedListeners = new Set<(machine: string) => void>();
+const connectedListeners = listenerSet<[machine: string]>();
 
 /** Told each time a connection to a machine opens, with its lowercased fingerprint (#3064). */
-export function onSatelliteConnected(listener: (machine: string) => void): () => void {
-  connectedListeners.add(listener);
-  return () => { connectedListeners.delete(listener); };
-}
+export const onSatelliteConnected = connectedListeners.on;
 
-const snapshotListeners = new Set<(machine: string) => void>();
+const snapshotListeners = listenerSet<[machine: string]>();
 
 /** Told each time a machine's snapshot arrives (each connect, and after changes), with its lowercased fingerprint. */
-export function onSatelliteSnapshot(listener: (machine: string) => void): () => void {
-  snapshotListeners.add(listener);
-  return () => { snapshotListeners.delete(listener); };
-}
+export const onSatelliteSnapshot = snapshotListeners.on;
 
-const remoteHelperRoutingListeners = new Set<(machine: string, providers: Record<string, unknown>) => void>();
+const remoteHelperRoutingListeners = listenerSet<[machine: string, providers: Record<string, unknown>]>();
 
 /**
  * Told opportunistically when an existing remote helper-routing read returns
  * provider quota views (#4764). Never starts a probe or extra network call.
  */
-export function onRemoteHelperRoutingRead(listener: (machine: string, providers: Record<string, unknown>) => void): () => void {
-  remoteHelperRoutingListeners.add(listener);
-  return () => { remoteHelperRoutingListeners.delete(listener); };
-}
+export const onRemoteHelperRoutingRead = remoteHelperRoutingListeners.on;
 
 function satelliteFor(machine: string): SatelliteConnectionInternal | undefined {
   const fp = machine.toLowerCase();
@@ -1252,20 +927,12 @@ function satelliteUrl(sat: SatelliteConnectionInternal, urlPath: string, scheme:
  * Stops automatic reconnects. `pairing` and `mismatch` show the satellite as needing
  * pairing again; `clock` only waits for the person to retry.
  */
-function haltSatellite(sat: SatelliteConnectionInternal, kind: 'pairing' | 'mismatch' | 'clock', message: string, problem: AnnexProblemCode): void {
-  sat.connectionAttempt = undefined;
-  sat.halt = kind;
-  sat.needsPairing = kind !== 'clock';
+function haltSatellite(sat: SatelliteConnectionInternal, kind: LinkHalt, message: string, problem: AnnexProblemCode): void {
+  sat.link.haltFor(kind);
   abortSatelliteRequests(sat.fingerprint);
   retireSatelliteStream(sat);
   abortControllerReads(sat.fingerprint);
-  stopHeartbeat(sat);
-  clearReconnectTimer(sat);
-  if (sat.ws) {
-    const ws = sat.ws;
-    sat.ws = null;
-    try { ws.terminate(); } catch { /* telemetry-exempt: closing a socket that may be gone */ }
-  }
+  sat.link.stop('terminate');
   if (kind !== 'clock') networkChannel.closeFor(sat.fingerprint, 'out');
   annexControl.closeFor(sat.fingerprint, 'out');
   appLog('core:annex-client', 'warn', `Stopped reconnecting to ${sat.alias}: ${message}`, { meta: { fingerprint: sat.fingerprint } });
@@ -1330,20 +997,6 @@ function noteRestRefusal(sat: SatelliteConnectionInternal, status: number | unde
   try { code = (JSON.parse(text) as { error?: unknown }).error; } catch { /* telemetry-exempt: not JSON, so not a pairing refusal */ }
   const refusal = needsPairingRefusalFor(code);
   if (refusal) markNeedsPairing(sat, refusal);
-}
-
-function readSmallBody(res: http.IncomingMessage): Promise<string> {
-  return new Promise((resolve) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    res.on('data', (chunk: Buffer) => {
-      size += chunk.length;
-      if (size <= 16 * 1024) chunks.push(chunk);
-    });
-    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    res.on('error', () => resolve(''));
-    res.on('close', () => resolve(Buffer.concat(chunks).toString('utf8')));
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1411,17 +1064,14 @@ async function identifyService(service: RemoteService, signal: AbortSignal): Pro
 }
 
 async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<void> {
-  clearReconnectTimer(sat);
-  const attempt = Symbol('satellite connection');
-  sat.connectionAttempt = attempt;
+  const attempt = sat.link.begin();
   sat.snapshotUnavailable = false;
   const peer = annexPeers.getPeer(sat.fingerprint);
   if (!peer || annexPeers.peerNeedsPairing(peer)) {
     markNeedsPairing(sat, OLD_PAIRING);
     return;
   }
-  sat.needsPairing = false;
-  sat.halt = null;
+  sat.link.allowTries();
   if (peer.networkPending) {
     // A phone's introduction can arrive on only one computer. Probe membership
     // with the pinned certificate; never open a control socket until both agree.
@@ -1449,34 +1099,32 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
     // The pinned certificate is checked during the TLS handshake, before the upgrade request is written.
     const ws = new WebSocket(wsUrl, { ...tlsOptions, handshakeTimeout: 10_000, headers: { [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! } });
     ws.on('upgrade', (response) => {
-      if (sat.ws !== ws || sat.connectionAttempt !== attempt) return;
+      if (sat.link.socket !== ws || !sat.link.isCurrent(attempt)) return;
       if (expectedPin && response.headers?.[ANNEX_SERVER_HEADER] !== undefined) annexPeers.recordClientInfo(sat.fingerprint, expectedPin, parseAnnexClientHeader(response.headers?.[ANNEX_SERVER_HEADER]));
     });
 
-    sat.ws = ws;
+    sat.link.attach(ws);
 
     // The satellite answered the upgrade with an error. 401 needs_pairing / peer_not_paired is final.
     ws.on('unexpected-response', (req, res) => {
-      if (sat.ws !== ws) return;
-      sat.ws = null;
-      void readSmallBody(res).then((text) => {
+      if (sat.link.socket !== ws) return;
+      sat.link.release('gone');
+      void refusedUpgradeCode(res).then((code) => {
         try { req.destroy(); } catch { /* telemetry-exempt: closing a refused upgrade */ }
         try { ws.terminate(); } catch { /* telemetry-exempt: closing a refused upgrade */ }
         // Cleanup above belongs only to the refused socket. A later attempt (or
         // disconnect/stop) owns the record now, even when the record is reused.
-        if (satellites.get(sat.fingerprint) !== sat || sat.connectionAttempt !== attempt) return;
-        let code: unknown;
-        try { code = (JSON.parse(text) as { error?: unknown }).error; } catch { /* telemetry-exempt: a refusal without a JSON body is handled as a plain one */ }
+        if (satellites.get(sat.fingerprint) !== sat || !sat.link.isCurrent(attempt)) return;
         const refusal = needsPairingRefusalFor(code);
         if (refusal) { markNeedsPairing(sat, refusal); return; }
         const status = res.statusCode ?? 0;
         setState(sat, 'disconnected', `Unexpected server response: ${status}`, { code: classifyRefusal(status, code), status });
-        if (!sat.reconnectTimer) scheduleReconnect(sat);
+        if (!sat.link.retryWaiting) scheduleReconnect(sat);
       });
     });
 
     ws.on('open', () => {
-      if (sat.ws !== ws) return;
+      if (sat.link.socket !== ws) return;
       appLog('core:annex-client', 'info', 'Connected to satellite', {
         meta: { fingerprint: sat.fingerprint, host: sat.host, port: sat.mainPort },
       });
@@ -1501,19 +1149,15 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
     });
 
     ws.on('pong', () => {
-      if (sat.ws !== ws) return;
+      if (sat.link.socket !== ws) return;
       confirmConnectivity(sat);
-      const sentAt = pingSentAt.get(sat);
-      if (sentAt !== undefined) {
-        pingSentAt.delete(sat);
-        recordHeartbeatRtt(Date.now() - sentAt);
-      }
-      sat.heartbeat?.markAlive();
+      const roundTrip = sat.link.pong();
+      if (roundTrip !== undefined) recordHeartbeatRtt(roundTrip);
     });
 
     // A socket that's been replaced can still report while it closes, and none of that is about the new one.
     ws.on('message', (data) => {
-      if (sat.ws !== ws) return;
+      if (sat.link.socket !== ws) return;
       try {
         const msg = JSON.parse(data.toString());
         handleSatelliteMessage(sat, msg);
@@ -1525,24 +1169,22 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
     });
 
     ws.on('close', (code, reason) => {
-      if (sat.ws !== ws) return;
+      if (sat.link.socket !== ws) return;
       if (code !== 1000 && code !== 1001) annexLinkHealth.record(sat.fingerprint, 'events', 'out', 'error', 'connection closed');
-      sat.ws = null;
-      stopHeartbeat(sat);
+      sat.link.release('gone');
       // The satellite removed this pairing; reconnecting would only be refused.
       const refusal = needsPairingRefusalFor(reason?.toString());
       if (refusal) { markNeedsPairing(sat, refusal); return; }
       if (sat.state === 'connected') {
         setState(sat, 'disconnected', 'Connection closed');
-        if (!sat.reconnectTimer) scheduleReconnect(sat);
+        if (!sat.link.retryWaiting) scheduleReconnect(sat);
       }
     });
 
     ws.on('error', (err) => {
-      if (sat.ws !== ws) return;
-      stopHeartbeat(sat);
+      if (sat.link.socket !== ws) return;
       annexLinkHealth.record(sat.fingerprint, 'events', 'out', statusConnectedAt.has(ws) ? 'error' : classifyConnectionError(err) === 'timeout' ? 'handshake-timeout' : 'error', err);
-      if (haltForTlsError(sat, err)) { sat.ws = null; return; }
+      if (haltForTlsError(sat, err)) return;
       const errorText = (err && typeof err === 'object' && 'message' in err) ? String((err as Error).message) : String(err);
 
       // Downgrade to 'warn' after 3 consecutive reconnect attempts to reduce log noise
@@ -1550,10 +1192,10 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
       appLog('core:annex-client', level, 'WebSocket error', {
         meta: { code: classifyConnectionError(err), attempt: sat.reconnectAttempt },
       });
-      sat.ws = null;
+      sat.link.release('gone');
       const ownListener = classifyConnectionError(err) === 'cert-mismatch' && hitsOwnListener(sat);
       setState(sat, 'disconnected', errorText, ownListener ? { code: 'own-listener', port: sat.mainPort } : { code: classifyConnectionError(err) });
-      if (!sat.reconnectTimer) scheduleReconnect(sat);
+      if (!sat.link.retryWaiting) scheduleReconnect(sat);
     });
   };
 
@@ -1572,12 +1214,7 @@ const streamsWithSnapshot = new WeakSet<SatelliteStream>();
 function rejectSnapshotVersion(sat: SatelliteConnectionInternal, stream: SatelliteStream, remote: unknown): void {
   retireSatelliteStream(sat);
   setState(sat, 'disconnected', 'Incompatible Annex version', { code: snapshotVersionProblem(remote) });
-  if (stream.via === 'direct') {
-    const ws = stream.ws;
-    if (sat.ws === ws) sat.ws = null;
-    stopHeartbeat(sat);
-    ws?.terminate();
-  }
+  if (stream.via === 'direct' && sat.link.socket === stream.ws) sat.link.release('terminate');
 }
 
 function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<string, unknown>): void {
@@ -1652,9 +1289,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
         broadcastSatellitesChanged();
         broadcastSatelliteEvent(sat.id, 'snapshot', incoming);
         publishRemoteAgentEvent(sat.fingerprint, 'snapshot');
-        for (const listener of [...snapshotListeners]) {
-          try { listener(sat.fingerprint.toLowerCase()); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-        }
+        snapshotListeners.emitToCurrent(sat.fingerprint.toLowerCase());
         if (omitted) void fetchOmittedCanvases(sat);
         fetchSatelliteLeftOutIcons(sat);
       }
@@ -1690,13 +1325,11 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
     case 'error': {
       const shellError = msg.payload as { op?: unknown; sessionId?: unknown; message?: unknown } | undefined;
       if (shellError?.op === 'pty:reattach-shell' && typeof shellError.sessionId === 'string') {
-        const state = remoteStreams.get(`${sat.id}:${shellError.sessionId}`);
-        if (state?.reattaching) clearTimeout(state.reattaching.timer);
-        delete state?.reattaching;
+        remoteTerminals.cancelReattach(sat.id, shellError.sessionId);
       }
       if ((shellError?.op === 'pty:reattach-shell' || shellError?.op === 'pty:close')
         && typeof shellError.sessionId === 'string' && SHELL_GONE_CODES.has(shellError.message)) {
-        disposeEndedMirror(sat.id, shellError.sessionId);
+        remoteTerminals.end(sat.id, shellError.sessionId);
       }
       if ((msg.payload as { message?: unknown } | undefined)?.message === 'snapshot_failed') {
         sat.snapshotUnavailable = true;
@@ -1712,24 +1345,11 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
     case 'pty:reattach-shell:ack': {
       const shell = msg.payload as { sessionId?: unknown; buffer?: unknown; outputSeq?: unknown; cols?: unknown; rows?: unknown };
       if (typeof shell.sessionId === 'string' && typeof shell.buffer === 'string') {
-        const key = `${sat.id}:${shell.sessionId}`;
-        const state = remoteStream(key);
-        const bufferKey = remoteBufferKey(sat.id, shell.sessionId);
-        const during = state.reattaching?.chunks ?? [];
-        if (state.reattaching) clearTimeout(state.reattaching.timer);
-        delete state.reattaching;
-        let replay = shell.buffer;
-        if (typeof shell.outputSeq === 'number') {
-          replay += unseenOutput(state, during, shell.outputSeq);
-        } else state.satelliteSeq = undefined;
-        state.seq += shell.buffer.length;
-        state.seeding = null;
-        headlessTerminal.reset(bufferKey, {
+        remoteTerminals.finishReattach(sat.id, shell.sessionId, {
+          data: shell.buffer,
+          ...(typeof shell.outputSeq === 'number' && { seq: shell.outputSeq }),
           ...(typeof shell.cols === 'number' && typeof shell.rows === 'number' && { cols: shell.cols, rows: shell.rows }),
-          windowsPty: satelliteWindowsPty(sat.id),
         });
-        headlessTerminal.feedData(bufferKey, replay, state.seq);
-        seededBuffers.add(key);
       }
       broadcastSatelliteEvent(sat.id, type, msg.payload);
       break;
@@ -1754,7 +1374,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
       // An exit names an agent or shell; a close ack, the shell this computer closed.
       const ended = msg.payload as { agentId?: unknown; sessionId?: unknown } | undefined;
       const id = type === 'pty:exit' ? ended?.agentId : ended?.sessionId;
-      if (typeof id === 'string') disposeEndedMirror(sat.id, id);
+      if (typeof id === 'string') remoteTerminals.end(sat.id, id);
       break;
     }
 
@@ -1794,18 +1414,11 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
 
     case 'hook:event':
     case 'agent:status':
-    case 'structured:event': // satellites on versions before structured mode was removed
-    case 'agent:spawned':
     case 'agent:woken':
     case 'agent:completed':
-    case 'canvas:mutation:error':
     case 'permission:request':
-    case 'permission:response':
-    case 'theme:changed':
       broadcastSatelliteEvent(sat.id, type, msg.payload);
-      if (type === 'hook:event' || type === 'agent:status' || type === 'agent:woken' || type === 'agent:completed' || type === 'permission:request') {
-        publishRemoteAgentEvent(sat.fingerprint, type, msg.payload);
-      }
+      publishRemoteAgentEvent(sat.fingerprint, type, msg.payload);
       break;
 
     case 'canvas:state':
@@ -1821,7 +1434,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
       break;
 
     default:
-      // Forward any unknown message types
+      // Everything else, known or not, only goes on to the windows.
       broadcastSatelliteEvent(sat.id, type, msg.payload);
       break;
   }
@@ -1995,71 +1608,30 @@ async function fetchNewProjectCanvases(sat: SatelliteConnectionInternal, stream:
 }
 
 function startHeartbeat(sat: SatelliteConnectionInternal): void {
-  stopHeartbeat(sat);
-  const ws = sat.ws;
-  if (!ws) return;
-  sat.heartbeat = socketLiveness({
-    intervalMs: HEARTBEAT_INTERVAL_MS,
-    pongTimeoutMs: PONG_TIMEOUT_MS,
-    unref: false,
-    ping: () => {
-      // A cleared timer may already be queued when resume replaces its socket.
-      if (sat.ws !== ws) return;
-      if (ws.readyState !== WebSocket.OPEN) {
-        stopHeartbeat(sat);
-        return;
-      }
-      // Send ping
-      try {
-        pingSentAt.set(sat, Date.now());
-        ws.ping();
-      } catch { // telemetry-exempt: classified disconnect status reports the failed heartbeat
-        stopHeartbeat(sat);
-        setState(sat, 'disconnected', 'Heartbeat ping failed', { code: 'stopped-answering' });
-        scheduleReconnect(sat);
-        return;
-      }
-    },
-    onDead: () => {
-      if (sat.ws !== ws) return;
+  sat.link.startHeartbeat(HEARTBEAT_INTERVAL_MS, PONG_TIMEOUT_MS, (why) => {
+    if (why === 'no-pong') {
       appLog('core:annex-client', 'warn', 'Heartbeat pong timeout — closing connection', {
         meta: { fingerprint: sat.fingerprint },
         telemetry: { event: 'clubhouse.annex.heartbeat_timeout' },
       });
-      sat.ws = null;
-      try { ws.terminate(); } catch (err) { // telemetry-exempt: shutdown failure is logged below; reconnect still proceeds
-        logFailure('core:annex-client', 'Failed to terminate WebSocket on heartbeat timeout', err, { fingerprint: sat.fingerprint }, 'debug');
-      }
-      setState(sat, 'disconnected', 'Heartbeat timeout', { code: 'stopped-answering' });
-      stopHeartbeat(sat);
-      scheduleReconnect(sat);
-    },
+    }
+    sat.link.release('terminate');
+    setState(sat, 'disconnected', why === 'no-pong' ? 'Heartbeat timeout' : 'Heartbeat ping failed', { code: 'stopped-answering' });
+    scheduleReconnect(sat);
   });
-  sat.heartbeat.start();
-}
-
-function stopHeartbeat(sat: SatelliteConnectionInternal): void {
-  pingSentAt.delete(sat);
-  sat.heartbeat?.stop();
-  sat.heartbeat = null;
-}
-
-function clearReconnectTimer(sat: SatelliteConnectionInternal): void {
-  if (sat.reconnectTimer) clearTimeout(sat.reconnectTimer);
-  sat.reconnectTimer = null;
 }
 
 /** Explicit connection actions start a fresh retry and telemetry loop. */
 function resetReconnect(sat: SatelliteConnectionInternal): void {
-  clearReconnectTimer(sat);
+  sat.link.cancelRetry();
   sat.reconnectAttempt = 0;
   resetConnectLoop(sat.fingerprint);
 }
 
 function scheduleReconnect(sat: SatelliteConnectionInternal): void {
-  clearReconnectTimer(sat);
+  sat.link.cancelRetry();
   // Refused, or a certificate or clock problem: retrying the same way can't help.
-  if (sat.halt || sat.needsPairing) return;
+  if (sat.link.halt) return;
   // Stopped or forgotten: this record is no longer the satellite's.
   if (satellites.get(sat.fingerprint) !== sat) return;
 
@@ -2092,14 +1664,13 @@ function scheduleReconnect(sat: SatelliteConnectionInternal): void {
     meta: { fingerprint: sat.fingerprint, alias: sat.alias },
   });
 
-  sat.reconnectTimer = setTimeout(() => {
-    sat.reconnectTimer = null;
+  sat.link.retryAfter(delay, () => {
     if (sat.state === 'disconnected') {
       annexLinkHealth.record(sat.fingerprint, 'events', 'out', 'reconnect');
       useCandidate(sat, candidatesFor(sat));
       connectToSatellite(sat);
     }
-  }, delay);
+  });
 }
 
 /** Delay before trying a satellite's next address, after one fails. */
@@ -2131,22 +1702,16 @@ function useCandidate(sat: SatelliteConnectionInternal, candidates: ReachAddress
 /** A satellite connection record for a paired peer, not yet connected. */
 function newSatellite(peer: { fingerprint: string; alias: string; icon: string; color: string }, state: SatelliteState): SatelliteConnectionInternal {
   return {
+    ...pickFields(peer, ['alias', 'icon', 'color', 'fingerprint']),
     id: peer.fingerprint,
-    alias: peer.alias,
-    icon: peer.icon,
-    color: peer.color,
-    fingerprint: peer.fingerprint,
     state,
     host: '',
     mainPort: 0,
     pairingPort: 0,
     snapshot: null,
     lastError: null,
-    ws: null,
-    reconnectTimer: null,
+    link: new SatelliteLink(peer.fingerprint),
     reconnectAttempt: 0,
-    needsPairing: false,
-    heartbeat: null,
     discovered: null,
     candidateIndex: 0,
   };
@@ -2170,23 +1735,14 @@ function restorePairedSatellites(): void {
 }
 
 function disconnectSatellite(sat: SatelliteConnectionInternal): void {
-  sat.connectionAttempt = undefined;
   abortSatelliteRequests(sat.fingerprint);
   retireSatelliteStream(sat);
   abortControllerReads(sat.fingerprint);
   appLog('core:annex-client', 'info', 'Disconnecting satellite', {
     meta: { fingerprint: sat.fingerprint, alias: sat.alias, previousState: sat.state },
   });
-  stopHeartbeat(sat);
   annexControl.closeFor(sat.fingerprint, 'out');
-  clearReconnectTimer(sat);
-  if (sat.ws) {
-    const ws = sat.ws;
-    sat.ws = null;
-    try { ws.close(); } catch (err) {
-      logFailure('core:annex-client', 'Failed to close WebSocket during disconnect', err, { fingerprint: sat.fingerprint }, 'debug');
-    }
-  }
+  sat.link.stop('close');
   setState(sat, 'disconnected');
 }
 
@@ -2236,10 +1792,7 @@ function startDiscovery(): void {
       const peerRecord = annexPeers.getPeer(fingerprint);
       if (peerRecord && (annexPeers.controlledFromHere(peerRecord) || !peerRecord.role)) {
         // Remove from discovered if it was there
-        if (discoveredServices.has(fingerprint)) {
-          discoveredServices.delete(fingerprint);
-          broadcastDiscoveredChanged();
-        }
+        if (discoveredServices.delete(fingerprint)) broadcastDiscoveredChanged();
 
         // Skip if we already have this satellite
         if (satellites.has(fingerprint)) {
@@ -2262,20 +1815,17 @@ function startDiscovery(): void {
             sat.discoveredTried = true;
           }
           // After a certificate mismatch, a newly announced address gets one more try, through the same pin.
-          const halted = sat.halt || sat.needsPairing;
+          const { halt } = sat.link;
           // A satellite waiting to be found (Retry before discovery saw it) connects now too.
           const waiting = sat.state === 'disconnected' || sat.state === 'discovering';
           // Repeated announcements of the same endpoint must honor its pending backoff.
-          if (waiting && (!sat.reconnectTimer || hostChanged) && (!halted || (sat.halt === 'mismatch' && hostChanged)) && sat.host && sat.mainPort) {
+          if (waiting && (!sat.link.retryWaiting || hostChanged) && (!halt || (halt === 'mismatch' && hostChanged)) && sat.host && sat.mainPort) {
             connectToSatellite(sat);
           }
           return;
         }
 
-        const peer = annexPeers.getPeer(fingerprint);
-        if (!peer) return;
-
-        const sat = newSatellite(peer, 'discovering');
+        const sat = newSatellite(peerRecord, 'discovering');
         sat.host = host;
         sat.mainPort = mainPort;
         sat.pairingPort = pairingPort;
@@ -2290,7 +1840,7 @@ function startDiscovery(): void {
         broadcastSatellitesChanged();
 
         appLog('core:annex-client', 'info', 'Discovered paired satellite', {
-          meta: { fingerprint, alias: peer.alias, host, port: mainPort },
+          meta: { fingerprint, alias: peerRecord.alias, host, port: mainPort },
         });
 
         // Auto-connect over pinned mTLS
@@ -2301,31 +1851,17 @@ function startDiscovery(): void {
       }
 
       // Unpaired peer — track as discovered service
-      if (!discoveredServices.has(fingerprint)) {
-        discoveredServices.set(fingerprint, {
-          fingerprint,
-          alias: identity.alias,
-          icon: identity.icon,
-          color: identity.color,
-          host,
-          mainPort,
-          pairingPort,
-          publicKey: identity.publicKey,
-        });
+      const existing = discoveredServices.get(fingerprint);
+      if (!existing) {
+        discoveredServices.set(fingerprint, { ...identity, host, mainPort, pairingPort });
         broadcastDiscoveredChanged();
 
         appLog('core:annex-client', 'info', 'Discovered unpaired service', {
           meta: { fingerprint, alias: identity.alias, host, port: mainPort },
         });
-      } else {
-        // Update host/port if changed
-        const existing = discoveredServices.get(fingerprint)!;
-        if (host !== existing.host || mainPort !== existing.mainPort) {
-          existing.host = host;
-          existing.mainPort = mainPort;
-          existing.pairingPort = pairingPort;
-          broadcastDiscoveredChanged();
-        }
+      } else if (host !== existing.host || mainPort !== existing.mainPort) {
+        Object.assign(existing, { host, mainPort, pairingPort });
+        broadcastDiscoveredChanged();
       }
     });
 
@@ -2356,8 +1892,8 @@ function stopDiscovery(): void {
 /** Physical event sockets only; reverse streams belong to the control link. */
 export function getLiveStatusLinks(includeAddresses = false): AnnexLiveLink[] {
   return [...satellites.values()].flatMap((sat): AnnexLiveLink[] => {
-    const status = sat.ws && statusConnectedAt.get(sat.ws);
-    if (!sat.ws || sat.ws.readyState !== WebSocket.OPEN || !status) return [];
+    const status = sat.link.socket && statusConnectedAt.get(sat.link.socket);
+    if (!sat.link.socket || sat.link.socket.readyState !== WebSocket.OPEN || !status) return [];
     return [{ id: `${annexLinkId(sat.fingerprint, 'events', 'out')}:${status.epoch}`, healthId: annexLinkId(sat.fingerprint, 'events', 'out'), peerId: sat.fingerprint,
       ...(includeAddresses && { endpoint: { host: sat.host, port: sat.mainPort } }),
       channel: 'events' as const, direction: 'out' as const, transport: annexTransport(sat.host), connectedAt: status.connectedAt,
@@ -2466,7 +2002,7 @@ export async function setSatelliteHost(fingerprint: string, input: string): Prom
   if (!port) {
     return { ok: false, error: "This computer hasn't reached it yet, so add its port too, such as studio.local:9443. Its Annex settings show the port." };
   }
-  if (annexPeers.peerNeedsPairing(peer) || peer.networkPending || (sat?.needsPairing && sat.halt !== 'mismatch') || !peer.tlsCertificatePem || !peer.tlsCertificateFingerprint) {
+  if (annexPeers.peerNeedsPairing(peer) || peer.networkPending || sat?.link.halt === 'pairing' || !peer.tlsCertificatePem || !peer.tlsCertificateFingerprint) {
     return { ok: false, error: `Pair with ${peer.alias || 'that computer'} again first. Its address can be changed once it's paired.` };
   }
   const others = annexPeers.listPeers()
@@ -2502,8 +2038,8 @@ export async function setSatelliteHost(fingerprint: string, input: string): Prom
   const current = satellites.get(fingerprint);
   if (!current) { connect(fingerprint); broadcastSatellitesChanged(); return { ok: true }; }
   // Checked to show the pinned certificate, so a stop for "showed a different certificate" can lift.
-  if (current.halt === 'mismatch') { current.halt = null; current.needsPairing = false; current.mismatches = 0; current.ownListenerHits = 0; }
-  if ((current.state === 'disconnected' || current.state === 'discovering') && !current.needsPairing) {
+  if (current.link.halt === 'mismatch') { current.link.allowTries(); current.mismatches = 0; current.ownListenerHits = 0; }
+  if ((current.state === 'disconnected' || current.state === 'discovering') && !current.link.needsPairing) {
     // Try what was typed now: it's the first candidate unless discovery has an address.
     const candidates = candidatesFor(current);
     const index = candidates.findIndex((a) => a.source === 'typed');
@@ -2546,7 +2082,7 @@ export function forgetSatellite(fingerprint: string): void {
     disconnectSatellite(sat);
     satellites.delete(fingerprint);
   }
-  disposeMirrors(fingerprint);
+  forgetKept(fingerprint);
   annexPeers.removePeer(fingerprint);
   networkChannel.closeFor(fingerprint);
   annexControl.closeFor(fingerprint, 'both', true);
@@ -2563,8 +2099,7 @@ export function retry(fingerprint: string): void {
   if (!sat) { connect(fingerprint); return; }
   if (sat.state === 'disconnected') {
     resetReconnect(sat);
-    sat.needsPairing = false;
-    sat.halt = null;
+    sat.link.allowTries();
     if (sat.host && sat.mainPort) connectToSatellite(sat);
   }
 }
@@ -2577,11 +2112,7 @@ export function sendToSatellite(fingerprint: string, message: Record<string, unk
   if (message.type === 'pty:reattach-shell') {
     const sessionId = (message.payload as { sessionId?: unknown } | undefined)?.sessionId;
     if (typeof sessionId === 'string') {
-      const state = remoteStream(`${fingerprint}:${sessionId}`);
-      if (state.reattaching) clearTimeout(state.reattaching.timer);
-      const timer = setTimeout(() => { if (state.reattaching?.timer === timer) delete state.reattaching; }, 20_000);
-      timer.unref();
-      state.reattaching = { chunks: [], timer };
+      remoteTerminals.startReattach(fingerprint, sessionId);
     }
   }
   const action = message.type === 'agent:spawn' ? 'spawn' : message.type === 'agent:wake' ? 'wake' : undefined;
@@ -2600,7 +2131,7 @@ function sendToSatelliteNow(fingerprint: string, message: Record<string, unknown
     return { sent: false, error: 'not_connected' };
   }
   try {
-    if (sat.ws?.readyState === WebSocket.OPEN) sat.ws.send(JSON.stringify(message));
+    if (sat.link.socket?.readyState === WebSocket.OPEN) sat.link.socket.send(JSON.stringify(message));
     else {
       const stream = sat.stream;
       if (!stream || stream.via !== 'reverse' || !satelliteStreamCurrent(sat, stream)) return { sent: false, error: 'not_connected' };
@@ -2631,7 +2162,7 @@ function isReverseClientFrame(message: Record<string, unknown>): message is Reco
  * temporarily unreachable.
  */
 export async function requestPtyBuffer(fingerprint: string, agentId: string): Promise<string> {
-  return (await getRemoteBufferSnapshot(fingerprint, agentId)).data;
+  return (await remoteTerminals.snapshot(fingerprint, agentId)).data;
 }
 
 /**
@@ -2639,7 +2170,7 @@ export async function requestPtyBuffer(fingerprint: string, agentId: string): Pr
  * forwarded `pty:data` events (#2324).
  */
 export function requestPtyBufferSnapshot(fingerprint: string, agentId: string): Promise<RemoteBufferSnapshot> {
-  return getRemoteBufferSnapshot(fingerprint, agentId);
+  return remoteTerminals.snapshot(fingerprint, agentId);
 }
 
 /**
@@ -2815,7 +2346,7 @@ function captureTransport(host: string): SatelliteRequestLease | undefined {
   const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
   const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
   return via && { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
-    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
+    connectionEpoch: satellite ? remoteTerminals.connection(satellite.id) : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
 }
 function currentTransport(host: string, retired: string): SatelliteRequestLease {
   const lease = captureTransport(host);
@@ -2905,7 +2436,7 @@ type SatelliteRequest = annexControl.ControlRequestInput & {
 
 function updateRecoveryDirectReady(sat: SatelliteConnectionInternal | undefined): sat is SatelliteConnectionInternal {
   const peer = sat && annexPeers.getPeer(sat.fingerprint);
-  return !!sat && !!peer && !annexPeers.peerNeedsPairing(peer) && !sat.needsPairing && controllerReadsRunning && (sat.state === 'connected'
+  return !!sat && !!peer && !annexPeers.peerNeedsPairing(peer) && !sat.link.needsPairing && controllerReadsRunning && (sat.state === 'connected'
     || ((sat.state === 'disconnected' || sat.state === 'connecting') && ['incompatible', 'incompatible-local', 'incompatible-remote'].includes(sat.problem?.code ?? '')));
 }
 
@@ -2934,7 +2465,7 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
     ...(recoveryDirect && route.via === 'direct' && { updateRecovery: { host: sat.host, port: sat.mainPort } }),
     fingerprint: key, via: route.via, trust: controllerReadTrust(key),
     linkEpoch: annexControl.getAcceptedLinkEpoch(key), satellite: sat,
-    connectionEpoch: sat ? connectionEpochs.get(sat.id) ?? 0 : 0, controller: new AbortController(),
+    connectionEpoch: sat ? remoteTerminals.connection(sat.id) : 0, controller: new AbortController(),
   };
   const signal = input.signal ? AbortSignal.any([input.signal, lease.controller.signal]) : lease.controller.signal;
   const requestId = randomUUID();
@@ -3070,7 +2601,7 @@ function deliveryConnection(machine: string): string {
   const sat = satelliteFor(machine);
   const key = sat?.fingerprint ?? machine.toLowerCase();
   return JSON.stringify([
-    controllerReadTrust(key) ?? null, sat ? connectionEpochs.get(sat.id) ?? 0 : 0,
+    controllerReadTrust(key) ?? null, sat ? remoteTerminals.connection(sat.id) : 0,
     directSatelliteReady(key) ? 'direct' : annexControl.getAcceptedLinkEpoch(key),
   ]);
 }
@@ -3247,15 +2778,15 @@ function captureDetailsRead(sat: SatelliteConnectionInternal): (() => boolean) |
   const fingerprint = sat.fingerprint;
   const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
   if (!via) return undefined;
-  const epoch = connectionEpochs.get(sat.id) ?? 0, stream = sat.stream, ws = sat.ws;
+  const epoch = remoteTerminals.connection(sat.id), stream = sat.stream, ws = sat.link.socket;
   const trust = controllerReadTrust(fingerprint), peer = annexPeers.getPeer(fingerprint);
   const role = peer?.role, kind = peer?.kind, pending = peer?.networkPending;
   const observation = via === 'reverse' ? getControllerReadObservation(fingerprint) : undefined;
   const linkEpoch = via === 'reverse' ? annexControl.getAcceptedLinkEpoch(fingerprint) : undefined;
   return () => {
     const now = annexPeers.getPeer(fingerprint);
-    if (satelliteFor(fingerprint) !== sat || sat.stream !== stream || sat.ws !== ws || sat.needsPairing
-      || (connectionEpochs.get(sat.id) ?? 0) !== epoch || controllerReadTrust(fingerprint) !== trust
+    if (satelliteFor(fingerprint) !== sat || sat.stream !== stream || sat.link.socket !== ws || sat.link.needsPairing
+      || remoteTerminals.connection(sat.id) !== epoch || controllerReadTrust(fingerprint) !== trust
       || now?.role !== role || now?.kind !== kind || now?.networkPending !== pending) return false;
     if (via === 'direct') return sat.state === 'connected';
     const current = getControllerReadObservation(fingerprint);
@@ -3291,10 +2822,6 @@ const agentRead = async <T>(machine: string, agentId: string, resource: string, 
   const connection = captureConnection(machine);
   return connection ? checkedRead(connection, () => `/api/v1/agents/${encodeURIComponent(agentId)}/${resource}`, maxResponseBytes, answerIf(accept)) : { status: 'offline' };
 };
-
-export const requestAgentSettings = (machine: string, agentId: string): Promise<ControllerReadResult<RemoteAgentSettings>> => (
-  agentRead(machine, agentId, 'settings-details', REMOTE_SETTINGS_MAX_BYTES, (body) => isRemoteAgentSettings(body, agentId))
-);
 
 export async function requestAgentChanges(machine: string, agentId: string, query: unknown): Promise<ControllerReadResult<RemoteAgentChanges>> {
   if (!isRemoteChangesQuery(query)) return { status: 'error' };
@@ -3462,7 +2989,7 @@ export function remoteVoicePeerState(machine: string): 'connected' | 'offline' |
   const key = machine.toLowerCase();
   const sat = satelliteFor(key);
   const peer = annexPeers.getPeer(sat?.fingerprint ?? key);
-  if (!peer || annexPeers.peerNeedsPairing(peer) || sat?.needsPairing) return 'unpaired';
+  if (!peer || annexPeers.peerNeedsPairing(peer) || sat?.link.needsPairing) return 'unpaired';
   return sat?.state === 'connected' || reverseControllerReadReady(key) ? 'connected' : 'offline';
 }
 
@@ -3650,14 +3177,8 @@ export async function requestMobileRead(fingerprint: string, resource: string, i
   if (resource === 'helper-routing' && response.body && typeof response.body === 'object' && !Array.isArray(response.body)) {
     const providers = (response.body as { providers?: unknown }).providers;
     if (providers && typeof providers === 'object' && !Array.isArray(providers)) {
-      const fp = (satelliteFor(fingerprint)?.fingerprint ?? fingerprint).toLowerCase();
-      for (const listener of [...remoteHelperRoutingListeners]) {
-        try {
-          listener(fp, providers as Record<string, unknown>);
-        } catch {
-          // telemetry-exempt: an observer failure must never break the helper-routing read
-        }
-      }
+      // An observer that fails never breaks the read.
+      remoteHelperRoutingListeners.emitToCurrent((satelliteFor(fingerprint)?.fingerprint ?? fingerprint).toLowerCase(), providers as Record<string, unknown>);
     }
   }
   return response.body;
@@ -3851,7 +3372,6 @@ export const {
 } = agentParityCalls(satelliteHttpsRequest);
 export const {
   requestProjectClubhouseFiles, requestProjectWriteLaunchWrapper, requestProjectWriteMcpCatalog, requestProjectWriteDefaultMcps, requestProjectReset,
-  requestProjectImportRetireReview, requestProjectImportRetire,
 } = projectParityCalls(satelliteHttpsRequest);
 export const {
   requestAppLoggingSettings, requestSaveAppLoggingSettings, requestAppLoggingNamespaces, requestAppTheme, requestSaveAppTheme,
@@ -3862,261 +3382,11 @@ export const {
 export const {
   requestAppTelemetryStatus, requestAppTelemetrySaveAzure, requestAppTelemetryClearAzure, requestAppTelemetrySaveOtlp, requestAppTelemetryClearOtlp,
 } = telemetryParityCalls(satelliteHttpsRequest);
-export const {
-  requestGroupParityAddMember, requestGroupParityExcludeMember, requestGroupParityConfirmUnlinkedMembers, requestGroupParitySetAutomaticMembership,
-  requestGroupParityCreateHosts, requestGroupParityCreateOnHost,
-} = groupParityCalls(satelliteHttpsRequest);
 export type { RemoteLaunchWrapperWriteResult };
 
-export interface PairResultForUi { success: boolean; error?: string; alias?: string; fingerprint?: string }
-
-/** Certificates read from discovered services, waiting for the person to compare and enter a PIN. */
-const probedCertificates = new Map<string, annexTls.PinnedCertificate & { host: string; port: number }>();
-
-/**
- * Reads the certificate a discovered service shows, so the person can compare
- * its code with the one in that computer's Annex settings before sending a PIN.
- */
-export async function probeService(fingerprint: string): Promise<{ success: boolean; certFingerprint?: string; error?: string }> {
-  // A discovered service, or a satellite that needs pairing again at its last announced address.
-  const discovered = discoveredServices.get(fingerprint);
-  const known = satellites.get(fingerprint);
-  const host = discovered?.host || known?.host;
-  const port = discovered?.mainPort || known?.mainPort;
-  if (!discovered && !known) return { success: false, error: 'Service not found. It may have gone offline.' };
-  if (!host || !port) return { success: false, error: "That computer hasn't been found on the network yet. Paste its pairing link instead." };
-  try {
-    const cert = await annexTls.probePeerCertificate(host, port);
-    probedCertificates.set(fingerprint, { ...cert, host, port });
-    return { success: true, certFingerprint: cert.fingerprint };
-  } catch (err) { // telemetry-exempt: shown to the person pairing
-    return { success: false, error: pairingReachError(err, discovered?.alias || known?.alias || '', host) };
-  }
-}
-
-/**
- * Pair with a discovered service, after `probeService` and the person confirming
- * the certificate code matches. The PIN only ever goes to that certificate.
- */
-export function pairWithService(fingerprint: string, pin: string): Promise<PairResultForUi> {
-  return pairFlow(() => pairWithServiceImpl(fingerprint, pin), (r) => (r.success ? 'ok' : pairResultFor(r.error)));
-}
-
-async function pairWithServiceImpl(fingerprint: string, pin: string): Promise<PairResultForUi> {
-  const probed = probedCertificates.get(fingerprint);
-  if (!probed) return { success: false, error: "Check the computer's certificate code first." };
-  const pairingPort = discoveredServices.get(fingerprint)?.pairingPort ?? satellites.get(fingerprint)?.pairingPort ?? 0;
-  return pairOverTls({
-    host: probed.host,
-    port: probed.port,
-    pinned: { certPem: probed.certPem, fingerprint: probed.fingerprint },
-    expectedFingerprint: fingerprint,
-    pairingPort,
-    pin,
-    alias: discoveredServices.get(fingerprint)?.alias ?? satellites.get(fingerprint)?.alias,
-  });
-}
-
-/**
- * Pair using another computer's pairing link (the one its Annex settings show
- * as a QR code). The link names the certificate, so nothing needs comparing by
- * eye: an address showing any other certificate is never sent the PIN.
- */
-export function pairWithLink(link: string, addressOverride?: string): Promise<PairResultForUi> {
-  return pairFlow(() => pairWithLinkImpl(link, addressOverride), (r) => (r.success ? 'ok' : pairResultFor(r.error)));
-}
-
-async function pairWithLinkImpl(link: string, addressOverride?: string): Promise<PairResultForUi> {
-  const parts = parsePairingUrl(link);
-  if (!parts) return { success: false, error: "That isn't a Clubhouse pairing link. Copy it from the other computer's Annex settings." };
-  const override = addressOverride?.trim() ? parseTypedHost(addressOverride) : undefined;
-  if (override === null) return { success: false, error: 'Enter a host name or IP address, optionally followed by a TLS port, such as 127.0.0.1:7443.' };
-  const hosts = override ? [override.host] : parts.hosts;
-  const port = override?.port ?? parts.port;
-  return pairWithExpectedCertificate({
-    hosts, port, certFingerprint: parts.certFingerprint, pin: parts.pin, alias: parts.name,
-    expectedFingerprint: parts.fingerprint, linkHosts: parts.hosts, linkPort: parts.port,
-    mismatchError: 'The computer at that address is not the one in the link.',
-  });
-}
-
-/** Pair without a link, trusting only the certificate fingerprint supplied out of band. */
-export function pairWithEndpoint(address: string, pin: string, certificateFingerprint: string): Promise<PairResultForUi> {
-  return pairFlow(async () => {
-    const endpoint = parseTypedHost(address);
-    if (!endpoint?.port) return { success: false, error: 'Enter a host name or IP address and its main TLS port, such as 127.0.0.1:7443.' };
-    const certFingerprint = normalizeCertFingerprint(certificateFingerprint);
-    if (!certFingerprint) return { success: false, error: "Enter the full certificate fingerprint from the other computer's Pairing link section, not its short certificate code." };
-    if (!/^\d{6}$/.test(pin)) return { success: false, error: 'Enter the six-digit one-time code shown on the other computer.' };
-    return pairWithExpectedCertificate({
-      hosts: [endpoint.host], port: endpoint.port, certFingerprint, pin,
-      mismatchError: "The certificate at that address doesn't match the fingerprint you entered. The one-time code was not sent. Check the fingerprint and address.",
-    });
-  }, (r) => (r.success ? 'ok' : pairResultFor(r.error)));
-}
-
-async function pairWithExpectedCertificate(target: {
-  hosts: string[];
-  port: number;
-  certFingerprint: string;
-  pin: string;
-  alias?: string;
-  expectedFingerprint?: string;
-  linkHosts?: string[];
-  linkPort?: number;
-  mismatchError: string;
-}): Promise<PairResultForUi> {
-  let lastError = 'Could not reach that computer at any of its addresses.';
-  for (const host of target.hosts) {
-    let cert: annexTls.PinnedCertificate;
-    try {
-      cert = await annexTls.probePeerCertificate(host, target.port);
-    } catch (err) { // telemetry-exempt: the next address is tried, and the last error is shown
-      lastError = pairingReachError(err, target.alias ?? '', host);
-      continue;
-    }
-    if (!annexTls.sameCertificateFingerprint(cert.fingerprint, target.certFingerprint)) {
-      appLog('core:annex-client', 'warn', 'Pairing address showed a different certificate; not sending the PIN', { meta: { host, port: target.port } });
-      lastError = target.mismatchError;
-      continue;
-    }
-    return pairOverTls({ ...target, host, pinned: cert, pairingPort: 0 });
-  }
-  return { success: false, error: lastError };
-}
-
-/** A failure to reach a computer while pairing, as what happened and what to do. */
-function pairingReachError(err: unknown, alias: string, host: string): string {
-  return annexProblemText(describeAnnexProblem(classifyConnectionError(err), alias, { pairing: true, host }));
-}
-
-/** Plain messages for a satellite's pairing refusals that don't carry their own. */
-function pairErrorMessage(status: number, body: { error?: string; message?: string }): string {
-  if (typeof body.message === 'string' && body.message) return body.message;
-  if (status === 404) return 'That computer needs a newer version of Clubhouse to pair. Update it, then pair again.';
-  if (body.error === 'invalid_pin') return "That code doesn't match. Check the code on the other computer and try again.";
-  if (body.error === 'rate_limited') return 'Too many attempts. Wait a moment and try again.';
-  return body.error || `Pairing failed (HTTP ${status})`;
-}
-
-async function pairOverTls(target: {
-  host: string;
-  port: number;
-  pinned: annexTls.PinnedCertificate;
-  expectedFingerprint?: string;
-  pairingPort: number;
-  pin: string;
-  /** The name it's known by so far, for messages. */
-  alias?: string;
-  /** Every host its pairing link lists, remembered as other ways to reach it (#3058). */
-  linkHosts?: string[];
-  linkPort?: number;
-}): Promise<PairResultForUi> {
-  const localIdentity = annexIdentity.getOrCreateIdentity();
-  if (target.expectedFingerprint?.toLowerCase() === localIdentity.fingerprint.toLowerCase()) {
-    return { success: false, error: "That's this computer." };
-  }
-  const localSettings = annexSettings.getSettings();
-  // Checked before the other computer hears of this one. Without a fingerprint, a saved device is known by its
-  // certificate; one that isn't counts as new.
-  const knownAs = target.expectedFingerprint
-    ?? annexPeers.listPeers().find((p) => annexTls.sameCertificateFingerprint(p.tlsCertificateFingerprint, target.pinned.fingerprint))?.fingerprint ?? '';
-  if (annexSettings.networkEnabled(localSettings) && membership.refusesNewMember(knownAs)) {
-    return { success: false, error: 'This computer was removed from its network. Choose Leave network in Settings > Annex Network, then pair again.' };
-  }
-  let res: { status: number; body: string };
-  try {
-    const tlsOptions = annexTls.createPinnedTlsClientOptions(localIdentity, target.pinned);
-    res = await pinnedJsonPost(target.host, target.port, '/pair', tlsOptions, {
-      pin: target.pin,
-      publicKey: localIdentity.publicKey,
-      alias: localSettings.alias,
-      icon: localSettings.icon,
-      color: localSettings.color,
-      certBinding: annexTls.signCertBinding(localIdentity),
-      // Ask to join as an Annex Network member (#3061); a satellite with it on agrees.
-      ...(annexSettings.networkEnabled(localSettings) && { network: 1 }),
-      // This machine's pairing into its network, if it has one, so it keeps it (#3107).
-      ...(annexSettings.networkEnabled(localSettings) && membership.ownPairing() && { selfPairing: membership.ownPairing() }),
-    });
-  } catch (err) { // telemetry-exempt: shown to the person pairing; the pair flow records the result
-    return { success: false, error: pairingReachError(err, target.alias ?? '', target.host) };
-  }
-
-  let body: Record<string, unknown> = {};
-  try { body = JSON.parse(res.body) as Record<string, unknown>; } catch { /* telemetry-exempt: the status still says what happened */ }
-  if (res.status !== 200) {
-    return { success: false, error: pairErrorMessage(res.status, body as { error?: string; message?: string }) };
-  }
-
-  // Believe nothing in the answer that doesn't check out against what we pinned.
-  const fingerprint = typeof body.fingerprint === 'string' ? body.fingerprint.toLowerCase() : '';
-  const publicKey = typeof body.publicKey === 'string' ? body.publicKey : '';
-  if (!fingerprint || !publicKey || annexIdentity.computeFingerprint(publicKey) !== fingerprint
-    || (target.expectedFingerprint && fingerprint !== target.expectedFingerprint.toLowerCase())) {
-    return { success: false, error: "That computer's answer didn't match its identity. Nothing was saved." };
-  }
-  if (fingerprint === localIdentity.fingerprint.toLowerCase()) return { success: false, error: "That's this computer." };
-  if (typeof body.tlsCertificateFingerprint === 'string'
-    && !annexTls.sameCertificateFingerprint(body.tlsCertificateFingerprint, target.pinned.fingerprint)) {
-    return { success: false, error: "That computer's answer didn't match its certificate. Nothing was saved." };
-  }
-
-  const alias = typeof body.alias === 'string' && body.alias ? body.alias : 'Clubhouse';
-  const icon = typeof body.icon === 'string' && body.icon ? body.icon : 'computer';
-  const color = typeof body.color === 'string' && body.color ? body.color : 'indigo';
-  // As a member: the server's pairing into the network, never a stamp of this machine's own (#3107).
-  const joined = body.network === 1 && annexSettings.networkEnabled(localSettings);
-  // Again now: the removal may have arrived meanwhile. The other computer has saved this one by then.
-  if (joined && membership.refusesNewMember(fingerprint)) {
-    return { success: false, error: `This computer was removed from its network, so nothing was saved here. Remove this computer on ${alias}, choose Leave network here in Settings > Annex Network, then pair again.` };
-  }
-  const theirPairing = joined ? membership.readPairing(body.serverPairing) : undefined;
-  // A removal of it here ended that one: this machine makes its new one, which it learns from this machine's view.
-  const serverPairing = theirPairing && membership.pairingForJoiner(fingerprint, theirPairing);
-  const myPairing = joined ? membership.readPairing(body.pairing) : undefined;
-  // The address used, when it isn't one the link lists (an override, or pairing without a link),
-  // is this machine's own route there: never shared with other members (#3608).
-  const ownRoute = !(target.linkHosts ?? []).some((host) => host.toLowerCase() === target.host.toLowerCase());
-  const stored = annexPeers.getPeer(fingerprint);
-  // Saved routes carry over only to the same identity with the same pinned certificate: nothing in a
-  // pairing answer proves a new certificate belongs to it, so a changed one holds them back instead.
-  const certContinuity = !!stored?.tlsCertificateFingerprint
-    && annexTls.sameCertificateFingerprint(stored.tlsCertificateFingerprint, target.pinned.fingerprint);
-  annexPeers.addPeer(freshSavedPairing(annexPeers.withSavedRoutes(stored, {
-    fingerprint,
-    publicKey,
-    alias,
-    icon,
-    color,
-    pairedAt: serverPairing?.joinedAt ?? new Date().toISOString(),
-    ...(serverPairing && { pairingId: serverPairing.id }),
-    lastSeen: new Date().toISOString(),
-    // We paired with them, so they're our satellite; as network members each controls the other.
-    role: body.network === 1 && annexSettings.networkEnabled(localSettings) ? 'member' : 'satellite',
-    ...(body.network === 1 && annexSettings.networkEnabled(localSettings) && { kind: 'desktop' as const, addedBy: localIdentity.fingerprint }),
-    tlsCertificateFingerprint: target.pinned.fingerprint,
-    tlsCertificatePem: target.pinned.certPem,
-    knownHosts: rememberHost(target.linkHosts, target.host),
-    hostPorts: {
-      ...Object.fromEntries((target.linkHosts ?? []).map((host) => [host.toLowerCase(), target.linkPort ?? target.port])),
-      [target.host.toLowerCase()]: target.port,
-    },
-    // An address of this machine's own never becomes the default port when the old one can stand.
-    mainPort: target.linkPort ?? (ownRoute && certContinuity && stored?.mainPort ? stored.mainPort : target.port),
-    ...(ownRoute && { privateHosts: [target.host.toLowerCase()] }),
-    // The link's own endpoints came from the device itself: shared at the link's port, even if a host was also typed here.
-    ...((target.linkHosts ?? []).some((host) => !isAnnexLoopback(host)) && {
-      sharedEndpoints: Object.fromEntries((target.linkHosts ?? []).filter((host) => !isAnnexLoopback(host))
-        .map((host) => [host.toLowerCase(), target.linkPort ?? target.port])),
-    }),
-  }, certContinuity)));
-
-  probedCertificates.delete(fingerprint);
-  // A new pairing starts new read lifetimes on this side too (#4129); earlier pending reads end.
-  notePairingRenewed(fingerprint);
-  if (myPairing) membership.adoptOwnPairing(myPairing);
-  if (body.network === 1 && annexSettings.networkEnabled(localSettings)) membership.noteLocalJoin(fingerprint);
+/** A computer was just paired and saved. */
+function connectPaired(paired: Parameters<PairingClient['connectPaired']>[0]): void {
+  const { fingerprint } = paired;
   if (discoveredServices.delete(fingerprint)) broadcastDiscoveredChanged();
   const previous = satellites.get(fingerprint);
   if (previous) disconnectSatellite(previous);
@@ -4125,21 +3395,19 @@ async function pairOverTls(target: {
   annexControl.closeFor(fingerprint, 'both', true);
 
   const sat: SatelliteConnectionInternal = {
-    ...newSatellite({ fingerprint, alias, icon, color }, 'disconnected'),
-    host: target.host, mainPort: target.port, pairingPort: target.pairingPort,
+    ...newSatellite(paired, 'disconnected'), ...pickFields(paired, ['host', 'mainPort', 'pairingPort']),
   };
   satellites.set(fingerprint, sat);
   broadcastSatellitesChanged();
   connectToSatellite(sat);
-
-  appLog('core:annex-client', 'info', 'Paired with satellite', { meta: { fingerprint, alias } });
-  return { success: true, alias, fingerprint };
 }
 
-function pinnedJsonPost(host: string, port: number, urlPath: string, tlsOptions: tls.ConnectionOptions, data: unknown): Promise<{ status: number; body: string }> {
-  return pinnedPost(host, port, urlPath, tlsOptions, JSON.stringify(data),
-    { [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! }, 10_000, 'Timed out pairing with that computer');
-}
+const pairing = pairingCalls({
+  discovered: (fingerprint) => discoveredServices.get(fingerprint),
+  known: (fingerprint) => satellites.get(fingerprint),
+  connectPaired,
+});
+export const { probeService, pairWithService, pairWithLink, pairWithEndpoint } = pairing;
 
 /**
  * Forget all satellites: disconnect all, remove all peers, clear all state.
@@ -4148,7 +3416,7 @@ function pinnedJsonPost(host: string, port: number, urlPath: string, tlsOptions:
 export function forgetAllSatellites(): void {
   appLog('core:annex-client', 'info', 'Forgetting all satellites');
   for (const sat of satellites.values()) disconnectSatellite(sat);
-  disposeAllMirrors();
+  forgetAllKept();
   satellites.clear();
   reachableMachines.clear();
   networkChannel.closeAll('out');
@@ -4160,7 +3428,7 @@ export function forgetAllSatellites(): void {
     membership.noteLocalRemoval(peer.fingerprint);
     annexPeers.removePeer(peer.fingerprint);
   }
-  probedCertificates.clear();
+  pairing.forgetProbed();
   discoveredServices.clear();
   broadcastSatellitesChanged();
   broadcastDiscoveredChanged();
@@ -4185,7 +3453,7 @@ export function resumeAllConnections(): void {
     sat.discovered = null;
     // Pairing/pin stops need an explicit repair. A clock stop retains the
     // existing single pinned retry on wake; TLS must accept it before open.
-    if (sat.needsPairing || (sat.halt && sat.halt !== 'clock')) continue;
+    if (sat.link.needsPairing) continue;
     if (sat.state === 'disconnected' || sat.state === 'connected' || sat.state === 'connecting') {
       // A pre-sleep socket (including an unfinished upgrade) is not proof of
       // reachability on the network we woke onto. Retire it before dialing.
@@ -4214,8 +3482,7 @@ function startControlConnections(): void {
       if (!settings.enableClient || !annexSettings.networkEnabled(settings) || !identity) return [];
       const peers = annexPeers.listPeers();
       return peers.filter((peer) => peer.role === 'member' && peer.kind === 'desktop' && !peer.networkPending
-        && !annexPeers.peerNeedsPairing(peer) && !satellites.get(peer.fingerprint)?.halt
-        && !satellites.get(peer.fingerprint)?.needsPairing).flatMap((peer) => {
+        && !annexPeers.peerNeedsPairing(peer) && !satellites.get(peer.fingerprint)?.link.halt).flatMap((peer) => {
         if (!peer.tlsCertificateFingerprint) return [];
         const discovered = satellites.get(peer.fingerprint)?.discovered;
         const others = peers.filter((other) => other.fingerprint !== peer.fingerprint)
@@ -4268,7 +3535,7 @@ export function stopClient(): void {
   annexControl.setConnectionSource(null);
   // Disconnect all satellites
   for (const sat of satellites.values()) disconnectSatellite(sat);
-  disposeAllMirrors();
+  forgetAllKept();
   satellites.clear();
   reachableMachines.clear();
   discoveredServices.clear();
@@ -4310,12 +3577,11 @@ export async function patchHostAvailability(fingerprint: string, change: HostAva
   return requestAvailability(fingerprint, change, signal) as Promise<HostAvailabilityResult>;
 }
 async function requestAvailability(fingerprint: string, change?: HostAvailabilityChange, signal?: AbortSignal): Promise<HostAvailability | HostAvailabilityResult> {
-  const operation = operationDefinition(change ? 'host-availability.change' : 'host-availability.read');
-  const response = await requestSatelliteRaw(fingerprint, { ...deriveOperationRequest(operation, change),
+  const response = await requestSatelliteRaw(fingerprint, { method: change ? 'PATCH' : 'GET', path: '/api/v1/app/availability',
     timeoutMs: 15_000, maxResponseBytes: 16 * 1024, signal,
+    ...(change && { body: JSON.stringify(change), headers: { 'content-type': 'application/json' } }),
   });
-  const refusal = operationClientRefusal(operation, response.status);
-  if (refusal) throw refusal;
+  if (response.status !== 200) throw new Error(response.status === 404 ? 'availability_not_supported' : response.status === 409 ? 'availability_changed' : 'availability_unconfirmed');
   const value = JSON.parse(response.body.toString('utf8'));
   if (change ? !value || !['applied', 'unchanged', 'unconfirmed'].includes(value.outcome) || !isHostAvailability(value.availability)
     || value.reason !== undefined && !['os-approval-required', 'os-state-unconfirmed', 'os-change-unconfirmed'].includes(value.reason) : !isHostAvailability(value)) {
@@ -4518,7 +3784,7 @@ export function captureAnnexStreamScope(host: string): { token: string; via: 'di
   const token = stream && privateStreamScopes.get(stream);
   if (!satellite || !stream || !token || !satelliteStreamCurrent(satellite, stream) || !snapshotAdmissionCurrent(satellite)) throw new Error('annex_stream_scope_unavailable');
   const lease: SatelliteRequestLease = { fingerprint, via: stream.via, trust: controllerReadTrust(fingerprint), satellite,
-    connectionEpoch: connectionEpochs.get(satellite.id) ?? 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
+    connectionEpoch: remoteTerminals.connection(satellite.id), linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
   const current = () => satelliteRequestCurrent(lease) && satelliteStreamCurrent(satellite, stream) && satellite.stream === stream && privateStreamScopes.get(stream) === token;
   return { token, via: stream.via, current, onRetired(listener) {
     if (!current()) throw new Error('annex_stream_scope_unavailable');
@@ -4567,29 +3833,6 @@ export function startRemoteFileWatch(window: number, host: string, watch: string
 export function stopRemoteFileWatch(window: number, watch: string) { remoteFileWatchClient.stop(window, watch); }
 export function retireRemoteFileWatchWindow(window: number) { remoteFileWatchClient.retireWindow(window); }
 
-/** Main-private original selected-host capture for L. No private pairing value is projected into IPC or a request. */
-export function captureDeletePatchControllerClient(host: string, humanCurrent: () => void) {
-  humanCurrent();
-  const satellite = satelliteFor(host), transportCurrent = satellite && captureDetailsRead(satellite);
-  const fingerprint = satellite?.fingerprint, peer = fingerprint && annexPeers.getPeer(fingerprint);
-  if (!satellite || !transportCurrent || !fingerprint || !peer) throw new Error('delete_patch_original_host_retired');
-  const pairing = savedPairingIncarnation(peer) ?? peer;
-  const current = () => {
-    try {
-      humanCurrent(); const now = annexPeers.getPeer(fingerprint);
-      return transportCurrent() && !!now && (savedPairingIncarnation(now) ?? now) === pairing;
-    } catch { return false; } // telemetry-exempt: unavailable private trust/window evidence is a closed authority, not a diagnostic reply.
-  };
-  if (!current()) throw new Error('delete_patch_original_host_retired');
-  return { host: fingerprint, pairing, client: new RemoteDeletePatchClient({ current,
-    request: (method, path, body, headers, artifactMaxResponseBytes) => requestSatelliteRaw(fingerprint, { method, path, timeoutMs: 15_000, maxResponseBytes: method === 'GET' && /^\/api\/v1\/delete-patch-artifacts\/[0-9a-f-]{36}\?offset=\d+&length=\d+$/.test(path)
-      && Number.isSafeInteger(artifactMaxResponseBytes) && artifactMaxResponseBytes! > 0
-      ? Math.min(artifactMaxResponseBytes!, 4 * Math.ceil(DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES / 3) + 4096) : DELETE_PATCH_RESPONSE_BYTES,
-      headers: { ...headers, ...(body !== undefined && { 'content-type': 'application/json' }) }, ...(body !== undefined && { body: JSON.stringify(body) }),
-    }),
-  }) };
-}
-
 /** Human artifact actions retain their original document, paired host and transport through each await. */
 export function captureHandoffArtifactTransport(host: string, humanCurrent: () => void, signal?: AbortSignal) {
   humanCurrent();
@@ -4634,32 +3877,5 @@ export async function requestAgentLaunchCatalog(host: string, target: AgentLaunc
   const result = await hostOperationRequest(host, LAUNCH_CATALOG_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/launch-catalog`, LAUNCH_CATALOG_LIMITS.encodedBytes, undefined, document);
   document.current();
   if (!satelliteRequestCurrent(lease) || !isAgentLaunchCatalogView(result, target)) throw new Error('agent_launch_catalog_invalid_response');
-  return result;
-}
-
-/** Original native human document + current paired transport, never a renderer-supplied document token. */
-const managedHookNegotiations = new Map<string, { document: string; current(): boolean }>();
-const managedHookDocuments = new Map<string, { document: string; expires: number }>();
-export async function requestManagedHooks(host: string, target: ManagedSetupTarget, request: RemoteHookRequest, document: InstructionDocumentScope): Promise<RemoteHookReply> {
-  if (!isManagedSetupTarget(target) || !isRemoteHookRequest(request)) throw new Error('managed_hooks_invalid');
-  const lease = currentTransport(host, 'agent_instructions_transport_retired'); document.current();
-  for (const [key, row] of managedHookDocuments) if (row.expires <= Date.now()) managedHookDocuments.delete(key);
-  const negotiationKey = host.toLowerCase();
-  const negotiation = managedHookNegotiations.get(negotiationKey);
-  if (request.action !== 'status' && (!negotiation || negotiation.document !== document.nonce || !negotiation.current())) throw new Error('managed_hooks_capability_negotiation_required');
-  const key = `${host.toLowerCase()}:${request.reviewId ?? ''}`;
-  if (['review', 'chunk', 'approve'].includes(request.action) && managedHookDocuments.get(key)?.document !== document.nonce) throw new Error('managed_hooks_document_retired');
-  const result = await hostOperationRequest(host, 'managed_hooks', `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/managed-hooks`, HOOK_REMOTE_LIMITS.replyBytes, request, document);
-  document.current();
-  if (!satelliteRequestCurrent(lease) || !isRemoteHookReply(result)) throw new Error('managed_hooks_invalid_response');
-  if (request.action === 'status') {
-    if (managedHookNegotiations.size >= 64) managedHookNegotiations.clear();
-    managedHookNegotiations.set(negotiationKey, { document: document.nonce, current: () => satelliteRequestCurrent(lease) });
-  }
-  if (request.action === 'propose' && result.status?.reviewId) {
-    if (managedHookDocuments.size >= 64) throw new Error('managed_hooks_capacity_unavailable');
-    managedHookDocuments.set(`${host.toLowerCase()}:${result.status.reviewId}`, { document: document.nonce, expires: Date.now() + HOOK_REMOTE_LIMITS.ttlMs });
-  }
-  if (['approve', 'deny', 'cancel', 'revoke'].includes(request.action)) managedHookDocuments.delete(key);
   return result;
 }

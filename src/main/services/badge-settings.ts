@@ -8,4 +8,5 @@ const store = createSettingsStore<BadgeSettings>('badge-settings.json', {
 }, undefined, { audit: { key: 'badge' } });
 
 export const getSettings = store.get;
-export const saveSettings = store.save;
+/** Keeps what else the file holds, such as the per-project choices of versions up to v0.43. */
+export const saveSettings = (settings: BadgeSettings): Promise<void> => store.save({ ...store.get(), ...settings });

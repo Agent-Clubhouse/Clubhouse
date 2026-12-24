@@ -13,9 +13,6 @@ import { BROWSER_WEBVIEW_PARTITION } from '../shared/browser-partition';
 import { BROWSER_FILE_SETTING_LOCATION, isBrowserFileAccessAllowed } from './browser-file-access';
 import { isAllowedNavigation, isOpenExternalAllowed } from './navigation-guard';
 import { attachHtmlPreview, prepareHtmlPreviewAttachment } from './services/html-preview-host';
-import { isAllowedProbeFrameUrl } from './plugin-isolation-probe';
-import { consumeAllowedIsolatedFrameUrl } from './services/plugin-isolation-runtime';
-import { isPluginSandboxUrl } from '../shared/plugin-protocol-url';
 import { appLog } from './services/log-service';
 
 export type WebviewUrlVerdict = 'allow' | 'file-off' | 'scheme' | 'file-redirect';
@@ -192,12 +189,8 @@ export function applyWindowSecurityGuards(win: BrowserWindow, entryUrl: string):
   });
 
   // App subframes must never navigate or receive an external-open action.
-  // Allow only probe URLs (step 1/2 E2E) and one-shot main-registered initial
-  // isolated plugin runtime URLs (step 4, dormant in production).
   win.webContents.on('will-frame-navigate', (event) => {
     if (event.isMainFrame) return;
-    if (isAllowedProbeFrameUrl(event.url)) return;
-    if (consumeAllowedIsolatedFrameUrl(event.url)) return;
     event.preventDefault();
     appLog('core:security', 'warn', 'Blocked app subframe navigation', { meta: { protocol: protocolOf(event.url) } });
   });
@@ -212,17 +205,10 @@ export function applyWindowSecurityGuards(win: BrowserWindow, entryUrl: string):
   // Renderer-created children inherit the privileged preload, even for local
   // files and localhost. App popouts are created explicitly in the main process;
   // no renderer URL is allowed to mint another privileged app window (#2081).
-  // A web link (target=_blank, window.open) opens in the system browser instead,
-  // EXCEPT popups originating from isolated plugin sandbox frames which are
-  // denied outright without opening externally.
-  win.webContents.setWindowOpenHandler(({ url, referrer }) => {
-    const fromSandbox = isPluginSandboxUrl(referrer?.url) || isPluginSandboxUrl(url);
-    appLog('core:security', 'warn', fromSandbox ? 'Blocked isolated plugin popup' : 'Blocked renderer window.open', {
-      meta: { protocol: protocolOf(url) },
-    });
-    if (!fromSandbox) {
-      openExternally(url);
-    }
+  // A web link (target=_blank, window.open) opens in the system browser instead.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    appLog('core:security', 'warn', 'Blocked renderer window.open', { meta: { protocol: protocolOf(url) } });
+    openExternally(url);
     return { action: 'deny' };
   });
 

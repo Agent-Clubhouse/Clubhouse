@@ -10,7 +10,7 @@ app-facing contract.
 
 | Layer | Where | Decides |
 |---|---|---|
-| Static policy | `src/shared/providers/descriptors.ts` | Names, glyph, badge, install link, telemetry code, Access levels per runtime, helper presets, Auto policy and quota kind, capacity tracking, state folder, session history |
+| Static policy | `src/shared/providers/descriptors.ts` | Names, glyph, badge, install link, telemetry code, Access levels per runtime, helper presets, quota kind, state folder, session history |
 | Negotiated session | each driver's `ChatCapabilities` in `session_started` | What a running chat session offers |
 
 What a running chat session offers comes from its negotiated capabilities alone.
@@ -44,9 +44,7 @@ Every descriptor says whether Clubhouse reads the provider's session history for
 
 ## Helper Auto policy (#3803)
 
-- `candidate`: Auto may pick the provider. A provider allow setting can still turn it off.
-- `opt_in`: Auto skips it unless the person turns its allow setting on.
-- `excluded`: Auto never picks it. Asking for it by name still works.
+Auto may pick any provider that has helper presets. A provider allow setting can turn it off.
 
 Providers whose quota Clubhouse can read are ranked by how much remains. A
 provider whose quota is unreadable right now ranks as `unmeasured`. A provider

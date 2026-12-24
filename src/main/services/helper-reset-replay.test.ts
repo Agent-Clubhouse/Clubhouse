@@ -18,47 +18,16 @@ const research = (candidates: AutoCandidate[], options: Partial<ResetOptions> = 
   mode: 'bounded_urgency', evidence: weeklySimulationEvidence, ...options,
 });
 const chosen = (r: ReturnType<typeof research>) => r.decision.ok ? r.decision.key : null;
-const pressurePeers = () => [
-  candidate('A', 82, 24, { expectedBurnBp: 100, remainingPressure: [{ usedBp: 8200, upperBp: 100 }] }),
-  candidate('B', 20, 24, { expectedBurnBp: 6800, remainingPressure: [{ usedBp: 2000, upperBp: 6900 }] }),
-];
 const assumedZeroRate = (c: AutoCandidate, now: number) => ({ ...weeklySimulationEvidence(c, now)!, rateBpPerHour: 0 });
 
 describe('reset-aware Auto proposal (isolated)', () => {
-  it('AR1: equal urgency/reset compares supplied comparable pressure before legacy quota tiers', () => {
-    // Supplied qualified-coverage inputs for this discriminator, not a newly qualified model.
-    const candidates = pressurePeers();
-    const result = selectReset({ ...input(candidates), options: { useBurnForecasts: true } }, {
-      mode: 'bounded_urgency', evidence: (c, now) => ({ ...weeklySimulationEvidence(c, now)!, rateBpPerHour: 0 }),
-    });
-    expect(result.evaluations.every((e) => !e.excluded && e.urgency === 2)).toBe(true);
-    process.stdout.write(`AR1_DISCRIMINATOR=${JSON.stringify({ chosen: chosen(result), evaluations: result.decision.evaluations })}\n`);
-    expect(chosen(result)).toBe('A');
-    expect(result.decision.evaluations.find((e) => e.key === 'A')?.tier).toBe('low');
-  });
-
-  it('AR1 controls: preserves legacy ranking and never fabricates cold or partial mean coverage', () => {
-    const run = (candidates: AutoCandidate[], mode: ResetMode = 'bounded_urgency', useBurnForecasts = true) =>
-      selectReset({ ...input(candidates), options: { useBurnForecasts } }, { mode, evidence: assumedZeroRate });
-    expect(chosen(run(pressurePeers(), 'cycle_legacy_tiers'))).toBe('B');
-    expect(chosen(run(pressurePeers(), 'bounded_urgency', false))).toBe('B');
-    expect(chosen(run(pressurePeers().map((c) => ({ ...c, weekly: { ...c.weekly!, resetsAtMs: NOW + 72 * HOUR } }))))).toBe('B');
-    for (const cold of ['A', 'B', 'both']) {
-      const candidates = pressurePeers().map((c) => c.key === cold || cold === 'both' ? { ...c, expectedBurnBp: undefined } : c);
-      const result = run(candidates);
-      expect(chosen(result)).toBe('B');
-      expect(result.decision.evaluations.map((e) => e.score.pressureBp)).toEqual([8200, 2000]);
-      expect(candidates.find((c) => c.key === (cold === 'both' ? 'A' : cold))!.expectedBurnBp).toBeUndefined();
-    }
-  });
-
-  it('AR1 controls: equal urgent pressure uses load then the unchanged deterministic rotation', () => {
-    const peers = pressurePeers();
-    peers[1].expectedBurnBp = 6300;
-    peers[1].remainingPressure = [{ usedBp: 2000, upperBp: 6400 }];
-    const run = (candidates: AutoCandidate[], cursors: Record<string, string> = {}) => selectReset({
-      ...input(candidates), cursors, options: { useBurnForecasts: true },
-    }, { mode: 'bounded_urgency', evidence: assumedZeroRate });
+  it('AR1 controls: equally urgent plans compare observed weekly use, then load, then the unchanged deterministic rotation', () => {
+    const run = (candidates: AutoCandidate[], cursors: Record<string, string> = {}, mode: ResetMode = 'bounded_urgency') =>
+      selectReset({ ...input(candidates), cursors }, { mode, evidence: assumedZeroRate });
+    const unequal = [candidate('A', 82, 24), candidate('B', 20, 24)];
+    for (const mode of ['bounded_urgency', 'cycle_legacy_tiers'] as const) expect(chosen(run(unequal, {}, mode))).toBe('B');
+    expect(run(unequal).decision.evaluations.map((e) => [e.tier, e.score.pressureBp])).toEqual([['low', 8200], ['headroom', 2000]]);
+    const peers = [candidate('A', 82, 24), candidate('B', 82, 24)];
     const load = run(peers.map((c) => ({ ...c, load: c.key === 'A' ? 1 : 0 })));
     expect(chosen(load)).toBe('B');
     expect(load.decision.ok && load.decision.tie.byLoad).toBe(true);
@@ -67,15 +36,15 @@ describe('reset-aware Auto proposal (isolated)', () => {
   });
 
   it('AR1 controls: promotion still requires verified mappings, readable usage and every reserve/window gate', () => {
-    for (const patch of [{ verified: false }, { quotaState: 'unknown' as const }, { quotaState: 'near_limit' as const },
-      { remainingPressure: [{ usedBp: 8200, upperBp: 800 }] }]) {
-      const peers = pressurePeers();
-      Object.assign(peers[0], patch);
-      expect(chosen(selectReset({ ...input(peers), options: { useBurnForecasts: true } }, {
-        mode: 'bounded_urgency', evidence: assumedZeroRate,
-      }))).toBe('B');
+    // Untouched, A wins on lower use.
+    const peers = () => [candidate('A', 20, 24), candidate('B', 82, 24)];
+    const options: ResetOptions = { mode: 'bounded_urgency', evidence: assumedZeroRate };
+    expect(chosen(selectReset(input(peers()), options))).toBe('A');
+    for (const patch of [{ verified: false }, { quotaState: 'unknown' as const }, { quotaState: 'near_limit' as const }]) {
+      const [first, second] = peers();
+      expect(chosen(selectReset(input([{ ...first, ...patch }, second]), options))).toBe('B');
     }
-    const result = selectReset({ ...input(pressurePeers()), options: { useBurnForecasts: true } }, {
+    const result = selectReset(input(peers()), {
       mode: 'bounded_urgency', evidence: (c, now) => ({ ...assumedZeroRate(c, now),
         windows: [...assumedZeroRate(c, now).windows, { name: 'fiveHour', usedBp: c.key === 'A' ? 9000 : 1000 }] }),
     });

@@ -134,8 +134,8 @@ describe('AgentSettingsView composition', () => {
   });
 
   describe('legacy configuration with Clubhouse-managed agents (#2901)', () => {
-    it('offers no Clubhouse Mode, whatever an old config holds (#2901)', async () => {
-      (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ clubhouseModeOverride: false });
+    it('offers no Clubhouse Mode (#2901)', async () => {
+      (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({});
       await renderSettings();
       expect(await screen.findByTestId('managed-general-off')).toHaveTextContent('uses the instructions, skills and MCP config in its folder');
       expect(screen.queryByRole('switch', { name: 'Clubhouse Mode for this agent' })).not.toBeInTheDocument();

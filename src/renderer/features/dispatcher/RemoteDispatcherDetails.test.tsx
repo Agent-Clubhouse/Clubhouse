@@ -32,7 +32,7 @@ beforeEach(() => {
     vi.spyOn(window.clubhouse.managed, 'getSetup'), vi.spyOn(window.clubhouse.mcpBinding, 'getConnectionGrants'), vi.spyOn(window.clubhouse.dispatcher, 'wake'), vi.spyOn(window.clubhouse.dispatcher, 'get'),
     vi.spyOn(window.clubhouse.annexClient, 'agentSpawn'), vi.spyOn(window.clubhouse.annexClient, 'agentWake'), vi.spyOn(window.clubhouse.annexClient, 'agentKill'),
     vi.spyOn(window.clubhouse.annexClient, 'controllerChatPage'), vi.spyOn(window.clubhouse.annexClient, 'controllerChatSessions'));
-  const details = vi.fn(), settings = vi.fn(); Object.assign(window.clubhouse.annexClient, { agentDetails: details, agentSettings: settings }); forbiddenCalls.push(details, settings);
+  const details = vi.fn(); Object.assign(window.clubhouse.annexClient, { agentDetails: details }); forbiddenCalls.push(details);
 });
 afterEach(() => { for (const call of forbiddenCalls) expect(call).not.toHaveBeenCalled(); });
 const cards = () => screen.getByRole('complementary', { name: 'Dispatcher host details' });

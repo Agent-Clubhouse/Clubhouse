@@ -34,24 +34,12 @@ function names(members: ResolvedGroupProjectMember[]): string {
   return members.map((m) => `${m.name}${m.projectName ? ` (${m.projectName})` : ''}`).join(', ');
 }
 
-interface MembersProps {
-  groupProjectId: string;
-  /**
-   * When set, routes membership writes (`addMember`, `excludeMember`,
-   * `confirmUnlinkedMembers`, `setAutomaticMembership`) through the paired
-   * desktop controller IPC. `listMembers`, `previewAutoJoin`, and
-   * `answerAutoJoinOffer` still run locally because no remote helpers exist
-   * for those channels yet.
-   */
-  satelliteId?: string | null;
+export function GroupProjectMembersSection({ groupProjectId }: { groupProjectId: string }) {
+  // Another group project starts clean, and nothing still in flight for the last one shows.
+  return <MembersOf key={groupProjectId} groupProjectId={groupProjectId} />;
 }
 
-export function GroupProjectMembersSection(props: MembersProps) {
-  // Another group project or computer starts clean, and nothing still in flight for the last one shows.
-  return <MembersOf key={`${props.satelliteId ?? ''}:${props.groupProjectId}`} {...props} />;
-}
-
-function MembersOf({ groupProjectId, satelliteId }: MembersProps) {
+function MembersOf({ groupProjectId }: { groupProjectId: string }) {
   const mounted = useRef(false);
   const [view, setView] = useState<GroupProjectMembershipView | null>(null);
   // Read again whenever the list is: a membership or link change reloads both.
@@ -113,21 +101,6 @@ function MembersOf({ groupProjectId, satelliteId }: MembersProps) {
   };
 
   const api = window.clubhouse.groupProject;
-  const addMemberAction = (agentId: string) => satelliteId
-    ? window.clubhouse.annexClient.gpAddMember(satelliteId, groupProjectId, agentId)
-    : api.addMember(groupProjectId, agentId);
-  const excludeMemberAction = (agentId: string) => satelliteId
-    ? window.clubhouse.annexClient.gpExcludeMember(satelliteId, groupProjectId, agentId)
-    : api.excludeMember(groupProjectId, agentId);
-  const confirmUnlinkedAction = (confirmLeaving: string[]) => satelliteId
-    ? window.clubhouse.annexClient.gpConfirmUnlinkedMembers(satelliteId, groupProjectId, confirmLeaving)
-    : api.confirmUnlinkedMembers(groupProjectId, confirmLeaving);
-  const setAutomaticAction = (options: GroupProjectMembershipOptions) => satelliteId
-    ? window.clubhouse.annexClient.gpSetAutomaticMembership(satelliteId, groupProjectId, {
-        autoJoin: options.autoJoin,
-        includeLinkedComputers: options.includeLinkedComputers,
-      })
-    : api.setAutomaticMembership(groupProjectId, options);
   const reviewAutomatic = async (options: GroupProjectMembershipOptions) => {
     if (!view?.automaticMembership) return;
     setBusy(true);
@@ -185,7 +158,7 @@ function MembersOf({ groupProjectId, satelliteId }: MembersProps) {
               {review.preview.unreadableProjects.length > 0 && <p className={settingsHelp}>Could not check: {review.preview.unreadableProjects.map((p) => p.name).join(', ')}. The preview may be incomplete.</p>}
               {!!view.coverageLeaving?.length && <p className={settingsHelp}>Review who leaves the unlinked project copy before changing automatic membership.</p>}
               <Button disabled={busy || !!view.coverageLeaving?.length} onClick={() => void act(async () => {
-                const result = await setAutomaticAction(review.options);
+                const result = await api.setAutomaticMembership(groupProjectId, review.options);
                 setReview(null);
                 return result;
               }, UNCERTAIN)}>Apply automatic membership</Button>
@@ -198,7 +171,7 @@ function MembersOf({ groupProjectId, satelliteId }: MembersProps) {
             {unlinkReview && <div role="region" aria-label="Linked membership review" className="flex flex-col items-start gap-2">
               <p className={settingsHelp}>These members leave: {unlinkReview.map((member) => `${member.name}${member.projectName ? ` (${member.projectName})` : ''}`).join(', ')}.</p>
               <Button disabled={busy} onClick={() => void act(async () => {
-                try { return await confirmUnlinkedAction(unlinkReview.map((m) => m.agentId)); }
+                try { return await api.confirmUnlinkedMembers(groupProjectId, unlinkReview.map((m) => m.agentId)); }
                 finally {
                   setUnlinkReview(null);
                   if (mounted.current) void load();
@@ -224,7 +197,7 @@ function MembersOf({ groupProjectId, satelliteId }: MembersProps) {
               </div>
             )}
             {roster?.status === 'available'
-              ? <RosterMembers roster={roster} view={view} busy={busy} onRemove={(agentId) => void act(() => excludeMemberAction(agentId), UNCERTAIN)} />
+              ? <RosterMembers roster={roster} view={view} busy={busy} onRemove={(agentId) => void act(() => api.excludeMember(groupProjectId, agentId), UNCERTAIN)} />
               : <>
             {copy && (
               <p className={settingsHelp} data-testid="members-local-only">
@@ -246,7 +219,7 @@ function MembersOf({ groupProjectId, satelliteId }: MembersProps) {
                       <Button
                         disabled={busy}
                         aria-label={`${member.kind === 'durable' ? 'Exclude' : 'Remove'} ${member.name}`}
-                        onClick={() => void act(() => excludeMemberAction(member.agentId), UNCERTAIN)}
+                        onClick={() => void act(() => api.excludeMember(groupProjectId, member.agentId), UNCERTAIN)}
                       >
                         {member.kind === 'durable' ? 'Exclude' : 'Remove'}
                       </Button>
@@ -265,7 +238,7 @@ function MembersOf({ groupProjectId, satelliteId }: MembersProps) {
                       <Button
                         disabled={busy}
                         aria-label={`Include ${entry.name} again`}
-                        onClick={() => void act(() => addMemberAction(entry.agentId), UNCERTAIN)}
+                        onClick={() => void act(() => api.addMember(groupProjectId, entry.agentId), UNCERTAIN)}
                       >
                         Include again
                       </Button>

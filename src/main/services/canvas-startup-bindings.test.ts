@@ -462,6 +462,25 @@ describe('canvas wire binding source', () => {
     }
   });
 
+  it('asks an inspection which group projects those are without loading or changing them', async () => {
+    // An inspection refuses any store it can't read in full, so every store here is valid.
+    fs.mkdirSync(projects.list[2].path, { recursive: true });
+    writeKv(projectCanvasKvDir(other), 'canvas-instances', [canvas('empty-board', 'Empty', [])]);
+    writeKv(projectCanvasKvDir(other), 'canvas-wires', []);
+    writeKv(projectCanvasKvDir(wardfall), 'canvas-wires', [wire('durable_w1', 'gp_wardfall', 'group-project'), wire('durable_w1', 'durable_w2', 'agent')]);
+    const managed = vi.fn(async () => new Set(['gp_wardfall']));
+    setManagedGroupProjects(managed);
+    try {
+      const inspected = await canvasWireBindingSource.inspect!();
+      const keys = (Array.isArray(inspected) ? inspected : inspected.bindings).map(key);
+      expect(keys).toContain('durable_w1->durable_w2');
+      expect(keys).not.toContain('durable_w1->gp_wardfall');
+      expect(managed.mock.calls).toEqual([[{ inspect: true }]]);
+    } finally {
+      setManagedGroupProjects(null);
+    }
+  });
+
   it('does not restore a group project wire whose agent scope refused or moved out (#3355)', async () => {
     const admits = vi.mocked(groupProjectHost.admits);
     admits.mockImplementation(async (gpId: string, agentId: string) => !(gpId === 'gp_wardfall' && agentId === 'durable_w2'));

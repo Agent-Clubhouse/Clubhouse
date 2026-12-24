@@ -1,10 +1,8 @@
-import { managedHookChannelGeneration } from '../hook-server';
 /**
  * The app's managed-agents service (#2819) with real dependencies, plus what
  * running agents need: which setup each session started with, whether it has
  * changed since, and restarting so it picks the change up.
  */
-import { installationDelivery, type InstallationLaunch } from '../mcp-installations/launch-plan';
 import { readSelectedDeliveryForDisplay } from './delivery-display-evidence';
 import { agentDisplayInput, type DisplayReceipt, type DisplayValue } from '../display-settings';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
@@ -82,7 +80,6 @@ export function managedAgents(): ManagedAgentsService {
         return { projects: projects.map((p) => ({ id: p.id, path: p.path, name: p.displayName || p.name })), readable };
       },
       pluginGrantedSkillIds: managedGrantedSkillIds,
-      pluginHookCallbackGeneration: managedHookChannelGeneration,
       pluginConsumerFence: () => pluginConsumerFence(() => projectStore.peekProjectsChecked({ strict: true })),
       listAgentsChecked: (projectPath, options) => agentConfig.peekDurableConfigsChecked(projectPath, options),
       getAgent: (projectPath, agentId) => agentConfig.getDurableConfig(projectPath, agentId),
@@ -130,8 +127,7 @@ export async function followRemappedSetup(agent: DurableAgentConfig, before: Man
 
 /**
  * Install or update the app service's built-in parts once per app run.
- * Startup, the automatic switch to managed (D59) and helper starts share it;
- * a failure lets the next caller try again.
+ * Startup and helper starts share it; a failure lets the next caller try again.
  */
 export function ensureBuiltinsOnce(): Promise<void> {
   return ensureBuiltinsOnceFor(managedAgents());
@@ -155,8 +151,7 @@ export function recordMcpStartProblems(agentId: string, problems: ManagedMcpProb
 }
 
 /** Spawn path: write the setup into the agent's folder and remember what this session got. */
-export async function deliverForSpawn(projectPath: string, agent: DurableAgentConfig, provider: OrchestratorProvider, installation?: InstallationLaunch): Promise<void> {
-  installationDelivery.require(agent.id, installation);
+export async function deliverForSpawn(projectPath: string, agent: DurableAgentConfig, provider: OrchestratorProvider): Promise<void> {
   if (!agent.managed) {
     delivered.delete(agent.id);
     failedDeliveries.delete(agent.id);
@@ -170,7 +165,6 @@ export async function deliverForSpawn(projectPath: string, agent: DurableAgentCo
     await keepInstructionsAtFirstStart(agent, provider);
     record = await deliverManagedSetup({
       service: managedAgents(), projectPath, agent, provider,
-      installation,
       backupRoot: path.join(managedStateDir(), 'replaced-skills', agent.id),
     });
   } catch (err) {
@@ -224,11 +218,10 @@ export async function quickLaunchFor(
   return provider.buildMcpArgs ? launch : { ...launch, servers: {} };
 }
 
-export async function managedMcpServersFor(agent: DurableAgentConfig, installation?: InstallationLaunch): Promise<Record<string, McpServerDef>> {
+export async function managedMcpServersFor(agent: DurableAgentConfig): Promise<Record<string, McpServerDef>> {
   if (!agent.managed) return {};
   const resolved = await resolveManagedSetup(managedAgents(), agent.managed, agent);
-  installationDelivery.require(agent.id, installation);
-  return mcpServersOf(resolved, installation);
+  return mcpServersOf(resolved);
 }
 
 /** `libraryHeads` lets a batch read the library's index once (#5445). */
@@ -246,9 +239,7 @@ async function statusForSnapshot(agent: DurableAgentConfig | null, agentId: stri
   const running = system.isAgentRunning(agentId);
   if (!agent?.managed) {
     receipts?.push({ current: () => system.isAgentRunning(agentId) === running });
-    // The switch offer says why an automatic switch didn't happen (D59).
-    const migrationFailed = agent?.managedMigrationFailure?.message;
-    return { managed: false, running, waiting: false, changes: [], cliChanged: false, ...(migrationFailed && { migrationFailed }) };
+    return { managed: false, running, waiting: false, changes: [], cliChanged: false };
   }
   const resolved = await resolve(agent);
   const now = setupFingerprint(agent, resolved);
@@ -261,7 +252,6 @@ async function statusForSnapshot(agent: DurableAgentConfig | null, agentId: stri
   const notice = {
     builtinSkills: builtinSkillStatus(resolved, currentDelivery),
     deliveredSkillIds: currentDelivery?.deliveredSkillIds ?? [],
-    ...(agent.managedMigration && !agent.managedMigration.dismissed && { migrated: { from: agent.managedMigration.from, backup: agent.managedMigration.backup } }),
     ...(problems && problems.length > 0 && { mcpProblems: problems }),
   };
   if (running && failed) {
@@ -364,12 +354,6 @@ export async function runningSnapshotFor(projectPath: string, agentId: string): 
     ? now.map((r) => (LIVE_SETTINGS_ROWS.has(r.key) ? r : snapshot.settings.find((s) => s.key === r.key) ?? r))
     : snapshot.settings;
   return { ...snapshot, settings, changes: status.changes };
-}
-
-/** The person dismissed the "Switched to managed when Clubhouse updated" notice. The marker stays (D59). */
-export async function dismissMigrationNotice(projectPath: string, agentId: string): Promise<void> {
-  await agentConfig.setManagedMigration(projectPath, agentId, { dismissed: true });
-  broadcastToAllWindows(IPC.MANAGED.CHANGED);
 }
 
 export { forgetDelivery };
@@ -485,7 +469,6 @@ export async function isAgentWorking(agentId: string): Promise<boolean> {
  * start, and starting it here would wake it outside the wake rules.
  */
 export async function restartManagedAgent(projectPath: string, agentId: string, options: { fresh?: boolean; whenTurnEnds?: boolean; authorize?: () => Promise<RestartAuthorization> } = {}): Promise<{ resumed: boolean; noSession?: boolean }> {
-  const checkInstallation = installationDelivery.restart(agentId, !!options.fresh);
   const originalRuntime = runtimeIdentity(agentId);
   const originalProvider = agentRegistry.get(agentId)?.orchestrator;
   const target = await agentConfig.getDurableConfig(projectPath, agentId, { forLaunch: true });
@@ -524,7 +507,6 @@ export async function restartManagedAgent(projectPath: string, agentId: string, 
           try { assertRestartConfig(projectPath, agentId, before.agent); }
           catch (err) { throw err instanceof RestartConfigUnloadedError ? new ReloadedBeforeStopError(err.message) : err; }
           assertOriginal();
-          checkInstallation('stop');
           // Waiting for the turn end promised not to cut one off: a turn that began while this prepared is waited out too.
           if (options.whenTurnEnds && busy(agentId)) throw new TurnStartedError('A turn started before the stop.');
         };
@@ -553,7 +535,6 @@ export async function restartManagedAgent(projectPath: string, agentId: string, 
             }
             assertRestartConfig(projectPath, agentId, agent);
             assertStopped(candidate);
-            checkInstallation('start');
             createdChat = candidate;
           };
           beforeCreate();

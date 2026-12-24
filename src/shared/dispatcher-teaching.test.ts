@@ -206,13 +206,13 @@ describe('dispatcherCapabilities: built from the real grants (#3048)', () => {
 
   it('teaches agent.observe in plain English for any, app, and scoped targets without em dashes (#4750)', () => {
     const anyText = capabilitiesText(dispatcherCapabilities([{ action: 'agent.observe', target: { kind: 'any' }, mode: 'allow' }]));
-    expect(anyText).toMatch(/Observe activity and Scribe records for any agent/);
+    expect(anyText).toMatch(/Watch any agent over time with a Scribe that takes notes/);
     expect(anyText).not.toMatch(/—|agent\.observe/);
     const appText = capabilitiesText(dispatcherCapabilities([{ action: 'agent.observe', target: { kind: 'app' }, mode: 'allow' }]));
-    expect(appText).toMatch(/Observe app activity and Scribe records/);
+    expect(appText).toMatch(/Watch agents over time with a Scribe that takes notes/);
     const connectedText = capabilitiesText(dispatcherCapabilities([{ action: 'agent.observe', target: { kind: 'connected' }, mode: 'allow' }]));
-    expect(connectedText).toMatch(/Observe activity and Scribe records for agents connected to me/);
-    expect(capabilitiesText(dispatcherCapabilities(DISPATCHER))).toContain('Observe activity and Scribe records for any agent');
+    expect(connectedText).toMatch(/Observe the activity of agents connected to me/);
+    expect(capabilitiesText(dispatcherCapabilities(DISPATCHER))).toContain('Watch any agent over time with a Scribe that takes notes');
   });
 });
 

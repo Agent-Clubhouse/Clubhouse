@@ -7,8 +7,6 @@ import * as crypto from 'crypto';
 import { app } from 'electron';
 import AdmZip from 'adm-zip';
 import { appLog } from './log-service';
-import { pluginBroker } from './plugin-broker';
-import { deactivateIsolatedPluginByPluginId } from './plugin-isolation-runtime';
 import { createSettingsStore } from './settings-store';
 import type { MarketplaceSettings } from '../../shared/types';
 import type {
@@ -110,7 +108,6 @@ async function fetchOfficialRegistry(span: SpanHandle): Promise<MarketplaceFetch
 /**
  * Fetch a custom marketplace registry from its URL.
  * The URL should point to a registry.json following the same schema as the official registry.
- * A featured.json can optionally be co-located (same directory as registry.json).
  */
 export async function fetchCustomRegistry(marketplace: CustomMarketplace): Promise<MarketplaceFetchResult> {
   // The marketplace name and URL are never sent (spec §4.11).
@@ -119,7 +116,7 @@ export async function fetchCustomRegistry(marketplace: CustomMarketplace): Promi
 }
 
 /**
- * Fetch a file of a custom marketplace. Redirects are followed one at a time,
+ * Fetch a custom marketplace's registry. Redirects are followed one at a time,
  * so every address is checked before it is requested. The timeout covers the
  * whole chain.
  */
@@ -163,21 +160,10 @@ async function fetchCustomRegistryNow(marketplace: CustomMarketplace, span: Span
     appLog('marketplace', 'warn', `Custom registry "${marketplace.name}" uses version ${registry.version}, client supports ${SUPPORTED_REGISTRY_VERSION}`);
   }
 
-  // Try to fetch featured.json from the same directory
-  let featured: MarketplaceFeatured | null = null;
-  try {
-    const featuredRes = await fetchCustomMarketplaceFile(marketplace.url.replace(/\/[^/]*$/, '/featured.json'));
-    if (featuredRes.ok) {
-      featured = await featuredRes.json();
-    }
-  } catch {
-    // Featured is optional
-  }
-
   customRegistryCache.set(marketplace.id, { data: registry, fetchedAt: Date.now() });
 
   appLog('marketplace', 'info', `Custom registry "${marketplace.name}" loaded: ${registry.plugins.length} plugin(s)`);
-  return { registry, featured };
+  return { registry, featured: null };
 }
 
 interface CustomRegistryResult extends MarketplaceFetchResult {
@@ -285,10 +271,6 @@ async function installPluginMeasured(req: MarketplaceInstallRequest, execution?:
     attrs: [ATTR.pluginRef('other'), ATTR.pluginIdHash(req.pluginId), ATTR.pluginOrigin('marketplace')],
   }, async (span) => {
     const result = await installPluginNow(req, track, execution);
-    if (result.success) {
-      pluginBroker.onPluginUpdated(req.pluginId);
-      deactivateIsolatedPluginByPluginId(req.pluginId, 'updated');
-    }
     if (track.bytes > 0) span.set(ATTR.sizeBucket(byteSizeBucket(track.bytes)));
     if (!result.success) span.set(ATTR.installFailureStage(track.stage));
     return result;

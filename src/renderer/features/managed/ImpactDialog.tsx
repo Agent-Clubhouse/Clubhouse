@@ -109,7 +109,7 @@ export function PluginImpactDialog({ preview, busy, error, onConfirm, onCancel }
     </>}>
     {preview && <div className="flex flex-col gap-3 text-xs">
       <p>Running agents keep their delivered skills and instructions until their next start. This change does not restart agents or approve executable content.</p>
-      <p>Bundled MCPs remain blocked — installation route disabled. Shared updates require a fresh host review; copies and templates never inherit execution approval.</p>
+      <p>Bundled MCPs remain blocked — installation route disabled.</p>
       {preview.unknownImpact && <p role="alert" className="text-ctp-error">Consumer impact could not be verified. Repair the unavailable evidence and preview again.</p>}
       {preview.blocked && !preview.unknownImpact && <p role="alert" className="text-ctp-error">A consumer has blocked compatibility. Resolve its diagnostics before confirming.</p>}
       {preview.consumers.length === 0 && !preview.unknownImpact && <p>No agent or template currently references this plugin.</p>}

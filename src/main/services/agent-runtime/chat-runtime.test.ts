@@ -77,7 +77,6 @@ function makeRuntime(driver: FakeChatDriver, extra: Partial<ConstructorParameter
   const onEnded = vi.fn();
   const runtime = new ChatAgentRuntime({
     agentId: 'agent-1',
-    permissionLaunch: { kind: 'ordinary', agentId: 'agent-1' },
     provider: 'claude-code',
     driverId: driver.id,
     cwd: '/repo',
@@ -4961,84 +4960,50 @@ describe('ChatAgentRuntime rich media', () => {
 });
 
 describe('ChatAgentRuntime', () => {
-  it.each(['media', 'append', 'live'])('records activity and replay controls only for live output (%s)', async phase => {
-    let now = 1000, owned = true;
+  it('records activity and replay controls for what the driver sends', async () => {
+    let now = 1000;
     const driver = new FakeChatDriver();
-    const { runtime } = makeRuntime(driver, { now: () => now, installationOwnsOutput: () => owned });
+    const { runtime } = makeRuntime(driver, { now: () => now });
     await runtime.start();
-    const state = runtime as unknown as { media: import('./chat-media').ChatMediaPolicy; seq: number };
-    const before = { seq: state.seq, controls: runtime.getSessionControlEvents(), activity: runtime.getLastActivity() };
-    let entered!: () => void, release!: () => void;
-    const waiting = new Promise<void>(resolve => { entered = resolve; });
-    const held = new Promise<void>(resolve => { release = resolve; });
-    const media = vi.spyOn(state.media, 'apply');
-    if (phase === 'media') {
-      media.mockImplementationOnce(async draft => { entered(); await held; return draft; });
-    } else {
-      vi.mocked(appendChatEvent).mockImplementationOnce(async event => { transcript.push(event); entered(); await held; });
-    }
+    const state = runtime as unknown as { seq: number };
+    const { seq } = state;
     try {
       now = 2000;
       driver.last.emit({ type: 'session_info', data: { model: 'synthetic-model' } });
-      await waiting;
-      expect(runtime.getSessionControlEvents()).toEqual(before.controls);
-      expect(runtime.getLastActivity()).toBe(before.activity);
-      owned = phase === 'live';
-      now = 3000;
-      release();
-      await runtime.readTranscript();
-      expect(state.seq).toBe(before.seq + (phase === 'media' ? 0 : 1));
-      expect(runtime.getLastActivity()).toBe(owned ? now : before.activity);
-      if (owned) {
-        expect(runtime.getSessionControlEvents().at(-1)).toMatchObject({ type: 'session_info', data: { model: 'synthetic-model' } });
-      } else {
-        expect(runtime.getSessionControlEvents()).toEqual(before.controls);
-      }
+      await flush();
+      expect(state.seq).toBe(seq + 1);
+      expect(runtime.getLastActivity()).toBe(now);
+      expect(runtime.getSessionControlEvents().at(-1)).toMatchObject({ type: 'session_info', data: { model: 'synthetic-model' } });
     } finally {
-      release();
-      media.mockRestore();
       await runtime.stop();
     }
   });
 
-  it.each(['ordinary', 'live', 'append', 'generation', 'local', 'bus'])(
-    'checks output ownership through append and fan-out (%s)', async mode => {
-      let owned = true;
-      const driver = new FakeChatDriver();
-      const { runtime } = makeRuntime(driver, mode === 'ordinary' ? {} : { installationOwnsOutput: () => owned });
-      await runtime.start();
-      const seen: string[] = [];
-      const record = (name: string) => (event: ChatEvent) => {
-        if (event.type !== 'agent_message') return;
-        seen.push(name);
-        if (mode === name) owned = false;
-      };
-      const bus = (name: string) => onChatEvent(record(name), () => record(name));
-      const off = [bus('bus'), bus('bus2'), onChatEvent(record('ordinary-only')),
-        runtime.onEvent(record('local')), runtime.onEvent(record('local2'))];
-      let entered!: () => void, release!: () => void;
-      const waiting = new Promise<void>(resolve => { entered = resolve; });
-      const held = new Promise<void>(resolve => { release = resolve; });
-      vi.mocked(appendChatEvent).mockImplementationOnce(async event => { transcript.push(event); entered(); await held; });
-      try {
-        driver.last.emit({ type: 'agent_message', data: { messageId: 'm', text: 'synthetic' } });
-        await waiting;
-        if (mode === 'append') owned = false;
-        if (mode === 'generation') (runtime as unknown as { generation: number }).generation++;
-        release();
-        await runtime.readTranscript();
-        expect(transcript.filter(event => event.type === 'agent_message')).toHaveLength(1);
-        const expected: Record<string, string[]> = {
-          ordinary: ['bus', 'bus2', 'ordinary-only', 'local', 'local2'], live: ['local', 'local2', 'bus', 'bus2'],
-          append: [], generation: [], local: ['local'], bus: ['local', 'local2', 'bus'],
-        };
-        expect(seen).toEqual(expected[mode]);
-      } finally {
-        release();
-        for (const unsubscribe of off) unsubscribe();
-        await runtime.stop();
-      }
-    });
+  it('stores an event before anyone hears of it, then tells the bus before its own listeners', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    const seen: string[] = [];
+    const record = (name: string) => (event: ChatEvent) => { if (event.type === 'agent_message') seen.push(name); };
+    const off = [onChatEvent(record('bus')), onChatEvent(record('bus2')), runtime.onEvent(record('local')), runtime.onEvent(record('local2'))];
+    let entered!: () => void, release!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(appendChatEvent).mockImplementationOnce(async event => { transcript.push(event); entered(); await held; });
+    try {
+      driver.last.emit({ type: 'agent_message', data: { messageId: 'm', text: 'synthetic' } });
+      await waiting;
+      expect(seen).toEqual([]);
+      release();
+      await runtime.readTranscript();
+      expect(transcript.filter(event => event.type === 'agent_message')).toHaveLength(1);
+      expect(seen).toEqual(['bus', 'bus2', 'local', 'local2']);
+    } finally {
+      release();
+      for (const unsubscribe of off) unsubscribe();
+      await runtime.stop();
+    }
+  });
 
   it('blocks new prompts during a remote restart and tracks delivery already in flight', async () => {
     const driver = new FakeChatDriver();
@@ -6834,43 +6799,6 @@ describe('ChatAgentRuntime', () => {
     expect(driver.last.answers).toEqual([{ requestId: 'q', answers: { [id]: 'a' } }]);
     const resolved = transcript.find((e) => e.type === 'question_resolved');
     expect(resolved?.type === 'question_resolved' && resolved.data.answers).toEqual({ [id]: 'a' });
-  });
-
-  it.each([true, false])('declines a question once, recorded once (driver can decline: %s) (#5456)', async (declines) => {
-    const driver = new FakeChatDriver();
-    driver.declinesQuestions = declines;
-    const { runtime } = makeRuntime(driver);
-    const events: ChatEvent[] = [];
-    runtime.onEvent((event) => { events.push(event); });
-    await runtime.start();
-    driver.last.emit({ type: 'question', data: { requestId: 'q1', questions: [{ id: 'a', prompt: 'Which?', multiSelect: false, allowFreeText: true }] } });
-    await flush();
-
-    await runtime.declineQuestion('q1', 'Nobody is here.');
-    // A driver that reports its own resolution is not written a second time.
-    driver.last.emit({ type: 'question_resolved', data: { requestId: 'q1', answers: {}, cancelled: true } });
-    await flush();
-
-    expect(driver.last.declined).toEqual(declines ? [{ requestId: 'q1', reason: 'Nobody is here.' }] : []);
-    expect(driver.last.answers).toEqual(declines ? [] : [{ requestId: 'q1', answers: {} }]);
-    expect(events.flatMap((e) => (e.type === 'question_resolved' ? [e.data] : [])))
-      .toEqual([{ requestId: 'q1', answers: {}, ...(declines && { cancelled: true }) }]);
-    await expect(runtime.declineQuestion('q1')).rejects.toThrow('already answered');
-  });
-
-  it('keeps a question open when the driver fails to decline it (#5456)', async () => {
-    const driver = new FakeChatDriver();
-    driver.declinesQuestions = true;
-    const { runtime } = makeRuntime(driver);
-    await runtime.start();
-    driver.last.emit({ type: 'question', data: { requestId: 'q1', questions: [{ id: 'a', prompt: 'Which?', multiSelect: false, allowFreeText: true }] } });
-    await flush();
-    driver.last.declineQuestion = async () => { throw new Error('pipe closed'); };
-
-    await expect(runtime.declineQuestion('q1')).rejects.toThrow('pipe closed');
-    expect(runtime.hasPendingQuestion('q1')).toBe(true);
-    await runtime.answerQuestion('q1', { a: 'x' });
-    expect(driver.last.answers).toEqual([{ requestId: 'q1', answers: { a: 'x' } }]);
   });
 
   it('refuses a second or late answer rather than reporting it applied', async () => {

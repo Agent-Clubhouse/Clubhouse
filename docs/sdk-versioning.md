@@ -142,9 +142,15 @@ Each major version adds new capabilities while maintaining backward compatibilit
 |---------|--------------|
 | v0.5 | Permission system, help contributions |
 | v0.6 | Command keyboard bindings, defaultBinding |
-| v0.7 | Plugin themes, global dialogs, agent config, file watching, pack kind |
+| v0.7 | Plugin themes, file watching, pack kind. Global dialogs and agent config were also added in v0.7 and are now deprecated (see below) |
 | v0.8 | Canvas widgets, annex, window API, tab/rail titles, project-scoped projects API |
 | v0.9 | Pinnable canvas widgets (`pinnableToControls`). Companion agents, MCP tool contribution (`mcp.tools`) and the `workspace` plugin kind were added in v0.9 and removed in Clubhouse 1.0: a manifest that declares them still loads, without them, and the methods reject |
+
+**Deprecated, still accepted.** These do nothing in Clubhouse today. A plugin that uses them still loads, without a warning, and they will be removed in the next plugin API major. Clubhouse still checks their shape, so a malformed `globalDialog` or `agentConfig` is refused. Leave them out of new plugins:
+
+- `contributes.globalDialog` and the `DialogPanel` module export: the dialog is never opened.
+- `contributes.agentConfig`: the skills, MCP servers and templates it lists never reach an agent. The `api.agentConfig` methods are separate and still work.
+- The `'dot'` type in `api.badges.set`: it shows nothing. Use `'count'`.
 
 To migrate, update your `manifest.json`:
 1. Change `engine.api` to the target version number

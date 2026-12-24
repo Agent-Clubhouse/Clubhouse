@@ -3,13 +3,9 @@ import type { PluginContext, PluginModule, PluginManifest, PluginRegistryEntry, 
 import { PERMISSION_RISK_LEVELS } from '../../shared/plugin-types';
 import type { ThemeDefinition, ThemeColors, HljsColors, TerminalColors, ThemeFonts, ThemeGradients } from '../../shared/types';
 import { pluginIdConflict, usePluginStore } from './plugin-store';
-import { readSystemValue, saveAppEnabled } from './system-storage';
+import { readDisabledBuiltins, readSystemValue, saveAppEnabled } from './system-storage';
 import { validateManifest } from './manifest-validator';
 import { createPluginAPI, computeWorkspaceRoot } from './plugin-api-factory';
-import { handlePermissionViolation } from './plugin-api-shared';
-import { isPluginIsolationEnabled } from './isolation/gate';
-import { IsolatedPluginModuleError, pluginFrameHost } from './isolation/frame-host';
-import { installIsolatedHostBridge } from './isolation/host-forwarder';
 import { pluginHotkeyRegistry } from './plugin-hotkeys';
 import { getBuiltinPlugins, getDefaultEnabledIds } from './builtin';
 import { preRegisterFromManifest } from './canvas-widget-registry';
@@ -75,36 +71,6 @@ const runsInProjects = ({ scope }: PluginManifest) => scope === 'project' || sco
 /** The context keys running for a plugin: app-level, and one per project. */
 function activeContextKeys(pluginId: string): string[] {
   return [...activeContexts.keys()].filter((key) => key === pluginId || key.startsWith(`${pluginId}:`));
-}
-
-// Host-state forwarding for isolated plugins (#4939 step 6). Installs on the
-// first isolated activation only, so nothing runs while isolation is off.
-pluginFrameHost.setOnFirstUse(() => installIsolatedHostBridge(pluginFrameHost));
-
-/** Clean up host-side context tracking when the main watchdog retires an isolated frame. */
-function cleanupRetiredIsolatedContext(contextKey: string, pluginId: string): void {
-  cleanupRetiredIsolatedSubscriptions(contextKey, pluginId);
-  // As in deactivatePlugin: once no context remains, drop the plugin's hotkeys,
-  // including manifest default bindings that point at the retired frame.
-  if (activeContextKeys(pluginId).length === 0) pluginHotkeyRegistry.clearPlugin(pluginId);
-}
-
-function cleanupRetiredIsolatedSubscriptions(contextKey: string, pluginId: string): void {
-  const ctx = activeContexts.get(contextKey);
-  if (!ctx) return;
-  const subs = [...ctx.subscriptions].reverse();
-  ctx.subscriptions = [];
-  for (const sub of subs) {
-    try {
-      sub.dispose();
-    } catch (err) {
-      rendererLog('core:plugins', 'error', `Error disposing subscription for ${pluginId}`, {
-        meta: { pluginId, error: err instanceof Error ? err.message : String(err) },
-      });
-    }
-  }
-  activeContexts.delete(contextKey);
-  usePluginStore.getState().bumpContextRevision();
 }
 
 // ── Activation timeouts ───────────────────────────────────────────────
@@ -346,19 +312,21 @@ export async function initializePluginSystem(): Promise<void> {
   rendererLog('core:plugins', 'info', 'Initializing plugin system');
 
   try {
-    // Saved experimental flags, for the canvas migration and the cleanup of old ones below
+    // Saved experimental flags, for the cleanup of old ones below
     const experimentalFlags = await readOr<Record<string, boolean>>({}, () => window.clubhouse.app.getExperimentalSettings());
 
     // Register built-in plugins
     const builtins = getBuiltinPlugins();
     const defaults = getDefaultEnabledIds();
+    const turnedOff = await readOr<ReadonlySet<unknown>>(new Set(), readDisabledBuiltins);
     for (const { manifest, module: mod } of builtins) {
       store.registerPlugin(manifest, 'builtin', '', 'registered');
       // Built-in manifests are loaded by initializeTrustedManifests in the main
       // process at startup — no IPC registration needed.
       store.setPluginModule(manifest.id, mod);
-      // Only auto-enable default plugins at app level (app-level acts as availability gate for all scopes)
-      if (defaults.has(manifest.id)) {
+      // Only auto-enable default plugins at app level (app-level acts as availability gate for all scopes),
+      // and leave the ones the person turned off as they are
+      if (defaults.has(manifest.id) && !turnedOff.has(manifest.id)) {
         store.enableApp(manifest.id);
       }
     }
@@ -430,25 +398,8 @@ export async function initializePluginSystem(): Promise<void> {
       // No saved config — auto-enabled builtins remain
     }
 
-    // Migration: canvas was previously auto-enabled in-memory via the
-    // experimental 'canvas' flag but never persisted to the app-enabled
-    // storage.  v0.38 removed the flag path, so existing users who had
-    // canvas enabled lost their enablement.  Sub-plugins (group-project)
-    // require MCP which is configured via MCP settings.
-    if (experimentalFlags && experimentalFlags.canvas) {
-      const migrationState = usePluginStore.getState();
-      if (!migrationState.appEnabled.includes('canvas')) {
-        migrationState.enableApp('canvas');
-        rendererLog('core:plugins', 'info', 'Migrated canvas from experimental flag to app-enabled');
-      }
-      // Persist the migrated state
-      try {
-        await saveAppEnabled();
-      } catch { /* best effort */ }
-    }
-
     // Clean up stale experimental flags in a single pass.
-    // - 'canvas': migrated to app-enabled above
+    // - 'canvas': on by default now, like every built-in plugin
     // - 'mcp': the Clubhouse MCP always runs now, with no setting (D69)
     // - retired features (Assistant, Agent Queue, Sessions): removed outright
     // - 'annex', 'clubhouseMcp', 'review': graduated long ago, and nothing reads them
@@ -684,75 +635,6 @@ async function activatePluginNow(
     await checkPluginEffect(fence);
     let mod: PluginModule;
     const isPack = entry.manifest.kind === 'pack';
-    const useIsolatedRuntime = !isPack && entry.source !== 'builtin' && isPluginIsolationEnabled();
-
-    if (useIsolatedRuntime) {
-      const activationMode = (!projectId && entry.manifest.scope === 'dual') ? 'app' as const : undefined;
-
-      try {
-        await withTimeout(
-          `activate() for "${pluginId}"`,
-          PLUGIN_ACTIVATE_TIMEOUT_MS,
-          async (signal) => {
-            await checkPluginEffect(fence);
-            return pluginFrameHost.activateIsolated({
-              contextKey,
-              pluginId,
-              manifest: entry.manifest,
-              ctx,
-              mode: activationMode ?? (ctx.scope === 'app' ? 'app' : 'project'),
-              projectId,
-              projectPath,
-              signal,
-              onPermissionViolation: handlePermissionViolation,
-              onFrameRetired: cleanupRetiredIsolatedContext,
-            });
-          },
-        );
-      } catch (err) {
-        if (err instanceof PluginEffectFenceError) throw err;
-        if (err instanceof IsolatedPluginModuleError && err.phase === 'module') {
-          rendererLog('core:plugins', 'error', `Failed to load isolated module for plugin "${pluginId}"`, {
-            meta: { pluginId, error: err.message, stack: err.stack },
-          });
-          store.setPluginStatus(
-            pluginId,
-            'errored',
-            `Failed to load module due to module-graph resolution: ${err.message}`,
-          );
-          if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
-          return;
-        }
-        throw err;
-      }
-
-      // Manifest-declared command hotkeys, as in-process: only for commands the
-      // plugin registered (in its frame) without registerWithHotkey().
-      const isolatedCommands = entry.manifest.contributes?.commands;
-      if (isolatedCommands?.some((cmd) => cmd.defaultBinding)) {
-        const commandRegistry = (await import('./plugin-commands')).pluginCommandRegistry;
-        for (const cmd of isolatedCommands) {
-          if (!cmd.defaultBinding) continue;
-          const fullCmdId = `${pluginId}:${cmd.id}`;
-          if (pluginHotkeyRegistry.getBinding(pluginId, cmd.id)) continue;
-          if (!commandRegistry.has(fullCmdId)) continue;
-          await checkPluginEffect(fence);
-          pluginHotkeyRegistry.register(
-            pluginId, cmd.id, cmd.title,
-            (...args: unknown[]) => commandRegistry.execute(fullCmdId, ...args),
-            cmd.defaultBinding,
-            { global: cmd.global },
-          );
-        }
-      }
-
-      await checkPluginEffect(fence);
-      store.setPluginStatus(pluginId, 'activated');
-      activeContexts.set(contextKey, ctx);
-      clearActivationFailure(pluginId, projectId);
-      store.bumpContextRevision();
-      return;
-    }
 
     if (isPack) {
       // Pack plugins have no main.js — use an empty synthetic module.
@@ -930,11 +812,6 @@ export async function deactivatePlugin(pluginId: string, projectId?: string, fen
         meta: { pluginId, error: err instanceof Error ? err.message : String(err) },
       });
     }
-  }
-
-  // Tear down any isolated runtime frame for this context before clearing state.
-  if (pluginFrameHost.hasActiveFrame(contextKey)) {
-    await pluginFrameHost.deactivateIsolated(contextKey);
   }
 
   // Remove this context
@@ -1121,9 +998,6 @@ export async function hotReloadPlugin(
     await checkPluginEffect(fence);
     store.registerPlugin(validation.manifest, entry.source, entry.pluginPath, 'pending-approval');
     store.setPendingPermissions(pluginId, escalatedPerms);
-    if (isPluginIsolationEnabled()) {
-      await window.clubhouse.plugin.setPendingApproval?.(pluginId, true);
-    }
     // A remote refresh never admits or approves escalated permissions. Local approval controls own the next step.
     if (!fence) await window.clubhouse.plugin.refreshManifestFromDisk(pluginId);
     return;
@@ -1214,9 +1088,6 @@ export async function approvePluginPermissions(pluginId: string): Promise<void> 
 
   store.setPendingPermissions(pluginId, undefined);
   store.setPluginStatus(pluginId, 'registered');
-  if (isPluginIsolationEnabled()) {
-    await window.clubhouse.plugin.setPendingApproval?.(pluginId, false);
-  }
 
   rendererLog('core:plugins', 'info', `Permissions approved for ${pluginId}, activating`);
 
@@ -1419,7 +1290,6 @@ async function releaseMissingPlugin(pluginId: string, pluginPath: string): Promi
 export function _resetActiveContexts(): void {
   activeContexts.clear();
   _resetActivationRetries();
-  pluginFrameHost.reset();
 }
 
 /** @internal — only for tests */

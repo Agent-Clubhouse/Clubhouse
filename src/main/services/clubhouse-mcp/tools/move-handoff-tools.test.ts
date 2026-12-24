@@ -123,7 +123,7 @@ describe('write_move_handoff MCP tool (#5886)', () => {
 
   it('refuses quick agents, scribes, and Dispatcher chat via the agentMoveHandoff group gate', async () => {
     setMcpCallerQuick('quick-1', '/proj');
-    setMcpCaller('scribe-1', '/proj', { scribe: true, scribeTargets: [{ kind: 'any' }] });
+    setMcpCaller('scribe-1', '/proj', { scribe: true });
     setMcpCaller('chat-1', '/proj', {});
     setDispatcherChatAgent('chat-1', true);
 

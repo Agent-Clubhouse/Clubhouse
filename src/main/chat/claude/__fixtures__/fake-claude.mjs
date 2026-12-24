@@ -225,7 +225,7 @@ async function runTurn(msg) {
     out({ type: 'assistant', message: { id: 'msg_ask', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_ask', name: 'AskUserQuestion', input }] }, parent_tool_use_id: null, ...base() });
     const decision = await askPermission({ tool_name: 'AskUserQuestion', input, tool_use_id: 'toolu_ask', permission_suggestions: [] });
     if (decision.cancelled) return;
-    say(decision.behavior === 'deny' ? `declined:${decision.message}` : `answers:${JSON.stringify(decision.updatedInput?.answers ?? null)}`);
+    say(`answers:${JSON.stringify(decision.updatedInput?.answers ?? null)}`);
     return;
   }
 

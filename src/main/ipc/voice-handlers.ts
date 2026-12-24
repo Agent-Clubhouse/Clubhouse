@@ -19,8 +19,6 @@
  */
 import { BrowserWindow, ipcMain, systemPreferences, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
-import { onVoiceSessionHandedOver } from '../services/voice/voice-handover';
-import { noteHandedOverDataPort, setOneToOneOwnerLookup } from './voice-group-handlers';
 import {
   AZURE_VOICE_LIVE_DATA_CHANNEL_LABEL,
   VOICE_DATA_PORT_MAX_FRAME_BYTES,
@@ -178,7 +176,6 @@ async function follow(sender: WebContents, sessionId: string, dataPortId: string
     offEnded();
     offLive();
     offLeave();
-    offHandedOver();
   };
   // Active and standby, for this session only, to this window only, and nothing once it has ended.
   const offMode = service.onVoiceSessionMode((changed) => {
@@ -193,14 +190,6 @@ async function follow(sender: WebContents, sessionId: string, dataPortId: string
   });
   const offWords = watchLiveTranscript(sessionId, (turns) => {
     setImmediate(() => { if (!pageGone && !sender.isDestroyed()) sender.send(IPC.VOICE.TRANSCRIPT_CHANGED, { sessionId, turns }); });
-  });
-  // Handed over to a group call (#5189): the session goes on there, owned by the group call's window. This
-  // window's 1:1 follow ends quietly, and its data port (Azure Voice Live) goes with the session.
-  const offHandedOver = onVoiceSessionHandedOver((handed) => {
-    if (handed !== sessionId) return;
-    if (owner?.sessionId === sessionId) owner = null;
-    offAll();
-    if (dataPortId) noteHandedOverDataPort(sessionId, dataPortId);
   });
   const offEnded = service.onVoiceSessionEnded((ended) => {
     if (ended.sessionId !== sessionId) return;
@@ -272,8 +261,6 @@ const dataPortArg = objectArg<{ portId: string }>({
 });
 
 export function registerVoiceHandlers(): void {
-  // Only the window that owns a 1:1 call may turn it into a group call.
-  setOneToOneOwnerLookup((sessionId) => (owner !== null && owner.sessionId === sessionId ? owner.senderId : null));
   handleNoArgs(IPC.VOICE.CHECK_KEY_AGAIN, async () => {
     if (azureEnabled()) {
       const backends = await voiceBackends();

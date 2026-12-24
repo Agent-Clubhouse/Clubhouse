@@ -33,8 +33,6 @@ export const AUTO_WEEK_MS = 7 * 24 * 60 * 60_000;
 
 /** Pressures this close (basis points) count as a tie. 0: only an equal reading ties. */
 export const AUTO_TIE_BAND_BP = 0;
-/** Legacy interval-proxy inputs stay off. Production explicitly enables only qualified aggregate pressure. */
-export const AUTO_USE_BURN_FORECASTS = false;
 
 /**
  * - `weekly_used`: lower weekly percent used wins.
@@ -50,7 +48,6 @@ export interface AutoPolicyOptions {
   providerRules?: readonly HelperAutoRule[];
   basis?: AutoScoreBasis;
   tieBandBp?: number;
-  useBurnForecasts?: boolean;
   /** Enable 5-hour-to-weekly ratio pacing and end-of-week spend-down within reserves (#4770). */
   usePacing?: boolean;
   /** Absent is byte-for-byte legacy behavior. Pending restrictions can enforce admission without enabling urgency. */
@@ -107,10 +104,6 @@ export interface AutoCandidate {
   verified: boolean;
   /** Helpers on this provider now: live ones and reservations. Load, not consumption. */
   load: number;
-  /** Qualified mean remaining pressure for this subscription group, including the proposed start. */
-  expectedBurnBp?: number;
-  /** One calibrated aggregate for active work plus this start, strictly beyond the quota sample. */
-  remainingPressure?: Array<{ name?: AutoBudgetQuota['windows'][number]['name']; resetsAtMs?: number; usedBp: number; upperBp: number }>;
   budgetQuota?: AutoBudgetQuota;
   /** Pure burn-rate decomposition and optional Annex shared-pool aggregation (#5935 Phase 2). */
   burnForecast?: AutoBurnInput;
@@ -196,17 +189,15 @@ function cyclePhaseBp(c: AutoCandidate, now: number): number | undefined {
   return Math.round(10_000 * (1 - left / AUTO_WEEK_MS));
 }
 
-function scoreOf(c: AutoCandidate, now: number, basis: AutoScoreBasis, useForecasts: boolean): AutoScore {
+function scoreOf(c: AutoCandidate, now: number, basis: AutoScoreBasis): AutoScore {
   const used = weeklyUsed(c);
   if (used === undefined) return { basis: 'unmeasured' };
   const weeklyUsedBp = Math.round(used * 100);
   // Excluded, or without a usable state: the reading is kept, but nothing ranks on it.
   if (tierOf(c) === 'unmeasured' || tierOf(c) === 'last_resort') return { basis: 'unmeasured', weeklyUsedBp };
-  const expected = useForecasts ? c.expectedBurnBp : undefined;
-  const burn = useForecasts && typeof expected === 'number' && Number.isFinite(expected) && expected >= 0 && expected <= 10_000 ? Math.round(expected) : 0;
-  if (basis === 'weekly_used') return { basis, weeklyUsedBp, pressureBp: weeklyUsedBp + burn };
+  if (basis === 'weekly_used') return { basis, weeklyUsedBp, pressureBp: weeklyUsedBp };
   const phase = cyclePhaseBp(c, now)!;
-  return { basis, weeklyUsedBp, cyclePhaseBp: phase, targetBp: phase, pressureBp: weeklyUsedBp - phase + burn };
+  return { basis, weeklyUsedBp, cyclePhaseBp: phase, targetBp: phase, pressureBp: weeklyUsedBp - phase };
 }
 
 /**
@@ -227,7 +218,7 @@ export function decideAutoProvider(input: AutoPolicyInput): AutoDecision {
   const keys = new Set(eligible.map((e) => e.key));
   const preferred = decideLegacyAutoProvider({ ...input, candidates: input.candidates.filter((c) => keys.has(c.key)).map((c) => ({ ...c,
     quotaState: eligible.find((e) => e.key === c.key)!.tier === 'low' ? 'low' : c.quotaState === 'near_limit' ? 'known' : c.quotaState })),
-    options: { ...input.options, useBurnForecasts: false, usePacing: false } });
+    options: { ...input.options, usePacing: false } });
   if (!preferred.ok) return decision;
   const preferredEval = decision.evaluations.find((e) => e.key === preferred.key);
   const preferredPacing = preferredEval?.pacing;
@@ -415,32 +406,17 @@ function breakTie(
 
 function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
   const { now, candidates, cursors } = input;
-  const useForecasts = input.options?.useBurnForecasts ?? AUTO_USE_BURN_FORECASTS;
   const usePacing = input.options?.usePacing === true;
   const bandBp = Math.max(0, input.options?.tieBandBp ?? AUTO_TIE_BAND_BP);
   const measured = candidates.filter((c) => tierOf(c) !== 'unmeasured' && tierOf(c) !== 'last_resort');
-  // Missing mean coverage cannot be treated as zero burn against another provider's qualified mean.
-  const comparableForecasts = useForecasts && measured.filter((c) => c.quotaState !== 'exhausted' && c.quotaState !== 'near_limit')
-    .every((c) => typeof c.expectedBurnBp === 'number' && Number.isFinite(c.expectedBurnBp) && c.expectedBurnBp >= 0 && c.expectedBurnBp <= 10_000);
   const wanted = input.options?.basis ?? 'weekly_used';
   const basis: AutoScoreBasis = wanted === 'reset_schedule' && measured.every((c) => cyclePhaseBp(c, now) !== undefined) ? 'reset_schedule' : 'weekly_used';
   const resetByKey = new Map(candidates.map((c) => [c.key, c.weekly?.resetsAtMs ?? Infinity]));
 
   const evaluations: AutoEvaluation[] = candidates.map((c) => {
-    const base = { key: c.key, provider: c.provider, verified: c.verified, load: c.load, score: scoreOf(c, now, basis, comparableForecasts) };
+    const base = { key: c.key, provider: c.provider, verified: c.verified, load: c.load, score: scoreOf(c, now, basis) };
     if (c.quotaState === 'exhausted') return { ...base, excluded: 'quota_exhausted' as const, ...(c.quotaLimitingWindow && { blockingWindow: c.quotaLimitingWindow }) };
     if (c.quotaState === 'near_limit') return { ...base, excluded: 'quota_near_limit' as const, ...(c.quotaLimitingWindow && { blockingWindow: c.quotaLimitingWindow }) };
-    if (useForecasts && c.remainingPressure) {
-      const tripping = c.remainingPressure
-        .filter((w) => Number.isFinite(w.usedBp) && Number.isFinite(w.upperBp)
-          && w.upperBp >= 0 && w.upperBp <= 10_000 && w.usedBp >= 0 && w.usedBp <= 10_000 && w.usedBp + w.upperBp >= QUOTA_NEAR_LIMIT_PERCENT * 100)
-        .map((w) => ({ name: w.name, pressure: w.usedBp + w.upperBp, resetsAtMs: w.resetsAtMs }));
-      const blocker = tightestWindow(tripping);
-      if (blocker) {
-        const blockingWindow = budgetWindowToQuotaName(blocker.name, c.quotaLimitingWindow);
-        return { ...base, excluded: 'quota_near_limit' as const, ...(blockingWindow && { blockingWindow }) };
-      }
-    }
     const tier = tierOf(c);
     const pacing = usePacing && (tier === 'headroom' || tier === 'low')
       ? assessCandidatePacing(c, now, QUOTA_NEAR_LIMIT_PERCENT * 100)
@@ -515,7 +491,6 @@ function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
 /** Calendar- and burn-rate-aware opt-in policy (#5935 Phase 2). Sacred user reserves are strictly enforced first. */
 function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules): AutoDecision {
   const validBp = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 10_000;
-  const enabledForecasts = input.options?.useBurnForecasts ?? AUTO_USE_BURN_FORECASTS;
   const bandBp = Math.max(0, input.options?.tieBandBp ?? AUTO_TIE_BAND_BP);
   const invalid = rules.mode === 'invalid' || AUTO_RESERVE_PROVIDERS.some((p) => !isRetainedPercent(autoReserve(rules.reserves, p)));
   const evaluations: AutoEvaluation[] = [];
@@ -523,7 +498,7 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
   const candidateByKey = new Map(input.candidates.map((c) => [c.key, c]));
   for (const c of input.candidates) {
     const e: AutoEvaluation = { key: c.key, provider: c.provider, verified: c.verified, load: c.load,
-      score: scoreOf(c, input.now, 'weekly_used', false) };
+      score: scoreOf(c, input.now, 'weekly_used') };
     evaluations.push(e);
     if (invalid) {
       e.excluded = 'auto_budget_invalid';
@@ -578,25 +553,6 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
       e.blockingWindow = budgetWindowToQuotaName(observedBlocker.name, c.quotaLimitingWindow);
       continue;
     }
-    // A single aggregate beyond this exact sample must cover EVERY applicable window. Unknown is not zero.
-    const bounds = c.remainingPressure;
-    const qualified = enabledForecasts && !!bounds?.length && quota.windows.every((w) =>
-      bounds.some((b) => b.name === w.name && b.usedBp === w.usedBp && w.resetsAtMs !== undefined && b.resetsAtMs === w.resetsAtMs && validBp(b.upperBp)));
-    if (qualified) {
-      e.budget.forecast = 'qualified';
-      const predictedBlocker = tightestWindow(quota.windows.flatMap((w) => {
-        const bound = bounds!.find((b) => b.name === w.name && b.usedBp === w.usedBp && b.resetsAtMs === w.resetsAtMs)!;
-        const pressure = effectiveWindowBp(w) + bound.upperBp;
-        return pressure >= ceiling ? [{ name: w.name, pressure, resetsAtMs: w.resetsAtMs }] : [];
-      }));
-      if (predictedBlocker) {
-        e.excluded = 'auto_reserve';
-        e.budget.block = 'predicted_reserve';
-        e.budget.blockingWindow = predictedBlocker.name;
-        e.blockingWindow = budgetWindowToQuotaName(predictedBlocker.name, c.quotaLimitingWindow);
-        continue;
-      }
-    }
     const weekly = quota.windows.find((w) => w.name === 'weekly');
     const fiveHourWindow = quota.windows.find((w) => w.name === 'fiveHour');
     const effectiveWeeklyBp = weekly ? effectiveWindowBp(weekly) : undefined;
@@ -623,9 +579,8 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
     const low = observedChecks.some((w) => w.pressure >= QUOTA_LOW_PERCENT * 100);
     const measured = weekly !== undefined && weeklyUsed(c) !== undefined;
     e.tier = low ? 'low' : measured ? 'headroom' : 'unmeasured';
-    admitted.push({ ...c, quotaState: low ? 'low' : 'known',
-      // Admission has already enforced the user's configured reserve. Do not reapply legacy's different 95% reserve.
-      remainingPressure: undefined, expectedBurnBp: qualified ? c.expectedBurnBp : undefined });
+    // Admission has already enforced the user's configured reserve. Do not reapply legacy's different 95% reserve.
+    admitted.push({ ...c, quotaState: low ? 'low' : 'known' });
   }
 
   const eligible = evaluations.filter((e) => !e.excluded);

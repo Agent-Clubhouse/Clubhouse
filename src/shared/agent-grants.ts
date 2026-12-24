@@ -26,7 +26,7 @@ export const GRANT_ACTION_LABELS = {
   'handoff.send_file': 'Send a file to another computer', // one local file offered to a paired computer's person
   // Agents
   'agent.read': 'See status, output and settings', // status, output, settings, helper state
-  'agent.observe': 'Observe activity, snapshots and Scribe records', // host event streams, snapshots, queue/pickup telemetry, pending interactions, execution metadata, and Scribe reads
+  'agent.observe': 'Observe activity and use Scribes', // the activity feed, and the tools that run Scribes
   'agent.watch': 'Watch activity across readable agents', // coalesced turn activity across readable agents; also needs agent.read on each
   'agent.message': 'Send messages and files', // put text in front of an agent
   'agent.wake': 'Wake',
@@ -84,7 +84,7 @@ export type GrantAction = keyof typeof GRANT_ACTION_LABELS;
 
 export const GRANT_ACTIONS = Object.keys(GRANT_ACTION_LABELS) as readonly GrantAction[];
 
-/** The only grant actions a Scribe helper may hold (#4750): observe and read only, never act. */
+/** The only grant actions a Scribe helper may be given (#4750): observe and read only, never act. */
 export const SCRIBE_ALLOWED_ACTIONS: ReadonlySet<GrantAction> = new Set(['agent.observe', 'agent.read']);
 
 /**

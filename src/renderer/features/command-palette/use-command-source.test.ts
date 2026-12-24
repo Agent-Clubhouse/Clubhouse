@@ -13,7 +13,6 @@ const mockSetSettingsContext = vi.fn();
 const mockToggleHelp = vi.fn();
 const mockOpenAbout = vi.fn();
 const mockSaveAnnexSettings = vi.fn();
-const mockOpenQuickAgentDialog = vi.fn();
 const mockPickAndAddProject = vi.fn();
 const mockOpenProjectSettings = vi.fn();
 
@@ -51,7 +50,6 @@ const uiStoreState = {
   setSettingsContext: mockSetSettingsContext,
   toggleHelp: mockToggleHelp,
   openAbout: mockOpenAbout,
-  openQuickAgentDialog: mockOpenQuickAgentDialog,
   openProjectSettings: mockOpenProjectSettings,
 };
 

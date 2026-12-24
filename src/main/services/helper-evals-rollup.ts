@@ -1,10 +1,8 @@
 /**
- * Deterministic zero-token helper eval rollup and user-initiated Scribe/Dispatcher
- * blinding bridge (#5937 Phase 3).
+ * Deterministic zero-token helper eval rollup and blinding (#5937 Phase 3).
  *
  * Hard Zero-Auto-Burn Invariant:
- * - Performs ZERO LLM calls, ZERO background Scribe launches, and ZERO automatic
- *   synthesis runs.
+ * - Performs ZERO LLM calls and starts no agent.
  * - Produces strictly proposal-only, read-only outputs (`applyMode: 'proposal_only'`,
  *   `requiresUserApproval: true`, `autoApplied: false`, `memoryMutated: false`).
  * - Preserves `null` / `not_supported` token observability honestly; never invents
@@ -31,7 +29,7 @@ import type {
 } from '../../shared/helper-evals';
 import { getHelperEvalsStore, type HelperEvalsStore } from './helper-evals-store';
 import { findLaterFixes, LATER_FIX_NOTE, LATER_FIX_WINDOW_DAYS } from './helper-later-fixes';
-import type { ScribeBlindingSession } from './scribe/scribe-synthesis';
+import type { BlindingSession } from './helper-evals-blinding';
 
 export const DEFAULT_BLINDED_PACKET_LIMIT = 20;
 export const MAX_BLINDED_PACKET_LIMIT = 100;
@@ -359,12 +357,12 @@ function blindTokens(tokens: HelperEvalTokenTotals): { tokens: BlindedHelperEval
 }
 
 /**
- * Blind a grouped helper eval rollup through an existing `ScribeBlindingSession`.
+ * Blind a grouped helper eval rollup through an existing `BlindingSession`.
  * Replaces `(provider, model)` with opaque `Candidate X` labels and strips `effort`.
  */
 export function blindHelperEvalRollup(
   rollup: HelperEvalRollupSummary,
-  blinding: ScribeBlindingSession,
+  blinding: BlindingSession,
 ): BlindedHelperEvalRollupBucket[] {
   return rollup.buckets.map((bucket): BlindedHelperEvalRollupBucket => {
     const { tokens, tokenCoverage } = blindTokens(bucket.tokens);
@@ -408,10 +406,10 @@ export function blindHelperEvalRollup(
 
 /**
  * Build a bounded, paginated, blinded helper-eval packet for user-initiated
- * Scribe or Dispatcher evaluation sessions. Zero LLM calls, strictly read-only.
+ * evaluation sessions. Zero LLM calls, strictly read-only.
  */
 export async function buildBlindedHelperEvalPacket(
-  blinding: ScribeBlindingSession,
+  blinding: BlindingSession,
   options: {
     store?: HelperEvalsStore;
     filters?: HelperEvalRollupFilters;

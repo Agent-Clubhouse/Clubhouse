@@ -3,9 +3,9 @@
  * plugin config, connections, dispatcher, and chat image import and handshake
  * retry. Split from annex-server.test.ts (#4519), whose mocks it shares.
  */
-import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 // Keep first: registers the shared mocks before any other import loads.
-import { deletePatchCommandFixture, suiteTls } from './__fixtures__/annex-server-parent-mocks';
+import { suiteTls } from './__fixtures__/annex-server-parent-mocks';
 import { app } from 'electron';
 import fs from 'fs';
 import os from 'os';
@@ -47,10 +47,6 @@ describe('annex-server', () => {
   // The connection stores save under userData, which the app always has. The electron mock's
   // folder is never created: in annex-server.test.ts, these cases ran after ones that made it.
   beforeAll(() => { fs.mkdirSync(app.getPath('userData'), { recursive: true }); });
-
-  beforeEach(() => {
-    deletePatchCommandFixture.enabled = false;
-  });
 
   afterEach(() => {
     annexServer.stop();
@@ -376,7 +372,6 @@ describe('annex-server', () => {
         model: 'opus',
         effort: 'medium',
         persona: 'legacy-qa',
-        clubhouseModeOverride: false,
         freeAgentMode: true,
         mission: 'legacy-mission',
         buildCommand: 'npm run build',
@@ -444,7 +439,6 @@ describe('annex-server', () => {
       expect(patchJson.config.buildCommand).toBe('pnpm build');
       expect(patchJson.config.sourceControlProvider).toBe('azure-devops');
       expect(patchJson.config.persona).toBe('legacy-qa');
-      expect(patchJson.config.clubhouseModeOverride).toBe(false);
       expect(patchJson.config.quickAgentDefaults).toMatchObject({ systemPrompt: 'Updated', defaultModel: 'sonnet', freeAgentMode: true });
       expect(patchJson.config.mcpConfigs.ado['--org']).toBe('fabrikam');
       expect(patchJson.config.mcpConfigs.ado['--token']).toBe('<redacted>');

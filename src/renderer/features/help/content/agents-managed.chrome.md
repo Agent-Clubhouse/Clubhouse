@@ -123,6 +123,6 @@ A plain agent uses the instructions, skills and MCP setup in its own folder. To 
 
 ## If you used personas or Clubhouse Mode
 
-Agents that used a persona or Clubhouse Mode switched to managed at their next start and kept what they had. Their **General > Setup** says where Clubhouse kept their earlier files.
+Versions up to 0.43 switched agents that used a persona or Clubhouse Mode to managed at their next start, keeping what they had. The instructions file each had before is in `managed-agents/before-managed` in the `.clubhouse` folder of your home folder. An agent that never switched is a plain agent now: it uses the files in its own folder, and you can switch it as above.
 
 See also [Durable agents](#help:agents-durable), [Orchestrated helpers](#help:agents-orchestrated-helpers), [Quick agents](#help:agents-quick)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   GROUP_CREATE_REQUEST_MISSING_MESSAGE,
   type AutoJoinPreview, type GroupProject, type GroupProjectCreateHost, type GroupProjectCreateOptions, type GroupProjectScope, type RemoteCreateOutcome,
@@ -19,17 +19,11 @@ import { CoverageSummary } from './CoverageSummary';
 /** Notifications within this window share one preview read. */
 const PREVIEW_REFRESH_MS = 100;
 
-export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: 'local' }, onCreated, onCancel, satelliteId = null }: {
+export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: 'local' }, onCreated, onCancel }: {
   /** The scope the form starts on: the project view supplies its project, the hub the whole app. */
   defaultScope?: GroupProjectScope;
   onCreated?: (project: GroupProject) => void;
   onCancel?: () => void;
-  /**
-   * When set, routes `createHosts` and `createOnHost` through the paired desktop
-   * controller IPC. `previewAutoJoin` and local `create()` (when `host === null`)
-   * still run locally because no remote helpers exist for those channels yet.
-   */
-  satelliteId?: string | null;
 }) {
   const create = useGroupProjectStore((s) => s.create);
   const createOnHost = useGroupProjectStore((s) => s.createOnHost);
@@ -71,39 +65,14 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
   const unknownRef = useRef(unknown);
   unknownRef.current = unknown;
   const remoteDraft = useRef<{ host: string; hostName: string; name: string; options: GroupProjectCreateOptions } | null>(null);
-  /** Counts the computers this form has worked through: an answer from an earlier one is dropped. */
-  const targetGen = useRef(0);
   const hostsGen = useRef(0);
-  const activeRequestId = useRef(0);
   const network = scope.reach === 'network';
-
-  // Before anything else can run, so no answer lands between the switch and the reset.
-  useLayoutEffect(() => {
-    targetGen.current++;
-    hostsGen.current++;
-    activeRequestId.current++;
-    pending.current = false;
-    remoteRef.current = null;
-    unknownRef.current = null;
-    remoteDraft.current = null;
-    setCreating(false);
-    setHost(null);
-    setHosts(null);
-    setHostsError(null);
-    setRemote(null);
-    setUnknown(null);
-    setPollProblem(null);
-    setError(null);
-    setCreated(false);
-  }, [satelliteId]);
 
   const loadHosts = useCallback(async () => {
     const request = ++hostsGen.current;
     setHostsError(null);
     try {
-      const result = satelliteId
-        ? await window.clubhouse.annexClient.gpCreateHosts(satelliteId)
-        : await window.clubhouse.groupProject.createHosts();
+      const result = await window.clubhouse.groupProject.createHosts();
       if (hostsGen.current !== request) return;
       setHosts(result);
     } catch (err) {
@@ -112,7 +81,7 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
       setHosts(null);
       setHostsError(ipcErrorMessage(err));
     }
-  }, [satelliteId]);
+  }, []);
   useEffect(() => { if (network) void loadHosts(); }, [network, loadHosts]);
 
   /** A changed draft is a new request: the old id is dropped unless it is still waiting. */
@@ -159,19 +128,11 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
   const sendRemote = useCallback(async (retryOf?: string) => {
     const draft = remoteDraft.current;
     if (!draft || pending.current) return;
-    const gen = targetGen.current;
-    const reqId = ++activeRequestId.current;
-    const isStale = () => targetGen.current !== gen;
     pending.current = true;
     setCreating(true);
     setError(null);
     try {
-      const outcome = satelliteId
-        ? (retryOf !== undefined
-            ? await window.clubhouse.annexClient.gpCreateOnHost(satelliteId, draft.host, draft.name, draft.options, retryOf)
-            : await window.clubhouse.annexClient.gpCreateOnHost(satelliteId, draft.host, draft.name, draft.options))
-        : await createOnHost(draft.host, draft.name, draft.options, retryOf);
-      if (isStale()) return;
+      const outcome = await createOnHost(draft.host, draft.name, draft.options, retryOf);
       // A failed check while approval waits changes nothing: the request may still be approved there.
       if (remoteRef.current?.status === 'waiting' && (outcome.status === 'unreachable' || outcome.status === 'busy')) {
         setPollProblem(outcome.reason);
@@ -199,9 +160,8 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
       }
     } catch (err) {
       // telemetry-exempt: shown in the form, as a failed check, an unknown outcome or "Not created."; a rejection here can follow a creation, and the draft lasts only while the form is mounted
-      if (isStale()) return;
       const message = ipcErrorMessage(err);
-      if (retryOf !== undefined && (message.includes(GROUP_CREATE_REQUEST_MISSING_MESSAGE) || message.includes('request_not_found'))) {
+      if (retryOf !== undefined && message.includes(GROUP_CREATE_REQUEST_MISSING_MESSAGE)) {
         // Asking again can never answer: stop, including the approval poll.
         setRemote(null);
         setPollProblem(null);
@@ -210,20 +170,15 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
         setPollProblem(message);
       } else if (unknownRef.current) {
         setUnknown({ ...unknownRef.current, checkProblem: message });
-      } else if (satelliteId && !refusedBeforeSending(message)) {
-        // The paired desktop may have passed it on, and its request id never got here.
-        setUnknown({ requestId: retryOf, hostName: draft.hostName, reason: message });
       } else {
-        // On this computer a new request throws only before it's sent.
+        // A new request throws only before it's sent.
         setError(`Not created. ${message}`);
       }
     } finally {
-      if (activeRequestId.current === reqId) {
-        pending.current = false;
-        setCreating(false);
-      }
+      pending.current = false;
+      setCreating(false);
     }
-  }, [createOnHost, onCreated, satelliteId]);
+  }, [createOnHost, onCreated]);
 
   // While approval waits on the host, ask again now and then with the same request id.
   const waitingId = remote?.status === 'waiting' ? remote.requestId : null;
@@ -254,9 +209,6 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
       await sendRemote();
       return;
     }
-    const gen = targetGen.current;
-    const reqId = ++activeRequestId.current;
-    const isStale = () => targetGen.current !== gen;
     pending.current = true;
     setCreating(true);
     setError(null);
@@ -265,17 +217,14 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
     const startedAt = Date.now();
     try {
       const project = await create(trimmed, options);
-      if (isStale()) return;
       setName('');
       setCreated(true);
       onCreated?.(project);
     } catch (err) {
       // telemetry-exempt: shown inline after re-reading the list, since the group project may exist; the draft lasts only while the form is mounted
-      if (isStale()) return;
       const message = ipcErrorMessage(err);
       // Setup runs after the group project is saved, so a failure doesn't say it wasn't made.
       await useGroupProjectStore.getState().loadProjects();
-      if (isStale()) return;
       const { projects: listed, loadError } = useGroupProjectStore.getState();
       if (loadError) {
         setError(`Outcome unknown. The group project list couldn't be read, so look for ${trimmed} there before creating it again. ${message}`);
@@ -286,10 +235,8 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
         setError(`Not created. ${message}`);
       }
     } finally {
-      if (activeRequestId.current === reqId) {
-        pending.current = false;
-        setCreating(false);
-      }
+      pending.current = false;
+      setCreating(false);
     }
   };
 
@@ -384,7 +331,7 @@ const APPROVAL_POLL_MS = 15_000;
 
 /** #5094: what's known about a send that may have been applied. */
 interface UnknownOutcome {
-  /** What "Check again" sends. Absent when this form never learned it. */
+  /** What "Check again" sends. Absent once the saved request is gone. */
   requestId?: string;
   hostName: string;
   reason: string;
@@ -392,11 +339,6 @@ interface UnknownOutcome {
   gone?: true;
   /** The last check didn't settle it. */
   checkProblem?: string;
-}
-
-/** A paired desktop's 4xx refusal means it didn't act, unless it says the write may have happened. */
-function refusedBeforeSending(message: string): boolean {
-  return /^HTTP 4\d\d/.test(message) && !message.includes('group_write_outcome_unknown');
 }
 
 /** An outcome nobody here knows: check the same request, or give it up on purpose. */
@@ -415,7 +357,6 @@ function UnknownStatus({ outcome, busy, onCheck, onStartOver }: {
           ? `Outcome unknown. This create request is no longer saved here, so it can't be checked. ${hostName} may have created it. ${look}`
           : `Outcome unknown. ${hostName} may have created it. ${reason}`}
       </p>
-      {!gone && !requestId && <p className={settingsHelp}>This form can't check it. {look}</p>}
       {checkProblem && <p className={settingsError}>Couldn't check just now. {checkProblem}</p>}
       <div className="flex items-center gap-2">
         {requestId && <Button onClick={onCheck} disabled={busy}>Check again</Button>}

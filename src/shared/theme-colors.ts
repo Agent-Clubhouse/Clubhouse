@@ -111,6 +111,8 @@ const COLOR_RULES = {
   overlay0: [['surface2', 'subtext0'], (c) => mixColors(c.surface2, c.subtext0, 1 / 3)],
   overlay1: [['surface2', 'subtext0'], (c) => mixColors(c.surface2, c.subtext0, 2 / 3)],
   overlay: [['overlay1'], (c) => c.overlay1],
+  // Not accent2, which is often the accent: bold text would read as a link.
+  emphasis: [['text'], (c) => c.text],
 } satisfies Partial<Record<keyof ThemeColors, Rule>>;
 
 /** mantle and crust darken base: a lot on a dark theme, a little on a light one. */
@@ -156,6 +158,7 @@ const HLJS_RULES = {
  * - surface0 ← base toward text; surface1, surface2 ← surface0 toward text
  * - link, info, accent2 ← accent
  * - overlay0, overlay1 ← a third and two thirds from surface2 to subtext0; overlay ← overlay1
+ * - emphasis ← text
  * - terminal and syntax colors ← their UI counterparts (background ← base, red ← error, comment ← overlay0, …)
  * success, warning and error have no counterpart and come from the base. Each
  * part that was already complete is returned as is.

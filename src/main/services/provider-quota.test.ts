@@ -67,20 +67,14 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); });
 
 describe('readProviderQuota', () => {
-  it('keeps bounded plan classes local and starts a new cohort on every plan transition, including changing back', async () => {
+  it('keeps the plan class local, follows a plan change, and forgets it once stale or unreadable', async () => {
     let plan = 'pro';
     W.read = async () => ({ ...reading(10), calibrationPlan: plan });
     await readProviderQuota('claude-code');
-    const first = peekQuotaCalibrationPlan('claude-code')!;
-    expect(first.plan).toBe('pro');
-    expect(first.generation).toMatch(/^[a-f0-9-]{36}$/);
+    expect(peekQuotaCalibrationPlan('claude-code')).toEqual({ plan: 'pro' });
     expect(peekProviderQuota('claude-code')).not.toHaveProperty('calibrationPlan');
-    await forceProviderQuota('claude-code');
-    expect(peekQuotaCalibrationPlan('claude-code')).toEqual(first);
     plan = 'plus'; await forceProviderQuota('claude-code');
-    expect(peekQuotaCalibrationPlan('claude-code')?.generation).not.toBe(first.generation);
-    plan = 'pro'; await forceProviderQuota('claude-code');
-    expect(peekQuotaCalibrationPlan('claude-code')?.generation).not.toBe(first.generation);
+    expect(peekQuotaCalibrationPlan('claude-code')).toEqual({ plan: 'plus' });
     expect(peekQuotaCalibrationPlan('claude-code', NOW + QUOTA_STALE_MS + 1)).toBeUndefined();
     W.read = async () => { throw new Error('offline'); };
     await forceProviderQuota('claude-code');

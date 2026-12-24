@@ -1,4 +1,3 @@
-import { isHookStatus } from './remote-managed-hooks';
 /** Strict safe metadata readers for itemized compatibility returned by a target host. */
 import type { ManagedCompatibilityReceipt, ManagedPluginCarryOverDiff, ManagedPluginConstituentReceipt, ProjectionPlanSummary } from './managed-agents-types';
 import { isRecord, onlyKeys } from './records';
@@ -9,6 +8,20 @@ const list = (value: unknown, check: (item: unknown) => boolean) => Array.isArra
 const target = (value: unknown) => isRecord(value) && onlyKeys(value, ['provider', 'runtime', 'platform', 'adapterVersion']) && text(value.provider) && text(value.runtime) && text(value.platform) && integer(value.adapterVersion) && value.adapterVersion > 0;
 const reason = (value: unknown) => isRecord(value) && onlyKeys(value, ['code', 'message', 'affectedItems']) && text(value.code) && text(value.message) && list(value.affectedItems, text);
 const relative = (value: unknown) => text(value) && !/^(?:[\\/]|[A-Za-z]:)/.test(value) && !value.split(/[\\/]/).includes('..');
+const identifier = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value)
+  && !['__proto__', 'constructor', 'prototype'].includes(value);
+/** A paired computer may report review states this app no longer produces. */
+function hookStatus(v: unknown): boolean {
+  return isRecord(v) && onlyKeys(v, ['pluginId', 'constituentKey', 'executionPlanDigest', 'state', 'registration', 'lastInvocation', 'capability', 'reason', 'reviewId', 'expiresAt'])
+    && identifier(v.pluginId) && identifier(v.constituentKey) && isRecord(v.executionPlanDigest)
+    && onlyKeys(v.executionPlanDigest, ['version', 'algorithm', 'sha256']) && v.executionPlanDigest.version === 1 && v.executionPlanDigest.algorithm === 'sha256' && hash(v.executionPlanDigest.sha256)
+    && ['unapproved', 'proposed', 'reviewed', 'approved', 'denied', 'revoked', 'retired', 'stale', 'expired'].includes(String(v.state))
+    && ['not_registered', 'registered', 'retired'].includes(String(v.registration))
+    && ['never', 'not_matched', 'queued', 'running', 'observed', 'denied', 'failed', 'timed_out', 'malformed', 'cancelled', 'cancellation_pending'].includes(String(v.lastInvocation))
+    && ['unsupported', 'eligible'].includes(String(v.capability))
+    && ['needs_you_exact_plan', 'provider_confinement_evidence_unavailable'].includes(String(v.reason))
+    && (v.reviewId === null || identifier(v.reviewId)) && (v.expiresAt === null || Number.isSafeInteger(v.expiresAt));
+}
 function constituent(value: unknown): value is ManagedPluginConstituentReceipt {
   return isRecord(value) && onlyKeys(value, ['pluginId', 'pluginName', 'pluginRevision', 'constituentKey', 'constituentKind', 'constituentAssetId', 'constituentRevision', 'sha256', 'target', 'compatibility', 'reasons', 'projection', 'selected', 'excluded', 'approval', 'delivery', 'providerLoaded']) && text(value.pluginId) && text(value.pluginName) && integer(value.pluginRevision) && value.pluginRevision >= 0
     && text(value.constituentKey) && ['skill', 'rule', 'mcp', 'hook'].includes(String(value.constituentKind))
@@ -30,7 +43,7 @@ export function isProjectionPlanSummary(value: unknown): value is ProjectionPlan
       && (item.bundleSha256 === '' || hash(item.bundleSha256)) && typeof item.enabled === 'boolean' && typeof item.blocked === 'boolean' && list(item.excludedConstituents, text))
     || !list(value.inertConstituents, item => isRecord(item) && onlyKeys(item, ['pluginId', 'constituentKey', 'kind', 'excluded', 'reason', 'message']) && text(item.pluginId) && text(item.constituentKey)
       && ['rule', 'mcp', 'hook'].includes(String(item.kind)) && typeof item.excluded === 'boolean' && text(item.reason) && text(item.message))
-    || value.hooks !== undefined && !list(value.hooks, isHookStatus)
+    || value.hooks !== undefined && !list(value.hooks, hookStatus)
     || value.instructionOrder !== undefined && !list(value.instructionOrder, text)) return false;
   if (value.antigravityBudget !== undefined) {
     const budget = value.antigravityBudget;

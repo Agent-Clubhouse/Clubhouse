@@ -1,4 +1,3 @@
-import { deriveOperationRouteRows, hostOperationRoutes } from './annex-operation-binding';
 /* structural ratchet must inspect the registered route table without starting Electron */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -8,6 +7,7 @@ import { readUnclassified, shrinkBaseline } from '../../scripts/update-remote-pa
 import baseline from './remote-parity-unclassified-baseline.json';
 import { IPC } from './ipc-channels';
 import { REMOTE_APP_SETTING_DEFINITIONS } from './remote-app-settings';
+import { hostOperationRoutes } from './remote-host-operation';
 import { MOBILE_COMMAND_TYPES } from './mobile-control';
 import { REMOTE_APPROVAL_CLASSES, REMOTE_PARITY_INVENTORY, type ParityEntry } from '../../test/inventories/remote-parity-inventory';
 
@@ -19,16 +19,6 @@ const routes: Array<{ method: string; pattern: RegExp }> = [];
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.name.getText(server) === 'ANNEX_HTTP_ROUTE_TABLE' && node.initializer && ts.isArrayLiteralExpression(node.initializer)) {
     for (const row of node.initializer.elements) {
-      if (ts.isSpreadElement(row) && ts.isCallExpression(row.expression)
-        && row.expression.expression.getText(server) === 'deriveOperationRouteRows') {
-        const [family, handler] = row.expression.arguments;
-        if (!family || !ts.isStringLiteral(family) || !handler || !ts.isIdentifier(handler)
-          || !server.statements.some(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === handler.text)) {
-          throw new Error('Invalid derived operation route registration');
-        }
-        routes.push(...deriveOperationRouteRows(family.text, async () => {}));
-        continue;
-      }
       if (ts.isSpreadElement(row) && ts.isCallExpression(row.expression)
         && row.expression.expression.getText(server) === 'hostOperationRows') {
         const [kind, views] = row.expression.arguments;
@@ -117,22 +107,18 @@ describe('remote parity inventory ratchet', () => {
     const remaining = Object.values(REMOTE_PARITY_INVENTORY).filter(row => row.kind === 'legacy-unclassified').length;
     expect(remaining).toBeLessThanOrEqual(baseline.unclassified.length);
   });
-  it('backs all 7 #4675 project write channels with registered routes and zero remaining unclassified project:* channels', () => {
+  it('backs all 5 #4675 project write channels with registered routes and zero remaining unclassified project:* channels', () => {
     const expected: ReadonlyArray<[string, string, string]> = [
       [IPC.PROJECT.WRITE_LAUNCH_WRAPPER, 'POST', '/api/v1/projects/project/launch-wrapper'],
       [IPC.PROJECT.WRITE_MCP_CATALOG, 'POST', '/api/v1/projects/project/mcp-catalog'],
       [IPC.PROJECT.WRITE_DEFAULT_MCPS, 'POST', '/api/v1/projects/project/default-mcps'],
       [IPC.PROJECT.LINKS_APPLY, 'POST', '/api/v1/projects/links'],
       [IPC.PROJECT.RESET_PROJECT, 'POST', '/api/v1/projects/project/reset'],
-      [IPC.PROJECT.IMPORT_RETIRE_REVIEW, 'POST', '/api/v1/projects/imports/retire-review'],
-      [IPC.PROJECT.IMPORT_RETIRE, 'POST', '/api/v1/projects/imports/retire'],
       [IPC.ANNEX_CLIENT.PROJECT_CLUBHOUSE_FILES, 'GET', '/api/v1/projects/project/clubhouse-files'],
       [IPC.ANNEX_CLIENT.PROJECT_WRITE_LAUNCH_WRAPPER, 'POST', '/api/v1/projects/project/launch-wrapper'],
       [IPC.ANNEX_CLIENT.PROJECT_WRITE_MCP_CATALOG, 'POST', '/api/v1/projects/project/mcp-catalog'],
       [IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS, 'POST', '/api/v1/projects/project/default-mcps'],
       [IPC.ANNEX_CLIENT.PROJECT_RESET, 'POST', '/api/v1/projects/project/reset'],
-      [IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW, 'POST', '/api/v1/projects/imports/retire-review'],
-      [IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE, 'POST', '/api/v1/projects/imports/retire'],
     ];
     for (const [channel, method, routePath] of expected) {
       expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
@@ -157,6 +143,14 @@ describe('remote parity inventory ratchet', () => {
   it('classifies every current IPC channel, has no stale entries, and names registered remote equivalents', () => {
     expect(routes.length).toBeGreaterThan(100);
     expect(problems(REMOTE_PARITY_INVENTORY)).toEqual([]);
+  });
+  it('matches a host operation route exactly, with one whole segment for each placeholder', () => {
+    const [view, review, submit, status] = hostOperationRoutes('kind', ['/api/v1/resource.ext/{id}']);
+    expect(view.pattern.exec('/api/v1/resource.ext/op-1')?.slice(1)).toEqual(['op-1']);
+    for (const path of ['/api/v1/resourceXext/op-1', '/api/v1/resource.ext/a/b', '/api/v1/resource.ext/', '/api/v1/resource.ext/a?x=1']) expect(view.pattern.test(path)).toBe(false);
+    expect([review.method, review.action, review.pattern.test('/api/v1/resource.ext/op-1/reviews')]).toEqual(['POST', 'review', true]);
+    expect([submit.method, submit.action, submit.pattern.test('/api/v1/kind/operations')]).toEqual(['POST', 'submit', true]);
+    expect([status.method, status.action, status.pattern.exec('/api/v1/kind/operations/op-1')?.[1]]).toEqual(['GET', 'status', 'op-1']);
   });
   it('keeps reviewed gaps specific rather than resetting them to generic debt', () => {
     const prefixes = ['app:', 'project:', 'group-project:', 'annex:', 'annex-client:', 'plugin:', 'log:', 'process:', 'marketplace:', 'canvas-cmd:', 'feedback:'];
@@ -233,7 +227,6 @@ it('backs the #4666 read channels with registered host routes', () => {
 it('backs the #4666 write channels with registered host routes', () => {
   const expected: ReadonlyArray<[string, string]> = [
     [IPC.AGENT.REMOVE_DISPOSED, '/api/v1/projects/project/agents/agent/remove-disposed'],
-    [IPC.AGENT.REMOVE_DISPOSED_MANY, '/api/v1/agents/remove-disposed'],
     [IPC.AGENT.TURN_OFF_ORCHESTRATION, '/api/v1/projects/project/agents/agent/turn-off-orchestration'],
     [IPC.AGENT.UPDATE_SESSION_NAME, '/api/v1/agents/agent/sessions/session/name'],
     [IPC.AGENT.SET_GRANT, '/api/v1/projects/project/agents/agent/grants'],
@@ -455,12 +448,6 @@ it('backs all #4677 group-project write and create parity channels with register
     [IPC.GROUP_PROJECT.SET_AUTOMATIC_MEMBERSHIP, 'POST', '/api/v1/group-projects/gp/automatic-membership'],
     [IPC.GROUP_PROJECT.CREATE_HOSTS, 'GET', '/api/v1/group-projects/create-hosts'],
     [IPC.GROUP_PROJECT.CREATE_ON_HOST, 'POST', '/api/v1/group-projects/create-on-host'],
-    [IPC.ANNEX_CLIENT.GP_ADD_MEMBER, 'POST', '/api/v1/group-projects/gp/members/add'],
-    [IPC.ANNEX_CLIENT.GP_EXCLUDE_MEMBER, 'POST', '/api/v1/group-projects/gp/members/exclude'],
-    [IPC.ANNEX_CLIENT.GP_CONFIRM_UNLINKED_MEMBERS, 'POST', '/api/v1/group-projects/gp/members/confirm-unlinked'],
-    [IPC.ANNEX_CLIENT.GP_SET_AUTOMATIC_MEMBERSHIP, 'POST', '/api/v1/group-projects/gp/automatic-membership'],
-    [IPC.ANNEX_CLIENT.GP_CREATE_HOSTS, 'GET', '/api/v1/group-projects/create-hosts'],
-    [IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST, 'POST', '/api/v1/group-projects/create-on-host'],
   ];
   for (const [channel, method, routePath] of remoteWrites) {
     expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });

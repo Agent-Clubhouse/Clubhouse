@@ -94,6 +94,7 @@ import {
 } from './plugin-loader';
 import { dynamicImportModule } from './dynamic-import';
 import { getBuiltinPlugins, getDefaultEnabledIds } from './builtin';
+import { saveAppEnabled } from './system-storage';
 import { registerTheme, unregisterTheme } from '../themes';
 import { rendererLog } from './renderer-logger';
 
@@ -701,70 +702,19 @@ describe('plugin-loader', () => {
     });
   });
 
-  // ── canvas experimental flag migration ─────────────────────────────
+  // ── stale experimental flags ───────────────────────────────────────
 
-  describe('canvas experimental flag migration', () => {
-    const canvasManifest = makeManifest({ id: 'canvas', name: 'Canvas', scope: 'dual' });
-    const gpManifest = makeManifest({ id: 'group-project', name: 'Group Project', scope: 'dual' });
-    const aqManifest = makeManifest({ id: 'agent-queue', name: 'Agent Queue', scope: 'dual' });
-    const canvasModule: PluginModule = { activate: vi.fn(), deactivate: vi.fn() };
-    const gpModule: PluginModule = { activate: vi.fn(), deactivate: vi.fn() };
-    const aqModule: PluginModule = { activate: vi.fn(), deactivate: vi.fn() };
-
-    function setupCanvasBuiltins(): void {
-      (getBuiltinPlugins as ReturnType<typeof vi.fn>).mockReturnValue([
-        { manifest: makeManifest({ id: 'hub', scope: 'dual' }), module: { activate: vi.fn(), deactivate: vi.fn() } },
-        { manifest: canvasManifest, module: canvasModule },
-        { manifest: gpManifest, module: gpModule },
-        { manifest: aqManifest, module: aqModule },
-      ]);
-      (getDefaultEnabledIds as ReturnType<typeof vi.fn>).mockReturnValue(
-        new Set(['hub']),
-      );
-    }
-
+  describe('stale experimental flags', () => {
     beforeEach(() => {
-      vi.mocked(canvasModule.activate!).mockReset();
-      vi.mocked(gpModule.activate!).mockReset();
-      vi.mocked(aqModule.activate!).mockReset();
+      (getBuiltinPlugins as ReturnType<typeof vi.fn>).mockReturnValue(
+        ['hub', 'canvas'].map((id) => ({ manifest: makeManifest({ id, scope: 'dual' }), module: { activate: vi.fn(), deactivate: vi.fn() } })),
+      );
+      (getDefaultEnabledIds as ReturnType<typeof vi.fn>).mockReturnValue(new Set(['hub']));
       mockApp.getExperimentalSettings.mockResolvedValue({});
       mockApp.saveExperimentalSettings.mockResolvedValue(undefined);
     });
 
-    it('migrates only canvas to appEnabled when experimentalFlags.canvas is true', async () => {
-      setupCanvasBuiltins();
-      mockApp.getExperimentalSettings.mockResolvedValue({ canvas: true });
-
-      await initializePluginSystem();
-
-      const { appEnabled } = usePluginStore.getState();
-      expect(appEnabled).toContain('canvas');
-      // The canvas-flag migration only enables canvas. Sub-plugin defaults are
-      // owned by BASE_DEFAULT_IDS in builtin/index.ts (group-project + sticky-note
-      // are now default-enabled there for fresh installs); the migration path
-      // itself does not add them.
-      expect(appEnabled).not.toContain('group-project');
-      expect(appEnabled).not.toContain('agent-queue');
-    });
-
-    it('persists migrated appEnabled list to storage', async () => {
-      setupCanvasBuiltins();
-      mockApp.getExperimentalSettings.mockResolvedValue({ canvas: true });
-
-      await initializePluginSystem();
-
-      expect(mockPlugin.storageWrite).toHaveBeenCalledWith(
-        expect.objectContaining({
-          pluginId: '_system',
-          scope: 'global',
-          key: 'app-enabled',
-          value: expect.arrayContaining(['canvas']),
-        }),
-      );
-    });
-
     it('clears stale canvas and mcp experimental flags in one pass', async () => {
-      setupCanvasBuiltins();
       mockApp.getExperimentalSettings.mockResolvedValue({ canvas: true, mcp: true });
 
       await initializePluginSystem();
@@ -773,7 +723,6 @@ describe('plugin-loader', () => {
     });
 
     it('clears the stale annex, clubhouseMcp and review flags, keeping the rest', async () => {
-      setupCanvasBuiltins();
       mockApp.getExperimentalSettings.mockResolvedValue({ annex: true, clubhouseMcp: true, review: false, chat: false });
 
       await initializePluginSystem();
@@ -782,7 +731,6 @@ describe('plugin-loader', () => {
     });
 
     it('clears stale mcp flag even when canvas is not present', async () => {
-      setupCanvasBuiltins();
       mockApp.getExperimentalSettings.mockResolvedValue({ mcp: true });
 
       await initializePluginSystem();
@@ -793,7 +741,6 @@ describe('plugin-loader', () => {
     });
 
     it('clears flags for removed features (assistant, agentQueue, sessions)', async () => {
-      setupCanvasBuiltins();
       mockApp.getExperimentalSettings.mockResolvedValue({
         assistant: true, agentQueue: true, sessions: false, otherFeature: true,
       });
@@ -803,8 +750,7 @@ describe('plugin-loader', () => {
       expect(mockApp.saveExperimentalSettings).toHaveBeenCalledWith({ otherFeature: true });
     });
 
-    it('does not migrate canvas when experimentalFlags.canvas is falsy', async () => {
-      setupCanvasBuiltins();
+    it('saves nothing when no stale flag is present', async () => {
       mockApp.getExperimentalSettings.mockResolvedValue({ otherFeature: true });
 
       await initializePluginSystem();
@@ -812,33 +758,6 @@ describe('plugin-loader', () => {
       const { appEnabled } = usePluginStore.getState();
       expect(appEnabled).not.toContain('canvas');
       expect(mockApp.saveExperimentalSettings).not.toHaveBeenCalled();
-    });
-
-    it('does not double-add canvas if already in appEnabled', async () => {
-      setupCanvasBuiltins();
-      mockApp.getExperimentalSettings.mockResolvedValue({ canvas: true });
-      mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => {
-        if (req.key === 'app-enabled') return ['hub', 'canvas'];
-        return undefined;
-      });
-
-      await initializePluginSystem();
-
-      const { appEnabled } = usePluginStore.getState();
-      const canvasCount = appEnabled.filter((id: string) => id === 'canvas').length;
-      expect(canvasCount).toBe(1);
-    });
-
-    it('activates migrated canvas at app level', async () => {
-      setupCanvasBuiltins();
-      mockApp.getExperimentalSettings.mockResolvedValue({ canvas: true });
-
-      await initializePluginSystem();
-
-      expect(canvasModule.activate).toHaveBeenCalledTimes(1);
-      // Sub-plugins should NOT be activated by migration
-      expect(gpModule.activate).not.toHaveBeenCalled();
-      expect(aqModule.activate).not.toHaveBeenCalled();
     });
   });
 
@@ -2841,6 +2760,45 @@ describe('plugin-loader', () => {
       expect(store.projectEnabled['proj-1']).toContain('ext-proj-plug');
       // The actual symptom Mason reports: plugin should be ACTIVE after restart
       expect(getActiveContext('ext-proj-plug', 'proj-1')).toBeDefined();
+    });
+
+    describe('built-in plugins turned off for the app (#6414)', () => {
+      const start = async (ids: string[]) => {
+        (getBuiltinPlugins as ReturnType<typeof vi.fn>).mockReturnValue(
+          ids.map((id) => ({ manifest: makeManifest({ id, scope: 'app' }), module: { activate: vi.fn() } })));
+        (getDefaultEnabledIds as ReturnType<typeof vi.fn>).mockReturnValue(new Set(ids));
+        _resetActiveContexts();
+        resetPluginStore();
+        await initializePluginSystem();
+        return usePluginStore.getState();
+      };
+
+      it('stay off after a restart, and come back on when turned on again', async () => {
+        (await start(['files', 'git'])).disableApp('files');
+        await saveAppEnabled();
+        let store = await start(['files', 'git']);
+        expect(store.appEnabled).toEqual(['git']);
+        expect(store.plugins['files'].status).toBe('registered');
+
+        store.enableApp('files');
+        await saveAppEnabled();
+        store = await start(['files', 'git']);
+        expect(store.appEnabled).toEqual(expect.arrayContaining(['files', 'git']));
+      });
+
+      it('do not keep off a built-in that is new in a later version', async () => {
+        (await start(['files', 'git'])).disableApp('files');
+        await saveAppEnabled();
+        const store = await start(['files', 'git', 'browser']);
+        expect([...store.appEnabled].sort()).toEqual(['browser', 'git']);
+      });
+
+      it.each([['nothing', undefined], ['something unreadable', 'files']])('are all on for a list saved by an earlier version, with %s saved about the ones turned off', async (_label, saved) => {
+        fakeStorage.set('app-enabled', ['git', 'my-plugin']);
+        if (saved !== undefined) fakeStorage.set('app-disabled-builtins', saved);
+        const store = await start(['files', 'git']);
+        expect([...store.appEnabled].sort()).toEqual(['files', 'git', 'my-plugin']);
+      });
     });
 
     it('preserves per-project disabled state for built-in plugins across restart', async () => {

@@ -63,7 +63,7 @@ export interface StallPendingSummary {
   pendingPermission?: PendingPermissionSummary;
 }
 
-// Match Scribe's alert ceiling; actionMessage applies its tighter 1700-character envelope.
+// actionMessage applies its tighter 1700-character envelope.
 const MAX_ALERT_SUMMARY_CHARS = 2000;
 function stallText(text: string, limit: number, structured = false): string {
   const scrub = structured ? scrubStructuredDetail : scrubInteractionText;
@@ -321,10 +321,10 @@ export interface EngineDeps {
 export const SCHEDULE_GRACE_MS = 2 * 60 * 1000;
 /** The longest single timer: also how soon a clock change is noticed. */
 export const MAX_TIMER_MS = 60 * 1000;
-/** Match Scribe’s bounded reconnect grace before trusting a fresh peer snapshot. */
+/** How long to wait after a reconnect before trusting a fresh peer snapshot. */
 export const REMOTE_RECONNECT_GRACE_MS = 90_000;
-/** Match Scribe: ordinary timer lateness is not evidence of computer sleep. */
-export const CLOCK_JUMP_TOLERANCE_MS = 60 * 1000;
+/** Ordinary timer lateness is not evidence of computer sleep. */
+const CLOCK_JUMP_TOLERANCE_MS = 60 * 1000;
 const INACTIVITY_EVENTS: ReadonlySet<ActionEventKind> = new Set([
   'agent.idle', 'agent.no_progress', 'agent.message_queued', 'agent.waiting', 'group_project.board_idle', 'device.offline',
 ]);
@@ -583,7 +583,7 @@ export class ActionsEngine {
   }
 
   /**
-   * A bounded timer firing over a minute late is a silent sleep/clock jump (as in Scribe).
+   * A bounded timer firing over a minute late is a silent sleep/clock jump.
    * Preserve the countdown at the last observation, conservatively excluding at most one
    * extra timer step when no suspend event supplied the exact sleep start. Nothing is saved
    * about the clock itself: relaunch keeps the existing restore/missed-run rules.

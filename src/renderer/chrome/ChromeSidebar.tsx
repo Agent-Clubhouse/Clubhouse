@@ -44,7 +44,7 @@ import { LinkSuggestionLine } from './sidebar/LinkSuggestionLine';
 import { PopupMenu, type MenuItem } from '../components/PopupMenu';
 import { useClickOutside } from './sidebar/useClickOutside';
 import { hostOf, returnToThisMachine, switchHost } from './hosts';
-import { openNewAgentOrDialog } from './startPage';
+import { openNewAgent } from './startPage';
 import { useChromeStore, appRowShowsLabels, APP_ROW_ICON_BUTTON_PX } from './chromeStore';
 import { CHROME_CORE_APP_ITEMS, GROUP_PROJECTS_VIEW_ID, CANVAS_VIEW_ID, CANVAS_HUB_VIEW_ID } from './coreAppItems';
 import { openGroupProjectsHub } from '../features/group-projects/groupProjectsNav';
@@ -54,16 +54,14 @@ import { FeedbackButton } from '../features/feedback/FeedbackButton';
 import { AppNotices } from '../features/app/AppNotices';
 import { TruncatedLabel } from '../components/TruncatedLabel';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
-import { DispatcherDebugChildRows, DispatcherHelpersRows, DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './sidebar/DispatcherRow';
+import { DispatcherHelpersRows, DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './sidebar/DispatcherRow';
 import { useDispatcherHelpers, useDispatcherHelpersSync, useSelectedDispatcherHelper } from '../features/dispatcher/dispatcherHelpers';
 import {
   useDispatcherDebug,
   useDispatcherDebugHelpers,
   useDispatcherDebugHelpersSync,
-  useDispatcherDebugScribes,
   useDispatcherDebugTarget,
   useDispatcherWorkOpen,
-  type DispatcherDebugTarget,
 } from '../features/dispatcher/dispatcherDebug';
 import { visibleRequestAgentId, isDispatcherAgent, useDispatcherAgentId, useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { closeProjectFromUi } from '../features/projects/close-project';
@@ -446,7 +444,6 @@ export function ChromeSidebar() {
   const dispatcherWorkId = useDispatcherStore((s) => s.state?.agentId ?? null);
   useDispatcherDebugHelpersSync(!!dispatcherAgentId && dispatcherDebug && !!dispatcherWorkId);
   const debugHelpers = useDispatcherDebugHelpers();
-  const debugScribes = useDispatcherDebugScribes();
   // Its controller helpers, in the normal sidebar (helper ownership).
   useDispatcherHelpersSync(!!dispatcherAgentId);
   const dispatcherHelpers = useDispatcherHelpers();
@@ -752,7 +749,6 @@ export function ChromeSidebar() {
     reportChromeFeature('dispatcher_open');
   }, []);
   const openDispatcherWorkRow = useCallback(() => openDispatcher({ work: true }), []);
-  const openDispatcherDebugTarget = useCallback((target: DispatcherDebugTarget) => openDispatcher({ debugTarget: target }), []);
   const openDispatcherHelper = useCallback((agentId: string) => openDispatcher({ helper: agentId }), []);
 
   const onShow = useCallback((next: string) => {
@@ -827,7 +823,7 @@ export function ChromeSidebar() {
 
   // A project's +, and each New menu item, open the New agent page with that kind chosen (#2031).
   const onNewAgent = useCallback((projectId: string) => {
-    openNewAgentOrDialog('durable', projectId);
+    openNewAgent('durable', projectId);
     reportChromeFeature('new_agent_open');
   }, []);
   const newAgentBinding = useKeyboardShortcutsStore((s) => s.shortcuts['new-quick-agent']?.currentBinding);
@@ -850,9 +846,9 @@ export function ChromeSidebar() {
     {
       label: 'Durable agent…',
       shortcut: newAgentBinding ? formatShortcut(newAgentBinding) : undefined,
-      onSelect: () => { openNewAgentOrDialog('durable'); reportChromeFeature('new_agent_open'); },
+      onSelect: () => { openNewAgent('durable'); reportChromeFeature('new_agent_open'); },
     },
-    { label: 'Quick agent…', onSelect: () => { openNewAgentOrDialog('quick'); reportChromeFeature('new_agent_open'); } },
+    { label: 'Quick agent…', onSelect: () => { openNewAgent('quick'); reportChromeFeature('new_agent_open'); } },
   ];
 
   // The breadcrumb, or Esc inside the sidebar, returns from Settings or Help to Agents (spec §4.6).
@@ -942,20 +938,12 @@ export function ChromeSidebar() {
           helpers={dispatcherHelpers}
           debugHelpers={dispatcherDebug && dispatcherWorkId ? debugHelpers : []}
           activeId={dispatcherShown && !selectedRemoteMachine
-            ? selectedDispatcherHelper ?? (dispatcherDebugTarget?.kind === 'helper' ? dispatcherDebugTarget.agentId : null)
+            ? selectedDispatcherHelper ?? dispatcherDebugTarget?.agentId ?? null
             : null}
           onSelect={openDispatcherHelper}
-          onSelectDebugHelper={(agentId) => openDispatcherDebugTarget({ kind: 'helper', agentId })}
+          onSelectDebugHelper={(agentId) => openDispatcher({ debugTarget: { kind: 'helper', agentId } })}
         />
       )}
-      {dispatcherAgentId && dispatcherDebug && dispatcherWorkId && (
-        <DispatcherDebugChildRows
-          scribes={debugScribes}
-          activeTarget={dispatcherShown && !selectedRemoteMachine ? dispatcherDebugTarget : null}
-          onSelect={openDispatcherDebugTarget}
-        />
-      )}
-
 
       {dispatcherAgentId && dispatcherPresence?.remotes.map((remote) => {
         const active = dispatcherShown && !dispatcherWorkOpen && !dispatcherDebugTarget && !remoteControllerSelected && selectedRemoteMachine === remote.machineId;

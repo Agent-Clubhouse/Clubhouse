@@ -1,8 +1,6 @@
-import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ManagedTemplate } from '../../../shared/managed-agents-types';
-import type { DurableAgentConfig } from '../../../shared/types';
 import { parseRendererBatch, type RendererBatch, type RendererItem } from '../../../shared/telemetry/renderer-protocol';
 import {
   _resetRendererTelemetryForTests,
@@ -11,11 +9,7 @@ import {
   initRendererTelemetry,
 } from '../../telemetry/facade';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { useProjectStore } from '../../stores/projectStore';
 import { HelpersSettingsView } from './HelpersSettingsView';
-
-const ALPHA = path.join('/work', 'alpha');
-const BETA = path.join('/work', 'beta');
 
 function createTelemetryBridge(initialState = { enabled: true, level: 'standard' as const }) {
   return {
@@ -70,16 +64,6 @@ function makeTemplate(id: string, name: string, builtin: boolean): ManagedTempla
   };
 }
 
-function makeAgentRow(id: string, name: string, extra: Partial<DurableAgentConfig> = {}): DurableAgentConfig {
-  return {
-    id,
-    name,
-    color: 'teal',
-    createdAt: '2026-10-18T09:00:00Z',
-    ...extra,
-  };
-}
-
 async function renderSettled() {
   let view!: ReturnType<typeof render>;
   await act(async () => {
@@ -90,7 +74,6 @@ async function renderSettled() {
 
 describe('HelpersSettingsView user action telemetry (#4729)', () => {
   let telemetryBridge: ReturnType<typeof createTelemetryBridge>;
-  let byProject: Record<string, DurableAgentConfig[]>;
 
   beforeEach(async () => {
     _resetRendererTelemetryForTests();
@@ -100,28 +83,9 @@ describe('HelpersSettingsView user action telemetry (#4729)', () => {
     await Promise.resolve();
     _setStateForTests({ enabled: true, level: 'standard' });
 
-    byProject = {
-      [ALPHA]: [
-        makeAgentRow('d2', 'impl-old', { parentAgentId: 'gone', disposedAt: '2026-10-17T10:00:00Z' }),
-      ],
-      [BETA]: [
-        makeAgentRow('d3', 'qa-old', { disposedAt: '2026-10-16T10:00:00Z' }),
-      ],
-    };
-
     useAnnexClientStore.setState({ satellites: [] });
-    useProjectStore.setState({
-      projects: [
-        { id: 'pa', name: 'alpha', path: ALPHA },
-        { id: 'pb', name: 'beta', path: BETA },
-      ],
-    } as never);
-
     window.clubhouse.app.getOrchestrationSettings = vi.fn(async () => ({ globalHelperCap: 20 }));
     window.clubhouse.app.saveOrchestrationSettings = vi.fn(async () => {});
-    window.clubhouse.agent.listDurable = vi.fn(async (p: string) => byProject[p] ?? []) as never;
-    window.clubhouse.agent.removeDisposed = vi.fn(async () => ({ ok: true, message: 'Removed' }));
-    window.clubhouse.agent.removeDisposedMany = vi.fn(async () => ({ removed: 0, failed: [] }));
     window.clubhouse.managed.listTemplates = vi.fn(async () => ({
       ok: true as const,
       value: [
@@ -149,7 +113,6 @@ describe('HelpersSettingsView user action telemetry (#4729)', () => {
 
   afterEach(() => {
     cleanup();
-    useProjectStore.setState({ projects: [] });
     useAnnexClientStore.setState({ satellites: [] });
     _resetRendererTelemetryForTests();
   });
@@ -249,68 +212,6 @@ describe('HelpersSettingsView user action telemetry (#4729)', () => {
     expectActionFailed(flushEmitted(telemetryBridge), 'helpers_global_cap_save', 'secret-cap-canary', 'Error');
   });
 
-  it('reports helpers_orphan_remove on thrown failure and emits nothing on cancel or structured refusal', async () => {
-    await renderSettled();
-    const list = await screen.findByTestId('helpers-orphans');
-    const firstRow = within(list).getAllByTestId('helpers-orphan-row')[0];
-
-    // Cancel confirmation: no IPC, no telemetry.
-    await act(async () => { fireEvent.click(within(firstRow).getByTestId('helpers-orphan-remove')); });
-    await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-cancel')); });
-    expect(window.clubhouse.agent.removeDisposed).not.toHaveBeenCalled();
-    expect(flushEmitted(telemetryBridge)).toEqual([]);
-
-    // Structured refusal ({ ok: false }): inline alert only, no action_failed telemetry.
-    window.clubhouse.agent.removeDisposed = vi.fn(async () => ({
-      ok: false,
-      message: "impl-old isn't deleted",
-    }));
-    await act(async () => { fireEvent.click(within(firstRow).getByTestId('helpers-orphan-remove')); });
-    await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("impl-old isn't deleted"));
-    expect(flushEmitted(telemetryBridge)).toEqual([]);
-
-    // Thrown IPC failure: reports helpers_orphan_remove and redacts secret canary.
-    window.clubhouse.agent.removeDisposed = vi.fn(async () => {
-      throw new Error('Remove failed: secret-remove-canary');
-    });
-    const refreshedFirstRow = within(screen.getByTestId('helpers-orphans')).getAllByTestId('helpers-orphan-row')[0];
-    await act(async () => { fireEvent.click(within(refreshedFirstRow).getByTestId('helpers-orphan-remove')); });
-    await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Remove failed: secret-remove-canary'));
-    expectActionFailed(flushEmitted(telemetryBridge), 'helpers_orphan_remove', 'secret-remove-canary', 'Error');
-  });
-
-  it('reports helpers_orphans_clear_all on thrown failure and emits nothing on cancel or partial structured result', async () => {
-    await renderSettled();
-    await screen.findByTestId('helpers-orphans');
-
-    // Cancel confirmation: no IPC, no telemetry.
-    await act(async () => { fireEvent.click(screen.getByTestId('helpers-orphans-clear-all')); });
-    await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-cancel')); });
-    expect(window.clubhouse.agent.removeDisposedMany).not.toHaveBeenCalled();
-    expect(flushEmitted(telemetryBridge)).toEqual([]);
-
-    // Structured partial failure: inline alert only, no action_failed telemetry.
-    window.clubhouse.agent.removeDisposedMany = vi.fn(async () => ({
-      removed: 1,
-      failed: [{ agentId: 'd3', message: 'agents.json is locked' }],
-    }));
-    await act(async () => { fireEvent.click(screen.getByTestId('helpers-orphans-clear-all')); });
-    await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t remove 1 of 2. agents.json is locked'));
-    expect(flushEmitted(telemetryBridge)).toEqual([]);
-
-    // Thrown IPC failure: reports helpers_orphans_clear_all and redacts secret canary.
-    window.clubhouse.agent.removeDisposedMany = vi.fn(async () => {
-      throw new Error('Clear all failed: secret-clear-all-canary');
-    });
-    await act(async () => { fireEvent.click(screen.getByTestId('helpers-orphans-clear-all')); });
-    await act(async () => { fireEvent.click(screen.getByTestId('confirm-destructive-confirm')); });
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Clear all failed: secret-clear-all-canary'));
-    expectActionFailed(flushEmitted(telemetryBridge), 'helpers_orphans_clear_all', 'secret-clear-all-canary', 'Error');
-  });
-
   it('keeps background mount reads exempt from action_failed telemetry', async () => {
     window.clubhouse.managed.getDefaultHelperTemplate = vi.fn(async () => ({
       ok: false as const,
@@ -322,15 +223,11 @@ describe('HelpersSettingsView user action telemetry (#4729)', () => {
       code: 'failed' as const,
       message: 'mount-choice-read-failed',
     }));
-    window.clubhouse.agent.listDurable = vi.fn(async () => {
-      throw new Error('mount-list-failed');
-    }) as never;
 
     await renderSettled();
     await waitFor(() => {
       expect(screen.getByText('mount-template-read-failed')).toBeInTheDocument();
       expect(screen.getByTestId('helpers-template-choice-error')).toHaveTextContent('mount-choice-read-failed');
-      expect(screen.getByTestId('helpers-orphans-empty')).toBeInTheDocument();
     });
     expect(flushEmitted(telemetryBridge)).toEqual([]);
   });

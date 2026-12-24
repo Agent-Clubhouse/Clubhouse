@@ -13,7 +13,7 @@ import type { EventOptions, TelemetryRuntime } from './types';
 
 const scrub = createScrubber({ homeDir: '/synthetic/home' });
 const eventNames: EventName[] = [
-  'clubhouse.helper.decision', 'clubhouse.helper.forecast', 'clubhouse.helper.decision.candidate',
+  'clubhouse.helper.decision', 'clubhouse.helper.decision.candidate',
   'clubhouse.helper.spawn_result', 'clubhouse.helper.reuse', 'clubhouse.helper.usage.sample',
   'clubhouse.helper.outcome', 'clubhouse.helper_quota.sample', 'clubhouse.agent.auto_routed', 'clubhouse.ui.feature_used',
 ];

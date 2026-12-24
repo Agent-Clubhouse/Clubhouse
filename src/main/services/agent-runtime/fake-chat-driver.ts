@@ -59,11 +59,8 @@ export class FakeChatDriverSession implements ChatDriverSession {
     this.responses.push({ requestId, optionId, ...(extras ? { extras } : {}) });
   }
   async answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void> { this.answers.push({ requestId, answers }); }
-  /** Set by a driver with `declinesQuestions`. */
-  declineQuestion?: (requestId: string, reason?: string) => Promise<void>;
   /** Set by a test whose provider says why it asks. */
   permissionReasonText?: (requestId: string) => string | undefined;
-  readonly declined: Array<{ requestId: string; reason: string | undefined }> = [];
   async setLevel(level: PermissionLevel): Promise<void> { this.levels.push(level); }
   async setModel(modelId: string, effort?: string | null): Promise<void> { this.models.push({ modelId, effort }); }
   async compact(): Promise<void> { this.compactions++; }
@@ -78,14 +75,6 @@ export class FakeChatDriver implements ChatDriver {
   readonly sessions: FakeChatDriverSession[] = [];
   /** When set, a resume starts a fresh native session instead, giving this reason. */
   resumeFallback: 'not_found' | 'stalled' | undefined;
-  /** Set by a test whose sessions can decline a question. */
-  declinesQuestions?: boolean;
-  /** Set by a test that passes tool rules. */
-  supportsToolRules?: boolean;
-  /** Set by a test that asks for no saved session. */
-  supportsNoSessionPersistence?: boolean;
-  /** Set by a test that continues the latest session. */
-  supportsContinueLatest?: boolean;
 
   constructor(
     readonly id: ChatDriverId = 'claude_stream_json',
@@ -111,9 +100,6 @@ export class FakeChatDriver implements ChatDriver {
       opts,
     );
     session.resumeFallback = fallback;
-    if (this.declinesQuestions) {
-      session.declineQuestion = async (requestId, reason) => { session.declined.push({ requestId, reason }); };
-    }
     this.sessions.push(session);
     return session;
   }

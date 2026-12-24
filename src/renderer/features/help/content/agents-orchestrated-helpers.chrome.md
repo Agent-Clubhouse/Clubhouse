@@ -16,7 +16,7 @@ A helper in another project sits in that project's list. A line under its name s
 
 The quickest way is the built-in Orchestrator template in **New agent**. Its blocks tell the agent how to plan, start helpers, review their work and hand it off.
 
-For any durable agent, turn on **Let this agent orchestrate** on the **Helpers** page of its settings, or in the **Orchestration** card in its **Details**. In a template, the same switch is **Orchestration**, and in New agent it's **Can start helpers**. When it's on, the agent gets the helper tools at its next start. An agent that used the Orchestrator persona keeps the switch on when it switches to managed.
+For any durable agent, turn on **Let this agent orchestrate** on the **Helpers** page of its settings, or in the **Orchestration** card in its **Details**. In a template, the same switch is **Orchestration**, and in New agent it's **Can start helpers**. When it's on, the agent gets the helper tools at its next start.
 
 If you turn it off while the agent has helpers, Clubhouse asks whether to keep them as normal agents or delete them.
 
@@ -115,7 +115,7 @@ Clubhouse checks first. Uncommitted files and commits that weren't pushed hold t
 
 When a check holds it, nothing is deleted. The orchestrator is told why and can finish the work, ask you, or force the delete when the only problem is work at risk. Under **Ask for everything**, a delete always comes to you in **Needs you** instead.
 
-Deleting a helper yourself from **Clubhouse helpers** runs the same checks. Deleted helpers move to a list at the end of Clubhouse helpers, where **Remove** clears them for good. After a week, or when their orchestrator is deleted, Clubhouse archives the ones you didn't remove: they leave the list, and their records move to `.clubhouse/.local/deleted-helpers.jsonl` in the project. Their chats are compressed 30 days after the helper was deleted and removed after 90, as long as Clubhouse can read all your projects. Helpers left without an orchestrator are listed in **Settings > Managed agents > Helpers**.
+Deleting a helper yourself from **Clubhouse helpers** runs the same checks. Deleted helpers move to a list at the end of Clubhouse helpers, where **Remove** clears them for good. After a week, Clubhouse archives the ones you didn't remove: they leave the list, and their records move to `.clubhouse/.local/deleted-helpers.jsonl` in the project. Their chats are compressed 30 days after the helper was deleted and removed after 90, as long as Clubhouse can read all your projects.
 
 When you delete an orchestrator that still has helpers, Clubhouse asks whether to delete them too, with the same checks, or keep them as normal agents.
 

@@ -78,6 +78,7 @@ import { publishAppEvent } from './app-event-bus';
 import { beginQuickAgentRun, finishQuickAgentRun, noteQuickAgentStop, noteQuickAgentRuntime, type QuickAgentRun } from './quick-agent-events';
 import type { QuickAgentOwner } from '../../shared/types';
 import { IPC } from '../../shared/ipc-channels';
+import { pickFields } from '../../shared/records';
 import * as os from 'os';
 import { getAgentRuntime, isChatAgent } from './agent-runtime';
 import { isShellSession } from './pty-shell-sessions';
@@ -90,7 +91,6 @@ import { noteAgentStarting, noteAgentAwake, noteAgentWakeFailed } from './agent-
 import { forgetLastSleepReason } from './agent-runtime/last-sleep-reason';
 import { sessionCaptureFor, trackSessionCapture, noteSessionCaptureFailure, noteSessionCaptureOutcome } from './session-capture-barrier';
 import { assertLaunchesOpen } from './launch-gate';
-import { installationDelivery } from './mcp-installations/launch-plan';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { tel, tagError, withErrorType } from '../telemetry/facade';
 import { contextWindowForLaunch } from './context-window';
@@ -570,11 +570,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
   const reportOutcome = (runtime: SpawnOutcome['runtime'], extra: Partial<Pick<SpawnOutcome, 'resumed' | 'terminalFallback' | 'notStarted' | 'failure'>> = {}) => {
     start.notStarted = runtime === 'not_started';
     const launchAccess: LaunchAccess | undefined = runtime !== 'not_started' && params.freeAgentMode !== undefined
-      ? {
-          freeAgentMode: params.freeAgentMode,
-          ...(params.permissionMode !== undefined && { permissionMode: params.permissionMode }),
-          ...(params.access !== undefined && { access: params.access }),
-        }
+      ? { freeAgentMode: params.freeAgentMode, ...pickFields(params, ['permissionMode', 'access']) }
       : undefined;
     try {
       inParams.onOutcome?.({
@@ -614,13 +610,6 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
         : `This agent could not be created: ${creation.reason ?? 'unknown reason'} Delete it and create it again.`), 'cwd_invalid');
     }
   }
-  const installation = installationDelivery.plan(params.agentId, () => ({
-    ...runtimePreference(params.orchestrator ?? firstConfig?.orchestrator ?? '', firstConfig?.runtimeMode),
-    provider: params.orchestrator ?? firstConfig?.orchestrator, kind: params.kind, projectPath: params.projectPath,
-    managed: !!firstConfig?.managed, resume: !!(params.resume || params.sessionId), headless: params.headless,
-    switching: !!(params.autoFailoverSwitch || firstConfig?.providerTransition || firstConfig?.providerMove?.bootstrapPending
-      || firstConfig?.autoRouting?.enabled || firstConfig?.routing?.mode === 'auto' || params.strictManagedDelivery),
-  }));
   if (firstConfig?.providerTransition || (params.strictManagedDelivery && firstConfig?.managed)) assertManagedProviderPlatform();
   // Refuse strict resume before initialization, delivery, or any fallback can
   // discard the native pointer. A marked terminal additionally needs positive
@@ -885,11 +874,6 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
   };
 
   try {
-    if (installation) {
-      const wrapper = await readLaunchWrapper(params.projectPath);
-      installation.route(provider.id, runtimePreference(provider.id, firstConfig?.runtimeMode),
-        !!(wrapper || commandPrefix || durableAutoSwitched || helperAutoSwitched));
-    }
     if (strictManagedAtWake && await readLaunchWrapper(params.projectPath, { strict: true })) {
       throw new MobileControlError('managed_delivery_unsupported');
     }
@@ -909,28 +893,19 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     }
 
     // Clubhouse-managed agents (#2896): write the agent's setup into its folder
-    // before every start. An agent that used Clubhouse Mode or a
-    // persona switches to managed first, keeping what it has, and this start is
-    // its first managed one (D59). A failed switch starts it as it is.
-    if (params.kind === 'durable' && firstConfig && !firstConfig.managed) {
-      const { migrateAtSpawn } = await import('./managed-agents/auto-migrate');
-      const migrated = await migrateAtSpawn(params.projectPath, firstConfig);
-      if (migrated) firstConfig = migrated;
-    }
+    // before every start.
     if (params.kind === 'durable') {
       const config = firstConfig;
       if (config?.managed && !assertReadOnlyManaged) {
         try {
           const { deliverForSpawn } = await import('./managed-agents');
           await tel.step('clubhouse.agent.materialize', () =>
-            withErrorType('materialize_failed', () => installation
-              ? deliverForSpawn(params.projectPath, config, provider, installation)
-              : deliverForSpawn(params.projectPath, config, provider)),
+            withErrorType('materialize_failed', () => deliverForSpawn(params.projectPath, config, provider)),
           );
         } catch (err) {
           const errorMessage = err instanceof Error ? err.message : String(err);
           // A refusal (#3792) or strict v2 managed delivery stops the start: the old files would be wrong, not just stale.
-          const refused = !!installation || strictManagedAtWake || isManagedStartRefused(err);
+          const refused = strictManagedAtWake || isManagedStartRefused(err);
           appLog('core:agent', 'warn', refused ? 'Managed setup delivery refused, not spawning' : 'Managed setup delivery failed, continuing spawn', {
             meta: { agentId: params.agentId, error: errorMessage },
           });
@@ -975,7 +950,6 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
 
     // Resolve launch wrapper config (if any)
     const wrapperConfig = await readLaunchWrapper(params.projectPath);
-    if (installation && wrapperConfig) installation.refuse();
     if ((assertReadOnlyManaged || strictManagedAtWake) && wrapperConfig) throw new MobileControlError('managed_delivery_unsupported');
     let resolvedMcpIds: string[] = [];
     let resolvedMcpConfigs: Record<string, Record<string, string>> = {};
@@ -1173,34 +1147,15 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     const startChat = async (p: SpawnAgentParams): Promise<ChatStartResult> => {
       try {
         const result = await withErrorType('chat_start_failed', () => tryStartChatAgent({
-          agentId: p.agentId,
-          ...(installation && { installation }),
-          projectPath: p.projectPath,
-          cwd: p.cwd,
-          kind: p.kind,
-          model: p.model,
-          contextWindow: p.contextWindow,
-          contextWindowNotice: p.contextWindowNotice,
-          effort: p.effort,
-          mission: p.mission,
-          missionRouted: p.missionRouted,
-          systemPrompt: p.systemPrompt,
-          freeAgentMode: p.freeAgentMode,
+          ...pickFields(p, ['agentId', 'projectPath', 'cwd', 'kind', 'model', 'contextWindow', 'contextWindowNotice', 'effort',
+            'mission', 'missionRouted', 'systemPrompt', 'freeAgentMode', 'access', 'sandbox', 'approvalPolicy',
+            'resume', 'strictResume', 'sessionId', 'interactive', 'beforeCreate', 'prepareRestartCandidate']),
           permissionMode,
-          access: p.access,
-          ...(p.sandbox && { sandbox: p.sandbox }),
-          ...(p.approvalPolicy && { approvalPolicy: p.approvalPolicy }),
-          resume: p.resume,
-          strictResume: p.strictResume,
           ...(strictManagedAtWake && { strictManagedMcp: true }),
-          sessionId: p.sessionId,
-          interactive: p.interactive,
           ...(p.unattended === true && { unattended: true }),
           ...(launchExtraArgs.length > 0 && { extraArgs: launchExtraArgs }),
           ...(preapprovedClubhouseTools && { preapprovedClubhouseTools }),
           ...(loadAllTools && { loadAllTools }),
-          beforeCreate: p.beforeCreate,
-          prepareRestartCandidate: p.prepareRestartCandidate,
           observeCandidate: runtime => { chatStartRuntime = runtime; },
           ...(p.beforeInput && { beforeInput: p.beforeInput }),
           ...(quickRun && { observeStarted: (runtime: NonNullable<ReturnType<typeof getAgentRuntime>>) => observeQuickRuntime(() => getAgentRuntime(p.agentId) === runtime) }),
@@ -1213,7 +1168,6 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       }
     };
     chatStart = await startChat(params);
-    if (installation && chatStart === 'terminal') installation.refuse();
 
     // Chat couldn't resume because the session is gone: don't let anything
     // retry the same dead id (#2086). The chat runtime still works, so start a
@@ -1603,22 +1557,10 @@ async function spawnPtyAgent(
       logFailure('core:mcp', 'MCP bridge injection skipped', err, { agentId: params.agentId });
     }),
     tel.step('clubhouse.provider.build_command', () => provider.buildSpawnCommand({
-      cwd: params.cwd,
-      model: params.model,
-      contextWindow: params.contextWindow,
-      effort: params.effort,
-      mission: params.mission,
-      systemPrompt: params.systemPrompt,
+      ...pickFields(params, ['agentId', 'cwd', 'model', 'contextWindow', 'effort', 'mission', 'systemPrompt', 'freeAgentMode',
+        'access', 'sandbox', 'approvalPolicy', 'resume', 'sessionId', 'agentFile']),
       allowedTools,
-      agentId: params.agentId,
-      freeAgentMode: params.freeAgentMode,
       permissionMode,
-      access: params.access,
-      ...(params.sandbox && { sandbox: params.sandbox }),
-      ...(params.approvalPolicy && { approvalPolicy: params.approvalPolicy }),
-      resume: params.resume,
-      sessionId: params.sessionId,
-      agentFile: params.agentFile,
       agentSource: params.agentSource ? expandHome(params.agentSource) : undefined,
       // A quick agent someone follows (a phone start, an action below Auto) runs as a session it can ask in, not one-shot.
       interactive: params.kind === 'durable' || !!params.interactive,
@@ -2156,23 +2098,11 @@ export async function listSessions(
 
 export function getAvailableOrchestrators() {
   return getAllProviders().map((p) => ({
-    id: p.id,
-    displayName: p.displayName,
-    shortName: p.shortName,
-    badge: p.badge,
+    ...pickFields(p, ['id', 'displayName', 'shortName', 'badge']),
     capabilities: p.getCapabilities(),
     // MCP servers can be handed over at launch, not only through the folder's MCP file.
     mcpLaunchFlags: !!p.buildMcpArgs,
-    conventions: {
-      configDir: p.conventions.configDir,
-      localInstructionsFile: p.conventions.localInstructionsFile,
-      legacyInstructionsFile: p.conventions.legacyInstructionsFile,
-      mcpConfigFile: p.conventions.mcpConfigFile,
-      skillsDir: p.conventions.skillsDir,
-      ...(p.conventions.skillsRoot && { skillsRoot: p.conventions.skillsRoot }),
-      agentTemplatesDir: p.conventions.agentTemplatesDir,
-      localSettingsFile: p.conventions.localSettingsFile,
-      permissionRules: p.conventions.permissionRules,
-    },
+    conventions: pickFields(p.conventions, ['configDir', 'localInstructionsFile', 'legacyInstructionsFile', 'mcpConfigFile',
+      'skillsDir', 'skillsRoot', 'agentTemplatesDir', 'localSettingsFile', 'permissionRules']),
   }));
 }

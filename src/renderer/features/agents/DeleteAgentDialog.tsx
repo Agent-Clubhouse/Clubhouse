@@ -11,7 +11,6 @@ import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { Spinner } from '../../components/Spinner';
 import { describeHelperBlock, listLiveHelpers } from '../../stores/agent/agentLifecycleSlice';
-import { RemoteDeletePatchDialog } from './RemoteDeletePatchDialog';
 import { useLegacyPatchPreview, LegacyIgnoredNotice } from './LegacyPatchPreview';
 
 const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
@@ -123,7 +122,6 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   const [pendingRemoteMode, setPendingRemoteMode] = useState<DeleteMode | null>(null);
   const [executing, setExecuting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [patchActive, setPatchActive] = useState(false);
   const localSelection = useMemo(() => ({ path: activeProject?.path, agent: deleteDialogAgent }), [activeProject?.path, deleteDialogAgent]);
   const [checkedSelection, setCheckedSelection] = useState<typeof localSelection>();
   // Ordinary status may refresh Git's index. Capture the preservation witness
@@ -189,7 +187,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
 
   const handleExecute = async (mode: DeleteMode, choice: HelperDeleteChoice | null = helperChoice) => {
     if (mode === 'save-patch' && !isRemote && !localPreview.preview) return;
-    if (patchActive || isRemote && mode === 'save-patch') return; // Dedicated reviewed command only; never the legacy remote exporter/delete route.
+    if (isRemote && mode === 'save-patch') return; // The file is saved on this computer, so only a local agent offers it.
     if (isRemote && !remoteTargetValid) { setError('The original remote deletion target is no longer selected.'); return; }
     if (!isRemote) setExecuting(true);
     setError(null);
@@ -461,14 +459,13 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
               </div>
             )}
 
-            {/* Legacy modes keep their existing path; remote save-patch uses its own reviewed controller below. */}
             <div className="space-y-1.5">
               {dirtyOptions.map((opt) => (
                 <button
                   key={opt.mode}
                   type="button"
                   onClick={() => handleExecute(opt.mode)}
-                  disabled={isBusy || patchActive || opt.mode === 'save-patch' && !isRemote && !localPreview.preview}
+                  disabled={isBusy || opt.mode === 'save-patch' && !isRemote && !localPreview.preview}
                   className={`w-full text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 flex items-start gap-3 ${
                     opt.destructive
                       ? 'border-ctp-error/20 hover:border-ctp-error/40 hover:bg-ctp-error/5'
@@ -489,8 +486,6 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
                 </button>
               ))}
             </div>
-            {isRemote && remoteTargetValid && agent.worktreePath && <RemoteDeletePatchDialog host={remoteParts!.satelliteId} hostName={computerName ?? 'another computer'}
-              projectId={remoteProjectParts!.agentId} agentId={remoteParts!.agentId} originalDialogId={deleteDialogAgent!} worktreePath={agent.worktreePath} activeChanged={setPatchActive} blocked={isBusy} />}
           </div>
         </>
       )}

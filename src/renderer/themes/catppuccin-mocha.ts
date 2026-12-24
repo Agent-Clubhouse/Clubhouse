@@ -21,6 +21,7 @@ export const catppuccinMocha: ThemeDefinition = {
     info: '#89b4fa',
     success: '#a6e3a1',
     accent2: '#74c7ec',
+    emphasis: '#fab387',
     overlay: '#7f849c',
     overlay0: '#6c7086',
     overlay1: '#7f849c',

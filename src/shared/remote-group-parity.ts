@@ -1,18 +1,14 @@
 /**
- * Shared route paths, validators and response shapes for group-project
- * remote parity (#4677).
+ * Limits and validators for what a paired computer sends to this one's
+ * group-project routes (#4677).
  */
-import type {
-  GroupProjectMembershipView,
-  GroupProjectScope,
-  RemoteCreateOutcome,
-} from './group-project-types';
+import type { GroupProjectScope } from './group-project-types';
 import { isMachineFingerprint } from './agent-address';
 import { hasForbiddenAnnexDeviceNameChars } from './annex-device-name';
 import { GROUP_PROJECT_NAME_MAX } from './group-project-network';
 import { isRecord } from './records';
 import {
-  closedRecord, isBoolean, isString, listOf, nullable, oneOf, openRecord, optional, text, type Check, type Checked,
+  closedRecord, isBoolean, listOf, oneOf, optional, text, type Check, type Checked,
 } from './shapes';
 
 export const GROUP_PARITY_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -92,73 +88,3 @@ export const isValidGroupCreateOptionsInput = closedRecord({
   scope: optional(isValidGroupScopeInput),
   membership: optional(membershipOptions(isValidGroupMemberAddress)),
 });
-
-export interface RemoteGroupMembersResponse { membership: GroupProjectMembershipView }
-export interface RemoteGroupCreateOnHostResponse { outcome: RemoteCreateOutcome }
-
-const REMOTE_CREATE_REFUSAL_STATUSES = new Set(['refused', 'declined', 'expired', 'busy', 'unreachable', 'unsupported']);
-
-const isMembers = listOf(openRecord({
-  agentId: isString,
-  name: isString,
-  kind: oneOf('durable', 'helper', 'quick'),
-  via: oneOf('auto', 'explicit'),
-  projectId: optional(isString),
-  projectName: optional(isString),
-}));
-
-const isGroupProjectShape = openRecord({ id: isString, name: isString, description: isString, instructions: isString, createdAt: isString, metadata: isRecord });
-
-const isMembershipAnswer = openRecord({ membership: openRecord({
-  groupProjectId: isString,
-  managed: isBoolean,
-  autoJoin: isBoolean,
-  deferred: optional(isString),
-  includeLinkedComputers: optional(isBoolean),
-  automaticMembership: optional(openRecord({ scope: isValidGroupScopeInput, projectName: isString, editable: isBoolean })),
-  coverageLeaving: optional(isMembers),
-  members: isMembers,
-  excluded: listOf(openRecord({ agentId: isString, name: isString, excludedAt: isString })),
-  autoJoinOffer: optional(openRecord({ state: oneOf('pending', 'accepted', 'dismissed'), wouldJoin: isMembers })),
-}) });
-export const isRemoteGroupMembersResponse = (value: unknown): value is RemoteGroupMembersResponse => isMembershipAnswer(value);
-
-export const isRemoteGroupCreateHostsResponse = openRecord({ hosts: listOf(openRecord({
-  machine: nullable(isString),
-  name: isString,
-  state: oneOf('online', 'offline', 'needs_update', 'unavailable'),
-  reason: optional(isString),
-})) });
-export type RemoteGroupCreateHostsResponse = Checked<typeof isRemoteGroupCreateHostsResponse>;
-
-export function isRemoteGroupCreateOnHostResponse(value: unknown): value is RemoteGroupCreateOnHostResponse {
-  if (!isRecord(value) || !isRecord(value.outcome)) return false;
-  const o = value.outcome;
-  if (typeof o.requestId !== 'string' || typeof o.host !== 'string' || typeof o.hostName !== 'string') return false;
-  if (o.status === 'created') {
-    return typeof o.groupProjectId === 'string' && (o.project === null || isGroupProjectShape(o.project));
-  }
-  if (o.status === 'waiting') {
-    return typeof o.expiresAt === 'string';
-  }
-  if (REMOTE_CREATE_REFUSAL_STATUSES.has(o.status as string)) {
-    return typeof o.reason === 'string' && (o.maybeCreated === undefined || o.maybeCreated === true);
-  }
-  return false;
-}
-
-export const GROUP_PARITY_CREATE_HOSTS_PATH = '/api/v1/group-projects/create-hosts';
-export const GROUP_PARITY_CREATE_ON_HOST_PATH = '/api/v1/group-projects/create-on-host';
-
-export function groupParityAddMemberPath(id: string): string {
-  return `/api/v1/group-projects/${encodeURIComponent(id)}/members/add`;
-}
-export function groupParityExcludeMemberPath(id: string): string {
-  return `/api/v1/group-projects/${encodeURIComponent(id)}/members/exclude`;
-}
-export function groupParityConfirmUnlinkedMembersPath(id: string): string {
-  return `/api/v1/group-projects/${encodeURIComponent(id)}/members/confirm-unlinked`;
-}
-export function groupParityAutomaticMembershipPath(id: string): string {
-  return `/api/v1/group-projects/${encodeURIComponent(id)}/automatic-membership`;
-}

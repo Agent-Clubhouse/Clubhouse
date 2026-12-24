@@ -57,26 +57,18 @@ record, never from the body or the path.
 | `GET /session/{id}/summary` | `summary(caller, {sessionId})` | `VoiceBrokerSummaryAnswer` ([§8](#retrieval)) |
 | `GET /session/{id}/transcript?cursor=` | `transcript(caller, {sessionId, cursor?})` | `VoiceBrokerTranscriptPage` ([§8](#retrieval)) |
 | `GET /catalog` | `availability(caller)` for the per-Dispatcher block | see [§10](#catalog) |
-| `POST /session/{id}/group/delegation` | `groupDelegation(caller, {sessionId, verdict: body})`, body exactly `{delegationId, proceed}` | `{applied: boolean}` (false: that delegation had already been declined) |
 
-- **Group delegation verdict** (#5189 ruling 6; desktop callers hosting a
-  group call only). For a group leg, each delegation waits for this verdict
-  before anything goes to the Dispatcher. The leg sends
-  `voice.group.delegation {sessionId, delegationId, heardChars}` (ids and
-  a count only, never the words: `heardChars` is the length, in UTF-16 units,
-  of the words the leg's bridge judged). The hosting computer rebuilds those
-  words from the leg's `voice.transcript` events and answers no when its
-  count differs (a frame lost across a reconnect, or a cut delta) or is
-  missing. Desktop callers only: a phone never hosts a group leg, so nothing
-  changes for it. Only the caller that started the leg may answer: anyone else gets
-  `session_gone`. A 1:1 session, or a body with any other keys, gets
-  `bad_request`. No answer within `VOICE_BROKER_GROUP_DELEGATION_WAIT_MS =
-  3000` is a no (fail-closed). At most
-  `VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX = 8` wait at once; one more
-  is declined without asking. A no closes the delegation at once with the
-  fixed group tool result. A caller that never answers gets every
-  delegation on its legs declined.
-
+- **Removed group calls.** This version has no group calls. What a
+  computer or phone from before still sends gets a plain answer, and `voice.group.*` events are
+  neither sent nor read:
+  - `POST /session` with `group`: `409 group_calls_off`, after the usual
+    host checks and before anything is created.
+  - `GET /group/hosts?sessionId=`, `POST /group/prepare-add` and
+    `POST /group/add`: `409 off`.
+  - `GET /group/{callId}/snapshot`, `POST /group/{callId}/control` and
+    `POST /session/{id}/group/{delegation|relay|cue}`: `410 session_gone`.
+  - `GET /catalog?capabilities=group_call`: `availability.group` with
+    `enabled: false` and `reasons: ["group_calls_off"]`.
 - **Heartbeat.** The caller sends a `voice.heartbeat` frame over the
   existing paired event connection, and the server passes each one to
   `heartbeat(caller, frame)`. There is no endpoint of its own. See
@@ -132,20 +124,18 @@ answer is byte for byte what it was. An unknown token is ignored, never
 refused. A `capabilities` that isn't an array of short strings is a
 `bad_request`.
 
-- `replace_own`: on a fresh 1:1 `POST /session` (no `resumeOf` or `group`),
+- `replace_own`: on a fresh 1:1 `POST /session` (no `resumeOf`),
   the caller permits replacing its own active 1:1 calls, including starts in
   flight. Ownership requires the same device **and pairing incarnation**.
-  Another binding, group leg, handed-over group call, desktop call, voice
-  sample, or foreign reservation still means `409 busy`. Authorization,
+  Another binding, desktop call, voice sample, or foreign reservation still means `409 busy`. Authorization,
   disclosure, host availability, replay and start rate checks run first.
   The new backend is created and attached before a live target ends with
   `replaced`; failure before that leaves the live call untouched. An
   in-flight target is cancelled before the new backend is created. This is
   a fresh call: new chain, greeting, and `resumed: false`; it does not give
   the replaced call a resume descendant. A target already saying goodbye
-  ends as `hangup`, preserving the person's hang-up. Ownership and group
-  adoption are checked again after setup waits and immediately before ending
-  the target; a call adopted by a group while setup waits is retained.
+  ends as `hangup`, preserving the person's hang-up. Ownership is
+  checked again after setup waits and immediately before ending the target.
 - `provider_reason`: the caller can show the provider reason (§3 and
   [§10](#catalog)). Without it:
   - the catalog says `calls_from_devices_off` with `providerAvailable:
@@ -248,9 +238,6 @@ On the wire each one is the paired event connection's envelope,
     Dispatcher is off; or the host went to sleep or quit.
   - `provider_error`: the backend ended the call or its media dropped.
   - `replaced`: a resume or an own-call replacement took over.
-- `voice.group.delegation {delegationId, heardChars}`. A group leg only: its
-  Dispatcher was asked to act, and waits for the caller's verdict
-  (`POST …/group/delegation`, [§2](#routes)).
 - `voice.summary_ready {messageId?}`. The host's cleanup has finished.
   `messageId` is the Dispatcher chat message holding the call's summary
   card ([§9](#card)).
@@ -291,8 +278,8 @@ On the wire each one is the paired event connection's envelope,
   follows same-binding `replaced` / `resumedBy` links and hangs up S2,
   returning `200 {ended: true}`. A retry with `resumeOf: S1` may instead
   replace S2, continuing S2's chain depth. Walks are bounded and still obey
-  the five-resume chain cap. Confirmed descendants, other devices/pairings,
-  group legs and handed-over calls cannot be recovered this way: stale
+  the five-resume chain cap. Confirmed descendants and other
+  devices/pairings cannot be recovered this way: stale
   DELETE returns `410 session_gone`; stale resume returns `already_resumed`
   only to its owner. DELETE can also cancel an own 1:1 start in flight.
 - **Fresh recovery without `replace_own`**: a fresh 1:1 start may supersede
@@ -388,8 +375,7 @@ methods (GET, POST, PATCH and DELETE) don't include PUT either.
   connection counts as media activity: a transcript delta, a mode change,
   a usage report, speech start or a delegation. GPT-Live in standby sends
   none.
-- **Unconfirmed 1:1 sessions** (not group legs or handed-over group calls)
-  end with `hangup` on the first recheck more than 25 s after going live if
+- **Unconfirmed sessions** end with `hangup` on the first recheck more than 25 s after going live if
   no valid heartbeat has arrived (`VOICE_BROKER_UNCONFIRMED_SILENCE_MS`).
   Backend greeting, mode and other media events cannot prolong this window.
   This allows the caller's immediate, 10 s and 20 s heartbeat opportunities.
@@ -661,8 +647,7 @@ GPT-Live has no turn-detection field: the create body carries `model`,
 <a id="delta-1"></a>
 ## 12. Delta 1: no time limit; a quiet call ends (2026-12-11)
 
-The 30-minute lifetime cap is gone, for 1:1 calls and for a call upgraded to
-a group call. Wire shapes don't change.
+The 30-minute lifetime cap is gone. Wire shapes don't change.
 
 - A 1:1 call ends when it is quiet, never because it is long, on every
   backend:
@@ -676,11 +661,6 @@ a group call. Wire shapes don't change.
   - Provider standby (GPT-Live) is a second quiet signal: 5 minutes in
     standby also ends the call, as before.
   - Either reads `voice.ended {reason: 'lifetime_cap'}`.
-  - A group leg has no quiet end of its own. The group call's quiet end
-    applies, under the rule stated in voice-group-v1 §12 (Delta 3): the
-    person's non-blank words and delegations count, and a speech start
-    alone or blank words never reset it. Unlike a 1:1 call, the
-    Dispatchers' answers don't count there.
 - The confirmed-session silence hang-up (§7) is unchanged; unconfirmed
   orphan recovery uses its shorter first-heartbeat window.
 - `expiresAt` stays required. It reads 30 days (2,592,000 s) after each
@@ -690,7 +670,4 @@ a group call. Wire shapes don't change.
 - `resumeOf` keeps the five-resume chain cap and the unconfirmed recovery
   guards in §5. `reason: 'expired'` means past the resume window.
 - `lifetime_cap` stays in `VOICE_BROKER_END_REASONS`. The host still sends
-  it for the backend's own session time, the quiet ends and a group call's
-  own cap.
-- Upgrade to a group call: the 1:1 call no longer offers `remainingS`, so
-  the group call's cap is not shortened (voice-group-v1).
+  it for the backend's own session time, and the quiet ends.

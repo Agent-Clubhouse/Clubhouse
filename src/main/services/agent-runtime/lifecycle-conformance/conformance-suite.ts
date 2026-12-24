@@ -43,7 +43,6 @@ async function open(subject: ConformanceSubject): Promise<Run> {
   const agentId = `conformance-${++agents}`;
   const runtime = new ChatAgentRuntime({
     agentId,
-    permissionLaunch: { kind: 'ordinary', agentId },
     provider: harness.driver.provider,
     driverId: harness.driver.id,
     cwd: 'workspace',

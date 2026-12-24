@@ -30,7 +30,6 @@ function makeAgent(overrides: Partial<DurableAgentConfig> = {}): DurableAgentCon
     model: 'opus',
     effort: 'medium',
     persona: 'legacy-qa',
-    clubhouseModeOverride: false,
     freeAgentMode: true,
     access: 'auto',
     mission: 'legacy-mission',
@@ -74,7 +73,6 @@ describe('annex durable config host service (#4667)', () => {
       model: 'opus',
       effort: 'medium',
       persona: 'legacy-qa',
-      clubhouseModeOverride: false,
       access: 'auto',
       mission: 'legacy-mission',
       buildCommand: 'npm run build',
@@ -216,13 +214,11 @@ describe('annex durable config host service (#4667)', () => {
       });
       // Legacy top-level fields never dropped.
       expect(updated.config.persona).toBe('legacy-qa');
-      expect(updated.config.clubhouseModeOverride).toBe(false);
       expect(updated.config.freeAgentMode).toBe(true);
       // Real saved record on disk still retains the real secret token untouched.
       const onDisk = await getDurableConfig(root, 'agent-1');
       expect(onDisk?.mcpConfigs?.ado?.['--token']).toBe('ghp_1234567890abcdefghij123456');
       expect(onDisk?.persona).toBe('legacy-qa');
-      expect(onDisk?.clubhouseModeOverride).toBe(false);
     } finally {
       clearAgentConfigCache();
       await fs.rm(root, { recursive: true, force: true });

@@ -1,7 +1,7 @@
 /** Inert, bounded format adapters used by the existing discovery/import pipeline. No provider, process or network APIs. */
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { randomUUID, createHash } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import type { AssetPayloadByKind, ManagedPluginFormat, ManagedPluginConstituent, ManagedPluginPayload, ManagedPluginScope, SkillFile, HookEvent, HookAssetPayload, RuleAssetPayload } from '../../../shared/asset-catalog-types';
 import { readFrontMatterValue, stripFrontMatter } from '../../../shared/front-matter';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
@@ -435,22 +435,4 @@ async function readLocation(source: RegisteredPluginSource, loc: Location, candi
   } });
   sourceWitness.check();
   return { sourceWitness, candidate, children, existingConstituents, constituentOrder, plugin, diagnostics, droppedEnvValues: [...dropped].sort(), fingerprint: canonicalHash({ anchor: { dev: anchor.dev, ino: anchor.ino }, originals, folders, plugin, children, existingConstituents, constituentOrder }) };
-}
-
-/** Desktop main registers the selected anchor; handles are opaque, expiring, and never portable. */
-const pickerSources = new Map<string, { source: RegisteredPluginSource; expires: number }>();
-export async function registerPluginImportHandle(root: string, scope: ManagedPluginScope): Promise<string> {
-  const stat = await fs.lstat(root);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) return refuse('plugin_path_refused');
-  const handle = randomUUID();
-  const now = Date.now();
-  for (const [key, value] of pickerSources) if (value.expires <= now) pickerSources.delete(key);
-  if (pickerSources.size >= 200) return refuse('plugin_limit');
-  pickerSources.set(handle, { source: { root, scope, sourceKey: handle, bundleRoot: true, ...(scope.kind === 'project' && { projectId: scope.projectId }) }, expires: now + 10 * 60 * 1000 });
-  return handle;
-}
-export function resolvePluginImportHandle(handle: string): RegisteredPluginSource {
-  const found = pickerSources.get(handle);
-  if (!found || found.expires <= Date.now()) { pickerSources.delete(handle); return refuse('plugin_source_changed'); }
-  return { ...found.source };
 }

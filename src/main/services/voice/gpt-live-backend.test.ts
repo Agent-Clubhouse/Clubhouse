@@ -125,11 +125,6 @@ describe('GptLiveVoiceSession', () => {
     expect(second[0]).toEqual({ type: 'speech_started' });
   });
 
-  it('has no cancelSpeech: GPT-Live stops speech only at the client', () => {
-    expect((new GptLiveVoiceSession(new FakeLive()) as { cancelSpeech?: unknown }).cancelSpeech).toBeUndefined();
-    expect(GPT_LIVE_DESCRIPTOR.supportsCancelSpeech).toBe(false);
-  });
-
   it('speaks interim and final answers alike, as commentary on the delegation', () => {
     const fake = new FakeLive();
     const session = new GptLiveVoiceSession(fake);

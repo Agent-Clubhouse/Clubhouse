@@ -1,7 +1,6 @@
 import { withTimeout, settleWithin } from '../../services/timing';
 import { tel } from '../../telemetry/facade';
 import { randomUUID } from 'crypto';
-import { carryInstallation, installationDelivery, installationOf } from '../../services/mcp-installations/launch-plan';
 import { LogRedactor } from '../../../shared/log-redaction';
 import { CLAUDE_WORKING_WINDOW_NOTE, type ContextLimits } from '../../../shared/context-window';
 import * as os from 'os';
@@ -10,7 +9,6 @@ import { MINIMAL_CHAT_CAPABILITIES, PERMISSION_LEVEL_LABELS, type ChatCapabiliti
 import { levelFromClaudeMode } from './permission-mode';
 import type {
   ChatErrorCode,
-  ChatEventDataMap,
   ChatEventDraft,
   ChatMcpServer,
   ChatMcpServerStatus,
@@ -45,7 +43,7 @@ import type { ClaudeChatEvent, ClaudeCommand, ClaudePermissionMode, ClaudePermis
 import { lookupClaudeCliVersion, type ClaudeVersionLookup } from './cli-version';
 import { ClaudeSdkTransport } from './sdk-transport';
 import { claudePermissionReason, loggableReasonType, permissionReasonText } from './permission-reason';
-import { CLAUDE_EFFORTS, ClaudeStartupTimeoutError, type ClaudeEffort, type ClaudeImageInput, type ClaudePermissionDecision, type ClaudeTransport, type ClaudeTransportLog, type ClaudeTransportOptions } from './transport';
+import { CLAUDE_EFFORTS, ClaudeStartupTimeoutError, type ClaudeEffort, type ClaudeImageInput, type ClaudeTransport, type ClaudeTransportLog, type ClaudeTransportOptions } from './transport';
 import { safeMcpErrorLine } from '../../services/mcp-error-text';
 import { isTelemetryExportTool } from '../../services/agent-runtime/telemetry-export-tool-display';
 import { isRecord } from '../../../shared/records';
@@ -636,11 +634,6 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     return this.transport.sessionId || this.opts.resumeNativeSessionId || undefined;
   }
 
-  /** Asked to carry on an earlier native session, by id or as the latest one. */
-  private get continuesSession(): boolean {
-    return !!this.opts.resumeNativeSessionId || !!this.opts.continueLatest;
-  }
-
   get events(): AsyncIterable<ChatEventDraft> {
     return this.queue;
   }
@@ -860,20 +853,13 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   }
 
   async answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void> {
-    this.closeQuestion({ requestId, answers }, (input) => ({ behavior: 'allow', updatedInput: claudeQuestionInput(input, answers) }));
-  }
-
-  async declineQuestion(requestId: string, reason?: string): Promise<void> {
-    this.closeQuestion({ requestId, answers: {}, cancelled: true }, () => ({ behavior: 'deny', message: reason ?? 'No interactive user available to answer.' }));
-  }
-
-  private closeQuestion(resolved: ChatEventDataMap['question_resolved'], decide: (input: Obj) => ClaudePermissionDecision): void {
-    const { requestId } = resolved;
     const input = this.pendingQuestions.get(requestId);
     if (!input) throw new Error(`No pending Claude question ${requestId}`);
-    if (!this.transport.respondToPermission(requestId, decide(input))) throw new Error(`Claude question ${requestId} is no longer open`);
+    if (!this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput: claudeQuestionInput(input, answers) })) {
+      throw new Error(`Claude question ${requestId} is no longer open`);
+    }
     this.pendingQuestions.delete(requestId);
-    this.push({ type: 'question_resolved', data: resolved }, true);
+    this.push({ type: 'question_resolved', data: { requestId, answers } }, true);
   }
 
   async setLevel(level: PermissionLevel): Promise<PermissionLevel | void> {
@@ -1082,7 +1068,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
             driver: DRIVER_ID,
             provider: PROVIDER,
             cwd: this.opts.cwd,
-            resumed: this.continuesSession,
+            resumed: !!this.opts.resumeNativeSessionId,
             nativeSessionId: this.nativeSessionId,
             cliVersion,
             model: this.model,
@@ -1105,11 +1091,9 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
           const error = s.error ? safeMcpErrorLine(s.error) : undefined;
           return { name: s.name, status: claudeMcpStatus(s.status), ...(error && { error }) };
         });
-        const installation = installationOf(this.opts);
         const inventory: ChatProviderInventory | undefined = ev.sessionId && ev.sessionId.length <= 512 ? {
           provider: 'claude-code', driver: DRIVER_ID, source: 'system/init' as const,
-          nativeSessionId: ev.sessionId, skills: ev.skills ?? null,
-          mcpTools: installation ? installation.inventory(ev.sessionId, ev.mcpTools ?? null) : ev.mcpTools ?? null,
+          nativeSessionId: ev.sessionId, skills: ev.skills ?? null, mcpTools: ev.mcpTools ?? null,
         } : undefined;
         const inventoryKey = inventory && JSON.stringify(inventory);
         const inventoryChanged = !!inventoryKey && inventoryKey !== this.inventoryKey;
@@ -1449,7 +1433,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     this.lastTotalCostUsd = total;
     if (previous === undefined) {
       // The first result of a resumed session already carries the earlier turns.
-      return this.continuesSession ? undefined : total;
+      return this.opts.resumeNativeSessionId ? undefined : total;
     }
     // A mid-session /clear resets the running total.
     return total >= previous ? total - previous : total;
@@ -1517,12 +1501,8 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
 
 export function claudeTransportOptions(opts: ChatDriverStartOptions, log?: ClaudeTransportLog): ClaudeTransportOptions {
   if (opts.extraArgs?.length) log?.('warn', '[claude-chat] extraArgs are not supported by the Claude transports', { extraArgs: opts.extraArgs });
-  const allowedTools = [
-    ...(opts.allowedTools ?? []),
-    ...(opts.preapprovedClubhouseTools ?? []).map((tool) => `${claudeMcpToolPrefix('clubhouse')}${tool}`),
-  ];
+  const allowedTools = (opts.preapprovedClubhouseTools ?? []).map((tool) => `${claudeMcpToolPrefix('clubhouse')}${tool}`);
   return {
-    ...carryInstallation(installationOf(opts)),
     binary: opts.binaryPath,
     cwd: opts.cwd,
     env: opts.env,
@@ -1533,12 +1513,9 @@ export function claudeTransportOptions(opts: ChatDriverStartOptions, log?: Claud
     ...(opts.contextWindow && { autocompact: opts.contextWindow }),
     appendSystemPrompt: opts.systemPrompt,
     resume: opts.resumeNativeSessionId,
-    ...(opts.continueLatest === true && { continueLatest: true }),
     mcpServers: opts.mcpServers as ClaudeTransportOptions['mcpServers'],
     // Allow rules, which Auto mode's classifier doesn't second-guess (#3578).
     ...(allowedTools.length > 0 && { allowedTools }),
-    ...(opts.disallowedTools?.length && { disallowedTools: [...opts.disallowedTools] }),
-    ...(opts.persistSession === false && { persistSession: false }),
     log,
     signal: opts.signal,
   };
@@ -1555,10 +1532,6 @@ export interface ClaudeChatDriverDeps {
 export class ClaudeChatDriver implements ChatDriver {
   readonly id = DRIVER_ID;
   readonly provider = PROVIDER;
-  /** The SDK passes the rules to the CLI. */
-  readonly supportsToolRules = true;
-  readonly supportsNoSessionPersistence = true;
-  readonly supportsContinueLatest = true;
 
   constructor(private readonly deps: ClaudeChatDriverDeps = {}) {}
 
@@ -1608,12 +1581,6 @@ export class ClaudeChatDriver implements ChatDriver {
 
   async start(opts: ChatDriverStartOptions): Promise<ClaudeChatDriverSession> {
     throwIfStartAborted(opts.signal);
-    const installation = installationOf(opts);
-    installationDelivery.require(opts.agentId, installation);
-    if (opts.continueLatest && opts.resumeNativeSessionId) {
-      throw new Error('A chat session can\'t both resume a session id and continue the latest one');
-    }
-    installation?.route(opts.provider, { mode: 'chat', driver: this.id }, !!(opts.resumeNativeSessionId || opts.continueLatest || opts.commandPrefix));
     const transport = this.createTransport(claudeTransportOptions(opts, this.deps.log));
     const session = new ClaudeChatDriverSession(transport, opts, this.deps.log);
     try {

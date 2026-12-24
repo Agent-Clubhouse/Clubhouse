@@ -49,14 +49,16 @@ describe('Voice for a paired computer (#5643)', () => {
     await waitFor(() => expect(container).toBeEmptyDOMElement());
   });
 
-  it('the paired computer\'s Experimental page has Group voice calls and no longer lists Antigravity CLI', async () => {
+  it('the paired computer\'s Experimental page has the Dispatcher debug view and no longer lists Antigravity CLI or Group voice calls', async () => {
     getAppSettings.mockResolvedValue(settings([
       setting('experimental.goobers'),
-      setting('experimental.antigravityProvider', { effective: true }),
       setting('experimental.voiceGroupCalls', { stored: true, effective: true, source: 'saved' }),
+      setting('experimental.antigravityProvider', { effective: true }),
+      setting('experimental.dispatcherDebug', { stored: true, effective: true, source: 'saved' }),
     ]));
     render(<RemoteExperimentalSettingsView satelliteId="sat" fingerprint="fp" hostName="Studio" connected generation={0} />);
-    expect(await screen.findByRole('switch', { name: 'Group voice calls' })).toHaveAttribute('aria-checked', 'true');
+    expect(await screen.findByRole('switch', { name: 'Dispatcher debug view' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByRole('switch', { name: 'Antigravity CLI' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'Group voice calls' })).toBeNull();
   });
 });

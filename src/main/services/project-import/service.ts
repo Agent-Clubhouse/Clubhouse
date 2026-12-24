@@ -3,7 +3,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import type { DurableAgentConfig, Project } from '../../../shared/types';
-import type { ImportStatus, ImportRetirementReview, ImportRetirement } from '../../../shared/project-import';
+import type { ImportStatus } from '../../../shared/project-import';
 import { checkProjectFolder, registerProjectFolder } from '../project-add';
 import { fillBufferSync } from '../../util/fill-buffer';
 import * as projectStore from '../project-store';
@@ -12,10 +12,10 @@ import { appLog } from '../log-service';
 import { markImportsChanged } from './change-signal';
 import { createImportGit, type ImportGit } from './git';
 import { SAFE_OPEN, checkoutFingerprint, fileSignature, protectedRuntimeName } from './checkout';
-import { ImportStore, IMPORT_HISTORY_MAX, compactRetiredReceipts, isLiveReceipt } from './store';
+import { ImportStore, IMPORT_HISTORY_MAX, dropStoppedAttempts, isLiveReceipt } from './store';
 import {
-  ACTIVE_PHASES, IMPORT_EFFECTS, ImportAgentReceiptError, ImportError, compareDirectoryIdentity, containsControlCharacters, directoryIdentity, matchesDirectoryIdentity, validateGithubUrl, validateImportBranch,
-  type ImportInput, type ImportPlan, type ImportReceipt,
+  ACTIVE_PHASES, IMPORT_EFFECTS, ImportAgentReceiptError, ImportError, containsControlCharacters, directoryIdentity, matchesDirectoryIdentity, validateGithubUrl, validateImportBranch,
+  type ImportInput, type ImportPlan, type ImportReceipt, type ImportState,
 } from './types';
 
 const PLAN_TTL_MS = 10 * 60_000;
@@ -120,20 +120,6 @@ interface Dependencies {
   reserveMembership: typeof projectStore.reserveRepositoryImport;
 }
 
-/** A stopped (or interrupted) attempt that never got past initialization, with no project or agent outcome. */
-function retirementEligible(r: ImportReceipt): boolean {
-  return !r.cloneCompleted && !r.projectId && !r.agentCreation
-    && (['reserved', 'initializing'].includes(r.phase)
-      || (['failed', 'cancelled', 'interrupted'].includes(r.phase) && ['reserved', 'initializing'].includes(r.failedAt ?? '')));
-}
-
-/** How the registry may keep an import's provenance (#4523): only a finished one can leave projects.json. */
-function importOutcome(r: ImportReceipt): projectStore.RepositoryImportOutcome {
-  if (r.retirement?.phase === 'completed') return 'finished';
-  if (r.retirement || retirementEligible(r)) return 'retirable';
-  return isLiveReceipt(r) ? 'live' : 'finished';
-}
-
 function inside(child: string, parent: string): boolean {
   const rel = path.relative(parent, child);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
@@ -152,7 +138,8 @@ export class ProjectImportService {
   private readonly deps: Dependencies;
   private readonly running = new Map<string, { controller: AbortController; receipt: ImportReceipt }>();
   private starting = false;
-  private readonly retirementReviews = new Map<string, { review: ImportRetirementReview; receipt: string; expiresAt: number }>();
+  /** The import start() has written to the history and not yet begun. */
+  private reserving: string | undefined;
   private readonly creatingAgents = new Map<string, { key: string; operation: Promise<DurableAgentConfig> }>();
   /** Terminal in-memory failures stay visible even if the last ledger write failed. */
   private readonly terminal = new Map<string, ImportReceipt>();
@@ -164,6 +151,11 @@ export class ProjectImportService {
       reserveMembership: projectStore.reserveRepositoryImport,
       ...deps,
     };
+  }
+
+  private dropStopped(state: ImportState): void {
+    dropStoppedAttempts(state, this.deps.now(), (id) => this.running.has(id) || id === this.reserving
+      || this.terminal.has(id)); // Its last save failed, so its record on disk may be behind.
   }
 
   private async placement(input: string): Promise<{ destination: string; parent: string; parentIdentity: string }> {
@@ -209,6 +201,7 @@ export class ProjectImportService {
       };
     }
     const state = await this.deps.store.get();
+    this.dropStopped(state);
     const prior = state.receipts.find((r) => !r.retirement && projectStore.projectPathKey(r.plan.destination) === projectStore.projectPathKey(placement.destination));
     if (prior) return { status: 'existing_import' as const, receipt: await this.status(agentId, prior.id) };
     if (await lstatOrMissing(placement.destination)) {
@@ -230,7 +223,7 @@ export class ProjectImportService {
       if (same) { plan = same; return; }
       if (current.plans.length >= IMPORT_HISTORY_MAX) throw new ImportError('history_limit', 'Too many imports are previewed or running at once. Nothing was cloned; wait for running imports to finish or unused previews to expire (10 minutes), then try again.');
       current.plans.push(plan);
-      compactRetiredReceipts(current);
+      this.dropStopped(current);
     });
     return {
       status: 'ready' as const, plan,
@@ -290,15 +283,15 @@ export class ProjectImportService {
         id: randomUUID(), plan, phase: 'reserved', updatedAt: this.deps.now(), cloneCompleted: false,
         agentCreated: false, agentStarted: false,
       };
+      this.reserving = receipt.id;
       const reserved = await this.deps.store.update((current) => {
         if (JSON.stringify(current.plans.find((p) => p.id === plan.id)) !== JSON.stringify(plan)) throw new ImportError('plan_changed', 'The reviewed plan changed before reservation. Preview and approve again.');
         if (current.receipts.some((r) => r.plan.destination === destination)) throw new ImportError('destination_reserved', 'This destination already has an import receipt. Inspect/reuse that import; no duplicate checkout was started.');
         if (current.receipts.filter(isLiveReceipt).length >= IMPORT_HISTORY_MAX) throw new ImportError('history_limit', 'Too many imports are in progress. Existing receipts and checkouts were preserved; no new checkout was started.');
         current.receipts.push(receipt);
-        compactRetiredReceipts(current);
+        this.dropStopped(current);
       });
-      const outcomes = new Map(reserved.receipts.map((r) => [r.id, importOutcome(r)]));
-      // Undefined for an import the ledger doesn't know; the registry decides what that means (#4523).
+      const outcomes = new Map(reserved.receipts.map((r) => [r.id, isLiveReceipt(r) ? 'live' as const : 'finished' as const]));
       await this.deps.reserveMembership(destination, receipt.id, agentId, (importId) => outcomes.get(importId));
       const controller = new AbortController();
       this.running.set(receipt.id, { controller, receipt });
@@ -319,6 +312,7 @@ export class ProjectImportService {
       return { status: 'started' as const, receipt, message: 'Import is running. Read status for bounded progress or cancel this import id. Agent creation and start remain separate approvals.' };
     } finally {
       this.starting = false;
+      this.reserving = undefined;
     }
   }
 
@@ -542,21 +536,10 @@ export class ProjectImportService {
 
   async status(agentId: string, importId: string): Promise<ImportStatus> {
     const active = this.running.get(importId);
-    let stored = active?.receipt ?? this.terminal.get(importId);
-    if (!active) {
-      // A committed retirement intent takes precedence even after a postcommit-close error.
-      // Status can still report an in-memory terminal failure when history is unavailable.
-      const durable = stored
-        ? await this.deps.store.get().then(state => state.receipts.find(r => r.id === importId)).catch((): undefined => undefined)
-        : (await this.deps.store.get()).receipts.find(r => r.id === importId);
-      if (!stored || durable?.retirement) stored = durable;
-    }
+    // A terminal failure in memory can still be reported when the history is unavailable.
+    const stored = active?.receipt ?? this.terminal.get(importId)
+      ?? (await this.deps.store.get()).receipts.find(r => r.id === importId);
     if (!stored || stored.plan.agentId !== agentId) throw new ImportError('import_not_found', 'No import with that id belongs to this caller.');
-    return this.presentReceipt(stored, active !== undefined);
-  }
-
-  /** Formats one already-resolved receipt; performs no history read, so a committed outcome can be presented without a second one. */
-  private async presentReceipt(stored: ImportReceipt, active: boolean): Promise<ImportStatus> {
     const receipt = structuredClone(stored);
     if (!active && !receipt.retirement && ACTIVE_PHASES.has(receipt.phase)) {
       receipt.failedAt = receipt.phase;
@@ -587,9 +570,7 @@ export class ProjectImportService {
         message: 'Restore existing authorized GitHub/Git credential-helper access outside agent messages and check connectivity/repository access. Never send tokens or passwords here.',
       }),
       recovery: receipt.retirement
-        ? receipt.retirement.phase === 'pending'
-          ? 'Retirement is pending reconciliation. Provenance may still be reserved. Review this exact retirement again; original history is retained and no operation is replayed.'
-          : 'Import claim retired. Original history is retained. Registration/reuse, agent creation, connection and wake each remain separate explicit operations.'
+        ? 'Import claim retired. Registration/reuse, agent creation, connection and wake each remain separate explicit operations.'
         : receipt.phase === 'completed'
         ? 'Open/reuse projectId. If requested, choose a managed-agent template/settings and obtain separate creation approval; wake it only under a separately approved start.'
         : active && ACTIVE_PHASES.has(receipt.phase)
@@ -612,7 +593,13 @@ export class ProjectImportService {
   }
 
   async listForUser(): Promise<ImportStatus[]> {
-    const state = await this.deps.store.get();
+    let state = await this.deps.store.get();
+    const recorded = state.receipts.length;
+    this.dropStopped(state);
+    if (state.receipts.length < recorded) {
+      // telemetry-exempt: the store logged why it couldn't be saved; the attempts stay listed.
+      state = await this.deps.store.update((current) => this.dropStopped(current)).catch(() => this.deps.store.get());
+    }
     return Promise.all(state.receipts.map((receipt) => this.status(receipt.plan.agentId, receipt.id)));
   }
 
@@ -620,117 +607,6 @@ export class ProjectImportService {
     const receipt = (await this.deps.store.get()).receipts.find((r) => r.id === importId);
     if (!receipt) throw new ImportError('import_not_found', 'The import receipt is no longer available. Inspect the preserved destination before trying again.');
     return this.cancel(receipt.plan.agentId, importId, destination);
-  }
-
-  private retirementDirectoryStat(receipt: ImportReceipt): fs.BigIntStats | undefined {
-    this.verifyParent(receipt.plan);
-    const stat = fs.lstatSync(receipt.plan.destination, { throwIfNoEntry: false, bigint: true });
-    if (!stat) return undefined;
-    if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync.native(receipt.plan.destination) !== receipt.plan.destination) {
-      throw new ImportError('retirement_unsafe', 'The destination identity cannot be reviewed safely. No files or provenance were changed.');
-    }
-    return stat;
-  }
-
-  private async retirementReceipt(agentId: string, importId: string, destination: string): Promise<ImportReceipt> {
-    if (this.running.has(importId) || this.creatingAgents.has(importId)) throw new ImportError('import_busy', 'Wait until this import and its agent work have fully stopped.');
-    const receipt = (await this.deps.store.get()).receipts.find((r) => r.id === importId && r.plan.agentId === agentId);
-    if (!receipt || receipt.plan.destination !== destination) throw new ImportError('plan_mismatch', 'Retirement requires the exact caller, import id and canonical destination.');
-    const observed = this.terminal.get(importId) ?? receipt;
-    if (!retirementEligible(receipt) || !retirementEligible(observed)) throw new ImportError('retirement_ineligible', 'Only a stopped pre-clone attempt without any project or agent outcome can be retired. Existing import outcomes were preserved.');
-    return receipt;
-  }
-
-  /** User-only two-step review. Tokens never represent import, creation, connection or wake approval. */
-  async reviewRetirementForUser(agentId: string, importId: string, destination: string): Promise<ImportRetirementReview> {
-    if (this.starting) throw new ImportError('import_busy', 'Wait for the current import validation to finish.');
-    const receipt = await this.retirementReceipt(agentId, importId, destination);
-    const registry = await projectStore.reviewRepositoryImportRetirement({ importId, agentId, destination });
-    const stat = this.retirementDirectoryStat(receipt);
-    const identity = stat && directoryIdentity(stat);
-    if (registry.project && !stat) throw new ImportError('retirement_unsafe', 'The registered independent project is missing. Inspect it before retiring provenance.');
-    const recordedIdentity = (this.terminal.get(importId) ?? receipt).directoryIdentity;
-    if (!receipt.retirement && stat && recordedIdentity !== undefined) {
-      const match = compareDirectoryIdentity(stat, recordedIdentity);
-      if (!match.valid || match.matches) {
-        appLog('core:project', 'warn', 'Import retirement refused: destination matches recorded directory identity', {
-          meta: {
-            markerPresent: match.markerPresent,
-            exactEqual: match.exactEqual,
-            numberEqual: match.numberEqual,
-          },
-        });
-        throw new ImportError('retirement_ineligible', 'This is still the import-created directory. Retirement cannot adopt it as an independently acquired project.');
-      }
-    }
-    if (registry.membership.retiredBy && registry.membership.retiredBy !== receipt.retirement?.id) throw new ImportError('retirement_changed', 'The retirement journal and provenance do not match.');
-    const observed = this.terminal.get(importId) ?? receipt;
-    const review: ImportRetirementReview = receipt.retirement
-      ? { id: receipt.retirement.id, importId, agentId, destination, directoryIdentity: receipt.retirement.directoryIdentity,
-        project: receipt.retirement.project, outcome: receipt.retirement.outcome }
-      : { id: randomUUID(), importId, agentId, destination, directoryIdentity: identity, project: registry.project,
-        outcome: { phase: ACTIVE_PHASES.has(observed.phase) ? 'interrupted' : observed.phase,
-          reason: ACTIVE_PHASES.has(observed.phase) ? 'app_interrupted' : observed.reason,
-          failedAt: ACTIVE_PHASES.has(observed.phase) ? observed.phase : observed.failedAt } };
-    if (this.retirementReviews.size >= IMPORT_HISTORY_MAX) this.retirementReviews.delete(this.retirementReviews.keys().next().value!);
-    this.retirementReviews.set(review.id, { review: structuredClone(review), receipt: JSON.stringify(receipt), expiresAt: this.deps.now() + PLAN_TTL_MS });
-    return review;
-  }
-
-  async retireForUser(
-    reviewId: string,
-    hooks?: { precondition?: () => void; onCommitted?: () => void },
-  ): Promise<ImportStatus> {
-    if (this.starting) throw new ImportError('import_busy', 'Wait for the current import validation to finish.');
-    this.starting = true;
-    let committed = false;
-    try {
-      hooks?.precondition?.();
-      const approved = this.retirementReviews.get(reviewId);
-      if (!approved || approved.expiresAt <= this.deps.now()) throw new ImportError('retirement_review_required', 'Review this exact retirement in Repository imports again.');
-      const { review } = approved;
-      const receipt = await this.retirementReceipt(review.agentId, review.importId, review.destination);
-      hooks?.precondition?.();
-      if (JSON.stringify(receipt) !== approved.receipt) throw new ImportError('retirement_changed', 'Import history changed since review. Review the exact outcome again.');
-      const assertCurrent = () => {
-        if (!committed) hooks?.precondition?.();
-        const current = this.retirementDirectoryStat(receipt);
-        const same = review.directoryIdentity === undefined
-          ? current === undefined
-          : current !== undefined && matchesDirectoryIdentity(current, review.directoryIdentity);
-        if (!same) throw new ImportError('retirement_changed', 'The reviewed destination identity changed. No project was adopted.');
-      };
-      const storeHooks = {
-        precondition: () => { if (!committed) hooks?.precondition?.(); },
-        onCommitted: () => { committed = true; hooks?.onCommitted?.(); },
-      };
-      const retirement: ImportRetirement = receipt.retirement ?? { ...review, reviewedAt: this.deps.now(), phase: 'pending' };
-      await projectStore.retireRepositoryImport(review, async () => {
-        const committedState = await this.deps.store.update((state) => {
-          const current = state.receipts.find((r) => r.id === receipt.id);
-          if (!current || JSON.stringify(current) !== approved.receipt) throw new ImportError('retirement_changed', 'History changed before the retirement journal committed.');
-          current.retirement = retirement;
-        }, storeHooks);
-        this.terminal.delete(receipt.id);
-        return this.deps.store.retirementCommitWitness(committedState);
-      }, assertCurrent);
-      const finalState = await this.deps.store.update((state) => {
-        const current = state.receipts.find((r) => r.id === receipt.id);
-        if (!current?.retirement || current.retirement.id !== review.id) throw new ImportError('retirement_changed', 'The durable retirement journal is unavailable.');
-        current.retirement.phase = 'completed';
-      }, committed ? undefined : storeHooks);
-      this.terminal.delete(receipt.id);
-      this.retirementReviews.delete(reviewId);
-      // The retirement is durably complete. Present the committed receipt itself: a fresh history
-      // read here could fail and turn a finished retirement into a reported failure (#5878).
-      const finalized = finalState.receipts.find((r) => r.id === receipt.id);
-      if (!finalized) throw new ImportError('retirement_changed', 'The durable retirement journal is unavailable.');
-      return await this.presentReceipt(finalized, false);
-    } catch (error) {
-      // telemetry-exempt: registry/filesystem details stay private; the durable journal guides reconciliation.
-      if (error instanceof ImportError) throw error;
-      throw new ImportError('retirement_unavailable', 'Retirement could not complete safely. Review this exact recorded outcome again to reconcile; no checkout operation was replayed.');
-    } finally { this.starting = false; }
   }
 
   /** The receipt's real registered project, not a model-provided project id or path. */

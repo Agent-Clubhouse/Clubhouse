@@ -19,6 +19,7 @@ export const tokyoNight = completeTheme({
     error: '#f7768e',
     success: '#9ece6a',
     accent2: '#bb9af7',
+    emphasis: '#73daca',
     overlay0: '#444b6a',
     overlay1: '#565f89',
   },

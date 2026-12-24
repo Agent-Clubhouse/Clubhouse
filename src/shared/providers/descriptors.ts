@@ -35,14 +35,6 @@ export type ProviderTelemetryCode = (typeof PROVIDER_TELEMETRY_CODES)[number];
 export type ProviderRuntime = 'chat' | 'terminal';
 
 /**
- * How `cli: "auto"` treats a provider (#3803).
- * - `candidate`: Auto may pick it. A provider `allowSetting` can still turn it off.
- * - `opt_in`: skipped unless the person turns its `allowSetting` on. With no setting it is never picked.
- * - `excluded`: never picked; explicit `cli` requests still work.
- */
-export type ProviderAutoPolicy = 'candidate' | 'opt_in' | 'excluded';
-
-/**
  * Whether Clubhouse can read the provider's plan quota without spending tokens.
  * `unknown` providers rank behind every provider with a reading, including low
  * and temporarily unmeasured ones (`last_resort`, #3279). Temporarily unreadable
@@ -83,9 +75,8 @@ export interface ProviderDescriptor {
    */
   access: Readonly<Record<ProviderRuntime, readonly PermissionLevel[]>>;
   helperRouting: {
-    /** Built-in Auto presets per difficulty; absent means the provider has no preset mapping. */
+    /** Built-in Auto presets per difficulty; absent means the provider has no preset mapping, so Auto never picks it. */
     presets?: Readonly<Record<'easy' | 'medium' | 'hard', ProviderPresetCell>>;
-    auto: ProviderAutoPolicy;
     quota: ProviderQuotaKind;
     /** A persisted app setting that allows this provider for Auto, read as on unless saved off. */
     allowSetting?: 'copilotAuto';
@@ -103,8 +94,6 @@ export interface ProviderDescriptor {
     /** The CLI's own model id that leaves the choice to the CLI, so a preset can't name it (#3085). */
     cliAutoModelAlias?: 'auto';
   };
-  /** Reported in handoff capacity. The key set is a peer wire contract. */
-  capacityTracked: boolean;
   /** Absent when Clubhouse does not read a terminal run's usage for this provider. */
   terminalUsageFormat?: TerminalUsageFormat;
   /** The variable that moves the CLI's state folder, and the folder's default under home. */
@@ -167,8 +156,6 @@ export interface ProviderDescriptor {
   terminalActivityFromScreen?: true;
   /** A session's output files sit in the CLI's session-state folder. */
   sessionOutputInStateDir?: true;
-  /** MCP installations can be applied to its chat sessions. */
-  supportsMcpInstallations?: true;
   /** The Context control shows whether the saved tier was requested and confirmed. */
   supportsContextTierRequest?: true;
   /** Its chat sessions report the skills they loaded. */
@@ -223,11 +210,9 @@ const CLAUDE_CODE = {
       medium: { model: 'sonnet', effort: 'medium' },
       hard: { model: 'opus', effort: 'high' },
     },
-    auto: 'candidate',
     quota: 'reader',
     budgetReserve: true,
   },
-  capacityTracked: true,
   terminalUsageFormat: 'claude',
   stateDir: { env: 'CLAUDE_CONFIG_DIR', fallback: '.claude' },
   providerLocalMcpFile: { relative: '.mcp.json', format: 'json' },
@@ -236,7 +221,6 @@ const CLAUDE_CODE = {
   provenModelAliasMapping: true,
   legacyAccessMapping: 'standard',
   asksAtFullAccess: true,
-  supportsMcpInstallations: true,
   reportsSystemInitSkills: true,
   usesClaudeGitExcludes: true,
   supportsPreapprovedClubhouseTools: true,
@@ -264,11 +248,9 @@ const CODEX_CLI = {
       medium: { model: 'gpt-6.1-terra', effort: 'medium' },
       hard: { model: 'gpt-6.1-sol', effort: 'high' },
     },
-    auto: 'candidate',
     quota: 'reader',
     budgetReserve: true,
   },
-  capacityTracked: true,
   terminalUsageFormat: 'codex',
   stateDir: { env: 'CODEX_HOME', fallback: '.codex' },
   providerLocalMcpFile: { relative: '.codex/config.toml', format: 'toml' },
@@ -303,14 +285,12 @@ const COPILOT_CLI = {
       medium: { model: 'claude-sonnet-5.5', effort: 'medium' },
       hard: { model: 'claude-opus-5.5', effort: 'high' },
     },
-    auto: 'candidate',
     // No plan-quota reader, so it ranks last (#3279).
     quota: 'unknown',
     allowSetting: 'copilotAuto',
     budgetReserve: false,
     cliAutoModelAlias: 'auto',
   },
-  capacityTracked: true,
   stateDir: { env: 'COPILOT_HOME', fallback: '.copilot' },
   providerLocalMcpFile: { relative: '.github/mcp.json', format: 'json' },
   instructionsInConfigDir: true,
@@ -333,10 +313,8 @@ const ANTIGRAVITY_DOCS = 'https://antigravity.google/docs';
  * - Access has no Auto level. `--mode auto` needs the terminal sandbox, a
  *   minimum version per platform and a non-business account, none of which
  *   Clubhouse has evidence for yet (#3791).
- * - No presets, so Auto never considers it; the declared policy is `opt_in`
- *   (#3803), off unless a later change adds presets and an allow setting.
  * - Telemetry value `antigravity-cli`, reviewed with #3800.
- * - Capacity-tracked, sent only to peers whose control link agreed to
+ * - Its handoff capacity is sent only to peers whose control link agreed to
  *   `capacity-providers`; others get the frozen legacy keys (#3799). With no
  *   quota reader its value is `unknown`.
  * - No state folder: Antigravity documents no config-dir override.
@@ -360,7 +338,6 @@ const ANTIGRAVITY_CLI = {
       medium: { model: 'default', effort: null as string | null },
       hard: { model: 'default', effort: null as string | null },
     },
-    auto: 'candidate',
     quota: 'reader',
     budgetReserve: true,
     quotaPools: true,
@@ -368,7 +345,6 @@ const ANTIGRAVITY_CLI = {
     optionalBudgetReserve: true,
     allowsDefaultModelPreset: true,
   },
-  capacityTracked: true,
   experimental: true,
   usageNote: 'ACP reports context fill rather than per-turn token counts; terminal runs are not metered.',
   providerLocalMcpFile: { relative: '.agents/mcp_config.json', format: 'json' },
@@ -403,20 +379,17 @@ type IdsWhere<P> = { [K in BuiltinProviderId]: Descriptors[K] extends P ? K : ne
 
 /** Providers with a built-in Auto preset mapping. */
 export type PresetProviderId = IdsWhere<{ helperRouting: { presets: object } }>;
-/** Providers `cli: "auto"` may consider: candidates and opt-ins. */
-export type AutoProviderId = IdsWhere<{ helperRouting: { auto: 'candidate' | 'opt_in' } }>;
 /** Providers with an Auto budget reserve. */
 export type BudgetReserveProviderId = IdsWhere<{ helperRouting: { budgetReserve: true } }>;
-/** Providers reported in handoff capacity. */
-export type CapacityProviderId = IdsWhere<{ capacityTracked: true }>;
 
 /**
- * The order handoff capacity lists its providers in. The first three are the
- * order sent before descriptors existed, kept so a legacy response is
- * byte-for-byte the same; later providers follow. Every capacity-tracked
- * provider must be here.
+ * The providers this machine samples and reports in handoff capacity, to peers
+ * that agreed to them. The key set is a peer wire contract. The first three are
+ * the order sent before descriptors existed, kept so a legacy response is
+ * byte-for-byte the same; later providers follow.
  */
-export const CAPACITY_WIRE_ORDER: readonly CapacityProviderId[] = ['claude-code', 'copilot-cli', 'codex-cli', ANTIGRAVITY_PROVIDER_ID];
+export const CAPACITY_WIRE_ORDER = ['claude-code', 'copilot-cli', 'codex-cli', ANTIGRAVITY_PROVIDER_ID] as const satisfies readonly BuiltinProviderId[];
+export type CapacityProviderId = (typeof CAPACITY_WIRE_ORDER)[number];
 
 export function isBuiltinProviderId(id: unknown): id is BuiltinProviderId {
   return typeof id === 'string' && Object.prototype.hasOwnProperty.call(PROVIDER_DESCRIPTORS, id);

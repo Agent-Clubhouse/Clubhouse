@@ -152,6 +152,7 @@ describe('tool grant declarations (#2967)', () => {
       "action_history: action.read on app
       add_group_project_member: group_project.admin on group_project_arg
       add_project: project.add on project_arg
+      add_scribe_note: agent.observe on app
       add_to_group_project: connection.manage on agent_arg
       agent change_provider: agent.configure on bound
       agent check_connectivity: agent.read on bound
@@ -167,7 +168,6 @@ describe('tool grant declarations (#2967)', () => {
       agent wake_agent: agent.wake on bound; agent.message on bound if message
       answer_group_project_auto_join_offer: group_project.admin on group_project_arg
       answer_helper_question: agent.message on my_helpers
-      apply_mcp_install: agent.configure, agent.grant on agent_arg
       artifact_data_get:
       artifact_data_list:
       artifact_data_set:
@@ -188,7 +188,6 @@ describe('tool grant declarations (#2967)', () => {
       change_remote_agent_provider: (called_tool)
       check_app_update: app.update on app
       check_handoff: agent.read on self
-      check_mcp_install_loaded: agent.read on agent_arg
       clear_group_project_board: group_project.lead on group_project_arg
       close_project: project.remove on project_arg
       confirm_group_project_unlinked_members: group_project.admin on group_project_arg
@@ -205,13 +204,12 @@ describe('tool grant declarations (#2967)', () => {
       delete_agents: agent.dispose on agent_arg
       delete_group_project: group_project.admin on group_project_arg
       disconnect_agents: connection.manage on agent_arg
-      disconnect_mcp_install: agent.configure, agent.grant on agent_arg
       disconnect_orchestrators: connection.manage on agent_arg
       discover_agent_assets: agent.read on agent_arg; agent.read on project_arg if source
       dismiss_group_project_refusals: group_project.admin on group_project_arg
       dispose_helper: agent.dispose on my_helpers
       exclude_group_project_member: group_project.admin on group_project_arg
-      extend_scribe: agent.observe on app; agent.create on my_helpers
+      extend_scribe: agent.observe on app
       fetch_annex_peer_report: annex.read on app
       fork_agent_part: library.write on library; agent.grant on agent_arg if agent
       get_agent_activation: agent.read on agent_arg
@@ -226,7 +224,6 @@ describe('tool grant declarations (#2967)', () => {
       get_delivery: agent.read on self
       get_group_project_management: group_project.admin on group_project_arg
       get_handoff: agent.read on self
-      get_mcp_install_status: agent.read on agent_arg
       get_repository_import: project.read on all_projects
       get_telemetry_export: settings.app.read on app
       get_voice_settings: settings.app.read on app
@@ -265,7 +262,6 @@ describe('tool grant declarations (#2967)', () => {
       list_group_projects: settings.app.read on app
       list_handoffs: agent.read on self
       list_helpers: agent.read on my_helpers
-      list_mcp_installations: agent.read on agent_arg
       list_models: models.read on app
       list_orchestrator_controls: agent.read on connected
       list_other_dispatchers: agent.read on self
@@ -294,7 +290,6 @@ describe('tool grant declarations (#2967)', () => {
       preview_remote_agent_provider: (called_tool)
       preview_repository_import: project.add on project_arg
       probe_capacity: device.read on app
-      propose_mcp_install: agent.configure, agent.grant on agent_arg
       push_agent_template: template.write on library; template.push, agent.configure on agent_arg
       read_agent_config: agent.read on agent_arg
       read_helper_auto_rules: settings.app.read on app
@@ -303,7 +298,6 @@ describe('tool grant declarations (#2967)', () => {
       read_provider_usage: settings.app.read on app
       read_settings: agent.read on agent_arg; project.read on project_arg; settings.app.read on app
       reconnect_device: device.manage on app
-      reload_mcp_install: agent.restart, agent.sleep on agent_arg
       remove_device: device.manage on app
       remove_from_group_project: connection.manage on agent_arg
       rename_device: device.manage on app
@@ -314,16 +308,6 @@ describe('tool grant declarations (#2967)', () => {
       restart_agent: agent.restart on agent_arg; agent.sleep on agent_arg if now is true
       run_action: action.run on action_arg; group_project.admin on action_group_project
       save_agent_template: template.write on library
-      scribe_calibration_summary: agent.observe on app
-      scribe_emit_finding: agent.observe on app
-      scribe_list_findings: agent.observe on app
-      scribe_read_episodes: agent.observe on app
-      scribe_read_raw: agent.observe on app
-      scribe_record_episode: agent.observe on app
-      scribe_run_shadow: agent.observe on app; agent.create on my_helpers
-      scribe_run_synthesis: agent.observe on app; agent.create on my_helpers
-      scribe_search: agent.observe on app
-      scribe_update_finding: agent.observe on app
       search_memory: agent.read on self
       send_file_to_computer: handoff.send_file on app
       send_file_to_remote_dispatcher: agent.message on remote_dispatcher
@@ -345,7 +329,7 @@ describe('tool grant declarations (#2967)', () => {
       sleep_remote_agent: (called_tool)
       start_adding_device: device.manage on app
       start_helper: agent.create on project_arg; agent.grant on project_arg if template or addParts or removeParts or access
-      start_scribe: agent.observe on app; agent.create on my_helpers
+      start_scribe: agent.observe on app; agent.read on agent_arg if agents or remoteAgents; project.read on project_arg if projects; connection.manage on agent_arg if remoteAgents; agent.create on my_helpers
       start_work: agent.message on self
       stop_scribe: agent.observe on app
       subscribe: action.write on app; agent.watch on app if any-agent source
@@ -361,12 +345,10 @@ describe('tool grant declarations (#2967)', () => {
       update_group_project: group_project.admin on group_project_arg
       update_my_card: agent.display on self
       update_project: project.display on project_arg
-      update_scribe: agent.observe on app; agent.create on my_helpers
+      update_scribe: agent.observe on app; agent.read on agent_arg if agents or remoteAgents; project.read on project_arg if projects; connection.manage on agent_arg if remoteAgents
       update_telemetry_export: settings.app.write on app
       update_voice_settings: settings.app.write on app
-      verify_mcp_install: agent.read, agent.configure on agent_arg
       voice_call_context: agent.message on self
-      voice_offer_floor: agent.message on self
       wake_helper: agent.wake on my_helpers; agent.message on my_helpers if message
       write_helper_closeout: agent.read on agent_arg
       write_memory: memory.write on self

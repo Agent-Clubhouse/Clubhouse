@@ -324,15 +324,6 @@ describe('ClaudeChatDriver (fake claude)', () => {
     expect((await drafts.waitFor('question_resolved')).data).toEqual({ requestId: q.data.requestId, answers: { 'Which DB?': 'SQLite' } });
   });
 
-  it('declines AskUserQuestion with a deny the CLI receives (#5456)', async () => {
-    const s = await start();
-    await s.send([{ type: 'text', text: 'ask' }], 'prompt');
-    const q = await drafts.waitFor('question');
-    await s.declineQuestion(q.data.requestId, 'Nobody is here.');
-    await drafts.waitFor('agent_message', (d) => d.data.text === 'declined:Nobody is here.');
-    expect(drafts.of('question_resolved').map((d) => d.data)).toEqual([{ requestId: q.data.requestId, answers: {}, cancelled: true }]);
-  });
-
   it('tags subagent text and tools with the Task call id', async () => {
     const s = await start();
     await s.send([{ type: 'text', text: 'sub' }], 'prompt');
@@ -728,23 +719,6 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     transport.emit({ kind: 'permission_cancelled', requestId: 'p1' });
     await drafts.waitFor('permission_resolved');
     expect(drafts.of('permission_resolved').map((d) => d.data)).toEqual([{ requestId: 'p1', decision: 'cancelled', by: 'agent' }]);
-    await session.close();
-  });
-
-  it('declines a question once, and keeps it pending when the CLI no longer takes the reply (#5456)', async () => {
-    const { transport, session, drafts } = await scripted();
-    const input = { questions: [{ question: 'Which?', header: 'Pick', options: [{ label: 'A' }, { label: 'B' }] }] };
-    transport.emit({ kind: 'permission_request', requestId: 'q1', toolName: 'AskUserQuestion', input, suggestions: [] });
-    await drafts.waitFor('question');
-    await expect(session.declineQuestion('unknown')).rejects.toThrow('No pending Claude question');
-    transport.openRequests = false;
-    await expect(session.declineQuestion('q1')).rejects.toThrow('no longer open');
-    transport.openRequests = true;
-    await session.declineQuestion('q1');
-    await drafts.waitFor('question_resolved');
-    expect(transport.answers).toEqual([['q1', { behavior: 'deny', message: 'No interactive user available to answer.' }]]);
-    expect(drafts.of('question_resolved').map((d) => d.data)).toEqual([{ requestId: 'q1', answers: {}, cancelled: true }]);
-    await expect(session.declineQuestion('q1')).rejects.toThrow('No pending Claude question');
     await session.close();
   });
 
@@ -1217,23 +1191,6 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     transport.emit(result({ totalCostUsd: 1.75 }));
     await settle();
     expect(drafts.of('turn_ended').map((d) => d.data.costUsd)).toEqual([undefined, 0.25]);
-  });
-
-  it('counts a continued latest session as resumed (#5456)', async () => {
-    const { session, transport, drafts } = await scripted({ continueLatest: true });
-    await session.send([{ type: 'text', text: 'go' }], 'prompt');
-    transport.emit(result({ totalCostUsd: 1.5 }));
-    await settle();
-    expect(drafts.of('session_started').map((d) => d.data.resumed)).toEqual([true]);
-    expect(drafts.of('turn_ended').map((d) => d.data.costUsd)).toEqual([undefined]);
-  });
-
-  it('refuses both a session id and continueLatest before making a transport (#5456)', async () => {
-    const createTransport = vi.fn(() => new ScriptedTransport());
-    const driver = new ClaudeChatDriver({ createTransport });
-    await expect(driver.start({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask', resumeNativeSessionId: 'old', continueLatest: true }))
-      .rejects.toThrow('continue the latest one');
-    expect(createTransport).not.toHaveBeenCalled();
   });
 
   it('reports exactly one error per failed turn, with a contract code', async () => {
@@ -1749,26 +1706,6 @@ describe('context limits (#2660)', () => {
   });
 });
 
-describe('a session that is not saved (#5456)', () => {
-  const opts = { agentId: 'a', provider: 'claude-code', cwd: '/', binaryPath: 'claude', level: 'ask' as const };
-
-  it('is asked of the transport only for persistSession: false', () => {
-    expect(claudeTransportOptions({ ...opts, persistSession: false }).persistSession).toBe(false);
-    expect(claudeTransportOptions(opts)).not.toHaveProperty('persistSession');
-    expect(claudeTransportOptions({ ...opts, persistSession: true })).not.toHaveProperty('persistSession');
-  });
-});
-
-describe('continuing the latest session (#5456)', () => {
-  const opts = { agentId: 'a', provider: 'claude-code', cwd: '/', binaryPath: 'claude', level: 'ask' as const };
-
-  it('is asked of the transport only for continueLatest: true', () => {
-    expect(claudeTransportOptions({ ...opts, continueLatest: true }).continueLatest).toBe(true);
-    expect(claudeTransportOptions(opts)).not.toHaveProperty('continueLatest');
-    expect(claudeTransportOptions({ ...opts, continueLatest: false })).not.toHaveProperty('continueLatest');
-  });
-});
-
 describe('pre-approved Clubhouse tools (#3578)', () => {
   const opts = { agentId: 'a', provider: 'claude-code', cwd: '/', binaryPath: 'claude', level: 'auto' as const };
 
@@ -1779,14 +1716,6 @@ describe('pre-approved Clubhouse tools (#3578)', () => {
     expect(claudeTransportOptions({ ...opts, preapprovedClubhouseTools: [] })).not.toHaveProperty('allowedTools');
     // The level stays the agent's: Auto is still Auto for every other tool.
     expect(claudeTransportOptions({ ...opts, preapprovedClubhouseTools: ['start_work'] }).permissionMode).toBe('auto');
-  });
-
-  it('join the caller\'s own tool rules (#5455), which a start without them does not have', () => {
-    const rules = claudeTransportOptions({ ...opts, allowedTools: ['Read'], disallowedTools: ['Write'], preapprovedClubhouseTools: ['start_work'] });
-    expect(rules.allowedTools).toEqual(['Read', 'mcp__clubhouse__start_work']);
-    expect(rules.disallowedTools).toEqual(['Write']);
-    expect(claudeTransportOptions(opts)).not.toHaveProperty('disallowedTools');
-    expect(claudeTransportOptions({ ...opts, allowedTools: [], disallowedTools: [] })).not.toHaveProperty('disallowedTools');
   });
 
   it('a denial logs which check refused it, never the call\'s input', async () => {

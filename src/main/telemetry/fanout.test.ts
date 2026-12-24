@@ -76,33 +76,27 @@ const metricNames = (s: Sink) => [
 ].sort();
 
 describe('multi-destination fan-out', () => {
-  it('keeps new forecast identities, empirical bands and error reports local across buffered/live paths and destination filters', async () => {
+  it('keeps local-only helper identities local across buffered/live paths and destination filters', async () => {
     const azure = sink(), otlp = sink(), activity = sink();
     const recorded: string[] = [];
     setLocalSink({ ...passThroughSink('standard'), event: (name) => recorded.push(name) });
     const attrs = [
-      ATTR.helperCalibrationRevisionHash('private-cell-generation'),
-      ATTR.helperCalibrationModelHash('private-canonical-model'),
-      ATTR.helperCalibrationIdentityReason('cached_catalog'),
-      ATTR.helperForecastIntervalMethod('weighted_empirical'),
-      ATTR.helperForecastNominalCoverageBp(8000),
-      ATTR.helperForecastWeeklyLowerBp(100),
-      ATTR.helperForecastWeeklyUpperBp(300),
-      ATTR.helperForecastWeeklyMaeBp(25),
-      ATTR.helperForecastQualification('shadow_proxy_only'),
+      ATTR.helperMappingRevisionHash('private-mapping-revision'),
+      ATTR.helperModelHash('private-model'),
+      ATTR.helperMappingKind('custom'),
     ];
     beginPending();
-    tel.event('clubhouse.helper.forecast', attrs, { localOnly: true });
+    tel.event('clubhouse.helper.decision', attrs, { localOnly: true });
     const r = start([
       dest('azure', 'azure', azure, 'standard'),
       dest('otlp', 'otlp', otlp, 'detailed'),
       dest('activity', 'otlp', activity, 'detailed', 'user_activity'),
     ]);
     setRuntime(r);
-    tel.event('clubhouse.helper.forecast', attrs, { localOnly: true });
+    tel.event('clubhouse.helper.decision', attrs, { localOnly: true });
     tel.event('clubhouse.ui.feature_used');
     await r.forceFlush(1000);
-    expect(recorded).toEqual(['clubhouse.helper.forecast', 'clubhouse.helper.forecast', 'clubhouse.ui.feature_used']);
+    expect(recorded).toEqual(['clubhouse.helper.decision', 'clubhouse.helper.decision', 'clubhouse.ui.feature_used']);
     for (const destination of [azure, otlp, activity]) {
       expect(eventNames(destination)).toEqual(['clubhouse.ui.feature_used']);
       expect(JSON.stringify(destination.logs.getFinishedLogRecords())).not.toContain('private-');

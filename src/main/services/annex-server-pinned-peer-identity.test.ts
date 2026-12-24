@@ -6,7 +6,6 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 // Keep first: registers the shared mocks before any other import loads.
 import {
-  deletePatchCommandFixture,
   mobileHandoffReadFixture,
   mockBonjour,
   mockBroadcastToAllWindows,
@@ -104,10 +103,6 @@ describe('annex-server', () => {
   // The app always has userData. The electron mock's folder is never created: in
   // annex-server.test.ts, these cases ran after ones that made it.
   beforeAll(() => { fs.mkdirSync(app.getPath('userData'), { recursive: true }); });
-
-  beforeEach(() => {
-    deletePatchCommandFixture.enabled = false;
-  });
 
   afterEach(() => {
     annexServer.stop();

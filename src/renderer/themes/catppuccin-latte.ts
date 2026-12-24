@@ -21,6 +21,7 @@ export const catppuccinLatte: ThemeDefinition = {
     info: '#1659d1',
     success: '#347d22',
     accent2: '#209fb5',
+    emphasis: '#8637ed',
     overlay: '#8c8fa1',
     overlay0: '#9ca0b0',
     overlay1: '#8c8fa1',

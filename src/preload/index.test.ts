@@ -34,7 +34,6 @@ import { panelBrowser } from './panelBrowser';
 import { hookServer } from './hookServer';
 import { voice } from './voice';
 import { voiceRemote } from './voice-remote';
-import { voiceGroup } from './voice-group';
 import { telemetrySettings } from './telemetrySettings';
 import { feedback } from './feedback';
 import { telemetry } from './telemetry';
@@ -85,6 +84,15 @@ describe('preload IPC bridge', () => {
     expect(invoke).toHaveBeenLastCalledWith('annex:list-network-members');
     await api.mcpBinding.connectAcrossMachines('agent', 'other@host', { twoWay: false });
     expect(invoke).toHaveBeenLastCalledWith('mcp-binding:connect-across-machines', 'agent', 'other@host', { twoWay: false });
+  });
+
+  it('reads host availability with only a target, and changes it on the same channel', async () => {
+    const target = { kind: 'remote' as const, fingerprint: 'host' };
+    const change = { version: 1 as const, expectedRevision: 'a'.repeat(64), key: 'keepAwake' as const, value: true };
+    await api.annexClient.hostAvailability(target);
+    expect(invoke).toHaveBeenLastCalledWith('annex-client:host-availability', target);
+    await api.annexClient.changeHostAvailability(target, change);
+    expect(invoke).toHaveBeenLastCalledWith('annex-client:host-availability', target, change);
   });
 
   it('forwards checkpoint read, review, submit and status without hiding host refusal', async () => {
@@ -161,7 +169,6 @@ describe('preload IPC bridge', () => {
       hookServer,
       voice,
       voiceRemote,
-      voiceGroup,
       telemetrySettings,
       feedback,
       telemetry,
@@ -178,7 +185,6 @@ describe('preload IPC bridge', () => {
       settings: api.settings,
       htmlPreview: api.htmlPreview,
       agentArtifact: api.agentArtifact,
-      mcpInstall: api.mcpInstall,
       ...Object.assign({}, ...domainSlices),
     };
     const exposed = exposedApi.value as Record<string, unknown>;
@@ -499,58 +505,6 @@ describe('preload IPC bridge', () => {
 
       await api.annexClient.projectReset('sat-1', 'p1', 'Alpha');
       expect(invoke).toHaveBeenLastCalledWith('annex-client:project-reset', 'sat-1', 'p1', 'Alpha');
-
-      await api.annexClient.projectImportRetireReview('sat-1', 'dispatcher', 'imp-1', '/projects/repo');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-import-retire-review', 'sat-1', 'dispatcher', 'imp-1', '/projects/repo');
-
-      await api.annexClient.projectImportRetire('sat-1', 'rev-1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-import-retire', 'sat-1', 'rev-1');
-    });
-
-    it('invokes the 6 #4677 group-project parity channels with no undefined trailing args', async () => {
-      const REMOTE_FP = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
-      await api.annexClient.gpAddMember('sat-1', 'gp_1', 'a1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-add-member', 'sat-1', 'gp_1', 'a1');
-
-      await api.annexClient.gpExcludeMember('sat-1', 'gp_1', 'a1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-exclude-member', 'sat-1', 'gp_1', 'a1');
-
-      await api.annexClient.gpConfirmUnlinkedMembers('sat-1', 'gp_1', ['a1']);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-confirm-unlinked-members', 'sat-1', 'gp_1', { confirmLeaving: ['a1'] });
-
-      await api.annexClient.gpSetAutomaticMembership('sat-1', 'gp_1', { autoJoin: false, includeLinkedComputers: true });
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-set-automatic-membership', 'sat-1', 'gp_1', { autoJoin: false, includeLinkedComputers: true });
-
-      await api.annexClient.gpCreateHosts('sat-1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-create-hosts', 'sat-1');
-
-      const opts = { scope: { level: 'app' as const, reach: 'network' as const } };
-      await api.annexClient.gpCreateOnHost('sat-1', REMOTE_FP, 'Squad', opts);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-create-on-host', 'sat-1', REMOTE_FP, 'Squad', opts);
-
-      await api.annexClient.gpCreateOnHost('sat-1', REMOTE_FP, 'Squad', opts, 'rc_1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-create-on-host', 'sat-1', REMOTE_FP, 'Squad', opts, 'rc_1');
-    });
-
-    it('invokes exact-plan human hook governance and the paired-host proxy', async () => {
-      await api.managed.listPluginHooks('/repo', 'agent');
-      expect(invoke).toHaveBeenLastCalledWith('managed:list-plugin-hooks', '/repo', 'agent');
-      const request = { action: 'propose' as const, pluginId: 'plugin', constituentKey: 'hook' };
-      await api.managed.pluginHookAction('/repo', 'agent', request);
-      expect(invoke).toHaveBeenLastCalledWith('managed:plugin-hook-action', '/repo', 'agent', request);
-      await api.annexClient.managedHooks('host', { projectId: 'project', agentId: 'agent' }, { version: 1, action: 'status' });
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-hooks', 'host', { projectId: 'project', agentId: 'agent' }, { version: 1, action: 'status' });
-    });
-
-    it('invokes host-only bundled MCP governance without approval or execution values', async () => {
-      await api.managed.listPluginMcpGovernance('/repo', 'agent');
-      expect(invoke).toHaveBeenLastCalledWith('managed:list-plugin-mcp-governance', '/repo', 'agent');
-      await api.managed.proposePluginMcp('/repo', 'agent', 'plugin', 'child');
-      expect(invoke).toHaveBeenLastCalledWith('managed:propose-plugin-mcp', '/repo', 'agent', 'plugin', 'child');
-      await api.managed.reviewPluginMcp('/repo', 'agent', 'plugin', 'child', 'record', 'digest');
-      expect(invoke).toHaveBeenLastCalledWith('managed:review-plugin-mcp', '/repo', 'agent', 'plugin', 'child', 'record', 'digest');
-      await api.managed.revokePluginMcp('/repo', 'agent', 'plugin', 'child', 'record');
-      expect(invoke).toHaveBeenLastCalledWith('managed:revoke-plugin-mcp', '/repo', 'agent', 'plugin', 'child', 'record');
     });
 
     it('invokes the managed plugin and live setup preview IPC channels (#6004)', async () => {

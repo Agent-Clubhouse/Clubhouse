@@ -43,7 +43,6 @@ async function open(driver = new FakeChatDriver()): Promise<{ driver: FakeChatDr
   let n = 0;
   runtime = new ChatAgentRuntime({
     agentId: 'dispatcher-chat', provider: 'claude-code', driverId: driver.id, cwd: '/repo', level: 'ask', idleTimeoutMs: 0,
-    permissionLaunch: { kind: 'ordinary', agentId: 'dispatcher-chat' },
     startSession: (resumeId) => driver.start({ agentId: 'dispatcher-chat', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask', resumeNativeSessionId: resumeId }),
     newId: () => `id-${++n}`,
     now: () => 1000,

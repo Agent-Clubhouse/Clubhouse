@@ -1,22 +1,23 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { openNewAgentFromShortcut, openNewAgentPage, openQuickPrompt } from './startPage';
+import { openNewAgent, openNewAgentFromShortcut, openNewAgentPage, openQuickPrompt } from './startPage';
 import { useChromeStore } from './chromeStore';
 import { useUIStore } from '../stores/uiStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
+import { useToastStore } from '../stores/toastStore';
+import * as telemetry from './telemetry';
 
 beforeEach(() => {
-  useUIStore.setState({ explorerTab: 'agents', activeHostId: null, quickAgentDialogOpen: false, projectExplorerTab: {} });
+  useUIStore.setState({ explorerTab: 'agents', activeHostId: null, projectExplorerTab: {} });
+  useToastStore.setState({ toasts: [] });
   useProjectStore.setState({ projects: [{ id: 'p1', name: 'a', path: '/a' }, { id: 'p2', name: 'b', path: '/b' }] as never, activeProjectId: 'p2' });
   useChromeStore.setState({ projectScopeId: null, lastProjectId: null, newAgent: null });
   useQuickAgentStore.setState({ selectedCompletedId: 'q1' });
 });
 
 describe('openNewAgentFromShortcut (⌘⇧N)', () => {
-
   it('opens the New agent page with Durable chosen in the new shell', () => {
     openNewAgentFromShortcut();
-    expect(useUIStore.getState().quickAgentDialogOpen).toBe(false);
     expect(useChromeStore.getState().newAgent).toMatchObject({ kind: 'durable', projectId: undefined });
   });
 
@@ -27,16 +28,37 @@ describe('openNewAgentFromShortcut (⌘⇧N)', () => {
     expect(useUIStore.getState().activeHostId).toBe('sat-1');
     expect(useProjectStore.getState().activeProjectId).toBe('remote||sat-1||x');
     expect(useChromeStore.getState().newAgent).toMatchObject({ projectId: 'remote||sat-1||x' });
-    expect(useUIStore.getState().quickAgentDialogOpen).toBe(false);
     useChromeStore.getState().closeNewAgent();
   });
 
-  it('keeps the dialog with no projects', () => {
-    useUIStore.setState({ activeHostId: null, quickAgentDialogOpen: false });
+  it('says to add a project first when there are none', () => {
     useProjectStore.setState({ projects: [], activeProjectId: null });
     openNewAgentFromShortcut();
-    expect(useUIStore.getState().quickAgentDialogOpen).toBe(true);
+    expect(useToastStore.getState().toasts).toMatchObject([{ message: 'Add a project first', type: 'info', action: { label: 'Add project' } }]);
     expect(useChromeStore.getState().newAgent).toBeNull();
+  });
+});
+
+describe('openNewAgent', () => {
+  it('opens the page without a project when the one asked for has just gone', () => {
+    openNewAgent('durable', 'gone');
+    expect(useChromeStore.getState().newAgent).toMatchObject({ kind: 'durable', projectId: undefined });
+    expect(useToastStore.getState().toasts).toEqual([]);
+  });
+
+  it('says to add a project first when the last one has just gone, and its button adds one', async () => {
+    const failure = new Error('disk full');
+    const pickAndAddProject = vi.fn().mockRejectedValue(failure);
+    const reported = vi.spyOn(telemetry, 'reportChromeActionFailed').mockImplementation(() => {});
+    useProjectStore.setState({ projects: [], activeProjectId: null, pickAndAddProject });
+    openNewAgent('durable', 'gone');
+    expect(useChromeStore.getState().newAgent).toBeNull();
+    const [toast] = useToastStore.getState().toasts;
+    expect(toast.message).toBe('Add a project first');
+    toast.action!.onClick();
+    expect(pickAndAddProject).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(reported).toHaveBeenCalledWith('add_project', failure));
+    reported.mockRestore();
   });
 });
 
@@ -68,7 +90,7 @@ describe('openNewAgentPage', () => {
     useProjectStore.setState({ projects: [], activeProjectId: null });
     expect(openNewAgentPage('durable', undefined, { onClosed: () => {} })).toBe(false);
     expect(useChromeStore.getState().newAgent).toBeNull();
-    expect(useUIStore.getState().quickAgentDialogOpen).toBe(false);
+    expect(useToastStore.getState().toasts).toEqual([]);
   });
 
   it('tells the previous opener nothing was made when a new open replaces it', () => {
@@ -87,5 +109,11 @@ it('routes the remote quick shortcut to the selected host creation form', () => 
   openQuickPrompt();
   expect(useChromeStore.getState().newAgent).toMatchObject({ kind: 'quick', projectId: 'remote||sat-1||p' });
   expect(useUIStore.getState().activeHostId).toBe('sat-1');
-  expect(useUIStore.getState().quickAgentDialogOpen).toBe(false);
+});
+
+it('says to add a project first instead of opening the prompt with no projects', () => {
+  useProjectStore.setState({ projects: [], activeProjectId: null });
+  openQuickPrompt();
+  expect(useToastStore.getState().toasts).toMatchObject([{ message: 'Add a project first' }]);
+  expect(useChromeStore.getState().newAgent).toBeNull();
 });

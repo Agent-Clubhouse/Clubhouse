@@ -139,7 +139,7 @@ import { _resetDispatcherRequestsForTesting } from '../dispatcher/dispatcher-req
 import { _setRenameSleepForTesting } from '../../util/atomic-file';
 import { _resetDispatcherDeliveryForTesting } from '../clubhouse-mcp/tools/dispatcher-delivery';
 import { ANSWER_TAKEN_LINE, CHECKING_LINE, NEWS_INTRO, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES } from './dispatcher-bridge';
-import { handOverVoiceSession, isVoiceSessionActive, stopVoiceSession } from './voice-session-service';
+import { isVoiceSessionActive, stopVoiceSession } from './voice-session-service';
 import {
   ALLOWED_LINE, CONFIRM_GRACE_MS, INPUT_SETTLE_MS, LEAVE_LINE, LISTEN_WINDOW_MS, OUTPUT_QUIET_MS, SPOKEN_CHARS_PER_SECOND, TAP_LINE,
 } from './consent-arbiter';
@@ -236,7 +236,6 @@ beforeEach(async () => {
   const driver = new ClaudeChatDriver({ createTransport: () => (transport = new ScriptedClaudeTransport()) });
   runtime = new ChatAgentRuntime({
     agentId: 'dispatcher', provider: driver.provider, driverId: driver.id, cwd: 'workspace', level: 'ask', idleTimeoutMs: 0,
-    permissionLaunch: { kind: 'ordinary', agentId: 'dispatcher' },
     startSession: (resumeNativeSessionId, signal) => driver.start({
       agentId: 'dispatcher', provider: driver.provider, cwd: 'workspace', binaryPath: 'provider-cli', level: 'ask', resumeNativeSessionId, signal,
     }),
@@ -708,36 +707,6 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
     expect(respond).not.toHaveBeenCalled();
     expect(voiceCanApprove('dispatcher', 'perm-1')).toBe(false);
     expect(listVoiceApprovals()).toEqual([]);
-  });
-
-  it('a handover to a group call ends listening: a yes after it answers nothing, and the prompt waits for a tap', async () => {
-    const respond = await askedToRunTests();
-    voiceSpeaksAndFinishes(QUESTION);
-    const handed = await handOverVoiceSession(SESSION_ID);
-    expect(handed).not.toBeNull();
-    try {
-      // The backend session goes on (now the group call's), so the mic transcript still arrives.
-      expect(handed!.session.isClosed).toBe(false);
-      vi.mocked(appLog).mockClear();
-      personSays('yes');
-      await answerAndSettle();
-      expect(respond).not.toHaveBeenCalled();
-      expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-1']);
-      // The call's approval handle closed with the 1:1 call: nothing is listed or answerable by voice.
-      expect(listVoiceApprovals()).toEqual([]);
-      expect(voiceCanApprove('dispatcher', 'perm-1')).toBe(false);
-      // No answer was attempted, so no receipt claims one: no attempt, no answered settlement, no execution.
-      const receipts = vi.mocked(appLog).mock.calls.filter((c) => String(c[2]).startsWith('Voice approval'));
-      expect(receipts.filter((c) => c[2] === 'Voice approval attempted')).toEqual([]);
-      expect(receipts.filter((c) => c[2] === 'Voice approval executed')).toEqual([]);
-      expect(receipts.filter((c) => c[2] === 'Voice approval settled' && (c[3] as { meta: { outcome: string } }).meta.outcome === 'answered')).toEqual([]);
-      // The tap still works.
-      await runtime.respondPermission('perm-1', 'allow');
-      expect(respond).toHaveBeenCalledTimes(1);
-    } finally {
-      await handed?.session.close();
-      handed?.release();
-    }
   });
 
   it('with no live call, nothing is listed and nothing can be approved', async () => {

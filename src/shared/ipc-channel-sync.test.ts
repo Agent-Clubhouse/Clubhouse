@@ -97,8 +97,6 @@ const ISOLATED_GUEST_SANDBOX_CHANNELS = new Set([
  * subscribes via ipcRenderer.on(). No ipcMain handler is needed.
  */
 const MAIN_TO_RENDERER_ONLY_CHANNELS = new Set([
-  'IPC.CHAT.VIEW_TERMINAL',
-  'IPC.MCP_INSTALL.CHANGED',
   'IPC.MCP_BINDING.AGENT_CONNECTION_CHANGED',
   'IPC.PTY.DATA',
   'IPC.PANEL_BROWSER.STATE_CHANGED',
@@ -164,8 +162,6 @@ const MAIN_TO_RENDERER_ONLY_CHANNELS = new Set([
   'IPC.TELEMETRY.STATE_CHANGED',
   // A paired computer saved a plugin directory setting; windows reload what they hold in memory.
   'IPC.PLUGIN.SETTING_SYNCED',
-  'IPC.PLUGIN.BROKER_HOST_REQUEST',
-  'IPC.PLUGIN.ISOLATED_RETIRED',
   // A paired computer set or removed an agent icon; windows re-read the image.
   'IPC.AGENT.ICON_CHANGED',
   // Chat → Terminal / driver fallback notices are broadcast main→renderer from chat-spawn.ts.
@@ -176,6 +172,8 @@ const MAIN_TO_RENDERER_ONLY_CHANNELS = new Set([
   'IPC.DISPATCHER.CHANGED',
   // Actions changes and notices are broadcast main→renderer from services/actions.
   'IPC.ACTIONS.CHANGED',
+  // Scribe starts, ends and notes are broadcast main→renderer from services/scribe and scribe-tools.ts.
+  'IPC.SCRIBE.CHANGED',
 ]);
 
 /**

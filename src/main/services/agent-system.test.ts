@@ -12,7 +12,6 @@ import { app } from 'electron';
 import { getProvider, type OrchestratorConventions, type OrchestratorProvider } from '../orchestrators';
 import type { AgentRuntimeMode, ChatRuntimeSettings } from '../../shared/chat';
 import * as chatRuntimeSettings from './chat-runtime-settings';
-import { installationDelivery, type InstallationLaunch } from './mcp-installations/launch-plan';
 import { CHAT_DRIVER_PREFERENCE_CASES, RUNTIME_PREFERENCE_CASES, type RuntimePreferenceCase } from './dispatcher/__fixtures__/runtime-preference-cases';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { IPC } from '../../shared/ipc-channels';
@@ -168,11 +167,6 @@ const mockQuickLaunchFor = vi.fn();
 vi.mock('./managed-agents', () => ({
   deliverForSpawn: (...args: unknown[]) => mockDeliverForSpawn(...(args as [])),
   quickLaunchFor: (...args: unknown[]) => mockQuickLaunchFor(...args),
-}));
-// The automatic switch to managed (D59): null starts the agent as it is. auto-migrate.test covers the switch.
-const mockMigrateAtSpawn = vi.fn(async (..._args: unknown[]): Promise<unknown> => null);
-vi.mock('./managed-agents/auto-migrate', () => ({
-  migrateAtSpawn: (...args: unknown[]) => mockMigrateAtSpawn(...args),
 }));
 
 vi.mock('./agent-mcp-servers', () => ({
@@ -1478,8 +1472,8 @@ describe('agent-system', () => {
 
       it('skip the CLI\'s permission check for the chat alone: the internal handoff and voice-context tools, in chat and the terminal', async () => {
         await dispatcherStart('/dispatcher-chat-folder');
-        expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['start_work', 'tell_user', 'voice_call_context', 'voice_offer_floor']);
-        expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0].allowedTools).toEqual(['mcp__clubhouse__start_work', 'mcp__clubhouse__tell_user', 'mcp__clubhouse__voice_call_context', 'mcp__clubhouse__voice_offer_floor']);
+        expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['start_work', 'tell_user', 'voice_call_context']);
+        expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0].allowedTools).toEqual(['mcp__clubhouse__start_work', 'mcp__clubhouse__tell_user', 'mcp__clubhouse__voice_call_context']);
       });
 
       it('preapproves only voice_call_context for the durable Dispatcher controller in its own folder (#5929)', async () => {
@@ -4458,51 +4452,12 @@ describe('agent-system', () => {
       expect(mockDeliverForSpawn).toHaveBeenCalledTimes(1);
     });
 
-    it('switches a legacy-configured agent to managed before anything is written, and starts it as managed (D59)', async () => {
-      mockDeliverForSpawn.mockClear();
-      mockMigrateAtSpawn.mockClear();
-      const legacy = { id: 'agent-1', name: 'agent-1', worktreePath: '/project/.clubhouse/agents/agent-1' };
-      const managedConfig = { ...legacy, managed: { version: 1, blocks: ['agent-1-notes'], skills: [], mcps: [] } };
-      mockGetDurableConfig.mockReturnValue(legacy);
-      mockMigrateAtSpawn.mockImplementationOnce(async () => {
-        // Nothing has been written into its folder yet.
-        expect(mockDeliverForSpawn).not.toHaveBeenCalled();
-        mockGetDurableConfig.mockReturnValue(managedConfig);
-        return managedConfig;
-      });
-      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
-      expect(mockMigrateAtSpawn).toHaveBeenCalledWith('/project', expect.objectContaining({ id: 'agent-1' }));
-      expect(mockDeliverForSpawn).toHaveBeenCalledWith('/project', managedConfig, expect.objectContaining({ id: 'claude-code' }));
-
-      // The next start is an ordinary managed one: no switch.
-      mockMigrateAtSpawn.mockClear();
-      mockDeliverForSpawn.mockClear();
-      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
-      expect(mockMigrateAtSpawn).not.toHaveBeenCalled();
-      expect(mockDeliverForSpawn).toHaveBeenCalledTimes(1);
-    });
-
-    it('starts the agent on the files in its folder when the switch fails or does not apply (D59, #2901)', async () => {
-      mockDeliverForSpawn.mockClear();
-      mockMigrateAtSpawn.mockClear();
-      mockGetDurableConfig.mockReturnValue({ id: 'agent-1', name: 'agent-1', worktreePath: '/project/.clubhouse/agents/agent-1' });
-      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
-      expect(mockMigrateAtSpawn).toHaveBeenCalledTimes(1);
-      expect(mockDeliverForSpawn).not.toHaveBeenCalled();
-      expect(mockPtySpawn).toHaveBeenCalled();
-    });
-
-    it('never asks to switch a quick agent', async () => {
-      mockMigrateAtSpawn.mockClear();
-      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'quick' });
-      expect(mockMigrateAtSpawn).not.toHaveBeenCalled();
-    });
-
     it('does nothing for an agent that is not managed', async () => {
       mockDeliverForSpawn.mockClear();
       mockGetDurableConfig.mockReturnValue({ id: 'agent-1', name: 'agent-1', worktreePath: '/project/.clubhouse/agents/agent-1' });
       await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
       expect(mockDeliverForSpawn).not.toHaveBeenCalled();
+      expect(mockPtySpawn).toHaveBeenCalled();
     });
   });
 
@@ -5340,8 +5295,6 @@ describe('runtime preference from the launch plan (#5462)', () => {
   const providers = new Map<string, unknown>(
     [mockProvider, mockCodexProvider, mockCopilotProvider].map((p): [string, unknown] => [p.id, p]),
   );
-  /** The exact object: no `driver` key when there is none. */
-  const expected = (c: Pick<RuntimePreferenceCase, 'mode' | 'driver'>) => (c.driver ? { mode: c.mode, driver: c.driver } : { mode: c.mode });
   const casesFor = (provider: string): RuntimePreferenceCase[] => CASES.filter((c) => c.provider === provider);
 
   let chatEnabled: boolean;
@@ -5369,55 +5322,6 @@ describe('runtime preference from the launch plan (#5462)', () => {
     untrackAgent('agent-1');
     mockGetDurableConfig.mockReset();
     mockGetDurableConfig.mockImplementation(() => null);
-  });
-
-  /** Records the runtime the installation is planned with, and the one its route is checked with. */
-  function watchInstallation() {
-    const planned: Array<{ runtime: { mode: string; driver?: string }; settingsReads: number }> = [];
-    const route = vi.fn<InstallationLaunch['route']>();
-    vi.spyOn(installationDelivery, 'plan').mockImplementation((_agentId, read) => {
-      const before = settingsReads;
-      const facts = read();
-      planned.push({ runtime: 'driver' in facts ? { mode: facts.mode, driver: facts.driver } : { mode: facts.mode }, settingsReads: settingsReads - before });
-      return { route } as unknown as InstallationLaunch;
-    });
-    return { planned, route };
-  }
-
-  it.each(CLIS)('plans and routes an installation with the exact runtime on %s', async (provider) => {
-    const { planned, route } = watchInstallation();
-    mockTryStartChatAgent.mockResolvedValue('chat');
-    const cases = casesFor(provider);
-    expect(cases).toHaveLength(30);
-    for (const c of cases) {
-      use(c.chatEnabled, c.providerRuntime);
-      save({ orchestrator: provider }, c.runtimeMode);
-      planned.length = 0; route.mockClear();
-      await start({ orchestrator: provider });
-      expect(planned, c.name).toStrictEqual([{ runtime: expected(c), settingsReads: c.chatEnabled ? 1 : 0 }]);
-      expect(route.mock.calls, c.name).toStrictEqual([[provider, expected(c), false]]);
-      if (!c.chatEnabled) expect(settingsReads, c.name).toBe(0);
-    }
-  });
-
-  it.each([
-    { chat: true, runtimeMode: undefined, mode: 'chat', routed: 'terminal' },
-    { chat: true, runtimeMode: 'chat', mode: 'chat', routed: 'chat' },
-    { chat: true, runtimeMode: 'terminal', mode: 'terminal', routed: 'terminal' },
-    { chat: false, runtimeMode: undefined, mode: 'terminal', routed: 'terminal' },
-    { chat: false, runtimeMode: 'chat', mode: 'terminal', routed: 'terminal' },
-  ] as const)("plans an agent with no CLI at $mode with Chat $chat and override $runtimeMode, without the default CLI's setting", async ({ chat, runtimeMode, mode, routed }) => {
-    const { planned, route } = watchInstallation();
-    mockTryStartChatAgent.mockResolvedValue('chat');
-    for (const extra of [{}, { orchestrator: '' }]) {
-      use(chat, { 'claude-code': { mode: 'terminal', driver: 'claude_agent_sdk' } });
-      save({}, runtimeMode);
-      planned.length = 0; route.mockClear();
-      await start(extra);
-      expect(planned).toStrictEqual([{ runtime: { mode }, settingsReads: 0 }]);
-      // Once the CLI is resolved, its own setting counts.
-      expect(route.mock.calls).toStrictEqual([['claude-code', chat ? { mode: routed, driver: 'claude_agent_sdk' } : { mode: 'terminal' }, false]]);
-    }
   });
 
   it.each(CLIS)('refuses a strict resume that chat did not take only when %s prefers chat', async (provider) => {

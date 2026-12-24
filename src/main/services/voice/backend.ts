@@ -67,15 +67,6 @@ export function cutText(text: string, max: number): string {
 
 export type VoiceAnswerKind = 'interim' | 'final';
 
-/**
- * #5640 D2 hand-off (voice-group-v1 §21): this final answer is the one the
- * Dispatcher offered the floor after (voice_offer_floor). Only a group leg's
- * session reads it; every other session ignores it.
- */
-export interface VoiceAnswerOptions {
-  offer?: true;
-}
-
 export interface VoiceBackendSession {
   readonly id: string;
   /** The media answer for the renderer: for WebRTC, its SDP answer. */
@@ -87,13 +78,7 @@ export interface VoiceBackendSession {
   onEvent(listener: (event: VoiceEvent) => void): () => void;
   onClosed(listener: (closed: VoiceBackendClosed) => void): () => void;
   /** Speak for a delegation. Throws when the session can't take it (not attached, or ended). */
-  answer(delegationId: string, text: string, kind: VoiceAnswerKind, options?: VoiceAnswerOptions): void;
-  /**
-   * Speak with no delegation open. Present only on a backend whose info has
-   * supportsAnnounce; only a group leg uses it. Throws when the session can't
-   * take it.
-   */
-  announce?(text: string): void;
+  answer(delegationId: string, text: string, kind: VoiceAnswerKind): void;
   /**
    * Trigger a one-shot opening utterance right after attach (for the initial
    * call greeting or a voice preview), with no delegation open. Present only
@@ -102,31 +87,6 @@ export interface VoiceBackendSession {
    * that can only play exact text (Azure Voice Live) says `spoken` instead.
    */
   promptStart?(instruction: string, spoken?: string): void;
-  /**
-   * Stop what the voice is saying now, and drop what it was about to say.
-   * Audio only: a delegation stays open and the Dispatcher's work goes on.
-   * Present only on a backend whose info has supportsCancelSpeech; only a
-   * group leg uses it.
-   */
-  cancelSpeech?(): void;
-  /**
-   * Replace the session's instructions while it runs, where the provider
-   * allows it (Azure Voice Live's session.update). Absent where it doesn't
-   * (GPT-Live's are fixed at create). False when it couldn't be sent.
-   */
-  updateInstructions?(instructions: string): boolean;
-  /**
-   * Phase 3 (#5640): another Dispatcher's finished words, already fenced as
-   * background (groupRelayInstruction). Present only on a backend whose info
-   * has supportsRelay. False when it couldn't be sent.
-   */
-  relayContext?(text: string): boolean;
-  /**
-   * #5640 D2 hand-off: the fixed offer-the-floor cue, already fenced
-   * (groupCueInstruction), as session instructions. Present only on a backend
-   * whose info has supportsCue. False when it couldn't be sent.
-   */
-  cueContext?(text: string): boolean;
   /** End the session. A second call waits for the same end. */
   close(): Promise<VoiceBackendClosed>;
 }

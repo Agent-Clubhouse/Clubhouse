@@ -5,7 +5,6 @@ import {
   NETWORK_REDIAL_BASE_MS, NETWORK_REDIAL_MAX_MS, NETWORK_REDIAL_JITTER,
   UPDATE_RETRY_COUNT, UPDATE_RETRY_BASE_MS, UPDATE_RETRY_CAP_MS,
   DELIVERY_RETRY_BASE_MS, DELIVERY_RETRY_MAX_MS, DELIVERY_RETRY_MAX_ATTEMPT,
-  REVOCATION_RETRY_BASE_SECONDS, REVOCATION_RETRY_CAP_SECONDS, REVOCATION_RETRY_MAX_ATTEMPT,
 } from './backoff-constants';
 
 // Construct before spies, just as the services do at module initialization.
@@ -31,14 +30,6 @@ describe('service backoff policies', () => {
       }
       expect(random).toHaveBeenCalledTimes(35);
     } finally { random.mockRestore(); }
-  });
-
-  it('preserves the one-based revocation curve including attempt zero', () => {
-    expect([REVOCATION_RETRY_BASE_SECONDS, REVOCATION_RETRY_CAP_SECONDS, REVOCATION_RETRY_MAX_ATTEMPT]).toEqual([30, 86400, 12]);
-    const delay = backoff(REVOCATION_RETRY_BASE_SECONDS, REVOCATION_RETRY_CAP_SECONDS);
-    for (const attempt of [0, 1, 2, 11, 12, 13]) {
-      expect(delay(Math.min(REVOCATION_RETRY_MAX_ATTEMPT, attempt))).toBe(Math.min(86400, 60 * 2 ** Math.min(11, attempt - 1)));
-    }
   });
 
   it('pins update retry values and its zero-based curve', () => {

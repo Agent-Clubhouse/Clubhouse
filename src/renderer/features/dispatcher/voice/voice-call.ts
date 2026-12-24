@@ -62,8 +62,6 @@ export interface VoiceCallDataPortDeps {
 }
 
 export interface VoiceCallDeps extends CallMediaDeps {
-  /** In a group call (#5189): silence the Dispatcher's voice while it doesn't hold the floor. */
-  setRemoteMuted?(muted: boolean): void;
   startSession(media: VoiceMediaOffer): Promise<VoiceStartResult>;
   /** Ends this window's session: that one only, when its id is given; without one, a start still in progress. */
   stopSession(sessionId?: string): Promise<void>;
@@ -107,18 +105,6 @@ export class VoiceCall extends CallBase<VoiceCallState, VoiceCallDeps> {
   private finalWordsSessionId: string | null = null;
   private offFinalWords: (() => void) | null = null;
 
-  /**
-   * Becoming one leg of a group call (#5189). While 'joining', main's notice
-   * that this session ended is held, not acted on; once 'joined', main's group
-   * call owns the session and this object only holds its media.
-   */
-  private group: 'none' | 'joining' | 'joined' = 'none';
-  private heldEnd: (() => void) | null = null;
-  /** Told when a group leg's connection fails here, which only this window sees. */
-  private groupLost: (() => void) | null = null;
-  /** Whether a group call sends the microphone here. Always true on a call of its own. */
-  private routed = true;
-
   constructor(deps: VoiceCallDeps) {
     super(IDLE_CALL, deps);
   }
@@ -129,15 +115,10 @@ export class VoiceCall extends CallBase<VoiceCallState, VoiceCallDeps> {
     this.offFinalWords = null;
     const generation = ++this.generation;
     this.set({ phase: 'starting', error: null, muted: false, heard: [] });
-    this.deps.setRemoteMuted?.(false);
     // A session can end before its id has come back to this window: remember those.
     const endedEarly = new Map<string, VoiceSessionEnded>();
     const endingEarly = new Set<string>();
-    const onEnded = (ended: VoiceSessionEnded) => {
-      const finish = () => this.end({ tellMain: false, error: ENDED_MESSAGES[ended.reason] ?? null });
-      if (this.group === 'none') finish();
-      else if (this.group === 'joining') this.heldEnd = finish;
-    };
+    const onEnded = (ended: VoiceSessionEnded) => this.end({ tellMain: false, error: ENDED_MESSAGES[ended.reason] ?? null });
     this.offEnded = this.deps.onSessionEnded((ended) => {
       if (this.sessionId === null) endedEarly.set(ended.sessionId, ended);
       else if (ended.sessionId === this.sessionId) onEnded(ended);
@@ -280,50 +261,8 @@ export class VoiceCall extends CallBase<VoiceCallState, VoiceCallDeps> {
    */
   setMuted(muted: boolean): void {
     if (this.state.phase === 'idle' || this.state.muted === muted) return;
-    for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = this.routed && !muted;
+    for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = !muted;
     this.set({ muted });
-  }
-
-  /** This window's session id while the call is live, for handing it to a group call. */
-  get liveSessionId(): string | null {
-    return this.state.phase === 'live' ? this.sessionId : null;
-  }
-
-  /** The person confirmed adding someone: main may take this session into a group call at any moment. */
-  joiningGroup(): void {
-    if (this.state.phase === 'live' && this.group === 'none') this.group = 'joining';
-  }
-
-  /** Main made this session a leg of a group call: it goes on, and the group call owns it. */
-  joinedGroup(onLost: () => void): void {
-    if (this.group !== 'joining') return;
-    this.group = 'joined';
-    this.groupLost = onLost;
-    this.heldEnd = null;
-  }
-
-  /** The add didn't happen: this is a call of its own again, including an end that arrived meanwhile. */
-  notJoiningGroup(): void {
-    if (this.group !== 'joining') return;
-    this.group = 'none';
-    const finish = this.heldEnd;
-    this.heldEnd = null;
-    finish?.();
-  }
-
-  /** The group call's routing for this leg: whether it is sent the microphone and whether it is heard. */
-  setGroupRoute(sendMic: boolean, play: boolean): void {
-    if (this.group !== 'joined') return;
-    this.routed = sendMic;
-    for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = sendMic && !this.state.muted;
-    this.deps.setRemoteMuted?.(!play);
-  }
-
-  /** This leg left the group call (removed, or the call ended): let its media go. Main is not told; the group call did that. */
-  leaveGroup(): void {
-    if (this.group !== 'joined') return;
-    this.groupLost = null;
-    this.end({ tellMain: false, error: null });
   }
 
   /** The view is going away: end the call. The object can start again later. */
@@ -334,14 +273,6 @@ export class VoiceCall extends CallBase<VoiceCallState, VoiceCallDeps> {
   private end({ tellMain, error, closePortFirst = false }: { tellMain: boolean; error: string | null; closePortFirst?: boolean }): void {
     const wasActive = this.state.phase !== 'idle' || this.stream !== null || this.peer !== null || this.dataPortId !== null;
     const portId = this.dataPortId;
-    // A leg of a group call is ended through the group call, never by stopping a session of its own.
-    if (this.group === 'joined') tellMain = false;
-    // Ended here with a reason: the connection failed.
-    const lost = error !== null ? this.groupLost : null;
-    this.groupLost = null;
-    this.group = 'none';
-    this.heldEnd = null;
-    this.routed = true;
     this.generation++;
     this.offEnded?.();
     this.offEnded = null;
@@ -388,7 +319,6 @@ export class VoiceCall extends CallBase<VoiceCallState, VoiceCallDeps> {
     }
     this.sessionId = null;
     this.set({ phase: 'idle', micLive: false, muted: false, error, mode: 'active', remote: null });
-    lost?.();
   }
 
   /** Never throws, even if the bridge to main is already gone. */
@@ -402,7 +332,6 @@ export class VoiceCall extends CallBase<VoiceCallState, VoiceCallDeps> {
   }
 
   private beginDrain(sessionId: string): void {
-    if (this.group !== 'none') return;
     this.endingSessionId = sessionId;
     if (!this.state.remote || this.drainWatch) return;
     this.drainWatch = watchPlaybackDrain(

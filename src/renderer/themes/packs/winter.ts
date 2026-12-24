@@ -28,6 +28,7 @@ export const WINTER_THEMES = completeThemes('Winter', [
       info: '#4473a0',
       success: '#367c56',
       accent2: '#4a9068',
+      emphasis: '#7d4f96',
       overlay: '#8b9cb1',
     },
     hljs: {
@@ -75,6 +76,7 @@ export const WINTER_THEMES = completeThemes('Winter', [
       info: '#3f749c',
       success: '#3d7a48',
       accent2: '#4a80a8',
+      emphasis: '#6a5898',
       overlay: '#869a80',
     },
     hljs: {
@@ -120,6 +122,7 @@ export const WINTER_THEMES = completeThemes('Winter', [
       info: '#60a8d8',
       success: '#50d890',
       accent2: '#60c8e0',
+      emphasis: '#c880e0',
       overlay: '#58667c',
     },
     hljs: {
@@ -162,6 +165,7 @@ export const WINTER_THEMES = completeThemes('Winter', [
       info: '#4477a8',
       success: '#4c7e5d',
       accent2: '#558866',
+      emphasis: '#85588f',
       overlay: '#9aa1a9',
     },
     hljs: {
@@ -209,6 +213,7 @@ export const WINTER_THEMES = completeThemes('Winter', [
       error: '#d56474',
       success: '#60a878',
       accent2: '#60a878',
+      emphasis: '#60c8b8',
       overlay: '#58617c',
     },
     hljs: {

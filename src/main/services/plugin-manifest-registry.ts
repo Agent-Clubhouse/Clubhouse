@@ -87,17 +87,6 @@ async function findCommunityPlugin(pluginId: string): Promise<DiscoveredPlugin |
   return matches.find(({ pluginPath }) => pluginPath === ownerPath) ?? matches[0];
 }
 
-/**
- * The folder the registered manifest for `pluginId` came from, or undefined
- * when that folder is no longer on disk or no longer uses the id.
- */
-export async function getOwnedPluginRoot(pluginId: string): Promise<string | undefined> {
-  const ownerPath = communityOwnerPaths.get(pluginId);
-  if (ownerPath === undefined) return undefined;
-  const discovered = await findCommunityPlugin(pluginId);
-  return discovered?.pluginPath === ownerPath ? ownerPath : undefined;
-}
-
 export async function initializeTrustedManifests(): Promise<void> {
   clear();
   manifestsEnabled = process.env.CLUBHOUSE_SAFE_MODE !== '1';

@@ -1,7 +1,6 @@
 import type { HelperAutoRule, HelperAutoRuleChange } from './helper-auto-rules';
 import type { AutoBudgetPolicy, AutoBudgetReceipt } from './helper-auto-budget';
-import type { AutoBurnPacingReceipt, AutoPacingReceipt } from './helper-quota-pacing';
-import type { QuotaCalibrationPlan } from './helper-burn-pressure';
+import type { AutoBurnPacingReceipt, AutoPacingReceipt, QuotaCalibrationPlan } from './helper-quota-pacing';
 import type { HelperTaskProfile } from './telemetry/helper-usage-contract';
 import type { QuotaProjection } from './quota-pace';
 /**
@@ -15,7 +14,7 @@ import type { QuotaProjection } from './quota-pace';
  */
 
 import { isEffortValue } from './agent-helpers';
-import { PROVIDER_DESCRIPTORS, providerDescriptor, providerIdsWhere, type AutoProviderId, type PresetProviderId, type ProviderAutoPolicy } from './providers/descriptors';
+import { PROVIDER_DESCRIPTORS, providerDescriptor, providerIdsWhere, type PresetProviderId } from './providers/descriptors';
 import type { HelperAutoOffReason, HelperAutoSource } from './orchestration-policy';
 
 export const HELPER_DIFFICULTIES = ['easy', 'medium', 'hard'] as const;
@@ -73,32 +72,21 @@ export function isPresetProvider(value: unknown): value is PresetProvider {
 }
 
 /**
- * The providers `cli: "auto"` chooses between: descriptors with presets whose
- * Auto policy is `candidate` or `opt_in` (#3803). Ranking follows the descriptor's quota kind:
+ * The providers `cli: "auto"` chooses between. Ranking follows the descriptor's quota kind:
  * an `unknown`-quota provider (Copilot) ranks last, behind even low and
  * temporarily unmeasured providers (#3279).
  */
-export const AUTO_CANDIDATE_PROVIDERS: readonly AutoCandidateProvider[] = providerIdsWhere<AutoCandidateProvider>((d) => d.helperRouting.auto !== 'excluded' && d.helperRouting.presets !== undefined);
-export type AutoCandidateProvider = AutoProviderId & PresetProvider;
+export const AUTO_CANDIDATE_PROVIDERS = PRESET_PROVIDERS;
+export type AutoCandidateProvider = PresetProvider;
 
-export function isAutoCandidateProvider(value: unknown): value is AutoCandidateProvider {
-  return (AUTO_CANDIDATE_PROVIDERS as readonly unknown[]).includes(value);
-}
+export const isAutoCandidateProvider = isPresetProvider;
 
 /**
- * Why Auto's declared policy (#3803) skips a provider, or undefined when it may
- * be considered. `allowed` is the provider's `allowSetting` as read: a
- * `candidate` is skipped only when it is false; an `opt_in` only when it isn't
- * true; an `excluded` or unknown provider always.
+ * Why Auto skips a provider before ranking (#3803), or undefined when it may be
+ * considered. `allowed` is the provider's `allowSetting` as read.
  */
 export function autoPolicySkip(provider: string, allowed: boolean | undefined): 'auto_not_supported' | 'auto_disabled' | undefined {
-  return isAutoCandidateProvider(provider) ? autoPolicySkipFor(providerDescriptor(provider)?.helperRouting.auto, allowed) : 'auto_not_supported';
-}
-
-/** `autoPolicySkip` for a declared policy; undefined is a provider with none. */
-export function autoPolicySkipFor(auto: ProviderAutoPolicy | undefined, allowed: boolean | undefined): 'auto_not_supported' | 'auto_disabled' | undefined {
-  if (auto === undefined || auto === 'excluded') return 'auto_not_supported';
-  if (auto === 'opt_in') return allowed === true ? undefined : 'auto_disabled';
+  if (!isAutoCandidateProvider(provider)) return 'auto_not_supported';
   return allowed === false ? 'auto_disabled' : undefined;
 }
 

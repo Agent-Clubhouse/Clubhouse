@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { captureReadOnlyAgentInventoryWitness, captureReadOnlyAgentTargetWitness, readReadOnlyLaunchAgentPrimary, readReadOnlyPrimaryMetadata, createReadOnlyMetadataBudget } from './read-only-agent-target-witness';
+import { captureReadOnlyAgentInventoryWitness, captureReadOnlyAgentTargetWitness, readReadOnlyLaunchAgentPrimary, readReadOnlyConnectionSourceMetadata, createReadOnlyMetadataBudget } from './read-only-agent-target-witness';
 import type { AgentConfigTarget } from './agent-config-reader';
+import type { DurableAgentConfig } from '../../shared/types';
 const m = vi.hoisted(() => ({ base: '' }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => m.base }));
 let root: string, project: string, agents: string, projects: string, target: AgentConfigTarget;
@@ -23,8 +24,8 @@ describe('synchronous admitted target inventory witness', () => {
     await fs.writeFile(agents, JSON.stringify([{ ...target.agent, mission: 'x'.repeat(4 * 1024 * 1024) }]));
     const launch = readReadOnlyLaunchAgentPrimary(project);
     expect(Array.isArray(launch.raw) && launch.raw[0].id).toBe('a1');
-    expect(() => readReadOnlyPrimaryMetadata(project, '.clubhouse/agents.json', { budget: createReadOnlyMetadataBudget() })).toThrow('Inventory exceeds the read bound.');
-    expect(() => readReadOnlyPrimaryMetadata(project, '.clubhouse/agents.json', { maxBytes: null as unknown as number, budget: createReadOnlyMetadataBudget() })).toThrow('Invalid metadata read bound.');
+    expect(() => captureReadOnlyAgentInventoryWitness(project, launch.raw as DurableAgentConfig[])).toThrow('Inventory exceeds the read bound.');
+    expect(() => readReadOnlyConnectionSourceMetadata(project, 'registry.json', { maxBytes: null as unknown as number, budget: createReadOnlyMetadataBudget() })).toThrow('Invalid metadata read bound.');
   });
   it('refuses to mint a fresh list receipt for stale or incomplete rows', async () => {
     expect(() => captureReadOnlyAgentInventoryWitness(project, [])).toThrow();

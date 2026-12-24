@@ -24,7 +24,7 @@ import { keyedSerialQueue } from '../util/serial-queue';
 import { list as listProjects } from './project-store';
 import { isSameProject } from './agent-config';
 import { managedAgents } from './managed-agents';
-import { canonicalJson, envAsNames, refusal } from './managed-agents/agents';
+import { adoptedMcpContent, canonicalJson, envAsNames, refusal } from './managed-agents/agents';
 import { ManagedError } from './managed-agents/service';
 import { adoptNativeMcpServer, validatePayload } from './asset-catalog/validation';
 
@@ -108,14 +108,7 @@ async function mcpContent(serverKey: string, raw: unknown, notes: string[]): Pro
   if (dropped.length > 0) notes.push(`${serverKey}: values for ${dropped.join(', ')} aren't kept. Set them in the environment.`);
   const adopted = adoptNativeMcpServer(serverKey, def);
   if (adopted.ok === false) { notes.push(`The ${serverKey} MCP server isn't made a part because ${refusal(adopted.issues)}.`); return null; }
-  const p = adopted.payload;
-  return {
-    kind: 'mcp', serverKey: p.serverKey, transport: p.transport,
-    ...(p.command !== undefined && { command: p.command }),
-    ...(p.args && { args: [...p.args] }),
-    ...(p.url !== undefined && { url: p.url }),
-    ...(p.envVars && { envVars: [...p.envVars] }),
-  };
+  return adoptedMcpContent(adopted.payload);
 }
 
 /**

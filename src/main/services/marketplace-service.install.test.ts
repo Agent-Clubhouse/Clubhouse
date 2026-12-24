@@ -260,9 +260,11 @@ describe('installPlugin (real filesystem)', () => {
     describe('against the registry listing', () => {
       const list = async (kind: 'official' | 'custom', zip: Buffer, release: Record<string, unknown>) => {
         const registry = { version: 1, updated: '', plugins: [{ id: 'my-plugin', latest: '2.0.0', releases: { '2.0.0': { asset: 'https://example.com/p.zip', sha256: sha(zip), size: 1, ...release } } }] };
-        mockFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => registry }).mockResolvedValueOnce({ ok: false });
-        if (kind === 'official') await fetchRegistry();
-        else await fetchCustomRegistry({ id: 'cm-1', name: 'Store', url: 'https://example.com/registry.json', enabled: true });
+        mockFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => registry });
+        if (kind === 'official') {
+          mockFetch.mockResolvedValueOnce({ ok: false }); // Only the official registry has a featured list.
+          await fetchRegistry();
+        } else await fetchCustomRegistry({ id: 'cm-1', name: 'Store', url: 'https://example.com/registry.json', enabled: true });
       };
 
       it.each(['official', 'custom'] as const)('installs when the %s listing matches, in any permission order', async (kind) => {
