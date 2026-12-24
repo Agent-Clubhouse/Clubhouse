@@ -28,7 +28,7 @@
 
 import { parseAgentAddress } from '../../../shared/agent-address';
 import { APP_EVENT_KINDS, QUICK_STEP_ACCESS, type ActionEventKind, type ActionOwner, type ActionStep, type ActionTrigger } from '../../../shared/actions';
-import type { ActionRights } from './engine';
+import type { ActionRights } from './engine-ports';
 import type { RemoteDeletionWitness } from './remote-deletion-witness';
 import { accessLabel, type AccessLevel } from '../../../shared/agent-access';
 import { evaluateGrant, type Grant, type GrantAction, type GrantCallTarget } from '../../../shared/agent-grants';

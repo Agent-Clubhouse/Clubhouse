@@ -28,7 +28,7 @@ import { QUICK_STEP_ACCESS, type ActionOwner, type ActionRunTrigger, type Action
 import type { MessageDelivery, RoutedMessagePart, RuntimeSendOptions } from '../../../shared/chat';
 import { setAgentChain } from '../app-event-bus';
 import { getAgentRuntime, isAgentStoppingError } from '../agent-runtime';
-import type { StepContext, StepRunner } from './engine';
+import type { StepContext, StepRunner } from './engine-ports';
 import type { AccessLevel } from '../../../shared/agent-access';
 import type { HelperDifficulty, HelperRouting } from '../../../shared/helper-routing';
 import type { QuickAgentOwner } from '../../../shared/types';

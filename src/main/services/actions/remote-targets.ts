@@ -14,7 +14,7 @@ import { savedPairingIncarnation } from '../annex-pairing-incarnation';
 import { forwardPreparedAgentCall, getDelivery, isNetworkComputer } from '../annex-agent-calls';
 import { connectionToolOff } from '../clubhouse-mcp/grant-check';
 import { connectionAuthority } from '../connection-grants-store';
-import type { StepContext } from './engine';
+import type { StepContext } from './engine-ports';
 import type { AppEvent } from '../app-event-bus';
 import { subscribe as subscribeRemoteFeed } from '../remote-agent-event-feed';
 import { sanitizeRemoteDeletionWitness, type RemoteDeletionWitness } from './remote-deletion-witness';

@@ -1,6 +1,6 @@
 import { DEFAULT_ABSENCE_MINUTES } from '../../../shared/actions';
 import { deadlineTimer } from '../timing';
-import type { EngineClock } from './engine';
+import type { EngineClock } from './engine-ports';
 
 export type PresenceSignal = 'focus' | 'blur' | 'lock' | 'unlock' | 'suspend' | 'resume';
 
