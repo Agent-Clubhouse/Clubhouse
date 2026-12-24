@@ -1,6 +1,6 @@
 import { execFile } from 'child_process';
 import { resolveProcessLaunch } from '../util/process-launch';
-import { QUOTA_CALIBRATION_PLANS } from '../../shared/helper-burn-pressure';
+import { QUOTA_CALIBRATION_PLANS } from '../../shared/helper-quota-pacing';
 /**
  * Plan limits from each CLI's own protocol (#2671). Every probe spawns the
  * user's CLI, completes the handshake, asks one read-only question and kills the

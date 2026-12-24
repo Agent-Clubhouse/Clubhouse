@@ -1,5 +1,4 @@
 import { AUTO_LEVELS, BUILTIN_PRESETS, isPresetModel, isPresetProvider } from '../../shared/helper-routing';
-import type { HelperCalibrationIdentityReason } from '../../shared/telemetry/helper-usage-contract';
 import { isFiniteNumber, isString, listOf, mapOf, openRecord, optional, type Checked } from '../../shared/shapes';
 import type { ModelList, OrchestratorProvider } from '../orchestrators/types';
 import { isClaudeModelAlias } from '../orchestrators/claude-model-aliases';
@@ -23,8 +22,7 @@ interface CatalogFile {
 }
 
 const MAX_CATALOG_BYTES = 1024 * 1024;
-export const HELPER_CALIBRATION_CATALOG_MAX_AGE_MS = 24 * 60 * 60_000;
-const latestCatalogs = new Map<string, { list: ModelList; newestLiveAt: number }>();
+export const HELPER_ROUTING_CATALOG_MAX_AGE_MS = 24 * 60 * 60_000;
 
 interface RoutingCatalogEvidence {
   list: ModelList;
@@ -37,7 +35,9 @@ interface RoutingCatalogEvidence {
 
 const latestRoutingCatalogs = new Map<string, RoutingCatalogEvidence>();
 
-function resolveCanonicalCatalogModel(list: ModelList, model: string): { model?: string; reason: HelperCalibrationIdentityReason } {
+type RoutingModelReason = 'cached_catalog' | 'missing_catalog' | 'fallback_catalog' | 'stale_catalog' | 'unresolved_model';
+
+function resolveCanonicalCatalogModel(list: ModelList, model: string): { model?: string; reason: RoutingModelReason } {
   const base = model.replace(/\[1m\]$/i, '');
   const entry = list.models.find((m) => m.id === model || m.id === base || m.resolvedId === base);
   const canonical = entry?.resolvedId ?? entry?.id;
@@ -46,25 +46,14 @@ function resolveCanonicalCatalogModel(list: ModelList, model: string): { model?:
   return { model: canonical, reason: 'cached_catalog' };
 }
 
-/** Evidence from reads already made by mapping validation, never another CLI call. */
-export function peekHelperCalibrationModel(provider: string, model: string, now: number): { model?: string; reason: HelperCalibrationIdentityReason } {
-  const evidence = latestCatalogs.get(provider);
-  if (!evidence) return { reason: 'missing_catalog' };
-  const { list } = evidence;
-  if (list.source !== 'live' || list.liveError) return { reason: 'fallback_catalog' };
-  if (!Number.isFinite(now) || !Number.isFinite(list.fetchedAt) || list.fetchedAt < evidence.newestLiveAt
-    || list.fetchedAt < 0 || list.fetchedAt > now || now - list.fetchedAt > HELPER_CALIBRATION_CATALOG_MAX_AGE_MS) return { reason: 'stale_catalog' };
-  return resolveCanonicalCatalogModel(list, model);
-}
-
 /**
  * Routing-identity evidence from live model-list reads already made by mapping
- * validation. Unlike calibration evidence, a backward host-clock jump does not
+ * validation, never another CLI call. A backward host-clock jump does not
  * invalidate a recently observed live catalog or a fresh live fetch at the
  * earlier wall-clock time; stale-cache expiry still holds via monotonic elapsed
  * time, and future-dated or out-of-order catalogs remain rejected.
  */
-export function peekHelperRoutingModel(provider: string, model: string, now: number): { model?: string; reason: HelperCalibrationIdentityReason } {
+export function peekHelperRoutingModel(provider: string, model: string, now: number): { model?: string; reason: RoutingModelReason } {
   const evidence = latestRoutingCatalogs.get(provider);
   if (!evidence) return { reason: 'missing_catalog' };
   const { list } = evidence;
@@ -75,7 +64,7 @@ export function peekHelperRoutingModel(provider: string, model: string, now: num
   const monoElapsed = Math.max(0, performance.now() - evidence.observedMonoAt);
   const wallElapsed = now >= evidence.observedWallAt ? now - evidence.observedWallAt : 0;
   const elapsedMs = Math.max(wallElapsed, monoElapsed);
-  if (evidence.initialAgeMs + elapsedMs > HELPER_CALIBRATION_CATALOG_MAX_AGE_MS) return { reason: 'stale_catalog' };
+  if (evidence.initialAgeMs + elapsedMs > HELPER_ROUTING_CATALOG_MAX_AGE_MS) return { reason: 'stale_catalog' };
   return resolveCanonicalCatalogModel(list, model);
 }
 
@@ -93,11 +82,6 @@ export async function observeHelperModelCatalog(provider: OrchestratorProvider, 
     const clonedList: ModelList = { ...list, models: list.models.map((m) => ({ ...m })) };
     const isLive = list.source === 'live' && !list.liveError;
     const liveAt = isLive && Number.isFinite(list.fetchedAt) ? list.fetchedAt : 0;
-    latestCatalogs.set(provider.id, {
-      list: clonedList,
-      newestLiveAt: Math.max(latestCatalogs.get(provider.id)?.newestLiveAt ?? 0, liveAt),
-    });
-
     const observedWallAt = Date.now();
     const observedMonoAt = performance.now();
     const prev = latestRoutingCatalogs.get(provider.id);
@@ -113,7 +97,7 @@ export async function observeHelperModelCatalog(provider: OrchestratorProvider, 
         ? observedWallAt - list.fetchedAt
         : Number.NaN;
       const freshOnNewClock = isLive && Number.isFinite(list.fetchedAt) && list.fetchedAt >= 0
-        && initialAgeMs >= 0 && initialAgeMs <= HELPER_CALIBRATION_CATALOG_MAX_AGE_MS;
+        && initialAgeMs >= 0 && initialAgeMs <= HELPER_ROUTING_CATALOG_MAX_AGE_MS;
       const wallMovedBackFromNewest = prev !== undefined
         && Number.isFinite(observedWallAt) && Number.isFinite(prev.newestLiveObservedWallAt)
         && observedWallAt < prev.newestLiveObservedWallAt;

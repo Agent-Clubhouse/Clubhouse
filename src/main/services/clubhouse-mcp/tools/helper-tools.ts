@@ -1904,7 +1904,7 @@ export function registerHelperTools(): void {
       effort: stringField('Optional reasoning effort, kept for every start and wake: one of the model\'s "efforts" from list_models. Defaults to what the CLI picks. ' +
         'Antigravity accepts low, medium, high, xhigh or max even when per-model effort metadata is absent; advertised model-specific levels still apply. ' +
         'Checked like model. A later change to the helper\'s model or CLI clears it.'),
-      taskProfile: enumField([...HELPER_TASK_PROFILES], 'Optional explicit task category for local Auto burn calibration. Never inferred from task text; omitted means unspecified.'),
+      taskProfile: enumField([...HELPER_TASK_PROFILES], 'Optional explicit task category for local helper records. Never inferred from task text; omitted means unspecified.'),
       difficulty: enumField([...HELPER_DIFFICULTIES], 'Optional: how demanding the task is, so the model and effort come from the presets for the helper\'s CLI. It never changes the CLI. ' +
         'easy: mechanical, well specified, easy to check. medium: normal feature or bug work in a known area with clear acceptance. ' +
         'hard: ambiguous, cross-cutting, concurrency, security or data-loss risk, or a mistake that is costly to catch.'),

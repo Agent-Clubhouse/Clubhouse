@@ -130,7 +130,7 @@ export function selectReset(input: AutoPolicyInput, options: ResetOptions): { de
     }
   }
   // Only the already admitted, verified, measured urgency peers share a comparison tier.
-  // Preserve the selector's comparable-mean coverage check, pressure/tie band, load and rotation.
+  // Preserve the selector's pressure/tie band, load and rotation.
   // This is a ranking projection, not a new healthy quota observation; restore original tier labels below.
   const comparison = urgencyPromoted
     ? candidates.map((c) => ({ ...c, quotaState: c.quotaState === 'low' ? 'known' as const : c.quotaState }))
@@ -150,6 +150,5 @@ export function selectReset(input: AutoPolicyInput, options: ResetOptions): { de
 export function weeklySimulationEvidence(c: AutoCandidate, now: number): ResetEvidence | undefined {
   if (c.weekly?.usedPercent === null || c.weekly?.usedPercent === undefined) return undefined;
   return { asOfMs: now, complete: true, windows: [{ name: 'weekly', usedBp: Math.round(c.weekly.usedPercent * 100),
-    ...(c.weekly.resetsAtMs !== null && { resetsAtMs: c.weekly.resetsAtMs }),
-    ...(c.remainingPressure?.[0] && { upperBp: c.remainingPressure[0].upperBp }) }] };
+    ...(c.weekly.resetsAtMs !== null && { resetsAtMs: c.weekly.resetsAtMs }) }] };
 }

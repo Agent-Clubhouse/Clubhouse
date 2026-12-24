@@ -43,9 +43,7 @@ vi.mock('./orchestrator-settings', () => ({
 }));
 
 vi.mock('./orchestration-settings', () => ({
-  ensurePresetCellGenerations: async () => undefined,
   getPresets: () => ({}),
-  getPresetCellGeneration: () => '11111111-1111-4111-8111-111111111111',
   getPresetsRevision: () => 1,
   getAutoHelpers: () => true,
   getCopilotAuto: () => W.copilotAuto,
@@ -61,7 +59,6 @@ vi.mock('./model-check', () => ({
 }));
 
 vi.mock('./helper-model-catalog', () => ({
-  peekHelperCalibrationModel: (_provider: string, model: string) => ({ model, reason: 'cached_catalog' }),
   peekHelperRoutingModel: (_provider: string, model: string) => ({ model, reason: 'cached_catalog' }),
 }));
 
@@ -107,10 +104,6 @@ vi.mock('../telemetry/feature-events', () => ({
 
 vi.mock('../telemetry/helper-usage', () => ({
   recordQuotaSample: () => undefined,
-}));
-
-vi.mock('../telemetry/helper-decision-ledger', () => ({
-  forecastHistory: () => [],
 }));
 
 import { _resetHelperRoutingForTesting, decideAutoPlan, planHelperStart } from './helper-routing';

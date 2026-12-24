@@ -1,9 +1,7 @@
-import * as pressureLedger from '../telemetry/helper-decision-ledger';
-import { preparePressure } from './helper-burn-pressure';
 import { defaultAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { AUTO_TIERS } from './helper-auto-policy';
 import { classifyQuota, describeRouting, QUOTA_STALE_MS } from '../../shared/helper-routing';
-import { HELPER_CALIBRATION_CATALOG_MAX_AGE_MS } from './helper-model-catalog';
+import { HELPER_ROUTING_CATALOG_MAX_AGE_MS } from './helper-model-catalog';
 import { AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from '../../shared/__fixtures__/antigravity-group-quota';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invalidateProviderAvailabilityDisplay } from './provider-availability-display';
@@ -21,8 +19,6 @@ const W = vi.hoisted(() => ({
   forcedOutcome: 'ok' as string,
   saved: {} as Record<string, Record<string, { model: string; effort: string | null }>>,
   revision: 0,
-  generations: new Map<string, string>(),
-  generationError: false,
   audit: [] as Array<Record<string, unknown>>,
   telemetry: [] as unknown[][],
   appAuto: false,
@@ -75,8 +71,6 @@ vi.mock('./settings-store', () => ({
 vi.mock('./orchestration-settings', () => ({
   getPresets: () => W.saved,
   getPresetsRevision: () => W.revision,
-  getPresetCellGeneration: (provider: string, level: string) => W.generationError ? undefined : W.generations.get(`${provider}:${level}`) ?? '11111111-1111-4111-8111-111111111111',
-  ensurePresetCellGenerations: async () => { if (W.generationError) throw new Error('test failure'); },
   savePresets: async (presets: typeof W.saved) => { W.saved = presets; W.revision++; },
   getAutoBudgetSetting: () => W.budget,
   getHelperAutoRules: () => W.rules,
@@ -118,7 +112,7 @@ vi.mock('./agent-settings-service', () => {
   };
 });
 vi.mock('./provider-quota', () => ({
-  peekQuotaCalibrationPlan: () => ({ plan: 'pro', generation: '11111111-1111-4111-8111-111111111111' }),
+  peekQuotaCalibrationPlan: () => ({ plan: 'pro' }),
   readProviderQuota: async (provider: string) => W.quota.get(provider) ?? { state: 'unknown', unknownReason: 'not_supported', source: 'none', asOf: null },
   peekProviderQuota: (provider: string) => W.quota.get(provider) ?? { state: 'unknown', unknownReason: 'not_supported', source: 'none', asOf: null },
   forceProviderQuota: async (provider: string) => {
@@ -194,8 +188,6 @@ beforeEach(() => {
   W.rules = [];
   W.saved = {};
   W.revision = 0;
-  W.generations = new Map();
-  W.generationError = false;
   W.audit = [];
   W.telemetry = [];
   W.appAuto = false;
@@ -1058,7 +1050,7 @@ describe('Auto (#2671)', () => {
     expect(JSON.stringify(W.rules)).toBe(rules);
   });
 
-  it('counts Antigravity 5-hour buckets for provider choice, pressure, budget, and reports the blocking window (#4769)', async () => {
+  it('counts Antigravity 5-hour buckets for provider choice, budget, and reports the blocking window (#4769)', async () => {
     // Keep afterReset (+2h) earlier than 08:00:00Z so monotonic newestLiveAt doesn't mark subsequent 08:00:00Z tests stale.
     const now = Date.parse('2027-01-15T05:00:00.000Z');
     vi.spyOn(Date, 'now').mockReturnValue(now);
@@ -1134,7 +1126,7 @@ describe('Auto (#2671)', () => {
       });
     }
 
-    // After the 5-hour window resets, Antigravity is eligible again and pressure tracks both weekly and fiveHour.
+    // After the 5-hour window resets, Antigravity is eligible again and its record carries both windows.
     const afterReset = now + 2 * 3600_000 + 1000;
     vi.spyOn(Date, 'now').mockReturnValue(afterReset);
     W.lists.set('antigravity-cli', { ...live([m('default', [], { isDefault: true, resolvedId: 'gemini-3-pro' })]), fetchedAt: afterReset });
@@ -1153,7 +1145,8 @@ describe('Auto (#2671)', () => {
       expect(resumed.ok).toBe(true);
       if (resumed.ok) {
         expect(resumed.plan?.provider).toBe('antigravity-cli');
-        expect(resumed.plan?.decision?.pressure?.windows.map((w) => w.name).sort()).toEqual(['fiveHour', 'weekly']);
+        const agy = resumed.plan?.decision?.candidates.find((c) => c.provider === 'antigravity-cli');
+        expect(agy?.quota?.windows?.map((w) => w.name)).toEqual(expect.arrayContaining(['fiveHour', 'weekly']));
       }
     }
 
@@ -1456,47 +1449,30 @@ describe('Auto (#2671)', () => {
     expect(resolved).not.toHaveProperty('decision');
   });
 
-  it.each([false, true])('uses qualified remaining pressure on the actual fresh Auto path (reset-aware=%s, including AR1)', async (resetAware) => {
+  it.each([
+    { resetAware: false, claude: 40, codex: 42, chosen: 'claude-code' },
+    { resetAware: true, claude: 82, codex: 20, chosen: 'codex-cli' },
+  ])('ranks a fresh Auto start on the plan use it can read (reset-aware=$resetAware)', async ({ resetAware, claude, codex, chosen }) => {
     const now = Date.now();
     vi.spyOn(Date, 'now').mockReturnValue(now);
-    const reset = now + 86_400_000;
-    const history: pressureLedger.LedgerEntry[] = [];
     W.enabled = ['claude-code', 'codex-cli'];
     if (resetAware) W.budget = defaultAutoBudgetPolicy();
-    const scenarios: Array<['claude-code' | 'codex-cli', number, number]> = resetAware
-      ? [['claude-code', 100, 82], ['codex-cli', 6800, 20]] : [['claude-code', 800, 40], ['codex-cli', 100, 42]];
-    for (const [provider, burn, used] of scenarios) {
+    for (const [provider, used] of [['claude-code', claude], ['codex-cli', codex]] as const) {
       W.saved[provider] = { hard: { model: 'model-v1', effort: 'high' } };
       W.lists.set(provider, { ...live([m('model-v1')]), fetchedAt: now });
       W.quota.set(provider, { state: 'known', source: 'cli_query', asOf: new Date(now).toISOString(),
-        weekly: { usedPercent: used, resetsAt: new Date(reset).toISOString() } });
-      for (let i = 0; i < 35; i++) {
-        const t = now - (40 - i) * 60_000;
-        const e: pressureLedger.LedgerEntry = {
-          helperId: `${provider}-${i}`, decisionId: `${provider}-${i}`, mode: 'auto', policyVersion: 3,
-          touchedMs: t + 1000, decidedAtMs: t, provider, model: 'model-v1', effort: 'high', difficulty: 'hard', taskProfile: 'review',
-          calibration: { revision: '11111111-1111-4111-8111-111111111111', model: 'model-v1' },
-          forecastRun: { startedMs: t, endedMs: t + 1000, usageSamples: 1, usable: true },
-        };
-        e.pressure = preparePressure(e, history, 0, { quality: 'fresh', state: 'known', source: 'cli_query', asOfMs: t,
-          windows: [{ name: 'weekly', usedBp: 1000, resetsAtMs: reset }] }, t, { plan: 'pro', generation: '11111111-1111-4111-8111-111111111111' });
-        e.pressureOutcome = { atMs: t + 1000, availableAtMs: t + 1000, reason: 'observed',
-          attribution: 'subscription_group_with_unknown_residual', windows: [{ name: 'weekly', remainingBp: burn }] };
-        history.push(e);
-      }
+        weekly: { usedPercent: used, resetsAt: new Date(now + 86_400_000).toISOString() } });
     }
-    vi.spyOn(pressureLedger, 'forecastHistory').mockReturnValue(history);
-    const prepared = await auto({ taskProfile: 'review' });
-    if (!prepared.ok) throw new Error(prepared.message);
-    const result = decideAutoPlan(prepared.plan!, {}, now);
-    expect(result).toMatchObject({ ok: true, plan: { provider: resetAware ? 'claude-code' : 'codex-cli', decision: {
-      taskProfile: 'review', pressure: { windows: [{ band: { meanBp: 100, coverageBp: 10_000 } }] },
+    const chosenPlan = await decided({}, { taskProfile: 'review' });
+    expect(chosenPlan).toMatchObject({ provider: chosen, decision: {
+      taskProfile: 'review',
       candidates: expect.arrayContaining([
-        expect.objectContaining({ provider: 'claude-code', score: expect.objectContaining({ pressureBp: resetAware ? 8300 : 4800 }) }),
-        expect.objectContaining({ provider: 'codex-cli', score: expect.objectContaining({ pressureBp: resetAware ? 8800 : 4300 }) }),
+        expect.objectContaining({ provider: 'claude-code', score: expect.objectContaining({ pressureBp: claude * 100 }) }),
+        expect.objectContaining({ provider: 'codex-cli', score: expect.objectContaining({ pressureBp: codex * 100 }) }),
       ]),
-    } } });
-    expect(W.listCalls).toHaveLength(4); // mapping and effort checks only; inference never calls a provider.
+    } });
+    for (const retired of ['pressure', 'calibration', 'calibrationIdentityReason']) expect(chosenPlan.decision).not.toHaveProperty(retired);
+    expect(W.listCalls).toHaveLength(4); // mapping and effort checks only; the decision never calls a provider.
   });
 
   it('refuses when Auto is off, saying why, and reads nothing', async () => {
@@ -1548,89 +1524,17 @@ describe('Auto (#2671)', () => {
     });
   });
 
-  it('records a fresh cached OpenAI identity and cell generation independently of unrelated global revisions', async () => {
-    W.enabled = ['copilot-cli'];
-    W.saved = { 'copilot-cli': { hard: { model: 'gpt-6.1-sol', effort: 'xhigh' } } };
-    W.lists.set('copilot-cli', { ...live(COPILOT), fetchedAt: Date.now() });
-    const prepared = await auto();
-    if (!prepared.ok) throw new Error(prepared.message);
-    W.revision++;
-    W.generations.set('codex-cli:hard', '22222222-2222-4222-8222-222222222222');
-    const result = decideAutoPlan(prepared.plan!, {});
-    expect(result).toMatchObject({
-      ok: true, plan: {
-        model: 'gpt-6.1-sol', effort: 'xhigh',
-        decision: {
-          mappingRevision: helperRoutingRevision(), calibrationIdentityReason: 'cached_catalog',
-          calibration: { revision: '11111111-1111-4111-8111-111111111111', model: 'gpt-6.1-sol' },
-        },
-      },
-    });
-    expect(W.listCalls.every((call) => !call.refresh)).toBe(true);
-    // One existing model read and one effort read; calibration makes no third CLI call.
-    expect(W.listCalls).toHaveLength(2);
-  });
-
-  it('rejects a changed-back prepared cell generation without leaking a reservation', async () => {
+  it('runs the prepared mapping after it was changed and changed back while the start waited', async () => {
     W.enabled = ['copilot-cli'];
     W.saved = { 'copilot-cli': { hard: { model: 'gpt-6.1-sol', effort: 'high' } } };
-    W.lists.set('copilot-cli', { ...live(COPILOT), fetchedAt: Date.now() });
     const prepared = await auto();
-    if (!prepared.ok) throw new Error(prepared.message);
-    W.generations.set('copilot-cli:hard', '22222222-2222-4222-8222-222222222222');
+    if (prepared.ok === false) throw new Error(prepared.message);
+    W.saved = { 'copilot-cli': { hard: { model: 'gpt-6.1-sol', effort: 'xhigh' } } };
+    W.saved = { 'copilot-cli': { hard: { model: 'gpt-6.1-sol', effort: 'high' } } };
     W.revision += 2;
-    expect(decideAutoPlan(prepared.plan!, {})).toMatchObject({
-      ok: false, decision: { candidates: expect.arrayContaining([
-        expect.objectContaining({ provider: 'copilot-cli', excluded: 'mapping_changed' }),
-      ]) },
-    });
-    expect(reservedLoad({ live: new Set(), notRunning: new Set() })).toEqual({});
-    expect(await decided()).toMatchObject({
-      model: 'gpt-6.1-sol', effort: 'high',
-      decision: { calibration: { revision: '22222222-2222-4222-8222-222222222222', model: 'gpt-6.1-sol' } },
-    });
-  });
-
-  it('keeps Copilot-only routing available but calibration cold when durable metadata initialization fails', async () => {
-    W.enabled = ['copilot-cli'];
-    W.generationError = true;
-    W.lists.set('copilot-cli', { ...live(COPILOT), fetchedAt: Date.now() });
-    const result = await decided();
-    expect(result).toMatchObject({ provider: 'copilot-cli', decision: { calibrationIdentityReason: 'missing_generation' } });
-    expect(result.decision).not.toHaveProperty('calibration');
-    expect(appLog).toHaveBeenCalledWith('core:mcp', 'warn', 'Could not initialize helper calibration generations', { meta: { error: 'Error' } });
-  });
-
-  it('does not reuse a prepared calibration identity after its generation becomes unavailable', async () => {
-    W.enabled = ['copilot-cli'];
-    W.lists.set('copilot-cli', { ...live(COPILOT), fetchedAt: Date.now() });
-    const prepared = await auto();
-    if (!prepared.ok) throw new Error(prepared.message);
-    W.generationError = true;
-    const result = decideAutoPlan(prepared.plan!, {});
-    expect(result).toMatchObject({
-      ok: true, plan: { provider: 'copilot-cli', decision: { calibrationIdentityReason: 'missing_generation' } },
-    });
-    if (!result.ok) throw new Error(result.message);
-    expect(result.plan?.decision).not.toHaveProperty('calibration');
-    settleAutoDecision(result.plan!.decision!.decisionId);
-    expect(reservedLoad({ live: new Set(), notRunning: new Set() })).toEqual({});
-  });
-
-  it('partitions changed cached alias resolutions without relabeling them as verified executions', async () => {
-    W.enabled = ['claude-code'];
-    const aliases = (resolvedId: string): ModelList => ({
-      ...live(CLAUDE), fetchedAt: Date.now(),
-      models: CLAUDE.map((model) => model.id === 'opus' ? { ...model, resolvedId } : model),
-    });
-    W.lists.set('claude-code', aliases('claude-opus-5-5'));
-    const first = await decided();
-    W.lists.set('claude-code', aliases('claude-opus-6'));
-    const second = await decided();
-    expect(first.decision?.calibration).toEqual({ revision: '11111111-1111-4111-8111-111111111111', model: 'claude-opus-5-5' });
-    expect(second.decision?.calibration).toEqual({ ...first.decision!.calibration, model: 'claude-opus-6' });
-    expect(second.decision?.calibrationIdentityReason).toBe('cached_catalog');
-    expect(second.decision?.mappingRevision).toBe(first.decision?.mappingRevision);
+    expect(decideAutoPlan(prepared.plan!, {})).toMatchObject({ ok: true, plan: {
+      provider: 'copilot-cli', model: 'gpt-6.1-sol', effort: 'high', decision: { mappingRevision: helperRoutingRevision() },
+    } });
   });
 
   it('refuses a changed prepared mapping without reserving or launching the old cell under the new revision', async () => {
@@ -2118,7 +2022,7 @@ describe('Auto (#2671)', () => {
       // Monotonic stale-cache expiry still holds while the wall clock stays rolled back.
       W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: wall });
       expect(await decided()).toMatchObject({ provider: 'antigravity-cli', routing: { pool: 'Gemini Models' } });
-      mono += HELPER_CALIBRATION_CATALOG_MAX_AGE_MS + 1;
+      mono += HELPER_ROUTING_CATALOG_MAX_AGE_MS + 1;
       expect(await auto()).toMatchObject({ ok: false, code: 'no_candidate' });
     });
 
