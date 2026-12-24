@@ -211,6 +211,10 @@ import * as permissionQueue from './annex-permission-queue';
 import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
 import * as controllerShellIdentity from './controller-shell-identity';
 import { registerControllerShells } from './pty-shell-sessions';
+import {
+  ControllerShells, MAX_SHELL_SESSION_ID_LENGTH, MAX_SHELL_TOMBSTONES_PER_DEVICE, MAX_SHELLS_PER_CONNECTION,
+  SHELL_REATTACH_GRACE_MS, TERMINAL_UNAVAILABLE, sameDevice, type ShellDevice,
+} from './annex-controller-shells';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { readKey as readPluginStorageKey } from './plugin-storage';
 import { changeSavedCanvas } from './annex-canvas-mutations';
@@ -303,7 +307,6 @@ import {
   wsTraceparent,
 } from '../telemetry/annex-telemetry';
 import { validateAgentGitName } from '../../shared/agent-name';
-import { unseenPtySuffix } from '../../shared/pty-seq';
 import { ANNEX_BUFFER_HEADERS, annexPtyHost } from '../../shared/annex-pty';
 import { detectWindowsPty } from '../util/windows-pty';
 import { readStartupStatus } from './startup-status';
@@ -688,11 +691,20 @@ function voiceRouteHandler(kind: VoiceRouteKind): AnnexHttpRoute['handler'] {
  * it. Authorized as reverse wherever a socket is checked.
  */
 const reverseSockets = new WeakSet<WebSocket>();
-/**
- * Shells a controller spawned over `pty:spawn-shell`, by session id (#2476).
- * Their output goes to that controller only, and they end when it disconnects.
- */
-const shellOwners = new Map<string, WebSocket>();
+/** The shells controllers have open here (#2476). */
+const shells = new ControllerShells({
+  deviceOf,
+  deviceAllowed: deviceStillAllowed,
+  controlAllowed: controlStillAllowed,
+  stillPaired: socketStillPaired,
+  isParked: (ws) => parkedSockets.has(ws),
+  running: () => !!wss,
+  readScreen: readBoundedPtyBuffer,
+  send: (ws, frame) => safeSend(ws, frame),
+});
+// Local terminal input refuses a controller's shell, attached, claimed or waiting for its device; a local
+// terminal that replaces one ends the controller's claim as the shell's exit would.
+registerControllerShells({ has: (id) => shells.has(id), end: (id, exitCode) => { shells.exited(id, exitCode); } });
 onDevicePresenceChanged(() => {
   humanPairings.observe(); privateStreamScopes.revalidate();
   for (const ws of wss?.clients ?? []) issuePrivateStreamScope(ws);
@@ -727,15 +739,6 @@ function issuePrivateStreamScope(ws: WebSocket): void {
   } catch { privateStreamScopes.revalidate(); }
 }
 
-/**
- * The claim each owned shell id was taken with, made anew by every spawn
- * (#3613): a spawn still starting acts only while its own claim stands, so a
- * disconnect, a close, or anyone claiming the id again voids it.
- */
-const shellReservations = new Map<string, object>();
-const MAX_SHELLS_PER_CONNECTION = 8;
-const MAX_SHELL_SESSION_ID_LENGTH = 128;
-
 /** Ends each subscription this run made, so none pile up when Annex is switched off and on. */
 const eventSubscriptions: Array<(() => void) | undefined> = [];
 let staleEvictionInterval: ReturnType<typeof setInterval> | null = null;
@@ -746,7 +749,7 @@ const wsLiveness = new Map<WebSocket, ReturnType<typeof socketLiveness>>();
 const heartbeatSweep = every(() => {
   if (!wss) return;
   endUnauthorizedBackgroundLeases();
-  try { endUnauthorizedDetachedShells(); } catch (err) {
+  try { shells.endUnauthorized(); } catch (err) {
     appLog('core:annex', 'error', 'Ending unauthorized detached shells failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
     tel.exception(Object.assign(new Error('annex_detached_shell_sweep_failed'), { stack: undefined }), { origin: 'main', handled: true });
   }
@@ -874,7 +877,7 @@ function foregroundMobileSocket(ws: WebSocket, payload?: Record<string, unknown>
   forgetBackgroundLease(lease);
   wsLiveness.get(ws)?.start();
   resumeMobileSocket(ws, mobileCommands.epoch, payload?.sinceSeq ?? lease.parkedAtSeq, { needsSnapshot: lease.needsSnapshot, snapshot: lease.snapshot });
-  resumeOwnedShellOutput(ws);
+  shells.resume(ws);
 }
 
 function reattachBackgroundLease(ws: WebSocket): BackgroundLease | undefined {
@@ -2171,8 +2174,6 @@ function reportFrameOverLimit(type: string, action: 'fallback' | 'sent_over_limi
     meta: { type, action, bytes, boundedBytes, limitBytes: ANNEX_FRAME_MAX_BYTES },
   });
 }
-
-const TERMINAL_UNAVAILABLE = 'terminal_unavailable';
 
 /** A terminal's buffer in a frame, leaving room for the rest of it. */
 const PTY_BUFFER_MAX_ENCODED_BYTES = ANNEX_FRAME_MAX_BYTES - 1024;
@@ -3566,24 +3567,6 @@ function withLifecycleSlot(ws: WebSocket, op: string, work: () => Promise<unknow
   });
 }
 
-/**
- * A shell another controller spawned: private to it, like its output. A
- * detached shell (#3843) is nobody's until its device reattaches.
- */
-function isOtherControllersShell(ws: WebSocket, id: string): boolean {
-  if (detachedShells.has(id)) return true;
-  const owner = shellOwners.get(id);
-  return owner !== undefined && owner !== ws;
-}
-
-/**
- * The paired device a control socket speaks for: its certificate fingerprint and pin.
- * `via` is how it reached this machine: its own /ws, or a reverse subscription over a
- * connection this machine opened (#3613). It picks the authorization a detached shell is
- * fenced by; ownership is the device itself, whichever route it comes back on.
- */
-interface ShellDevice { fingerprint: string; pin: string | undefined; via?: 'direct' | 'reverse'; incarnation?: string }
-
 function deviceOf(ws: WebSocket): ShellDevice | null {
   if (wsAuthTypes.get(ws) !== 'mtls') return null;
   const fingerprint = wsPeerFingerprints.get(ws);
@@ -3595,373 +3578,6 @@ function deviceStillAllowed(device: ShellDevice): boolean {
   // Admitted under a saved pairing that has since ended or been replaced: never again, even by the same certificate.
   if (device.incarnation && device.incarnation !== pairingIncarnationNow(device.fingerprint)) return false;
   return authorize({ fingerprint: device.fingerprint, pin: device.pin, via: device.via ?? 'direct' }, authorizerDeps).ok;
-}
-
-/**
- * The same device, pairing and certificate alike: a session id alone never is (#3843).
- * Both sides must name a certificate: two unknown pins are not a match.
- */
-function sameDevice(a: ShellDevice | null, b: ShellDevice | null): boolean {
-  return !!a && !!b && !!a.fingerprint && !!a.pin && !!b.pin && a.fingerprint === b.fingerprint && a.pin === b.pin
-    && (a.incarnation ?? '') === (b.incarnation ?? '');
-}
-
-/**
- * A controller's shell whose connection dropped (#3843): kept running, private,
- * with its output going only to the PTY's own bounded buffer, for
- * SHELL_REATTACH_GRACE_MS. Only `pty:reattach-shell` from the same paired device
- * takes it back.
- */
-interface DetachedShell { device: ShellDevice; deadline: number; timer: ReturnType<typeof setTimeout> }
-const detachedShells = new Map<string, DetachedShell>();
-// Local terminal input refuses a controller's shell, attached, claimed or waiting for its device; a local
-// terminal that replaces one ends the controller's claim as the shell's exit would.
-registerControllerShells({ has: (id) => shellOwners.has(id) || detachedShells.has(id), end: (id, exitCode) => { endShellClaim(id, exitCode); } });
-/** How long a detached shell waits for its device. Advertised as `shellReattach.graceSeconds`. */
-const SHELL_REATTACH_GRACE_MS = 5 * 60_000;
-/** Why a device's detached shell ended, so its reattach is told rather than answered not found. Bounded and short-lived. */
-interface ShellTombstone { device: ShellDevice; code: 'session_expired' | 'session_exited'; exitCode?: number; at: number }
-const shellTombstones = new Map<string, ShellTombstone>();
-const SHELL_TOMBSTONE_MS = 60 * 60_000;
-/** Per device, so one device's churn never turns another's expiry into not found; the total is bounded too. */
-const MAX_SHELL_TOMBSTONES_PER_DEVICE = 256;
-const MAX_SHELL_TOMBSTONES = 4096;
-const tombstoneKey = (fingerprint: string, sessionId: string) => `${fingerprint}\n${sessionId}`;
-
-/**
- * A controller's shell under `id` ended: a detached one leaves its device a tombstone, an attached one tells
- * its owner it exited. Either way no controller holds it any more. False when no controller held it.
- */
-function endShellClaim(id: string, exitCode: number): boolean {
-  const detached = undetachShell(id);
-  if (detached) {
-    addShellTombstone(id, { device: detached.device, code: 'session_exited', exitCode, at: Date.now() });
-    return true;
-  }
-  const shellOwner = shellOwners.get(id);
-  if (!shellOwner) return false;
-  releaseShell(id);
-  safeSend(shellOwner, JSON.stringify({ type: 'pty:exit', payload: { agentId: id, exitCode } }));
-  return true;
-}
-
-function addShellTombstone(sessionId: string, tombstone: ShellTombstone): void {
-  const key = tombstoneKey(tombstone.device.fingerprint, sessionId);
-  shellTombstones.delete(key);
-  shellTombstones.set(key, tombstone);
-  // Oldest first: past their hour, then this device's beyond its share, then any beyond the total.
-  let own = 0;
-  for (const t of shellTombstones.values()) if (t.device.fingerprint === tombstone.device.fingerprint) own++;
-  for (const [k, t] of shellTombstones) {
-    const expired = tombstone.at - t.at >= SHELL_TOMBSTONE_MS;
-    const overOwn = t.device.fingerprint === tombstone.device.fingerprint && own > MAX_SHELL_TOMBSTONES_PER_DEVICE;
-    if (!expired && !overOwn && shellTombstones.size <= MAX_SHELL_TOMBSTONES) continue;
-    shellTombstones.delete(k);
-    if (t.device.fingerprint === tombstone.device.fingerprint) own--;
-  }
-}
-
-function takeShellTombstone(device: ShellDevice, sessionId: string): ShellTombstone | undefined {
-  const key = tombstoneKey(device.fingerprint, sessionId);
-  const tombstone = shellTombstones.get(key);
-  if (!tombstone) return undefined;
-  if (!sameDevice(tombstone.device, device) || Date.now() - tombstone.at >= SHELL_TOMBSTONE_MS) {
-    if (Date.now() - tombstone.at >= SHELL_TOMBSTONE_MS) shellTombstones.delete(key);
-    return undefined;
-  }
-  return tombstone;
-}
-
-/** Holds a shell for `device` until `deadline`; at most MAX_SHELLS_PER_CONNECTION per device, the oldest ending first. */
-function detachShell(sessionId: string, device: ShellDevice, deadline = Date.now() + SHELL_REATTACH_GRACE_MS): void {
-  const own = [...detachedShells].filter(([, d]) => d.device.fingerprint === device.fingerprint);
-  for (const [id, evicted] of own.slice(0, Math.max(0, own.length - MAX_SHELLS_PER_CONNECTION + 1))) {
-    endDetachedShell(id);
-    addShellTombstone(id, { device: evicted.device, code: 'session_expired', at: Date.now() });
-  }
-  const timer = setTimeout(() => {
-    if (detachedShells.get(sessionId)?.timer !== timer) return;
-    endDetachedShell(sessionId);
-    addShellTombstone(sessionId, { device, code: 'session_expired', at: Date.now() });
-  }, Math.max(0, deadline - Date.now()));
-  timer.unref?.();
-  detachedShells.set(sessionId, { device, deadline, timer });
-}
-
-/** Takes a shell out of detachment, leaving it running. */
-function undetachShell(sessionId: string): DetachedShell | undefined {
-  const detached = detachedShells.get(sessionId);
-  if (!detached) return undefined;
-  clearTimeout(detached.timer);
-  detachedShells.delete(sessionId);
-  return detached;
-}
-
-/** The shell is no controller's any more. */
-function releaseShell(sessionId: string): void {
-  shellOwners.delete(sessionId);
-  shellReservations.delete(sessionId);
-}
-
-function endOwnedShell(sessionId: string): void {
-  releaseShell(sessionId);
-  ptyManager.killShell(sessionId);
-}
-
-function endDetachedShell(sessionId: string): void {
-  if (undetachShell(sessionId)) ptyManager.killShell(sessionId);
-}
-
-/** Every shell of a device whose pairing ended or was cut from the desktop, attached or detached: none waits for it (#3843). */
-/** With `incarnation`: only the shells admitted under that saved pairing, sparing a newer one's. */
-function endShellsOfPeer(fingerprint: string, incarnation?: string): void {
-  const under = (device: ShellDevice | null | undefined) => device?.fingerprint === fingerprint && (incarnation === undefined || (device.incarnation ?? '') === incarnation);
-  for (const [sessionId, detached] of [...detachedShells]) {
-    if (under(detached.device)) endDetachedShell(sessionId);
-  }
-  for (const [sessionId, owner] of [...shellOwners]) {
-    if (!under(deviceOf(owner))) continue;
-    endOwnedShell(sessionId);
-  }
-  for (const [key, tombstone] of [...shellTombstones]) {
-    if (under(tombstone.device)) shellTombstones.delete(key);
-  }
-}
-
-/**
- * Detached shells whose device is no longer allowed here (a #3613 fence or role
- * change with no revoke or close to end them), ended on the heartbeat rather
- * than left to their grace (#3843). Such a device can't send a frame to reattach.
- */
-function endUnauthorizedDetachedShells(): void {
-  for (const [sessionId, { device }] of [...detachedShells]) {
-    if (!deviceStillAllowed(device)) endDetachedShell(sessionId);
-  }
-}
-
-/** A socket's shells, counting its device's detached ones: they come back to it on reattach. */
-function shellCountFor(ws: WebSocket, except?: string): number {
-  let count = 0;
-  for (const [id, owner] of shellOwners) if (owner === ws && id !== except) count++;
-  const device = deviceOf(ws);
-  if (device) for (const [id, d] of detachedShells) if (id !== except && d.device.fingerprint === device.fingerprint) count++;
-  return count;
-}
-
-/**
- * On disconnect, a paired controller's shells detach for SHELL_REATTACH_GRACE_MS
- * (#3843), whether it spoke over its own /ws or a reverse subscription (#3613).
- * They end now when the socket was closed for a removed pairing, or its device
- * is no longer allowed as it came, or Annex is stopping.
- */
-function detachShellsFor(ws: WebSocket, code?: number): void {
-  const device = deviceOf(ws);
-  const keep = !!device && !!wss && code !== PEER_REVOKED_CLOSE_CODE && deviceStillAllowed(device);
-  for (const [sessionId, owner] of [...shellOwners]) {
-    if (owner !== ws) continue;
-    releaseShell(sessionId);
-    if (keep && ptyManager.isRunning(sessionId)) detachShell(sessionId, device!);
-    else ptyManager.killShell(sessionId);
-  }
-}
-
-interface ShellOutputChunk { data: string; outputSeq?: number }
-
-interface ParkedShellOutput {
-  chunks: ShellOutputChunk[];
-  bytes: number;
-  needsSnapshot: boolean;
-  restoring: boolean;
-}
-
-const PARKED_SHELL_OUTPUT_BYTES = 256 * 1024;
-const PARKED_SHELL_OUTPUT_CHUNKS = 256;
-// One backlog per exact shell claim, with at most MAX_SHELLS_PER_CONNECTION
-// retained per socket. Closing, detaching or moving a shell retires its claim.
-const parkedShellOutputs = new WeakMap<object, ParkedShellOutput>();
-
-function sendShellOutput(ws: WebSocket, agentId: string, { data, outputSeq }: ShellOutputChunk): void {
-  safeSend(ws, JSON.stringify({ type: 'pty:data', payload: { agentId, data, ...(outputSeq !== undefined && { outputSeq }) } }));
-}
-
-function publishOwnedShellOutput(ws: WebSocket, agentId: string, chunk: ShellOutputChunk): void {
-  const claim = shellReservations.get(agentId);
-  const parked = parkedSockets.has(ws);
-  let backlog = claim && parkedShellOutputs.get(claim);
-  if (!backlog && parked && claim) {
-    backlog = { chunks: [], bytes: 0, needsSnapshot: false, restoring: false };
-    parkedShellOutputs.set(claim, backlog);
-  }
-  if (!backlog) { sendShellOutput(ws, agentId, chunk); return; }
-  if (backlog.needsSnapshot) return;
-  backlog.bytes += Buffer.byteLength(chunk.data);
-  if (backlog.bytes > PARKED_SHELL_OUTPUT_BYTES || backlog.chunks.length >= PARKED_SHELL_OUTPUT_CHUNKS) {
-    backlog.needsSnapshot = true;
-    backlog.chunks = [];
-    backlog.bytes = 0;
-    return;
-  }
-  backlog.chunks.push(chunk);
-}
-
-function resumeOwnedShellOutput(ws: WebSocket): void {
-  for (const [sessionId, owner] of shellOwners) {
-    if (owner !== ws) continue;
-    const claim = shellReservations.get(sessionId);
-    const backlog = claim && parkedShellOutputs.get(claim);
-    if (claim && backlog && !backlog.restoring) void restoreOwnedShellOutput(ws, sessionId, claim, backlog);
-  }
-}
-
-async function restoreOwnedShellOutput(ws: WebSocket, sessionId: string, claim: object, backlog: ParkedShellOutput): Promise<void> {
-  const current = () => shellOwners.get(sessionId) === ws && shellReservations.get(sessionId) === claim && socketStillPaired(ws);
-  const type = 'pty:reattach-shell:ack';
-  let appliedSeq: number | undefined;
-  backlog.restoring = true;
-  try {
-    // The PTY mirror preserves the screen even when the raw backlog exceeded
-    // its budget. Output that arrives while it serializes still has its seq.
-    for (let attempt = 0; backlog.needsSnapshot && attempt < 2; attempt++) {
-      backlog.needsSnapshot = false;
-      const snapshot = await readBoundedPtyBuffer(sessionId, type);
-      if (!current()) return;
-      if (parkedSockets.has(ws)) { backlog.needsSnapshot = true; return; }
-      if (!snapshot) { backlog.needsSnapshot = true; break; }
-      if (!backlog.needsSnapshot) {
-        appliedSeq = snapshot.seq;
-        sendShellSnapshot(ws, sessionId, snapshot);
-      }
-    }
-    if (!current() || parkedSockets.has(ws)) return;
-    parkedShellOutputs.delete(claim);
-    if (backlog.needsSnapshot) { sendReattachError(ws, TERMINAL_UNAVAILABLE, sessionId); return; }
-    for (const chunk of backlog.chunks) {
-      if (!current()) break;
-      const data = appliedSeq === undefined ? chunk.data : unseenPtySuffix(chunk.data, chunk.outputSeq, appliedSeq);
-      if (data) sendShellOutput(ws, sessionId, { ...chunk, data });
-    }
-  } catch { // telemetry-exempt: the peer receives a bounded terminal error
-    if (current() && !parkedSockets.has(ws)) {
-      parkedShellOutputs.delete(claim);
-      sendReattachError(ws, TERMINAL_UNAVAILABLE, sessionId);
-    } else backlog.needsSnapshot = true;
-  } finally {
-    backlog.restoring = false;
-  }
-}
-
-function sendShellSnapshot(ws: WebSocket, sessionId: string, snapshot: NonNullable<Awaited<ReturnType<typeof readBoundedPtyBuffer>>>): void {
-  const { data, seq, cols, rows, scrollbackLines } = snapshot;
-  safeSend(ws, JSON.stringify({ type: 'pty:reattach-shell:ack', payload: {
-    sessionId, cwd: ptyManager.getShellCwd(sessionId), buffer: data, outputSeq: seq,
-    ...(cols !== undefined && rows !== undefined && { cols, rows }),
-    ...(scrollbackLines !== undefined && { scrollbackLines }),
-  } }));
-}
-
-/** A claim made by `pty:reattach-shell`, still waiting for its snapshot. */
-interface ShellClaim { reattach: boolean }
-const isReattachClaim = (claim: object | undefined): boolean => !!claim && (claim as Partial<ShellClaim>).reattach === true;
-
-function sendReattachError(ws: WebSocket, code: string, sessionId: string | undefined, extra: Record<string, unknown> = {}): void {
-  safeSend(ws, JSON.stringify({ type: 'error', payload: { message: code, code, op: 'pty:reattach-shell', ...(sessionId !== undefined && { sessionId }), ...extra } }));
-}
-
-/**
- * `pty:reattach-shell` (#3843): the same device takes back its own shell, the
- * same PTY and process, with its screen as `pty:attach` serves one. It never
- * starts a shell. Only a device proven to be the shell's own hears anything
- * but `session_not_found`.
- *
- * Linearization: the claim is a synchronous ownership swap with a fresh token.
- * After the snapshot await the token must still be current and the device still
- * allowed; otherwise no ack. The later claim wins, and an earlier socket that
- * held it is told `session_in_use` and gets no more of its output.
- */
-async function handleReattachShellWs(ws: WebSocket, payload: Record<string, unknown>): Promise<void> {
-  const raw = payload.sessionId;
-  if (typeof raw !== 'string' || !raw || raw.length > MAX_SHELL_SESSION_ID_LENGTH) {
-    // Echoed when it's a string at all: the phone routes errors by it.
-    sendReattachError(ws, 'invalid_session_id', typeof raw === 'string' ? raw : undefined);
-    return;
-  }
-  const sessionId = raw;
-  const device = deviceOf(ws);
-  if (!device || !controlStillAllowed(ws)) {
-    // A device no longer allowed loses this shell now, rather than leaving it to its grace (#3843).
-    if (device) {
-      const held = shellOwners.get(sessionId);
-      if (sameDevice(detachedShells.get(sessionId)?.device ?? null, device)) endDetachedShell(sessionId);
-      else if (held && sameDevice(deviceOf(held), device)) {
-        endOwnedShell(sessionId);
-      }
-    }
-    sendReattachError(ws, 'authorization_revoked', sessionId);
-    return;
-  }
-  const owner = shellOwners.get(sessionId);
-  const detached = detachedShells.get(sessionId);
-  const ownDevice = owner !== undefined ? sameDevice(deviceOf(owner), device) : !!detached && sameDevice(detached.device, device);
-  if (!ownDevice || !ptyManager.isRunning(sessionId)) {
-    // Another device's shell, a desktop terminal or an agent all look like nothing here.
-    const tombstone = owner === undefined && !detached ? takeShellTombstone(device, sessionId) : undefined;
-    if (tombstone) sendReattachError(ws, tombstone.code, sessionId, tombstone.exitCode !== undefined ? { exitCode: tombstone.exitCode } : {});
-    else sendReattachError(ws, 'session_not_found', sessionId);
-    return;
-  }
-  if (owner !== ws && shellCountFor(ws, sessionId) >= MAX_SHELLS_PER_CONNECTION) {
-    sendReattachError(ws, 'too_many_shells', sessionId);
-    return;
-  }
-
-  // The claim: synchronous, so of two the later one holds it.
-  const previousOwner = owner;
-  const previousClaim = shellReservations.get(sessionId);
-  const deadline = undetachShell(sessionId)?.deadline ?? Date.now() + SHELL_REATTACH_GRACE_MS;
-  const claim: ShellClaim = { reattach: true };
-  shellOwners.set(sessionId, ws);
-  shellReservations.set(sessionId, claim);
-  // An attached socket of the same device loses it now; one still reattaching hears after its own await.
-  if (previousOwner && previousOwner !== ws && !isReattachClaim(previousClaim)) sendReattachError(previousOwner, 'session_in_use', sessionId);
-  // The pty:resize limits (#4409). A size outside them is ignored, as an unusable one always was: the
-  // reattach goes on, the shell keeps its size and the ack reports it.
-  if (isSupportedRemotePtySize({ cols: payload.cols, rows: payload.rows })) ptyManager.resize(sessionId, payload.cols as number, payload.rows as number);
-
-  let snapshot: Awaited<ReturnType<typeof readBoundedPtyBuffer>> = null;
-  let failure = TERMINAL_UNAVAILABLE;
-  try {
-    snapshot = await readBoundedPtyBuffer(sessionId, 'pty:reattach-shell:ack');
-  } catch (err) {
-    appLog('core:annex', 'error', 'pty:reattach-shell snapshot failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
-    tel.exception(Object.assign(new Error('annex_shell_reattach_snapshot_failed'), { stack: undefined }), { origin: 'main', handled: true });
-    failure = 'internal_error';
-  }
-
-  const current = shellOwners.get(sessionId) === ws && shellReservations.get(sessionId) === claim;
-  if (!controlStillAllowed(ws)) {
-    // Revoked after the claim: the shell ends, as every shell of a removed pairing does.
-    if (current) {
-      endOwnedShell(sessionId);
-    }
-    sendReattachError(ws, 'authorization_revoked', sessionId);
-    return;
-  }
-  if (!current) {
-    // Superseded by a later claim, or the shell ended (its pty:exit already went to this socket).
-    sendReattachError(ws, ptyManager.isRunning(sessionId) ? 'session_in_use' : 'session_exited', sessionId);
-    return;
-  }
-  // Disconnected meanwhile: its close handler already detached the shell.
-  if (ws.readyState !== WebSocket.OPEN) return;
-  if (!snapshot) {
-    // Back to waiting for its device, with the time it had left.
-    releaseShell(sessionId);
-    detachShell(sessionId, device, deadline);
-    sendReattachError(ws, failure, sessionId);
-    return;
-  }
-  claim.reattach = false;
-  sendShellSnapshot(ws, sessionId, snapshot);
 }
 
 async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown>): Promise<void> {
@@ -3998,14 +3614,11 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
   const worktreeId = typeof rawWorktreeId === 'string' ? rawWorktreeId : undefined;
   // A spawn is never a reattach (#3843): over its own device's detached shell it replaces it, as over its own
   // attached one, so a phone that doesn't reattach still gets a shell. Another device's stays in use.
-  const detached = detachedShells.get(sessionId);
-  const device = deviceOf(ws);
-  if (detached && sameDevice(detached.device, device)) endDetachedShell(sessionId);
-  if (device) shellTombstones.delete(tombstoneKey(device.fingerprint, sessionId));
-  const owner = shellOwners.get(sessionId);
+  shells.forgetDetached(ws, sessionId);
+  const owner = shells.owners.get(sessionId);
   // Spawning over a live session kills it, so only a controller's own shell may be replaced.
   if (owner ? owner !== ws : ptyManager.isRunning(sessionId)) { refuse('session_in_use'); return; }
-  if (!owner && shellCountFor(ws) >= MAX_SHELLS_PER_CONNECTION) { refuse('too_many_shells'); return; }
+  if (!owner && shells.isFull(ws)) { refuse('too_many_shells'); return; }
   // The Dispatcher's folder too while it is on (#2533): a shell there, as for any agent's folder.
   const project = dispatcherShellProject(projectId) ?? (typeof projectId === 'string' ? await findProjectById(projectId) : undefined);
   if (refuseIfRevoked()) return;
@@ -4041,23 +3654,21 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
   if (refuseIfRevoked()) return;
   if (agentIdTaken) { refuse('session_in_use'); return; }
   // ...and a second spawn for the same id may have taken it,
-  const current = shellOwners.get(sessionId);
+  const current = shells.owners.get(sessionId);
   // Only this controller's own shell may be running under the id now; anything that starts later isn't its to replace.
   const wasRunning = ptyManager.isRunning(sessionId);
   if (current ? current !== ws : wasRunning) { refuse('session_in_use'); return; }
   // ...or others for other ids may have used up its shells: counted again now, just before it's owned.
-  if (!current && shellCountFor(ws) >= MAX_SHELLS_PER_CONNECTION) { refuse('too_many_shells'); return; }
+  if (!current && shells.isFull(ws)) { refuse('too_many_shells'); return; }
   // Owned before it starts, so its first output already goes to this controller only.
-  shellOwners.set(sessionId, ws);
-  const reservation = {};
-  shellReservations.set(sessionId, reservation);
+  const claim = shells.claim(sessionId, ws);
   // Checked again inside the spawn, after its cwd check and just before anything under this id is
   // replaced or started (#3613). A shell is its controller's own: unlike an agent spawn, it doesn't go on
   // once the controller has left, and never once its claim is gone (closed, or the id claimed again).
   const projects = projectStore.projectRegistryMutationState();
   const beforeSpawn = () => {
     if (!shellAuthorized()) throw new Error('authorization_revoked');
-    if (ws.readyState !== WebSocket.OPEN || shellOwners.get(sessionId) !== ws || shellReservations.get(sessionId) !== reservation) {
+    if (ws.readyState !== WebSocket.OPEN || !shells.isHeldUnder(sessionId, ws, claim)) {
       throw new Error('session_not_owned');
     }
     // What's in memory now, and no project added or removed since the full check.
@@ -4065,26 +3676,26 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
     if (namesAgentNow() || projectsNow.pending || projectsNow.generation !== projects.generation) throw new Error('session_in_use');
     // A terminal started under the id while this one waited (a local one, say) is left alone, and not claimed.
     if (!wasRunning && ptyManager.isRunning(sessionId)) {
-      releaseShell(sessionId);
+      shells.release(sessionId);
       throw new Error('session_in_use');
     }
   };
   try {
     await ptyManager.spawnShell(sessionId, cwd, { beforeSpawn });
   } catch (err) {
-    if (shellOwners.get(sessionId) === ws && shellReservations.get(sessionId) === reservation && !ptyManager.isRunning(sessionId)) {
-      releaseShell(sessionId);
+    if (shells.isHeldUnder(sessionId, ws, claim) && !ptyManager.isRunning(sessionId)) {
+      shells.release(sessionId);
     }
     refuse(err instanceof Error ? err.message : 'spawn_failed');
     return;
   }
   if (ws.readyState !== WebSocket.OPEN) {
     // The controller left while the shell started; its close handler ran too early to end it.
-    const current = shellOwners.get(sessionId);
+    const current = shells.owners.get(sessionId);
     if (current === undefined || current === ws) {
-      releaseShell(sessionId);
+      shells.release(sessionId);
       // Its close handler may have detached it: never acked, it isn't the phone's to reattach.
-      undetachShell(sessionId);
+      shells.undetach(sessionId);
       ptyManager.killShell(sessionId);
     }
     return;
@@ -4096,19 +3707,10 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
 }
 
 function handleCloseShellWs(ws: WebSocket, payload: Record<string, unknown>): void {
-  const sessionId = payload.sessionId;
-  // Its own device's detached shell can be closed without reattaching first (#3843).
-  if (typeof sessionId === 'string' && sameDevice(detachedShells.get(sessionId)?.device ?? null, deviceOf(ws))) {
-    endDetachedShell(sessionId);
-    safeSend(ws, JSON.stringify({ type: 'pty:close:ack', payload: { sessionId } }));
-    return;
+  const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : undefined;
+  if (sessionId === undefined || !shells.close(ws, sessionId)) {
+    sendPtyError(ws, 'pty:close', 'session_not_found', sessionId === undefined ? {} : { sessionId });
   }
-  if (typeof sessionId !== 'string' || shellOwners.get(sessionId) !== ws) {
-    sendPtyError(ws, 'pty:close', 'session_not_found', typeof sessionId === 'string' ? { sessionId } : {});
-    return;
-  }
-  endOwnedShell(sessionId);
-  safeSend(ws, JSON.stringify({ type: 'pty:close:ack', payload: { sessionId } }));
 }
 
 /** A terminal-mode agent's own PTY: its screen now; live `pty:data` follows by broadcast. */
@@ -4677,7 +4279,7 @@ async function refusedAsDispatcherHelper(
 async function knownNonHelperTerminal(id: string): Promise<boolean> {
   // A shell's id is the client's choice, so one named after a known helper proves nothing.
   if (mobileDispatcherHelpers.isKnownHelperId(id)) return false;
-  return shellOwners.has(id) || detachedShells.has(id) || trackedQuickAgents.has(id) || !!await findMobileAgent(id);
+  return shells.has(id) || trackedQuickAgents.has(id) || !!await findMobileAgent(id);
 }
 
 /**
@@ -4689,14 +4291,11 @@ async function knownNonHelperTerminal(id: string): Promise<boolean> {
  * remote desktop terminal from this route.
  */
 function terminalReadableBy(id: string, principal: AnnexPrincipal | undefined): boolean {
-  if (!shellOwners.has(id) && !detachedShells.has(id)) return true;
+  if (!shells.has(id)) return true;
   if (!principal) return false;
   const incarnation = pairingIncarnationNow(principal.fingerprint);
   const asker: ShellDevice = { fingerprint: principal.fingerprint, pin: principal.pin, ...(incarnation && { incarnation }) };
-  const detached = detachedShells.get(id);
-  if (detached) return sameDevice(detached.device, asker);
-  const owner = shellOwners.get(id);
-  return !!owner && sameDevice(deviceOf(owner), asker);
+  return sameDevice(shells.deviceFor(id), asker);
 }
 
 function refuseIfAccessEnded(ctx: AnnexRouteContext): boolean {
@@ -4720,7 +4319,7 @@ async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegExpMatch
   const agentId = decodeURIComponent(match[1]);
   if (await refusedAsDispatcherHelper(ctx.res, agentId, null, ctx)) return;
   if (refuseIfAccessEnded(ctx)) return;
-  const isControllerShell = shellOwners.has(agentId) || detachedShells.has(agentId);
+  const isControllerShell = shells.has(agentId);
   const startIncarnation = ctx.principal ? pairingIncarnationNow(ctx.principal.fingerprint) : '';
   const readable = terminalReadableBy(agentId, ctx.principal);
   // Someone else's shell is answered exactly as an id with no terminal: no screen, no sign it exists.
@@ -4729,7 +4328,7 @@ async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegExpMatch
     : await Promise.resolve(ptyManager.unknownBufferSnapshot());
   if (refuseIfAccessEnded(ctx)) return;
   // A retired pairing's screen stays private even if its shell claim ended during the read.
-  if (readable && (isControllerShell || shellOwners.has(agentId) || detachedShells.has(agentId))
+  if (readable && (isControllerShell || shells.has(agentId))
     && (!ctx.principal || pairingIncarnationNow(ctx.principal.fingerprint) !== startIncarnation || !terminalReadableBy(agentId, ctx.principal))) {
     snapshot = ptyManager.unknownBufferSnapshot();
   }
@@ -6838,7 +6437,7 @@ async function handleMobilePairingDeleteRoute(ctx: AnnexRouteContext): Promise<v
       if (witness.mode === 'session' && annexPeers.getPeer(fingerprint)) return;
       if (findPairedPeer(fingerprint)) throw new Error('pairing_changed');
       awaitingFirstConnection.delete(fingerprint); loggedRefusals.delete(fingerprint);
-      forgetReviewedBy(fingerprint); endShellsOfPeer(fingerprint);
+      forgetReviewedBy(fingerprint); shells.endForDevice(fingerprint);
       if (findPairedPeer(fingerprint)) throw new Error('pairing_changed');
       // Its voice calls end now, with the pairing, not at the next admission recheck.
       voiceDeviceEnded(fingerprint);
@@ -8544,11 +8143,11 @@ async function handleTerminalFileDropRoute(ctx: AnnexRouteContext, match: RegExp
     if (begin) {
       if (Object.keys(raw).some(k => !['version', 'connection', 'files'].includes(k)) || !id || id.length > 256 || id.includes('\0')) throw new TerminalDropError('terminal_drop_invalid');
       const scope = privateStreamScopes.capture(raw.connection, streamScopeOwner(principal.fingerprint, principal.pin, principal.via));
-      const ptyIdentity = ptyManager.processIdentity(id), shellOwner = shellOwners.get(id), shellClaim = shellReservations.get(id), registration = agentRegistry.get(id), nonce = registration?.nonce;
+      const ptyIdentity = ptyManager.processIdentity(id), shellOwner = shells.owners.get(id), shellClaim = shells.claimOf(id), registration = agentRegistry.get(id), nonce = registration?.nonce;
       const targetCurrent = () => {
         paired(); scope.current();
-        if (!ptyIdentity || ptyManager.processIdentity(id) !== ptyIdentity || ptyManager.isStopping(id) || detachedShells.has(id) || !terminalReadableBy(id, principal)
-          || shellOwners.get(id) !== shellOwner || shellReservations.get(id) !== shellClaim || shellOwner && shellOwner !== scope.socket
+        if (!ptyIdentity || ptyManager.processIdentity(id) !== ptyIdentity || ptyManager.isStopping(id) || shells.detached.has(id) || !terminalReadableBy(id, principal)
+          || shells.owners.get(id) !== shellOwner || shells.claimOf(id) !== shellClaim || shellOwner && shellOwner !== scope.socket
           || agentRegistry.get(id) !== registration || registration?.nonce !== nonce) throw new TerminalDropError('terminal_drop_target_retired');
       };
       targetCurrent();
@@ -9459,7 +9058,7 @@ function writePacedPtyInput(ws: WebSocket, frame: PtyInputFrame): void {
       ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
       return;
     }
-    if (isOtherControllersShell(ws, frame.agentId)) {
+    if (shells.isAnothers(ws, frame.agentId)) {
       sendPtyError(ws, 'pty:input', 'session_not_found', { agentId: frame.agentId });
       return;
     }
@@ -9657,7 +9256,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
         sendPtyError(ws, 'pty:input', 'pty:input data exceeds 64KB limit', { agentId });
         break;
       }
-      if (isOtherControllersShell(ws, agentId)) {
+      if (shells.isAnothers(ws, agentId)) {
         sendPtyError(ws, 'pty:input', 'session_not_found', { agentId });
         break;
       }
@@ -9671,7 +9270,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
       const cols = payload.cols as number;
       const rows = payload.rows as number;
       if (!agentId || typeof cols !== 'number' || typeof rows !== 'number') break;
-      if (isOtherControllersShell(ws, agentId)) {
+      if (shells.isAnothers(ws, agentId)) {
         sendPtyError(ws, 'pty:resize', 'session_not_found', { agentId });
         break;
       }
@@ -9695,7 +9294,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
         break;
       }
       // Pasting writes into the PTY: another controller's shell is private, as for pty:input (#3613).
-      if (isOtherControllersShell(ws, agentId)) {
+      if (shells.isAnothers(ws, agentId)) {
         sendPtyError(ws, 'clipboard:image', 'session_not_found', { agentId });
         break;
       }
@@ -9718,9 +9317,9 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
     }
 
     case 'pty:reattach-shell': {
-      withLifecycleSlot(ws, 'pty:reattach-shell', () => handleReattachShellWs(ws, payload).catch((err) => {
+      withLifecycleSlot(ws, 'pty:reattach-shell', () => shells.reattach(ws, payload).catch((err) => {
         logFailure('core:annex', 'pty:reattach-shell failed', err, {}, 'error');
-        sendReattachError(ws, 'internal_error', typeof payload.sessionId === 'string' ? payload.sessionId : undefined);
+        shells.refuseReattach(ws, 'internal_error', typeof payload.sessionId === 'string' ? payload.sessionId : undefined);
       }), { code: 'busy', ...(typeof payload.sessionId === 'string' && { sessionId: payload.sessionId }) });
       break;
     }
@@ -9861,7 +9460,7 @@ async function stopAgentForAnnex(agentId: string, projectPath: string, orchestra
 async function handleKillAgentWs(ws: WebSocket, agentId: string): Promise<void> {
   // Another controller's shell is private: it can't be stopped from here, as it can't be typed into (#3613),
   // and it's answered after the same lookup, exactly as an unknown id, so the answer doesn't say it exists (#3843).
-  const foreign = isOtherControllersShell(ws, agentId);
+  const foreign = shells.isAnothers(ws, agentId);
   try {
     const info = await findAgentAcrossProjects(agentId);
     // Quick agents have no durable config; their running registration carries
@@ -9871,7 +9470,7 @@ async function handleKillAgentWs(ws: WebSocket, agentId: string): Promise<void> 
     const projectPath = foreign ? undefined : info?.project.path || registration?.projectPath || shellCwd;
     if (!projectPath) return sendWsError(ws, 'agent_not_found');
     // The lookup awaited: the controller may have lost its access, or the shell another controller's, meanwhile.
-    if (!controlStillAllowed(ws) || isOtherControllersShell(ws, agentId)) return sendWsError(ws, 'authorization_revoked');
+    if (!controlStillAllowed(ws) || shells.isAnothers(ws, agentId)) return sendWsError(ws, 'authorization_revoked');
     // Checked again inside the stop, after its own awaits and just before it acts (#3613).
     await stopAgentForAnnex(agentId, projectPath, registration?.orchestrator || info?.config.orchestrator, shellCwd !== undefined, controlFence(ws));
     safeSend(ws, JSON.stringify({ type: 'agent:kill:ack', payload: { agentId } }));
@@ -10256,7 +9855,7 @@ function startServer(strict = false): Promise<void> {
         meta: { code },
       });
       reportClientCounts();
-      detachShellsFor(ws, code);
+      shells.disconnected(ws, code === PEER_REVOKED_CLOSE_CODE);
       if (!parkedSockets.has(ws)) releaseSocketLock(ws);
     });
 
@@ -10298,13 +9897,7 @@ function startServer(strict = false): Promise<void> {
 
   eventSubscriptions.push(annexEventBus.onPtyData((agentId, data, outputSeq) => {
     // A controller's shell is private: only it reads the output, and replay keeps none (#2476).
-    // A detached shell's output stays in its PTY buffer for the reattach snapshot (#3843).
-    if (detachedShells.has(agentId)) return;
-    const shellOwner = shellOwners.get(agentId);
-    if (shellOwner) {
-      publishOwnedShellOutput(shellOwner, agentId, { data, outputSeq });
-      return;
-    }
+    if (shells.publish(agentId, { data, outputSeq })) return;
     // `outputSeq` lets a controller stitch this onto a /buffer snapshot (#2324).
     broadcastAndBuffer('pty:data', { agentId, data, ...(outputSeq !== undefined && { outputSeq }) });
   }));
@@ -10335,7 +9928,7 @@ function startServer(strict = false): Promise<void> {
   }));
 
   eventSubscriptions.push(annexEventBus.onPtyExit((agentId, exitCode) => {
-    if (endShellClaim(agentId, exitCode)) return;
+    if (shells.exited(agentId, exitCode)) return;
     detailedStatusCache.delete(agentId);
     permissionQueue.clearForAgent(agentId);
     eventReplay.clearForAgent(agentId);
@@ -10753,11 +10346,7 @@ export function stop(): void {
   annexEventBus.setActive(false);
 
   // Controllers' shells end with their connections, which end here, and none waits detached (#3843).
-  for (const sessionId of [...detachedShells.keys()]) endDetachedShell(sessionId);
-  shellTombstones.clear();
-  for (const sessionId of [...shellOwners.keys()]) {
-    endOwnedShell(sessionId);
-  }
+  shells.endAll();
 
   // Close all WebSocket clients
   if (wss) {
@@ -11357,7 +10946,7 @@ export function disconnectPeer(fingerprint: string): void {
     devicesChanged();
   }
   // Cut from the desktop on purpose: its shells end rather than wait for it (#3843).
-  endShellsOfPeer(fingerprint);
+  shells.endForDevice(fingerprint);
   closePeerSockets(fingerprint, 1000, 'disconnected_by_satellite');
   networkChannel.closeFor(fingerprint, 'in');
 }
@@ -11368,7 +10957,7 @@ export const PEER_REVOKED_CLOSE_CODE = 4401;
 /** Ends the voice calls, shells and connections of a device no longer paired. */
 function cutOffPeer(fingerprint: string): void {
   voiceDeviceEnded(fingerprint);
-  endShellsOfPeer(fingerprint);
+  shells.endForDevice(fingerprint);
   closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
   networkChannel.closeFor(fingerprint);
 }
@@ -11410,7 +10999,7 @@ export function endConnectionsOfEndedPairing(fingerprint: string, incarnation: s
     if (!incarnation) return;
     annexControl.closeFor(fingerprint, 'in', true);
     voiceDeviceEnded(fingerprint);
-    endShellsOfPeer(fingerprint, incarnation);
+    shells.endForDevice(fingerprint, incarnation);
     closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true, incarnation);
     return;
   }
@@ -11433,7 +11022,7 @@ export function closeSocketsUnlessController(fingerprint: string): void {
   if (annexPeers.controlsThisMachine(peer) && peer!.tlsCertificateFingerprint) return;
   awaitingFirstConnection.delete(fingerprint);
   voiceDeviceEnded(fingerprint);
-  endShellsOfPeer(fingerprint);
+  shells.endForDevice(fingerprint);
   closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
 }
 
@@ -11526,11 +11115,11 @@ export const _testing = {
   },
   socketStillPaired,
   subscribeReverse,
-  shellOwners,
-  detachedShells,
-  shellTombstones,
-  addShellTombstone,
-  endUnauthorizedDetachedShells,
+  shellOwners: shells.owners,
+  detachedShells: shells.detached,
+  shellTombstones: shells.tombstones,
+  addShellTombstone: shells.addTombstone.bind(shells),
+  endUnauthorizedDetachedShells: () => shells.endUnauthorized(),
   sameDevice,
   MAX_SHELL_TOMBSTONES_PER_DEVICE,
   SHELL_REATTACH_GRACE_MS,
