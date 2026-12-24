@@ -2027,7 +2027,7 @@ export interface WorktreeStatus {
   worktreeMissing?: boolean;
 }
 
-/** Settings' Clear all for disposed helpers (#3186): rows already gone count as neither. */
+/** What removing many disposed helpers for a paired computer did (#4666): rows already gone count as neither. */
 export interface RemoveDisposedManyResult {
   removed: number;
   failed: Array<{ agentId: string; message: string }>;

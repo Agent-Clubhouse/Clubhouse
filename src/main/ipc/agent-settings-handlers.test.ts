@@ -160,6 +160,10 @@ describe('agent-settings-handlers', () => {
     vi.mocked(agentConfig.peekDurableConfigs).mockResolvedValue([agent, { ...agent, id: 'a3' }] as never);
     await expect(read(folder, '/project')).rejects.toThrow('shared by agents');
     expect(agentSettings.readMcpConfig).toHaveBeenCalledTimes(2);
+    // A deleted helper has no folder of its own any more, and shares none.
+    vi.mocked(agentConfig.peekDurableConfigs).mockResolvedValue([{ id: 'a2' }, { id: 'gone', disposedAt: '2026-12-20T00:00:00.000Z' }] as never);
+    await read('/project', '/project');
+    expect(agentSettings.readMcpConfig).toHaveBeenCalledTimes(3);
   });
 
   it('forwards remote READ_MCP_CONFIG and GET_PROJECT_CONFIG_BREAKDOWN to the paired host (#4667)', async () => {

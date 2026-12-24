@@ -73,7 +73,7 @@ async function prepare(caller: string, values: unknown[]): Promise<PlanItem[]> {
       const project = matches[0];
       const agents = await agentConfig.peekDurableConfigs(project.path);
       const byId = agents.filter((a) => a.id === review.requestedAgent);
-      const found = byId.length ? byId : agents.filter((a) => a.name.toLowerCase() === review.requestedAgent.toLowerCase());
+      const found = byId.length ? byId : agents.filter((a) => !isDisposedAgent(a) && a.name.toLowerCase() === review.requestedAgent.toLowerCase());
       if (found.length !== 1) throw new Error('The agent must resolve to exactly one agent in that project.');
       const target = await snapshot(caller, project.path, found[0]);
       review.target = target.review;

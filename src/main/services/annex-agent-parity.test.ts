@@ -73,7 +73,6 @@ function makeDeps(overrides: Partial<AnnexAgentParityDeps> = {}): AnnexAgentPari
           ? makeConfig({ id: 'h_live', name: 'live-helper' })
           : null),
     deleteUnregister: vi.fn(async (): Promise<DeleteResult> => ({ ok: true, message: 'Removed from agents list' })),
-    removeDisposedHelpersOf: vi.fn(async () => 0),
     isDispatcherAgent: vi.fn((projectPath: string, agentId: string) => projectPath === DISPATCHER_PROJECT.path || agentId === 'dispatcher'),
     turnOffOrchestration: vi.fn(async (): Promise<TurnOffOrchestrationResult> => ({
       ok: true,
@@ -295,14 +294,13 @@ describe('annex-agent-parity host read handlers (#4666)', () => {
 });
 
 describe('annex-agent-parity host write handlers (#4666)', () => {
-  it('removes a disposed helper and cleans up its disposed children, refusing a live agent', async () => {
+  it('removes a disposed helper, refusing a live agent', async () => {
     const deps = makeDeps();
     const host = createAnnexAgentParityHost(deps);
 
     const okRes = await host.removeDisposed('proj_a', 'h_disposed', {}, () => true);
     expect(okRes).toEqual({ status: 200, body: { ok: true, message: 'Removed from agents list' } });
     expect(deps.deleteUnregister).toHaveBeenCalledWith(PROJECT_A.path, 'h_disposed');
-    expect(deps.removeDisposedHelpersOf).toHaveBeenCalledWith(PROJECT_A.path, 'h_disposed');
     expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
 
     const liveRes = await host.removeDisposed('proj_a', 'h_live', {}, () => true);
@@ -588,7 +586,7 @@ const AGENT_ROUTES: Array<[string, string[], Ask]> = [
   ['readDeleteHelpersPreview', ['listProjects', 'resolveHelpersForDelete'], (h, ok, p = 'proj_a', a = 'orch_1') => h.readDeleteHelpersPreview(p, a, new URLSearchParams('choice=keep'), ok)],
   ['readHelperAccess', ['listProjects', 'resolveHelperLaunchSettings'], (h, ok, p = 'proj_a', a = 'orch_1') => h.readHelperAccess(p, a, NO_QUERY, ok)],
   ['readAgentGrants', ['listProjects', 'readAgentGrants'], (h, ok, p = 'proj_a', a = 'orch_1') => h.readAgentGrants(p, a, ok)],
-  ['removeDisposed', ['listProjects', 'getDurableConfig', 'deleteUnregister', 'removeDisposedHelpersOf', 'broadcastSnapshotRefresh'], (h, ok, p = 'proj_a', a = 'h_disposed') => h.removeDisposed(p, a, {}, ok)],
+  ['removeDisposed', ['listProjects', 'getDurableConfig', 'deleteUnregister', 'broadcastSnapshotRefresh'], (h, ok, p = 'proj_a', a = 'h_disposed') => h.removeDisposed(p, a, {}, ok)],
   ['turnOffOrchestration', ['listProjects', 'turnOffOrchestration', 'broadcastSnapshotRefresh'], (h, ok, p = 'proj_a', a = 'orch_1') => h.turnOffOrchestration(p, a, { choice: 'keep' }, ok)],
   ['updateSessionName', ['listProjects', 'updateSessionName'], (h, ok, p = 'proj_a', a = 'orch_1') => h.updateSessionName(a, 'sess_1', { projectId: p, friendlyName: 'Mine' }, ok)],
   ['setAgentGrant', ['listProjects', 'setAgentGrant'], (h, ok, p = 'proj_a', a = 'orch_1') => h.setAgentGrant(p, a, { action: 'agent.read', target: '*', mode: 'allow' }, ok)],
@@ -600,13 +598,12 @@ const ALL_ROUTES: typeof AGENT_ROUTES = [
   ['readBackupInfo', ['listProjects', 'getBackupInfo'], (h, ok, p = 'proj_a') => h.readBackupInfo(p, ok)],
   ['restoreFromBackup', ['listProjects', 'restoreFromBackup', 'broadcastSnapshotRefresh'], (h, ok, p = 'proj_a') => h.restoreFromBackup(p, {}, ok)],
   ['readGrantTools', ['grantToolMap'], (h, ok) => h.readGrantTools(ok)],
-  ['removeDisposedMany', ['listProjects', 'getDurableConfig', 'deleteUnregister', 'removeDisposedHelpersOf', 'listProjects', 'getDurableConfig', 'broadcastSnapshotRefresh'],
+  ['removeDisposedMany', ['listProjects', 'getDurableConfig', 'deleteUnregister', 'listProjects', 'getDurableConfig', 'broadcastSnapshotRefresh'],
     (h, ok) => h.removeDisposedMany({ entries: [{ projectId: 'proj_a', agentId: 'h_disposed' }, { projectId: 'proj_a', agentId: 'h_live' }] }, ok)],
 ];
 /** A change that has begun is finished, and shown to everyone, whoever is still paired. */
 const FINISHES: Record<string, string[]> = {
-  deleteUnregister: ['removeDisposedHelpersOf', 'broadcastSnapshotRefresh'],
-  removeDisposedHelpersOf: ['broadcastSnapshotRefresh'],
+  deleteUnregister: ['broadcastSnapshotRefresh'],
   turnOffOrchestration: ['broadcastSnapshotRefresh'],
   restoreFromBackup: ['broadcastSnapshotRefresh'],
 };
@@ -641,7 +638,7 @@ describe('annex-agent-parity: access that ends halfway', () => {
       let paired = true;
       const { host, asked } = tracedDeps((count) => { if (count === last) paired = false; });
       expect(await ask(host, () => paired)).toEqual(REVOKED);
-      const removedEarlier = services.slice(0, last).includes('removeDisposedHelpersOf') && services[last - 1] !== 'broadcastSnapshotRefresh';
+      const removedEarlier = services.slice(0, last).includes('deleteUnregister') && services[last - 1] !== 'broadcastSnapshotRefresh';
       const finishes = removedEarlier ? ['broadcastSnapshotRefresh'] : FINISHES[services[last - 1]] ?? [];
       expect(asked).toEqual([...services.slice(0, last), ...finishes]);
     }
@@ -722,7 +719,6 @@ describe('annex-agent-parity: removals that do not go through', () => {
     expect(await host.removeDisposedMany({ entries: [{ projectId: 'proj_a', agentId: 'h_disposed' }] }, () => true)).toEqual({
       status: 200, body: { removed: 0, failed: [{ agentId: 'h_disposed', message: 'Settings are being saved' }] },
     });
-    expect(deps.removeDisposedHelpersOf).not.toHaveBeenCalled();
     expect(deps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
   });
 
@@ -732,14 +728,6 @@ describe('annex-agent-parity: removals that do not go through', () => {
     const entry = { projectId: 'proj_a', agentId: 'h_disposed' };
     await expect(createAnnexAgentParityHost(deps).removeDisposedMany({ entries: [entry, entry] }, () => true)).rejects.toThrow('disk full');
     expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
-  });
-
-  it('shows a removal whose own deleted helpers could not be cleaned up', async () => {
-    const deps = makeDeps({ removeDisposedHelpersOf: vi.fn(async () => { throw new Error('disk full'); }) });
-    const host = createAnnexAgentParityHost(deps);
-    await expect(host.removeDisposed('proj_a', 'h_disposed', {}, () => true)).rejects.toThrow('disk full');
-    await expect(host.removeDisposedMany({ entries: [{ projectId: 'proj_a', agentId: 'h_disposed' }] }, () => true)).rejects.toThrow('disk full');
-    expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(2);
   });
 
   it('says nothing changed when turning off orchestration was cancelled or refused', async () => {

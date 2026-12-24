@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { stat } from 'node:fs/promises';
+import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import * as projectStore from '../../project-store';
 import { listDurable, isSameProject } from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
@@ -18,7 +19,7 @@ export async function previewCloseProject(projectId: string) {
   const project = (await projectStore.peekProjectsChecked({ strict: true })).projects.find(p => p.id === projectId);
   if (!project) throw new Error('Project is not registered.');
   const folderExists = await stat(project.path).then(s => s.isDirectory(), () => false);
-  const durable = folderExists ? await listDurable(project.path) : [];
+  const durable = folderExists ? (await listDurable(project.path)).filter(a => !isDisposedAgent(a)) : [];
   const registrations = [...agentRegistry.getAllRegistrations()];
   const sameProject = await Promise.all(registrations.map(([, registration]) => isSameProject(registration.projectPath, project.path)));
   const running = registrations.filter((_, index) => sameProject[index]);

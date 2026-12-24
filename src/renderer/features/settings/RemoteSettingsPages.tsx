@@ -444,13 +444,6 @@ export function RemoteHelpersPage({ satelliteId, fingerprint, hostName }: Remote
       <RemoteHelpersSettingsView key={fingerprint} host={fingerprint} label={hostName} onDirty={() => {}} />
       <div className="px-10 pb-20 max-w-[720px] -mt-12">
         <RemoteHelperRequests satelliteId={satelliteId} />
-        <SettingsSection title="Deleted helpers without an orchestrator">
-          <SettingsField
-            label="Deleted helpers"
-            help={remoteControlReason('app.helpers.orphaned-helpers', hostName)}
-            disabled
-          />
-        </SettingsSection>
       </div>
     </div>
   );

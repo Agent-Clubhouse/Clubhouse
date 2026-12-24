@@ -56,6 +56,11 @@ it('preview and close preserve folder bytes, agents and settings through re-add'
   expect(restored.displayName).toBe('Keep me'); expect(restored.color).toBe('#123456');
   expect((await previewCloseProject(restored.id)).agents).toHaveLength(1);
 });
+it('leaves deleted helpers out of the preview', async () => {
+  const project = await fixture();
+  fs.writeFileSync(path.join(project.path, '.clubhouse', 'agents.json'), JSON.stringify([...state.agents, { id: 'gone', name: 'Gone', disposedAt: '2026-12-20T00:00:00.000Z' }]));
+  expect((await previewCloseProject(project.id)).agents.map(a => a.id)).toEqual(['sleeping']);
+});
 it('refuses running agents even with force', async () => {
   const project = await fixture(); state.running.set('sleeping', { projectPath: project.path });
   expect(await call(project.id, true)).toMatchObject({ reason: 'agents_awake', awakeAgents: [{ id: 'sleeping', name: 'Sleeping' }], offer: { tool: 'sleep_agent', via: 'call_wire_tool' } });
