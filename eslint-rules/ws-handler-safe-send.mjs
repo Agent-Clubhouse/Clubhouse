@@ -20,6 +20,7 @@ export const wsHandlerSafeSend = {
     type: 'problem',
     schema: [],
     messages: {
+      hiddenEntry: `Write each ${TABLE} entry here as a function whose first parameter is ws, so its sends can be checked.`,
       rawSend: `${HANDLER} and ${TABLE} must send through safeSend(ws, …), which skips a socket that is no longer open.`,
       missingHandler: `No top-level {{ name }} here, so the raw-send check covers nothing. Point this rule at the handler.`,
       noSafeSend: `${HANDLER} makes no safeSend(ws, …) call, so the raw-send check no longer covers its replies. Update this rule with the handler.`,
@@ -45,6 +46,13 @@ export const wsHandlerSafeSend = {
         if (node.id.name !== TABLE || unwrap(node.init)?.type !== 'ObjectExpression' || !atTopLevel(node.parent)) return;
         table = node;
         inside = true;
+        // A function from elsewhere, or a socket under another name, would send without being seen.
+        for (const entry of unwrap(node.init).properties) {
+          const run = unwrap(entry.value);
+          if (!['ArrowFunctionExpression', 'FunctionExpression'].includes(run?.type) || run.params[0]?.name !== 'ws') {
+            context.report({ node: entry, messageId: 'hiddenEntry' });
+          }
+        }
       },
       'VariableDeclarator:exit'(node) {
         if (node === table) inside = false;

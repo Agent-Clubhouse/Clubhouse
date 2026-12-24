@@ -51,6 +51,19 @@ describe('ws-handler-safe-send', () => {
   });
 
   it.each([
+    'const controlMessages = { close: closeShell };',
+    'const controlMessages = { close: (socket: WebSocket) => { socket.send("x"); } };',
+    'const controlMessages = { close: () => {} };',
+    'const controlMessages = { ...others };',
+  ])('refuses an entry whose sends it could not see (%s)', table => {
+    expect(lint(handler('').replace(TABLE, table))).toEqual(['hiddenEntry']);
+  });
+
+  it('checks an entry written as a method', () => {
+    expect(lint(handler('').replace(TABLE, 'const controlMessages = { close(ws: WebSocket) { ws.send("x"); } };'))).toEqual(['rawSend']);
+  });
+
+  it.each([
     ['gone', ''],
     ['not an object here', 'const controlMessages = loadMessages();'],
     ['inside a function', `function outer() { ${TABLE} }`],

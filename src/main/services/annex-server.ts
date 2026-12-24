@@ -7570,7 +7570,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
   const authType = wsAuthTypes.get(ws);
   const isMtls = authType === 'mtls';
 
-  const control = typeof type === 'string' && Object.hasOwn(controlMessages, type) ? controlMessages[type] : undefined;
+  const control = typeof type === 'string' && Object.prototype.hasOwnProperty.call(controlMessages, type) ? controlMessages[type] : undefined;
   if (!isMtls && control) {
     recordControlDenied('ws');
     sendWsError(ws, 'Control messages require mTLS authentication');
