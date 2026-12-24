@@ -207,6 +207,16 @@ describe('PtyAgentRuntime', () => {
     expect(pty.kill).toHaveBeenCalledWith('a1');
   });
 
+  it.each(['voice', 'annex', 'mcp', 'system'] as const)('types nothing from %s while the CLI shows its own prompt', async (source) => {
+    terminalPromptState.hookTimedOut('a1');
+    try {
+      await expect(rt.sendMessage('yes', { source })).rejects.toMatchObject({ code: 'agent_waiting_for_answer' });
+      expect(pty.write).not.toHaveBeenCalled();
+    } finally { terminalPromptState.clear('a1'); }
+    await rt.sendMessage('yes', { source });
+    expect(pty.write).toHaveBeenCalledWith('a1', 'yes');
+  });
+
   it.each(['y', 'n'])('leaves an inert Antigravity terminal approval pending until local input %s', async (answer) => {
     registry.provider = 'antigravity-cli';
     pty.getBuffer.mockReturnValueOnce('Inert approval: Allow? [y/n]');
