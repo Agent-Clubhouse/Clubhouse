@@ -693,7 +693,8 @@ export async function checkout(dirPath: string, branchName: string): Promise<Git
 
 /** One index change that stages a session config file's own content without what Clubhouse generated in it. */
 type SessionConfigStageStep =
-  | { kind: 'add' | 'remove'; path: string }
+  | { kind: 'add'; path: string }
+  | { kind: 'remove'; path: string }
   | { kind: 'head'; path: string; mode: string; oid: string }
   | { kind: 'content'; path: string; mode: string; content: string };
 

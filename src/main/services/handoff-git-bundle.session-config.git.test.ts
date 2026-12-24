@@ -64,7 +64,7 @@ describe('a bundle and the session config in its history', () => {
     expect(files).toEqual(['files', 'manifest.json']);
     expect(git('rev-parse', 'HEAD')).toBe(head);
     expect(git('status', '--porcelain')).toBe('');
-  }, 30_000);
+  }, 30_000); // real git commands
 
   it('refuses it on a merged side branch whose changes the merge no longer shows', async () => {
     const main = git('symbolic-ref', '--short', 'HEAD');
@@ -72,7 +72,7 @@ describe('a bundle and the session config in its history', () => {
     git('checkout', '-q', main); fs.writeFileSync(path.join(repo, 'more.txt'), 'more'); commit('More');
     git('merge', '-q', '--no-ff', '-m', 'Merge', 'side');
     expect((await bundle()).error).toMatchObject({ code: 'unsafe_entry', file: '.mcp.json' });
-  }, 30_000);
+  }, 30_000); // real git commands
 
   it('names the commit that added it, not the merge that brought it in', async () => {
     const main = git('symbolic-ref', '--short', 'HEAD');
@@ -81,7 +81,7 @@ describe('a bundle and the session config in its history', () => {
     git('checkout', '-q', main); fs.writeFileSync(path.join(repo, 'more.txt'), 'more'); commit('More');
     git('merge', '-q', '--no-ff', '-m', 'Merge', 'side');
     expect((await bundle()).error!.instruction).toContain(`Commit ${added.slice(0, 10)}`);
-  }, 30_000);
+  }, 30_000); // real git commands
 
   it('sends history that holds only the user’s own entries', async () => {
     write(json({ mine: MINE })); commit('Mine');
@@ -90,14 +90,14 @@ describe('a bundle and the session config in its history', () => {
     const clone = path.join(root, 'receiver.git');
     execFileSync('git', ['clone', '-q', '--bare', path.join(result!.root, 'bundle.bin'), clone]);
     expect(JSON.parse(execFileSync('git', ['show', 'HEAD:.mcp.json'], { cwd: clone, encoding: 'utf-8' }))).toEqual({ mcpServers: { mine: MINE } });
-  }, 30_000);
+  }, 30_000); // real git commands
 
   it.skipIf(process.platform === 'win32')('sends a link the user committed at a config path', async () => {
     fs.writeFileSync(path.join(repo, 'shared.json'), json({ mine: MINE })); fs.symlinkSync('shared.json', path.join(repo, '.mcp.json')); commit('Link');
     const { result, error } = await bundle();
     expect(error).toBeUndefined();
     expect(result!.manifest.bundle).toBeDefined();
-  }, 30_000);
+  }, 30_000); // real git commands
 
   it('doesn’t hold back commits origin already has, but still checks the ones after them', async () => {
     passThrough(json({ clubhouse: GENERATED }));
@@ -106,5 +106,5 @@ describe('a bundle and the session config in its history', () => {
     expect((await bundle()).error).toBeUndefined();
     passThrough(json({ mine: MINE, clubhouse: GENERATED }));
     expect((await bundle()).error).toMatchObject({ code: 'unsafe_entry', file: '.mcp.json' });
-  }, 30_000);
+  }, 30_000); // real git commands
 });
