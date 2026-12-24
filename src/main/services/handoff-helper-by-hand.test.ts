@@ -12,6 +12,8 @@ vi.mock('./managed-agents/agents', () => ({ prepareManagedAgentCreation: state.p
 vi.mock('./managed-agents', () => ({ managedAgents: () => ({ defaultHelperTemplateId: async () => state.template }) }));
 vi.mock('./asset-catalog/store', () => ({ withDispatcherCatalogWrites: (_id: string, work: () => unknown) => work() }));
 vi.mock('./clubhouse-mcp/dispatcher-bootstrap', () => ({ createDispatcherManagedAgent: state.bootstrap }));
+// Its limits are covered with the real function in handoff-helper-by-hand-grants.test.ts.
+vi.mock('./clubhouse-mcp/grant-check', () => ({ capToHeld: (_held: unknown, _evidence: unknown, grants: unknown) => grants, connectionReadEvidence: vi.fn() }));
 vi.mock('./handoff-host', () => ({ localHandoffAgent: (agentId: string) => ({ agentId, machine: 'local' }) }));
 import { createReceivingHelperByHand } from './handoff-helper-by-hand';
 const project = { id: 'p', path: '/p', name: 'Project' };

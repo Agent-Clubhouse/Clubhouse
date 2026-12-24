@@ -135,7 +135,7 @@ import {
 } from '../../orchestrator-connections';
 import { initGroupProjectLifecycle, _resetLifecycleForTesting } from '../../group-project-lifecycle';
 import { registerConnectionTools, GROUP_PROJECT_CREATOR_KEY } from './connection-tools';
-import { getConnectionDirection, removeConnectionDirections, setConnectionLink, setConnectionTools } from '../../connection-grants-store';
+import { getConnectionDirection, putConnectionDirection, removeConnectionDirections, setConnectionLink, setConnectionTools } from '../../connection-grants-store';
 import { getAgentGrantChanges, updateAgentGrantChanges } from '../../agent-grants-store';
 import { applyTemplateGrants, carriedAgentGrants, resetAgentGrants, setAgentGrant } from '../../agent-grants-service';
 import { resetAllSettingsStoresForTests } from '../../settings-store';
@@ -533,6 +533,78 @@ describe('ordinary agents with connection.manage (#3336)', () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  describe('may_change for a connection with another computer', () => {
+    const self = Array(16).fill('aa').join(':');
+    const far = Array(16).fill('bb').join(':');
+    const ref = `remote@${far}`;
+    const remote = { agentId: 'remote', machineId: far };
+    const lead = { agentId: 'durable_lead' };
+
+    beforeEach(async () => {
+      vi.spyOn(annexIdentity, 'getIdentity').mockReturnValue({ fingerprint: self } as ReturnType<typeof annexIdentity.getIdentity>);
+      vi.spyOn(annexCalls, 'isNetworkComputer').mockReturnValue(true);
+      vi.spyOn(annexCalls, 'syncDirectionsOutcome').mockResolvedValue('synced');
+      await grantConnections();
+      expect((await call('connect_agents', { from: 'lead', to: ref, twoWay: true, allow: ['send_message'] })).isError).toBe(false);
+      bindingManager.bind('durable_lead', { targetId: ref, targetKind: 'agent', label: 'Remote' });
+    });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    /** may_change of one direction, listed by the caller's own id and by the remote agent's address. */
+    async function mayChange(from: object, to: object): Promise<boolean[]> {
+      const out: boolean[] = [];
+      for (const args of [{}, { agent: ref }]) {
+        const listed = JSON.parse((await call('list_connections', args)).text) as { connections: Array<{ from: object; to: object; may_change: boolean }> };
+        const row = listed.connections.filter((c) => JSON.stringify([c.from, c.to]) === JSON.stringify([from, to]));
+        expect(row).toHaveLength(1);
+        out.push(row[0].may_change);
+      }
+      return out;
+    }
+    const change = async (from: string, to: string) => !(await call('set_connection_tools', { from, to, allow: ['send_file'] })).isError;
+
+    it('is true both ways it is listed when the change goes through', async () => {
+      expect(await mayChange(lead, remote)).toEqual([true, true]);
+      expect(await change('lead', ref)).toBe(true);
+    });
+
+    it('is false when another source also joins the pair', async () => {
+      registerPersistedBindingSource({ id: 'canvas-wires', collect: async () => [{ agentId: 'durable_lead', targetId: ref, targetKind: 'agent', label: 'Remote' }] });
+      await rebuildPersistedBindings();
+      expect(await mayChange(lead, remote)).toEqual([false, false]);
+      expect(await change('lead', ref)).toBe(false);
+    });
+
+    it('is false while a source can\'t be read, and both lists name that source', async () => {
+      registerPersistedBindingSource({ id: 'canvas-wires', collect: async () => { throw new Error('unreadable'); } });
+      expect(await mayChange(lead, remote)).toEqual([false, false]);
+      for (const args of [{}, { agent: ref }]) expect(JSON.parse((await call('list_connections', args)).text).unreadable).toEqual(['canvas-wires']);
+      expect(await change('lead', ref)).toBe(false);
+    });
+
+    it('is false for a computer that left the network', async () => {
+      vi.mocked(annexCalls.isNetworkComputer).mockReturnValue(false);
+      const listed = JSON.parse((await call('list_connections', {})).text);
+      expect(listed.connections.map((c: { may_change: boolean }) => c.may_change)).toEqual([false, false]);
+      expect(await change('lead', ref)).toBe(false);
+    });
+
+    it('follows the sending computer\'s own check for an incoming direction', async () => {
+      expect(await mayChange(remote, lead)).toEqual([false, false]);
+      expect(await change(ref, 'lead')).toBe(false);
+      await putConnectionDirection({ ...getConnectionDirection(remote, lead)!, agentToolsProtected: false });
+      expect(await mayChange(remote, lead)).toEqual([true, true]);
+      expect(await change(ref, 'lead')).toBe(true);
+    });
+
+    it('is false when changing connections asks first', async () => {
+      await updateAgentGrantChanges('durable_lead', () => ({ changes: [
+        { action: 'connection.manage', target: { kind: 'any' }, mode: 'ask' }, { action: 'connection.read', target: { kind: 'any' }, mode: 'allow' },
+      ] }));
+      expect(await mayChange(lead, remote)).toEqual([false, false]);
+    });
   });
 
   it('refuses a direction whose endpoints are both on another computer', async () => {
