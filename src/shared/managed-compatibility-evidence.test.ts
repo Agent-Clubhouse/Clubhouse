@@ -16,6 +16,16 @@ describe('compatibility evidence metadata boundary', () => {
     const value = receipt();
     expect(isManagedCompatibilityReceipt({ ...value, desired: { ...value.desired!, executionPlanDigest: undefined } })).toBe(false);
   });
+  it('accepts the hook review rows a paired beta may still send, and nothing beyond them', () => {
+    const value = receipt();
+    const row = { pluginId: 'plugin', constituentKey: 'hook:0', executionPlanDigest: executionPlanDigest('b'.repeat(64)), state: 'proposed',
+      registration: 'not_registered', lastInvocation: 'never', capability: 'unsupported', reason: 'needs_you_exact_plan', reviewId: 'review-1', expiresAt: 1 };
+    const withHooks = (hooks: unknown[]) => isManagedCompatibilityReceipt({ ...value, desired: { ...value.desired!, hooks } });
+    expect(withHooks([])).toBe(true);
+    expect(withHooks([row])).toBe(true);
+    expect(withHooks([{ ...row, secretSettingId: 'forbidden' }])).toBe(false);
+    expect(withHooks([{ state: 'approved' }])).toBe(false);
+  });
   it('validates every item and the exact budget delta without silently dropping future fields', () => {
     const diff: ManagedPluginCarryOverDiff = { retained: [], destinationChanged: [], newlyBlocked: [], newlyInert: [], removed: [], added: [],
       antigravityBudgetDelta: { before: 23999, after: 24000, delta: 1 } };

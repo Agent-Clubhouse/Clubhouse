@@ -73,7 +73,7 @@ vi.mock('./annex-event-bus', () => ({
   emitHookEvent: (...args: unknown[]) => mockEmitHookEvent(...args),
 }));
 
-import { start, stop, getPort, waitReady, setEnabled, isEnabled, managedHookChannelGeneration, HOOK_SUMMARY_IDLE_MS } from './hook-server';
+import { start, stop, getPort, waitReady, setEnabled, isEnabled, HOOK_SUMMARY_IDLE_MS } from './hook-server';
 
 // The real response is a completion barrier: non-permission processing and
 // refusal happen before handleRequest ends it. No post-response sleep needed.
@@ -180,19 +180,6 @@ describe('hook-server', () => {
     it('leaves other routes as they were', async () => {
       expect((await postToServerWithBody(port, '/other', {})).status).toBe(404);
     });
-  });
-
-  it('tracks registry nonce rotation without a named nonce export or credential exposure', () => {
-    realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: 'first-private-callback' });
-    const before = managedHookChannelGeneration('agent-1');
-    expect(managedHookChannelGeneration('agent-1')).toBe(before);
-    realRegistry.setNonce('agent-1', 'rotated-private-callback');
-    const after = managedHookChannelGeneration('agent-1');
-    expect(after).not.toBe(before);
-    expect(before).not.toContain('first-private-callback');
-    expect(after).not.toContain('rotated-private-callback');
-    realRegistry.untrack('agent-1');
-    expect(managedHookChannelGeneration('agent-1')).not.toBe(after);
   });
 
   describe('start/stop/getPort', () => {

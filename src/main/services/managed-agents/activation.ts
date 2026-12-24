@@ -67,9 +67,6 @@ export async function managedActivationFor(input: {
   const { agent, service, running, materialized, report } = input;
   const configured = agent.managed ? withClubhouseSetup(agent.managed) : null;
   const desired = configured ? await resolveManagedSetup(service, configured, { ...agent, orchestrator: input.effectiveProvider ?? agent.orchestrator }, { projectPath: input.projectPath }) : null;
-  if (desired?.pluginProjection?.hooks?.length && input.projectPath && service.hookStatuses) {
-    desired.pluginProjection = { ...desired.pluginProjection, hooks: await service.hookStatuses(input.projectPath, agent.id) };
-  }
   const fingerprint = desired ? setupFingerprint(agent, desired).fingerprint : null;
   const provider = input.effectiveProvider ?? agent.orchestrator;
   const partsMatch = materialized && fingerprint ? materialized.fingerprint === fingerprint && !materialized.missing && !desired?.missing.length : null;

@@ -3850,6 +3850,13 @@ describe('annex-server', () => {
     expect(res.status).toBe(404);
   });
 
+  it('answers the hook reviews of v0.44.0-beta.1 to beta.3 as an unknown route', async () => {
+    const { port, token } = await startAndPair();
+    const res = await request(port, 'POST', '/api/v1/projects/project/agents/agent/managed-hooks', { version: 1, action: 'status' }, authHeaders(token));
+    expect(res.status).toBe(404);
+    expect(JSON.parse(res.body)).toEqual({ error: 'not_found' });
+  });
+
   describe('authenticated client metadata and reported status (#3961 M2)', () => {
     it('records header fields only after current-pin authentication and sends the server client header', async () => {
       const { port } = await startAndPair();

@@ -3,12 +3,11 @@ import { AGENT_INSTRUCTIONS } from '../../shared/remote-agent-instructions';
 import { AGENT_PERMISSIONS } from '../../shared/remote-agent-permissions';
 import { AGENT_PROVIDER_MCP } from '../../shared/remote-agent-provider-mcp';
 import { AGENT_PROVIDER_SKILLS } from '../../shared/remote-agent-provider-skills';
-import { isRemoteHookRequest, type RemoteHookRequest } from '../../shared/remote-managed-hooks';
 import { isLocalManagedMcpChange } from '../../shared/remote-managed-mcps';
 import { isLocalManagedSkillChange } from '../../shared/remote-managed-payloads';
 import { isManagedPartTarget, isManagedPartChange } from '../../shared/remote-managed-parts';
 import { isTemplateTarget, isTemplateChange } from '../../shared/remote-managed-templates';
-import { isManagedSetupTarget, isManagedSetupChange, type ManagedSetupTarget } from '../../shared/remote-managed-setup';
+import { isManagedSetupTarget, isManagedSetupChange } from '../../shared/remote-managed-setup';
 import { humanRoleWindow, humanWindowScopes } from '../services/human-role-window';
 import { isAgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
 import { isCheckpointTarget, type CheckpointChange } from '../../shared/remote-checkpoint-operation';
@@ -756,13 +755,6 @@ export function registerAnnexClientHandlers(): void {
     otherRead: (action, raw, host, document) => action === 'inventory' && isAgentFileTarget(raw) ? annexClient.requestAgentProviderSkillsInventory(host, raw, document) : undefined,
     read: annexClient.requestAgentProviderSkills, review: annexClient.reviewAgentProviderSkills, submit: annexClient.submitAgentProviderSkills, outcome: annexClient.requestAgentProviderSkillsOutcome,
   }));
-  handleWithEvent(IPC.ANNEX_CLIENT.MANAGED_HOOKS,
-    [stringArg({ maxLength: 256 }), objectArg<ManagedSetupTarget>({ validate: isManagedSetupTarget }), objectArg<RemoteHookRequest>({ validate: isRemoteHookRequest })],
-    async (event, host, target, request) => {
-      const document = instructionDocument(event);
-      const result = await annexClient.requestManagedHooks(host, target, request, document);
-      document.current(); return result;
-    });
   ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_SETUP, reviewedOperationHandler(IPC.ANNEX_CLIENT.MANAGED_SETUP, openDocument, {
     prefix: 'managed_setup', isTarget: isManagedSetupTarget, changeKeys: ['target', 'revision', 'setup', 'readProof'], isChange: withReadProof(isManagedSetupChange),
     read: annexClient.requestManagedSetup, review: annexClient.reviewManagedSetup, submit: annexClient.submitManagedSetup, outcome: annexClient.requestManagedSetupOutcome,

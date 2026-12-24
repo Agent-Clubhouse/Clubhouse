@@ -1,5 +1,3 @@
-import { PluginHookRemote } from './managed-agents/plugin-hook-remote';
-import { isRemoteHookRequest, HOOK_REMOTE_LIMITS } from '../../shared/remote-managed-hooks';
 import { providerSessionHistory } from '../../shared/providers/descriptors';
 import { readMobileChatStat } from './annex-chat-stat';
 import { ANNEX_CHAT_PARITY_LIMITS, createDefaultAnnexChatParityHost, validateChatParityAgentId, type ChatParityReply } from './annex-chat-parity';
@@ -5982,38 +5980,6 @@ const getAnnexTelemetryParity = onFirstUse(() => createDefaultAnnexTelemetryPari
 const telemetryParityReadRoute = parityRoutes.hostReads(getAnnexTelemetryParity, { name: 'telemetry parity read', asCaller: true });
 const telemetryParityWriteRoute = parityRoutes.hostWrites(getAnnexTelemetryParity, { name: 'telemetry parity write', maxBytes: TELEMETRY_PARITY_WRITE_MAX_BYTES, afterCommit: 'authorization_revoked_after_commit' });
 
-const managedHookRemote = new PluginHookRemote();
-const handleManagedHooksRoute = parityRoutes.writes({ name: 'managed write', maxBytes: HOOK_REMOTE_LIMITS.requestBytes, body: 'undefined-when-empty' })(async (ctx, match, body, authorized) => {
-  const principal = ctx.principal.fingerprint;
-  if (!isRemoteHookRequest(body)) return { status: 400, body: { error: 'managed_hooks_invalid' } };
-  const project = await findProjectById(decodeURIComponent(match[1]));
-  const agentId = decodeURIComponent(match[2]);
-  if (!project || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(agentId)) return { status: 404, body: { error: 'managed_hooks_unavailable' } };
-  const current = () => {
-    if (!authorized() || ctx.signal?.aborted) throw new Error('managed_hooks_authorization_revoked');
-    ctx.assertRecoveryCurrent?.();
-  };
-  current();
-  const { managedAgents } = await import('./managed-agents');
-  const host = managedAgents(), server = tlsServer, generation = serverGeneration, pairing = humanPairings.capture(principal);
-  const authority = () => {
-    const peer = findPairedPeer(principal);
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !peer
-      || !annexPeers.controlsThisMachine(peer) || !stillAuthorized(ctx.principal, authorizerDeps)) throw new Error('managed_hooks_authorization_revoked');
-  };
-  try {
-    const result = await managedHookRemote.request(principal, `${project.id}:${agentId}`, body, {
-      status: () => host.listPluginHooks(project.path, agentId),
-      action: request => host.pluginHookAction(project.path, agentId, request, `annex:${principal}`, current),
-    }, current, authority);
-    current();
-    if (Buffer.byteLength(JSON.stringify(result), 'utf8') > HOOK_REMOTE_LIMITS.replyBytes) return { status: 409, body: { error: 'managed_hooks_unavailable' } };
-    return { status: 200, body: result };
-  } catch { // telemetry-exempt: no script, native path, binding or backend error enters Annex metadata/logs
-    current(); return { status: 409, body: { error: 'managed_hooks_stale_or_unsupported' } };
-  }
-}, 'managed_hooks_unavailable');
-
 let annexGroupParityHost: ReturnType<typeof import('./annex-group-parity').createDefaultAnnexGroupParityHost> | null = null;
 async function getAnnexGroupParity() {
   if (!annexGroupParityHost) {
@@ -9083,7 +9049,6 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/clear-offline$/, handler: telemetryParityWriteRoute((host, body, authorized) => host.clearOfflineQueue(body, authorized), 'telemetry_clear_offline_failed') },
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/delete-local-data$/, handler: telemetryParityWriteRoute((host, body, authorized) => host.deleteLocalData(body, authorized), 'telemetry_delete_local_data_failed') },
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/resume$/, handler: telemetryParityWriteRoute((host, body, authorized) => host.resumeExport(body, authorized), 'telemetry_resume_failed') },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-hooks$/, handler: handleManagedHooksRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/host-views(?:\?[^#]*)?$/, handler: groupParityReadRoute(async (host, authorized, _match, query) => (await host).listGroups(query, authorized), 'group_list_failed') },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/scope-options$/, handler: groupParityReadRoute(async (host, authorized) => (await host).scopeOptions(authorized), 'group_scope_options_failed') },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/coverage(?:\?[^#]*)?$/, handler: groupParityReadRoute(async (host, authorized, _match, query) => (await host).getCoverage(query, authorized), 'group_coverage_read_failed') },

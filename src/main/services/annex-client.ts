@@ -8,7 +8,6 @@ import { boardCalls } from './annex-board-client';
 import { gitCalls } from './annex-git-client';
 import { answerIf, answerOfStatus, detailsAnswer, detailsParams } from './annex-details-answer';
 import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER } from './backoff-constants';
-import { isRemoteHookRequest, isRemoteHookReply, HOOK_REMOTE_LIMITS, type RemoteHookRequest, type RemoteHookReply } from '../../shared/remote-managed-hooks';
 import { canvasesAfterChange, type CanvasChange } from '../../shared/canvas-change';
 import type { VoiceBrokerHeartbeat } from '../../shared/voice-broker';
 import { MANAGED_MCPS_PREFIX, isManagedMcpHeader, isLocalManagedMcpChange, isManagedMcpAdmission, isManagedMcpReceipt } from '../../shared/remote-managed-mcps';
@@ -4516,32 +4515,5 @@ export async function requestAgentLaunchCatalog(host: string, target: AgentLaunc
   const result = await hostOperationRequest(host, LAUNCH_CATALOG_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/launch-catalog`, LAUNCH_CATALOG_LIMITS.encodedBytes, undefined, document);
   document.current();
   if (!satelliteRequestCurrent(lease) || !isAgentLaunchCatalogView(result, target)) throw new Error('agent_launch_catalog_invalid_response');
-  return result;
-}
-
-/** Original native human document + current paired transport, never a renderer-supplied document token. */
-const managedHookNegotiations = new Map<string, { document: string; current(): boolean }>();
-const managedHookDocuments = new Map<string, { document: string; expires: number }>();
-export async function requestManagedHooks(host: string, target: ManagedSetupTarget, request: RemoteHookRequest, document: InstructionDocumentScope): Promise<RemoteHookReply> {
-  if (!isManagedSetupTarget(target) || !isRemoteHookRequest(request)) throw new Error('managed_hooks_invalid');
-  const lease = currentTransport(host, 'agent_instructions_transport_retired'); document.current();
-  for (const [key, row] of managedHookDocuments) if (row.expires <= Date.now()) managedHookDocuments.delete(key);
-  const negotiationKey = host.toLowerCase();
-  const negotiation = managedHookNegotiations.get(negotiationKey);
-  if (request.action !== 'status' && (!negotiation || negotiation.document !== document.nonce || !negotiation.current())) throw new Error('managed_hooks_capability_negotiation_required');
-  const key = `${host.toLowerCase()}:${request.reviewId ?? ''}`;
-  if (['review', 'chunk', 'approve'].includes(request.action) && managedHookDocuments.get(key)?.document !== document.nonce) throw new Error('managed_hooks_document_retired');
-  const result = await hostOperationRequest(host, 'managed_hooks', `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/managed-hooks`, HOOK_REMOTE_LIMITS.replyBytes, request, document);
-  document.current();
-  if (!satelliteRequestCurrent(lease) || !isRemoteHookReply(result)) throw new Error('managed_hooks_invalid_response');
-  if (request.action === 'status') {
-    if (managedHookNegotiations.size >= 64) managedHookNegotiations.clear();
-    managedHookNegotiations.set(negotiationKey, { document: document.nonce, current: () => satelliteRequestCurrent(lease) });
-  }
-  if (request.action === 'propose' && result.status?.reviewId) {
-    if (managedHookDocuments.size >= 64) throw new Error('managed_hooks_capacity_unavailable');
-    managedHookDocuments.set(`${host.toLowerCase()}:${result.status.reviewId}`, { document: document.nonce, expires: Date.now() + HOOK_REMOTE_LIMITS.ttlMs });
-  }
-  if (['approve', 'deny', 'cancel', 'revoke'].includes(request.action)) managedHookDocuments.delete(key);
   return result;
 }

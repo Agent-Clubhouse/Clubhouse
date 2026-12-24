@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { canonicalInventory, canonicalExecutionPlan } from './execution-plan';
 import { planManagedPluginProjection, type CanonicalProjectionInput, type LoadedPluginBundle } from './projection';
 import { hookInput } from './__fixtures__/plugin-hooks';
-import { isHookFinalPlan } from '../../../shared/remote-managed-hooks';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 
 function projectionInput(): CanonicalProjectionInput {
@@ -13,7 +12,7 @@ function projectionInput(): CanonicalProjectionInput {
       bundleSha256: canonicalHash('bundle'), provenance: { format: 'clubhouse', importerVersion: 1, sourceKey: 'source', manifestSha256: canonicalHash('manifest'), sourceSnapshotSha256: canonicalHash('snapshot') } },
     children: [{ constituent: pin, kind: 'hook', name: 'Guard', payload: input.hook }] };
   return { standaloneBlocks: [], standaloneSkills: [], standaloneMcps: [], selections: [{ id: 'plugin', enabled: true, excludedConstituents: ['guard'] }],
-    loadedPlugins: new Map([['plugin', bundle]]), target: input.target, admissionBinding: input.binding };
+    loadedPlugins: new Map([['plugin', bundle]]), target: input.target };
 }
 describe('one domain-separated complete execution plan', () => {
   it('uses the same object in the projection and public preview receipt', () => {
@@ -22,22 +21,15 @@ describe('one domain-separated complete execution plan', () => {
     expect(Object.isFrozen(preview.executionPlanDigest)).toBe(true);
     expect(planManagedPluginProjection(input).executionPlanDigest).toEqual(preview.executionPlanDigest);
   });
-  it('projects all selected plugin inventories and the final plan without host bindings', () => {
-    const input = projectionInput(), before = planManagedPluginProjection(input), first = input.loadedPlugins.get('plugin') as LoadedPluginBundle;
+  it('covers the files of every selected plugin', () => {
+    const input = projectionInput(), first = input.loadedPlugins.get('plugin') as LoadedPluginBundle;
     const other: LoadedPluginBundle = { ...first, id: 'other', name: 'Other', payload: { ...first.payload, inventoryFiles: [{ path: 'data.json', content: 'first' }] } };
     const loadedPlugins = new Map(input.loadedPlugins); loadedPlugins.set('other', other);
     const both = { ...input, loadedPlugins, selections: [...input.selections, { id: 'other', enabled: true, excludedConstituents: ['guard'] }] };
     const planned = planManagedPluginProjection(both);
-    expect(isHookFinalPlan(planned.hookReviewPlan)).toBe(true);
-    expect(planned.hookReviewPlan.plugins.map(plugin => plugin.id)).toEqual(['plugin', 'other']);
-    expect(planned.hookReviewPlan.selections[1]).toEqual(both.selections[1]);
     other.payload.inventoryFiles[0].content = 'changed support configuration';
     const changed = planManagedPluginProjection(both);
     expect(changed.executionPlanDigest).not.toEqual(planned.executionPlanDigest);
-    expect(changed.hookReviewPlan.plugins[1].inventory).not.toEqual(planned.hookReviewPlan.plugins[1].inventory);
-    expect(changed.hookReviewPlan.digestContext.proposed).toEqual(changed.executionPlanDigest);
-    expect(before.hookReviewPlan.protectedComposition).toMatchObject({ mandatoryFirst: true, callbackCredentials: 'host-only' });
-    expect(JSON.stringify(planned.hookReviewPlan)).not.toContain(input.admissionBinding!.externalBindingsGeneration);
   });
   it('includes non-executable data bytes, modes, exclusions and source IO fields', () => {
     const input = projectionInput(), original = planManagedPluginProjection(input).executionPlanDigest;
@@ -76,7 +68,23 @@ describe('one domain-separated complete execution plan', () => {
     expect(() => canonicalInventory([{ path: 'DATA', content: 'a' }, { path: 'data', content: 'b' }])).toThrow('colliding');
   });
   it('never confuses a content hash with the execution-plan domain', () => {
-    const preimage: Parameters<typeof canonicalExecutionPlan>[0] = { target: {}, selections: [], plugins: [], standalone: {}, projection: {}, composition: {}, nativeIsolation: {}, admissionBinding: null };
+    const preimage: Parameters<typeof canonicalExecutionPlan>[0] = { target: {}, selections: [], plugins: [], standalone: {}, projection: {}, composition: {}, nativeIsolation: {} };
     expect(canonicalExecutionPlan(preimage).sha256).not.toBe(canonicalHash(preimage));
+  });
+  // An agent's saved CLI switch holds a digest over the whole plan, so a changed plan here stops that agent's next start.
+  it.each([
+    ['codex-cli', 'cfd69f4fce9db6a9a533c2d1a62928f8d24cd406cbe685ad72a5c00e4833c10b'],
+    ['claude-code', '36e1cdf8e40bd55e707f77241c6850126a771392f2c15030e70ae5428c11cef6'],
+  ])('keeps the plan of a setup without plugins as it was on %s', (provider, sha256) => {
+    const { summary } = planManagedPluginProjection({
+      standaloneBlocks: [{ id: 'block-1', name: 'Tone', builtin: false, revision: 2, content: 'Be brief.' }], standaloneSkills: [],
+      standaloneMcps: [{ id: 'mcp-1', name: 'Search', builtin: false, revision: 1, droppedEnvValues: [],
+        content: { kind: 'mcp', serverKey: 'search', transport: 'stdio', command: 'serve', envVars: ['TOKEN'] } }],
+      selections: [], loadedPlugins: new Map(), target: { provider, runtime: 'terminal', platform: 'darwin' },
+    });
+    expect(summary.executionPlanDigest.sha256).toBe(sha256);
+    expect(Object.keys(summary)).toEqual(['target', 'executionPlanDigest', 'blocked', 'reasons', 'plugins', 'constituents', 'inertConstituents',
+      'antigravityBudget', 'instructionOrder', 'hooks']);
+    expect(summary.hooks).toEqual([]);
   });
 });

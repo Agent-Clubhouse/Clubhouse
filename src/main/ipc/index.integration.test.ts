@@ -785,7 +785,7 @@ describe('host-sender guard coverage across all registered IPC channels (#4939)'
   it('guards every registered ipcMain.handle and ipcMain.on channel', () => {
     const entries = collectAllRegistrations();
     // Non-vacuous check: registerAllHandlers() registers hundreds of invoke handlers plus .on listeners.
-    expect(entries.filter((e) => e.kind === 'handle').length).toBeGreaterThan(700);
+    expect(entries.filter((e) => e.kind === 'handle').length).toBeGreaterThan(600);
     expect(entries.filter((e) => e.kind === 'on').length).toBeGreaterThan(10);
 
     const unguarded = entries
@@ -799,7 +799,7 @@ describe('host-sender guard coverage across all registered IPC channels (#4939)'
 
   it('refuses subframe, webview guest, destroyed, and null-senderFrame senders on every guarded channel and logs meta.channel', () => {
     const guardedEntries = collectAllRegistrations();
-    expect(guardedEntries.length).toBeGreaterThan(700);
+    expect(guardedEntries.length).toBeGreaterThan(600);
 
     const badEvents = [
       ['subframe_sender', createMockHostEvent({ subframeUrl: 'https://frame.example/page.html' })],
