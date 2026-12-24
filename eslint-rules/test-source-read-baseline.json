@@ -52,7 +52,7 @@
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {
         "src/main/ipc/annex-client-handlers.ts": 1,
-        "src/main/services/annex-client.ts": 1
+        "src/main/services/annex-command-client.ts": 1
       }
     },
     "src/main/services/framebriar/feedback-service.diagnostics.test.ts": {

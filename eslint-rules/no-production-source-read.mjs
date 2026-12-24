@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const inventories = new Map();
-export const BASELINE_SHA256 = '03b076148ad9d4137676874bce3b8eaefcfdbb730da470c80429fb9268ef8797';
+export const BASELINE_SHA256 = 'b5297bd331bbaa90e1a3687d3b7054a74d0ec668c05474313c9a5ad13a68180e';
 
 // Updating exceptions requires an explicit, reviewable approval change as well
 // as the data change. A new JSON entry cannot silently expand the allowance.
