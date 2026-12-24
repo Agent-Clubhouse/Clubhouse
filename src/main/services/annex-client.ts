@@ -8,7 +8,6 @@ import { boardCalls } from './annex-board-client';
 import { gitCalls } from './annex-git-client';
 import { answerIf, answerOfStatus, detailsAnswer, detailsParams } from './annex-details-answer';
 import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER } from './backoff-constants';
-import { canvasesAfterChange, type CanvasChange } from '../../shared/canvas-change';
 import type { VoiceBrokerHeartbeat } from '../../shared/voice-broker';
 import { MANAGED_MCPS_PREFIX, isManagedMcpHeader, isLocalManagedMcpChange, isManagedMcpAdmission, isManagedMcpReceipt } from '../../shared/remote-managed-mcps';
 import { encodeManagedMcpDraft, parseManagedMcpDraft } from './managed-mcp-payload';
@@ -80,20 +79,16 @@ import { applyFetchedIcons, carryRemoteIcons, fetchLeftOutIcons, iconVersionOf, 
 import { ANNEX_FRAME_MAX_BYTES, ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import type * as http from 'http';
-import { bracketHost, plainGet, requestOnce, requestOverRoute } from './annex-request';
+import { bracketHost, requestOnce, requestOverRoute } from './annex-request';
 import * as tls from 'tls';
-import type Bonjour from 'bonjour-service';
-import type { Browser, Service as RemoteService } from 'bonjour-service';
-import { createBonjour, stopMdnsPart } from './annex-mdns';
 import { refusedUpgradeCode } from './annex-wire';
-import { annexNetworkProfile } from './annex-network-profile';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
 import { annexLinkHealth, annexLinkId, annexTransport, type AnnexLiveLink } from './annex-link-status';
 import { peerRoutes, selectRequestRoute } from './annex-routes';
 import * as membership from './annex-network-membership';
 import {
-  formatAddress, parseTypedHost, rankAddresses, reachCandidates, routeCollision, savedLoopbackRoutes,
+  formatAddress, parseTypedHost, reachCandidates, routeCollision, savedLoopbackRoutes,
   type ReachAddress, type RouteCollision,
 } from './annex-reach';
 import { WebSocket } from 'ws';
@@ -104,9 +99,11 @@ import * as annexSettings from './annex-settings';
 import { RemoteTerminals, type RemoteBufferSnapshot, type SatelliteBuffer } from './annex-remote-terminals';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
-import { backoff, pendingCall } from './timing';
+import { backoff } from './timing';
 import { SatelliteLink, type LinkHalt } from './annex-satellite-link';
 import { pairingCalls, type PairingClient } from './annex-pairing-client';
+import { AnnexDiscovery, type DiscoveredService, type ServiceAddress } from './annex-discovery';
+import { StreamCanvases, type CanvasStateEvent } from './annex-stream-canvases';
 import { listenerSet } from '../util/listener-set';
 
 import { parseRemoteAgentState, REMOTE_AGENT_OBSERVATION_VERSION, publishRemoteAgentEvent } from './remote-agent-event-feed';
@@ -139,7 +136,6 @@ import {
   disconnectReasonFor,
   connectErrorFor,
   recordDisconnect,
-  recordDiscover,
   recordHeartbeatRtt,
   recordReconnectScheduled,
 } from '../telemetry/annex-telemetry';
@@ -170,6 +166,7 @@ import { AGENT_PERMISSIONS, type AgentPermissionsTarget } from '../../shared/rem
 import { AGENT_PROVIDER_SKILLS, isAgentProviderSkillsInventory, type AgentProviderSkillsAgent, type AgentProviderSkillsTarget } from '../../shared/remote-agent-provider-skills';
 import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
 import { pickFields } from '../../shared/records';
+import type { AnnexPeer } from '../../shared/types';
 import { savedPairingIncarnation } from './annex-pairing-incarnation';
 
 const reconnectBackoff = backoff(RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER);
@@ -267,8 +264,6 @@ export interface SatelliteSnapshot {
 // Internal state
 // ---------------------------------------------------------------------------
 
-let bonjourBrowser: Browser | null = null;
-let bonjourInstance: InstanceType<typeof Bonjour> | null = null;
 const satellites = new Map<string, SatelliteConnectionInternal>();
 let controllerReadsRunning = false;
 const pausedControllerReads = new Set<string>();
@@ -543,17 +538,8 @@ export function canReachMachine(machine: string): boolean {
 /** Told each time requests to a machine become possible, or a route that dropped while it stayed reachable opens again, with its lowercased fingerprint (#3613). */
 export const onMachineReachable = reachableListeners.on;
 
-/** Discovered but unpaired services visible on the LAN. */
-export interface DiscoveredService extends RemoteIdentity {
-  host: string;
-  mainPort: number;
-  pairingPort: number;
-}
-
 let nextStatusConnection = 0;
 const statusConnectedAt = new WeakMap<WebSocket, { connectedAt: string; epoch: number }>();
-
-const discoveredServices = new Map<string, DiscoveredService>();
 
 interface SatelliteConnectionInternal extends SatelliteRecord {
   stream?: SatelliteStream;
@@ -876,14 +862,6 @@ export function machineAlias(machine: string): string | undefined {
   return satelliteFor(machine)?.alias || undefined;
 }
 
-// ---------------------------------------------------------------------------
-// HTTP helpers
-// ---------------------------------------------------------------------------
-
-function httpGet(host: string, port: number, path: string, signal: AbortSignal): Promise<{ status: number; body: string }> {
-  return plainGet(host, port, path, signal, 10_000, 'timeout');
-}
-
 /**
  * TLS options for every connection to a paired satellite: the WebSocket, the
  * buffer fetch and each REST call. The satellite must show the certificate
@@ -1002,66 +980,6 @@ function noteRestRefusal(sat: SatelliteConnectionInternal, status: number | unde
 // ---------------------------------------------------------------------------
 // Connection management
 // ---------------------------------------------------------------------------
-
-interface RemoteIdentity {
-  fingerprint: string;
-  alias: string;
-  icon: string;
-  color: string;
-  publicKey: string;
-}
-
-/**
- * The best address a Bonjour announcement gave (#3058): a routable IPv4 address
- * first, then IPv6 (unique-local, then global), never loopback or link-local.
- * Falls back to the sender's address, then the announced name.
- */
-function serviceHost(service: RemoteService): string {
-  return rankAddresses(service.addresses ?? [])[0] || service.referer?.address || service.host || '';
-}
-
-async function identifyService(service: RemoteService, signal: AbortSignal): Promise<RemoteIdentity | null> {
-  const discoverStartMs = Date.now();
-  const txt = service.txt || {};
-  // Prefer resolved IP addresses over hostname — on Linux os.hostname() returns a
-  // bare name (e.g. "desk") that macOS cannot resolve, while .local hostnames from
-  // macOS work fine.  The addresses array and referer.address are always IPs.
-  const host = serviceHost(service);
-  if (!host) return null;
-
-  // V2 services have a pairingPort in TXT
-  const pPort = txt.pairingPort ? parseInt(txt.pairingPort, 10) : service.port;
-  // A port from the network: anything outside 1-65535 can't be dialed.
-  if (!Number.isInteger(pPort) || pPort < 1 || pPort > 65_535) return null;
-
-  try {
-    const res = await httpGet(host, pPort, '/api/v1/identity', signal);
-    if (res.status !== 200) {
-      appLog('core:annex-client', 'warn', 'Identity request failed', { meta: { host, port: pPort, status: res.status } });
-      recordDiscover(discoverStartMs, host, 'identity_unreachable');
-      return null;
-    }
-    const identity = JSON.parse(res.body);
-    if (!identity.fingerprint) {
-      appLog('core:annex-client', 'warn', 'Identity response missing fingerprint', { meta: { host, port: pPort } });
-      recordDiscover(discoverStartMs, host, 'identity_invalid');
-      return null;
-    }
-    recordDiscover(discoverStartMs, host);
-    return {
-      fingerprint: identity.fingerprint,
-      alias: identity.alias || 'Unknown',
-      icon: identity.icon || 'computer',
-      color: identity.color || 'indigo',
-      publicKey: identity.publicKey || '',
-    };
-  } catch (err) {
-    if (signal.aborted) return null; // discovery was stopped, not an unreachable device
-    logFailure('core:annex-client', 'Identity request error', err, { host, port: pPort });
-    recordDiscover(discoverStartMs, host, err instanceof SyntaxError ? 'identity_invalid' : 'identity_unreachable');
-    return null;
-  }
-}
 
 async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<void> {
   const attempt = sat.link.begin();
@@ -1260,8 +1178,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
           incoming.canvasState ??= sat.snapshot?.canvasState;
           incoming.appCanvasState ??= sat.snapshot?.appCanvasState;
         } else {
-          // It has every canvas, from after any fetch still running began.
-          canvasRefetches.get(stream)?.forEach((refetch) => { refetch.superseded = true; });
+          streamCanvases.get(stream)?.complete();
         }
         sat.iconState ??= newRemoteIconState();
         applyFetchedIcons(sat.iconState, incoming);
@@ -1290,7 +1207,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
         broadcastSatelliteEvent(sat.id, 'snapshot', incoming);
         publishRemoteAgentEvent(sat.fingerprint, 'snapshot');
         snapshotListeners.emitToCurrent(sat.fingerprint.toLowerCase());
-        if (omitted) void fetchOmittedCanvases(sat);
+        if (omitted && satelliteStreamCurrent(sat, stream)) void canvasesOf(sat, stream).fetchLeftOut();
         fetchSatelliteLeftOutIcons(sat);
       }
       break;
@@ -1422,15 +1339,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
       break;
 
     case 'canvas:state':
-      // Kept too: a snapshot that leaves canvases out is refilled from here, and would otherwise put old ones back.
-      canvasEventsDuringFetch.get(stream)?.push(msg.payload as CanvasStateEvent);
-      canvasRefetches.get(stream)?.get(canvasKey(msg.payload as CanvasStateEvent))?.changes.push(msg.payload as CanvasStateEvent);
-      if ((msg.payload as CanvasStateEvent).stateOmitted) {
-        void refetchOmittedCanvas(sat, msg.payload as CanvasStateEvent);
-        break;
-      }
-      if (sat.snapshot) sat.snapshot = withCanvasEvent(sat.snapshot, msg.payload as CanvasStateEvent);
-      broadcastSatelliteEvent(sat.id, type, msg.payload);
+      if (canvasesOf(sat, stream).changed(msg.payload as CanvasStateEvent)) broadcastSatelliteEvent(sat.id, type, msg.payload);
       break;
 
     default:
@@ -1440,171 +1349,28 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
   }
 }
 
-/** Connections that have fetched their canvases. Later changes come as `canvas:state`. */
-const streamsWithCanvases = new WeakSet<SatelliteStream>();
-/** Changes that arrive while a connection's fetch is running: they go on top of what it returns. */
-const canvasEventsDuringFetch = new WeakMap<SatelliteStream, CanvasStateEvent[]>();
-/** The projects a connection has asked for canvases, once it's done its first fetch. */
-const canvasProjectsAsked = new WeakMap<SatelliteStream, Set<string>>();
+const streamCanvases = new WeakMap<SatelliteStream, StreamCanvases>();
 
-interface CanvasStateEvent {
-  projectId?: string | null;
-  scope?: string;
-  /** The change was too large for a frame, so this only says what changed. */
-  stateOmitted?: { version: number; bytes: number };
-  state?: CanvasChange;
-}
-interface CanvasStateRecord { canvases: Array<{ id: string }>; activeCanvasId: string; wireDefinitions?: unknown[]; zoneWireDefinitions?: unknown[] }
-
-/**
- * One canvas's change on top of everything known, as the renderer merges it, without
- * its id namespacing. With nothing known it's left out: it holds one canvas of perhaps
- * several, so it can't stand for the whole set, and absent keeps what a renderer has.
- */
-function mergeCanvasEvent(known: CanvasStateRecord | null | undefined, cs: CanvasChange): CanvasStateRecord | null | undefined {
-  if (!known) return known;
-  return {
-    ...known,
-    canvases: canvasesAfterChange(known.canvases, cs),
-    activeCanvasId: cs.activeCanvasId ?? known.activeCanvasId,
-    ...(cs.wireDefinitions && { wireDefinitions: cs.wireDefinitions }),
-    ...(cs.zoneWireDefinitions && { zoneWireDefinitions: cs.zoneWireDefinitions }),
-  };
-}
-
-function withCanvasEvent(snapshot: SatelliteSnapshot, { projectId, scope, state }: CanvasStateEvent): SatelliteSnapshot {
-  if (!state) return snapshot;
-  if (scope === 'global') return { ...snapshot, appCanvasState: mergeCanvasEvent(snapshot.appCanvasState as CanvasStateRecord | null | undefined, state) };
-  if (!projectId) return snapshot;
-  const merged = mergeCanvasEvent(snapshot.canvasState?.[projectId] as CanvasStateRecord | undefined, state);
-  return merged ? { ...snapshot, canvasState: { ...snapshot.canvasState, [projectId]: merged } } : snapshot;
-}
-
-/** One canvas change too large to send: a fetch running, and what's come since. */
-interface CanvasRefetch { changes: CanvasStateEvent[]; again: boolean; superseded: boolean }
-const canvasRefetches = new WeakMap<SatelliteStream, Map<string, CanvasRefetch>>();
-const canvasKey = ({ projectId, scope }: CanvasStateEvent): string => (scope === 'global' ? '' : projectId ?? '');
-
-/**
- * Fetch one project's canvases, or the app's, after a marker said they changed. One at
- * a time for each: a marker during a fetch means one more after it. Changes meanwhile go
- * on top, and a failure keeps what's known until the next marker.
- */
-async function refetchOmittedCanvas(sat: SatelliteConnectionInternal, marker: CanvasStateEvent): Promise<void> {
-  const stream = sat.stream;
-  const key = canvasKey(marker);
-  if (!stream || (!key && marker.scope !== 'global')) return;
-  const running = canvasRefetches.get(stream) ?? new Map<string, CanvasRefetch>();
-  canvasRefetches.set(stream, running);
-  const current = running.get(key);
-  if (current) {
-    current.again = true;
-    return;
+/** The canvases that come separately over one connection. */
+function canvasesOf(sat: SatelliteConnectionInternal, stream: SatelliteStream): StreamCanvases {
+  let canvases = streamCanvases.get(stream);
+  if (!canvases) {
+    canvases = new StreamCanvases({
+      get snapshot() { return sat.snapshot; },
+      set snapshot(next) { sat.snapshot = next; },
+      current: () => satelliteStreamCurrent(sat, stream),
+      fetch: async (projectId) => {
+        const path = projectId === undefined ? '/api/v1/mobile/canvas' : `/api/v1/mobile/canvas/${encodeURIComponent(projectId)}`;
+        return (await satelliteHttpsRequest(sat.fingerprint, 'GET', path) as { state: unknown }).state;
+      },
+      show: () => {
+        broadcastSatellitesChanged();
+        broadcastSatelliteEvent(sat.id, 'snapshot', sat.snapshot);
+      },
+    });
+    streamCanvases.set(stream, canvases);
   }
-  const refetch: CanvasRefetch = { changes: [], again: false, superseded: false };
-  running.set(key, refetch);
-  let state: unknown;
-  try {
-    ({ state } = await satelliteHttpsRequest(sat.fingerprint, 'GET', key ? `/api/v1/mobile/canvas/${encodeURIComponent(key)}` : '/api/v1/mobile/canvas') as { state: unknown });
-  } catch (err) {
-    running.delete(key);
-    logFailure('core:annex', 'Could not fetch a canvas too large for a frame', err);
-    return;
-  }
-  running.delete(key);
-  if (satelliteStreamCurrent(sat, stream) && sat.snapshot && !refetch.superseded && state) {
-    const fetched: SatelliteSnapshot = key
-      ? { ...sat.snapshot, canvasState: { ...sat.snapshot.canvasState, [key]: state } }
-      : { ...sat.snapshot, appCanvasState: state };
-    sat.snapshot = refetch.changes.reduce(withCanvasEvent, fetched);
-    broadcastSatellitesChanged();
-    broadcastSatelliteEvent(sat.id, 'snapshot', sat.snapshot);
-  }
-  if (refetch.again && satelliteStreamCurrent(sat, stream)) void refetchOmittedCanvas(sat, marker);
-}
-
-/** Puts fetched canvases on the snapshot, then the changes that arrived meanwhile. */
-function addFetchedCanvases(sat: SatelliteConnectionInternal, fetched: Record<string, unknown>, changes: CanvasStateEvent[]): void {
-  sat.snapshot = changes.reduce(withCanvasEvent, { ...sat.snapshot, ...fetched } as SatelliteSnapshot);
-  broadcastSatellitesChanged();
-  broadcastSatelliteEvent(sat.id, 'snapshot', sat.snapshot);
-  // A marker while this ran: what came back may be from before that change.
-  for (const change of changes) {
-    if (change.stateOmitted) void refetchOmittedCanvas(sat, change);
-  }
-}
-
-/**
- * Fetch the canvases a satellite's snapshot left out for size, once per connection,
- * one project at a time, then send them on as a snapshot the renderer already reads.
- */
-async function fetchOmittedCanvases(sat: SatelliteConnectionInternal): Promise<void> {
-  const stream = sat.stream;
-  if (!stream) return;
-  if (streamsWithCanvases.has(stream)) {
-    void fetchNewProjectCanvases(sat, stream);
-    return;
-  }
-  streamsWithCanvases.add(stream);
-  const changes: CanvasStateEvent[] = [];
-  canvasEventsDuringFetch.set(stream, changes);
-  const canvasState: Record<string, unknown> = {};
-  let appCanvasState: unknown = null;
-  const projects = (sat.snapshot?.projects ?? []) as Array<{ id: string }>;
-  try {
-    for (const project of projects) {
-      const { state } = await satelliteHttpsRequest(sat.fingerprint, 'GET', `/api/v1/mobile/canvas/${encodeURIComponent(project.id)}`) as { state: unknown };
-      if (state) canvasState[project.id] = state;
-    }
-    ({ state: appCanvasState } = await satelliteHttpsRequest(sat.fingerprint, 'GET', '/api/v1/mobile/canvas') as { state: unknown });
-  } catch (err) {
-    // Try again on the next snapshot that leaves them out. Until then it keeps what it has.
-    streamsWithCanvases.delete(stream);
-    canvasEventsDuringFetch.delete(stream);
-    logFailure('core:annex', 'Could not fetch canvases a satellite left out of its snapshot', err);
-    return;
-  }
-  canvasEventsDuringFetch.delete(stream);
-  canvasProjectsAsked.set(stream, new Set(projects.map((project) => project.id)));
-  // Only onto a snapshot still missing them: a full one that arrived meanwhile is newer.
-  if (!satelliteStreamCurrent(sat, stream) || !sat.snapshot?.snapshotTruncated?.omitted?.includes('canvasState')) return;
-  addFetchedCanvases(sat, { canvasState, ...(appCanvasState ? { appCanvasState } : {}) }, changes);
-  void fetchNewProjectCanvases(sat, stream);
-}
-
-/**
- * Canvases for projects that appeared since a connection's first fetch and aren't known.
- * Each is asked for once, one at a time, however many snapshots name it. One that fails
- * waits for the next snapshot that leaves canvases out, as a first fetch does.
- */
-async function fetchNewProjectCanvases(sat: SatelliteConnectionInternal, stream: SatelliteStream): Promise<void> {
-  const asked = canvasProjectsAsked.get(stream);
-  if (!asked || canvasEventsDuringFetch.has(stream)) return;
-  const changes: CanvasStateEvent[] = [];
-  canvasEventsDuringFetch.set(stream, changes);
-  try {
-    while (satelliteStreamCurrent(sat, stream) && sat.snapshot?.snapshotTruncated?.omitted?.includes('canvasState')) {
-      const projects = sat.snapshot.projects as Array<{ id: string }>;
-      const projectId = projects.find((project) => !asked.has(project.id))?.id;
-      if (!projectId) return;
-      asked.add(projectId);
-      if (sat.snapshot.canvasState?.[projectId]) continue;
-      changes.length = 0;
-      let state: unknown;
-      try {
-        ({ state } = await satelliteHttpsRequest(sat.fingerprint, 'GET', `/api/v1/mobile/canvas/${encodeURIComponent(projectId)}`) as { state: unknown });
-      } catch (err) {
-        asked.delete(projectId);
-        logFailure('core:annex', 'Could not fetch canvases for a new project on a satellite', err);
-        return;
-      }
-      // Only onto a snapshot still missing them, as the first fetch does.
-      if (!state || !satelliteStreamCurrent(sat, stream) || !sat.snapshot?.snapshotTruncated?.omitted?.includes('canvasState')) continue;
-      addFetchedCanvases(sat, { canvasState: { ...sat.snapshot.canvasState, [projectId]: state } }, changes.filter((change) => change.projectId === projectId));
-    }
-  } finally {
-    canvasEventsDuringFetch.delete(stream);
-  }
+  return canvases;
 }
 
 function startHeartbeat(sat: SatelliteConnectionInternal): void {
@@ -1750,138 +1516,62 @@ function disconnectSatellite(sat: SatelliteConnectionInternal): void {
 // Bonjour discovery
 // ---------------------------------------------------------------------------
 
-/** Replaces a discovery socket that couldn't start, after a pause. */
-const rediscovery = pendingCall(() => {
-  if (!bonjourBrowser) return; // stopped meanwhile
-  stopDiscovery();
-  startDiscovery();
-});
-let discoveryController: AbortController | null = null;
-const MDNS_RESTART_DELAY_MS = 30_000;
+const discovery = new AnnexDiscovery({ paired: pairedComputerAnnounced, changed: broadcastDiscoveredChanged });
 
-function discoveryAllowed(): boolean {
-  return annexNetworkProfile(process.env, annexSettings.getSettings().loopbackOnly).advertise;
-}
-
-function startDiscovery(): void {
-  if (bonjourBrowser || !discoveryAllowed()) return;
-
-  const controller = new AbortController();
-  discoveryController = controller;
-  try {
-    // Socket errors are logged, never thrown (#1921).
-    bonjourInstance = createBonjour('discover', ({ fatal }) => {
-      if (fatal) rediscovery.start(MDNS_RESTART_DELAY_MS);
-    });
-    bonjourBrowser = bonjourInstance.find({ type: 'clubhouse-annex' }, async (service) => {
-      if (controller.signal.aborted || !discoveryAllowed()) return;
-      const identity = await identifyService(service, controller.signal);
-      if (!identity || controller.signal.aborted || !discoveryAllowed()) return;
-
-      const { fingerprint } = identity;
-      const txt = service.txt || {};
-      const host = serviceHost(service);
-      const mainPort = service.port || 0;
-      const pairingPort = txt.pairingPort ? parseInt(txt.pairingPort, 10) : service.port || 0;
-
-      // Skip our own identity
-      const localIdentity = annexIdentity.getIdentity();
-      if (localIdentity && localIdentity.fingerprint === fingerprint) return;
-
-      // Paired peer — only connect to peers we've paired as satellites (not controllers)
-      const peerRecord = annexPeers.getPeer(fingerprint);
-      if (peerRecord && (annexPeers.controlledFromHere(peerRecord) || !peerRecord.role)) {
-        // Remove from discovered if it was there
-        if (discoveredServices.delete(fingerprint)) broadcastDiscoveredChanged();
-
-        // Skip if we already have this satellite
-        if (satellites.has(fingerprint)) {
-          const sat = satellites.get(fingerprint)!;
-          // An announced address is only a hint. It never moves a live connection; a
-          // disconnected satellite tries it, and the pinned certificate decides.
-          const live = sat.state === 'connected' || sat.state === 'connecting';
-          const hostChanged = host !== sat.host || mainPort !== sat.mainPort;
-          if (host && mainPort && (sat.discovered?.host !== host || sat.discovered?.port !== mainPort)) {
-            sat.discovered = { host, port: mainPort };
-            sat.discoveredTried = false;
-            annexControl.refreshConnections();
-          }
-          if (hostChanged && !live) {
-            sat.host = host;
-            sat.mainPort = mainPort;
-            sat.pairingPort = pairingPort;
-            sat.candidateIndex = 0; // the announced address is the first candidate
-            sat.candidateSource = 'discovered';
-            sat.discoveredTried = true;
-          }
-          // After a certificate mismatch, a newly announced address gets one more try, through the same pin.
-          const { halt } = sat.link;
-          // A satellite waiting to be found (Retry before discovery saw it) connects now too.
-          const waiting = sat.state === 'disconnected' || sat.state === 'discovering';
-          // Repeated announcements of the same endpoint must honor its pending backoff.
-          if (waiting && (!sat.link.retryWaiting || hostChanged) && (!halt || (halt === 'mismatch' && hostChanged)) && sat.host && sat.mainPort) {
-            connectToSatellite(sat);
-          }
-          return;
-        }
-
-        const sat = newSatellite(peerRecord, 'discovering');
-        sat.host = host;
-        sat.mainPort = mainPort;
-        sat.pairingPort = pairingPort;
-        if (host && mainPort) {
-          sat.discovered = { host, port: mainPort };
-          sat.candidateSource = 'discovered';
-          sat.discoveredTried = true;
-        }
-
-        satellites.set(fingerprint, sat);
-        annexControl.refreshConnections();
-        broadcastSatellitesChanged();
-
-        appLog('core:annex-client', 'info', 'Discovered paired satellite', {
-          meta: { fingerprint, alias: peerRecord.alias, host, port: mainPort },
-        });
-
-        // Auto-connect over pinned mTLS
-        if (host && mainPort) {
-          connectToSatellite(sat);
-        }
-        return;
-      }
-
-      // Unpaired peer — track as discovered service
-      const existing = discoveredServices.get(fingerprint);
-      if (!existing) {
-        discoveredServices.set(fingerprint, { ...identity, host, mainPort, pairingPort });
-        broadcastDiscoveredChanged();
-
-        appLog('core:annex-client', 'info', 'Discovered unpaired service', {
-          meta: { fingerprint, alias: identity.alias, host, port: mainPort },
-        });
-      } else if (host !== existing.host || mainPort !== existing.mainPort) {
-        Object.assign(existing, { host, mainPort, pairingPort });
-        broadcastDiscoveredChanged();
-      }
-    });
-
-    appLog('core:annex-client', 'info', 'Bonjour discovery started');
-  } catch (err) {
-    logFailure('core:annex-client', 'Failed to start Bonjour discovery', err, {}, 'error');
+/** A paired computer was announced on the network: connect to it, or note where it is now. */
+function pairedComputerAnnounced(peer: AnnexPeer, { host, mainPort, pairingPort }: ServiceAddress): void {
+  const { fingerprint } = peer;
+  const known = satellites.get(fingerprint);
+  if (known) {
+    // An announced address is only a hint. It never moves a live connection; a
+    // disconnected satellite tries it, and the pinned certificate decides.
+    const live = known.state === 'connected' || known.state === 'connecting';
+    const hostChanged = host !== known.host || mainPort !== known.mainPort;
+    if (host && mainPort && (known.discovered?.host !== host || known.discovered?.port !== mainPort)) {
+      known.discovered = { host, port: mainPort };
+      known.discoveredTried = false;
+      annexControl.refreshConnections();
+    }
+    if (hostChanged && !live) {
+      known.host = host;
+      known.mainPort = mainPort;
+      known.pairingPort = pairingPort;
+      known.candidateIndex = 0; // the announced address is the first candidate
+      known.candidateSource = 'discovered';
+      known.discoveredTried = true;
+    }
+    // After a certificate mismatch, a newly announced address gets one more try, through the same pin.
+    const { halt } = known.link;
+    // A satellite waiting to be found (Retry before discovery saw it) connects now too.
+    const waiting = known.state === 'disconnected' || known.state === 'discovering';
+    // Repeated announcements of the same endpoint must honor its pending backoff.
+    if (waiting && (!known.link.retryWaiting || hostChanged) && (!halt || (halt === 'mismatch' && hostChanged)) && known.host && known.mainPort) {
+      connectToSatellite(known);
+    }
+    return;
   }
-}
 
-function stopDiscovery(): void {
-  discoveryController?.abort();
-  discoveryController = null;
-  rediscovery.clear();
-  if (bonjourBrowser) {
-    stopMdnsPart('core:annex-client', 'Failed to stop Bonjour browser', () => bonjourBrowser.stop());
-    bonjourBrowser = null;
+  const sat = newSatellite(peer, 'discovering');
+  sat.host = host;
+  sat.mainPort = mainPort;
+  sat.pairingPort = pairingPort;
+  if (host && mainPort) {
+    sat.discovered = { host, port: mainPort };
+    sat.candidateSource = 'discovered';
+    sat.discoveredTried = true;
   }
-  if (bonjourInstance) {
-    stopMdnsPart('core:annex-client', 'Failed to destroy Bonjour instance', () => bonjourInstance.destroy());
-    bonjourInstance = null;
+
+  satellites.set(fingerprint, sat);
+  annexControl.refreshConnections();
+  broadcastSatellitesChanged();
+
+  appLog('core:annex-client', 'info', 'Discovered paired satellite', {
+    meta: { fingerprint, alias: peer.alias, host, port: mainPort },
+  });
+
+  // Auto-connect over pinned mTLS
+  if (host && mainPort) {
+    connectToSatellite(sat);
   }
 }
 
@@ -2412,7 +2102,7 @@ export const { read: requestGroupDelete, review: reviewGroupDelete, submit: subm
 });
 
 export function getDiscoveredServices(): DiscoveredService[] {
-  return Array.from(discoveredServices.values());
+  return discovery.list();
 }
 
 // ---------------------------------------------------------------------------
@@ -3387,7 +3077,7 @@ export type { RemoteLaunchWrapperWriteResult };
 /** A computer was just paired and saved. */
 function connectPaired(paired: Parameters<PairingClient['connectPaired']>[0]): void {
   const { fingerprint } = paired;
-  if (discoveredServices.delete(fingerprint)) broadcastDiscoveredChanged();
+  discovery.drop(fingerprint);
   const previous = satellites.get(fingerprint);
   if (previous) disconnectSatellite(previous);
   // Paired again (perhaps with a new certificate): nothing from the old pairing carries over.
@@ -3403,7 +3093,7 @@ function connectPaired(paired: Parameters<PairingClient['connectPaired']>[0]): v
 }
 
 const pairing = pairingCalls({
-  discovered: (fingerprint) => discoveredServices.get(fingerprint),
+  discovered: discovery.get,
   known: (fingerprint) => satellites.get(fingerprint),
   connectPaired,
 });
@@ -3429,17 +3119,17 @@ export function forgetAllSatellites(): void {
     annexPeers.removePeer(peer.fingerprint);
   }
   pairing.forgetProbed();
-  discoveredServices.clear();
+  discovery.clear();
   broadcastSatellitesChanged();
   broadcastDiscoveredChanged();
 }
 
 export function scan(): void {
   // Clear discovered services on rescan so stale entries are dropped
-  discoveredServices.clear();
+  discovery.clear();
   broadcastDiscoveredChanged();
-  stopDiscovery();
-  startDiscovery();
+  discovery.stop();
+  discovery.start();
 }
 
 /**
@@ -3514,7 +3204,7 @@ export function startClient(): void {
     publishChangePeers();
   });
   startControlConnections();
-  startDiscovery();
+  discovery.start();
   restorePairedSatellites();
   reconcileSatelliteStreams();
 }
@@ -3538,10 +3228,10 @@ export function stopClient(): void {
   forgetAllKept();
   satellites.clear();
   reachableMachines.clear();
-  discoveredServices.clear();
+  discovery.clear();
   networkChannel.closeAll('out');
   annexControl.closeAll('out');
-  stopDiscovery();
+  discovery.stop();
   flushPeerObservations();
 }
 
