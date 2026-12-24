@@ -27,7 +27,7 @@ interface UploadContext extends AnnexCallerContext {
 export interface UploadRouteDeps {
   attachments: MobileAttachmentService;
   callerOf(ctx: UploadContext): AnnexCaller;
-  /** Changes whenever the Annex server starts again. */
+  /** Changes when the Annex server stops. */
   serverRun(): unknown;
   /** The sender may still control this computer. */
   controls(principal: AnnexPrincipal): boolean;
