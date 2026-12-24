@@ -6,7 +6,8 @@ import { CALLOUT_FILL_ALPHA } from './themes/theme-contrast';
 import { NEEDS_YOU_CLASS } from './features/agents/chat/lead-ins';
 
 // Every check on the shipped index.css that needs its text shares this one read (no-production-source-read).
-const css = fs.readFileSync(path.resolve(__dirname, 'index.css'), 'utf-8');
+// A Windows checkout has CRLF line endings, and the rules below match across lines.
+const css = fs.readFileSync(path.resolve(__dirname, 'index.css'), 'utf-8').replace(/\r\n/g, '\n');
 
 /**
  * One look for every native select (#2443): no native arrow, a chevron inset
