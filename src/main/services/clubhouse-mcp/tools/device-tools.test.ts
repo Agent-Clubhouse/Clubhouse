@@ -105,7 +105,7 @@ describe('See devices and Manage devices (#3068)', () => {
   });
 
   it('names the device for the person asked to allow a change, never only its id', () => {
-    expect(describers.get('remove_device')!({ id: 'cc:dd' })).toBe('Remove Phone (phone, in this network). A device in the network goes from every device in it, and comes back only when a person pairs it again.');
+    expect(describers.get('remove_device')!({ id: 'cc:dd' })).toBe('Remove Phone (phone, in this network). A device in the network goes from this computer and from the computers paired directly with this one. Another computer may keep it until it is removed there too. It comes back here only when a person pairs it again.');
     expect(describers.get('rename_device')!({ id: 'aa:bb', name: ' Studio Pro ' })).toBe('Rename Studio (computer, in this network) to "Studio Pro".');
     expect(describers.get('reconnect_device')!({ id: 'ee:ff' })).toBe('Reconnect to Old Mac (computer, paired one-to-one).');
     expect(describers.get('remove_device')!({ id: 'nope' })).toContain("a device this computer doesn't know");
@@ -114,6 +114,15 @@ describe('See devices and Manage devices (#3068)', () => {
   it('removes a device', async () => {
     expect((await call('remove_device', { id: 'cc:dd' })).text).toBe('Removed Phone.');
     expect(host.remove).toHaveBeenCalledWith('cc:dd');
+  });
+
+  it('says where a device already removed here still is, and removes nothing again', async () => {
+    const removing = (stillOn?: string[]) => device({ state: 'removing', confirmation: { kind: 'removal', confirmedBy: [], waitingOn: stillOn ? [] : ['Laptop'], stillOn } });
+    host.list.mockReturnValue([removing()]);
+    expect((await call('remove_device', { id: 'aa:bb' })).text).toBe('It is already being removed.');
+    host.list.mockReturnValue([removing(['Laptop'])]);
+    expect((await call('remove_device', { id: 'aa:bb' })).text).toBe('It is already removed here, but still on Laptop. It has to be removed there too.');
+    expect(host.remove).not.toHaveBeenCalled();
   });
 
   it('starts adding a device only by opening the page for a person: no tool finishes a pairing', async () => {

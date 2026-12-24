@@ -95,7 +95,7 @@ function record(id: Identity, cert: Pick<Cert, 'pem' | 'fingerprint'>, extra: Pa
 function savedPeer(m: NetworkMember, extra: Partial<AnnexPeer> = {}): AnnexPeer {
   return {
     fingerprint: m.fingerprint, publicKey: m.publicKey, alias: m.name, icon: 'computer', color: 'indigo', pairedAt: m.joinedAt, lastSeen: '',
-    role: 'member', kind: m.kind, tlsCertificateFingerprint: m.certFingerprint, tlsCertificatePem: m.certPem, knownHosts: ['10.0.0.2'], mainPort: 9443,
+    role: 'member', kind: m.kind, addedBy: SELF, tlsCertificateFingerprint: m.certFingerprint, tlsCertificatePem: m.certPem, knownHosts: ['10.0.0.2'], mainPort: 9443,
     ...(m.pairingId && { pairingId: m.pairingId }), ...extra,
   };
 }
@@ -304,7 +304,7 @@ describe('an identity keeps its certificate after its pairing ends', () => {
   it('refuses another certificate after a deferred removal is replayed on confirmation', () => {
     const pendingId = identity();
     const pending = record(pendingId, certFor(pendingId.fingerprint), { pairingId: 'pairing-pending-01' });
-    peers.set(pendingId.fingerprint, savedPeer(pending, { networkPending: true, addedBy: phone.fingerprint }));
+    peers.set(pendingId.fingerprint, savedPeer(pending, { networkPending: true }));
     peers.set(savedId.fingerprint, savedPeer(saved));
     listener!(pendingId.fingerprint, { v: 1, type: 'member-removed', removal: removed(saved) });
     expect(pinOf()).toBe(savedCert.fingerprint);
@@ -455,6 +455,20 @@ describe('the certificate record is on disk before a row ends', () => {
     restart();
     forgedJoin();
     expect(peers.has(savedId.fingerprint)).toBe(false);
+  });
+
+  it('leaves the network only once every certificate is recorded, and keeps asking until then', async () => {
+    peers.set(savedId.fingerprint, savedPeer(saved));
+    listener!(sender.fingerprint, { v: 1, type: 'member-removed', removal: { ...removal, fingerprint: SELF } });
+    const asked = membership.leaveRequest()!;
+    disk.text = undefined;
+    disk.fail.write = new Error('disk full');
+    await expect(membership.answerLeaveRequest(asked.id, true)).rejects.toThrow();
+    expect(peers.has(savedId.fingerprint)).toBe(true);
+    expect(membership.leaveRequest()).toEqual(asked);
+    disk.fail = {};
+    expect(await membership.answerLeaveRequest(asked.id, true)).toBe(true);
+    expect(peers.size).toBe(0);
   });
 
   it('records rows saved before this record existed at startup, before any removal', () => {

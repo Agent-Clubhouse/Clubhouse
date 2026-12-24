@@ -110,7 +110,15 @@ test('membership creates two-way controller links and presence, pauses offline, 
   await here.window.evaluate((fingerprint) => window.clubhouse.annex.removeDevice(fingerprint), b.machine);
   await expect.poll(async () => (await links(here.window, a.controller)).length).toBe(0);
   await expect.poll(async () => (await presence(here.window)).length).toBe(0);
+  // The removed computer asks first (D262): it keeps its links until the person there leaves the network.
+  await expect.poll(async () => (await there.window.evaluate(() => window.clubhouse.annex.getLeaveRequest()))?.from, { timeout: 30_000 }).toBe('Desk');
+  expect((await links(there.window, b.controller)).length).toBe(2);
+  expect(await there.window.evaluate(async () => {
+    const request = await window.clubhouse.annex.getLeaveRequest();
+    return !!request && window.clubhouse.annex.answerLeaveRequest(request.id, true);
+  })).toBe(true);
   await expect.poll(async () => (await links(there.window, b.controller)).length, { timeout: 30_000 }).toBe(0);
+  expect(await there.window.evaluate(() => window.clubhouse.annex.getLeaveRequest())).toBeNull();
 });
 
 

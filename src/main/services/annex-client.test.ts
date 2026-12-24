@@ -73,6 +73,7 @@ vi.mock('./annex-network-membership', () => ({
   pairingForJoiner: vi.fn((_fp: string, offered?: { id: string; joinedAt: string }) => offered ?? { id: '6f1c2a3e-0000-4000-8000-00000000a001', joinedAt: '2026-11-08T10:00:00.000Z' }),
   ensureOwnPairing: vi.fn(() => ({ id: '6f1c2a3e-0000-4000-8000-00000000aaaa', joinedAt: '2026-11-01T09:00:00.000Z' })),
   adoptOwnPairing: vi.fn(),
+  refusesNewMember: vi.fn(() => false),
 }));
 
 vi.mock('ws', () => ({
@@ -9828,6 +9829,13 @@ describe('annex-client', () => {
       }));
       expect(membershipMod.adoptOwnPairing).toHaveBeenCalledWith(mine);
       expect(membershipMod.noteLocalJoin).toHaveBeenCalledWith(SAT_FP);
+
+      // Removed here before: it's recorded under the new pairing made here, not the one it answered with.
+      const made = { id: 'pairing-made-0002', joinedAt: '2026-11-20T09:00:00.000Z' };
+      vi.mocked(membershipMod.pairingForJoiner).mockReturnValueOnce(made);
+      await annexClient.pairWithLink(await link());
+      expect(membershipMod.pairingForJoiner).toHaveBeenLastCalledWith(SAT_FP, { id: 'pairing-sat-00001', joinedAt: '2026-10-01T09:00:00.000Z' });
+      expect(annexPeers.addPeer).toHaveBeenLastCalledWith(expect.objectContaining({ role: 'member', pairingId: made.id, pairedAt: made.joinedAt }));
       vi.mocked(membershipMod.ownPairing).mockReturnValue(undefined);
 
       vi.mocked(annexSettings.getSettings).mockReturnValue({ enableClient: true, alias: 'Test Mac', icon: 'computer', color: 'indigo', networkEnabled: false } as any);
@@ -9835,6 +9843,66 @@ describe('annex-client', () => {
       await annexClient.pairWithLink(await link());
       expect(posted[0].body).not.toHaveProperty('network');
       expect(annexPeers.addPeer).toHaveBeenLastCalledWith(expect.objectContaining({ role: 'satellite' }));
+    });
+
+    it('takes no new member while this computer was removed: nothing is sent when the link says who it is, else nothing is saved', async () => {
+      const membershipMod = await import('./annex-network-membership');
+      const answer = { token: 't', fingerprint: SAT_FP, publicKey: 'sat-pk', alias: 'Mini', icon: 'server', color: 'teal', tlsCertificateFingerprint: CERT_COLONS };
+      answerPair(200, { ...answer, network: 1 });
+      vi.mocked(membershipMod.refusesNewMember).mockReturnValue(true);
+      try {
+        expect(await annexClient.pairWithLink(await link())).toEqual({
+          success: false, error: 'This computer was removed from its network. Choose Leave network in Settings > Annex Network, then pair again.',
+        });
+        expect(membershipMod.refusesNewMember).toHaveBeenCalledWith(SAT_FP);
+        expect(posted).toHaveLength(0);
+
+        // The removal arrives while pairing is under way.
+        vi.mocked(membershipMod.refusesNewMember).mockReturnValueOnce(false);
+        expect(await annexClient.pairWithLink(await link())).toEqual({
+          success: false, error: 'This computer was removed from its network, so nothing was saved here. Remove this computer on Mini, choose Leave network here in Settings > Annex Network, then pair again.',
+        });
+        expect(posted).toHaveLength(1);
+        expect(annexPeers.addPeer).not.toHaveBeenCalled();
+        expect(membershipMod.adoptOwnPairing).not.toHaveBeenCalled();
+        expect(membershipMod.noteLocalJoin).not.toHaveBeenCalled();
+
+        // One that answers one-to-one isn't a member.
+        answerPair(200, answer);
+        vi.mocked(membershipMod.refusesNewMember).mockReturnValueOnce(false);
+        expect((await annexClient.pairWithLink(await link())).success).toBe(true);
+        expect(annexPeers.addPeer).toHaveBeenLastCalledWith(expect.objectContaining({ role: 'satellite' }));
+      } finally {
+        vi.mocked(membershipMod.refusesNewMember).mockReturnValue(false);
+      }
+    });
+
+    it('without a link, tells a member by its saved certificate before sending, and takes any other device as new', async () => {
+      const membershipMod = await import('./annex-network-membership');
+      const saved = { fingerprint: SAT_FP, publicKey: 'sat-pk', alias: 'Mini', icon: 'server', color: 'teal', pairedAt: '', lastSeen: '', role: 'member' as const };
+      vi.mocked(membershipMod.refusesNewMember).mockImplementation((f) => f !== SAT_FP);
+      try {
+        for (const peers of [[], [{ ...saved, tlsCertificateFingerprint: 'cd'.repeat(32) }], [saved]]) {
+          vi.mocked(annexPeers.listPeers).mockReturnValue(peers);
+          expect(await annexClient.pairWithEndpoint('127.0.0.1:7443', '123456', CERT)).toEqual({
+            success: false, error: 'This computer was removed from its network. Choose Leave network in Settings > Annex Network, then pair again.',
+          });
+        }
+        expect(posted).toHaveLength(0);
+        expect(annexPeers.addPeer).not.toHaveBeenCalled();
+
+        vi.mocked(annexPeers.listPeers).mockReturnValue([{ ...saved, tlsCertificateFingerprint: CERT_COLONS }]);
+        expect(await annexClient.pairWithEndpoint('127.0.0.1:7443', '123456', CERT)).toMatchObject({ success: true });
+        expect(posted).toHaveLength(1);
+
+        // With Annex Network off it pairs one-to-one, as before.
+        vi.mocked(annexPeers.listPeers).mockReturnValue([]);
+        vi.mocked(annexSettings.getSettings).mockReturnValue({ enableClient: true, alias: 'Test Mac', icon: 'computer', color: 'indigo', networkEnabled: false } as any);
+        expect(await annexClient.pairWithEndpoint('127.0.0.1:7443', '123456', CERT)).toMatchObject({ success: true });
+        expect(annexPeers.addPeer).toHaveBeenLastCalledWith(expect.objectContaining({ role: 'satellite' }));
+      } finally {
+        vi.mocked(membershipMod.refusesNewMember).mockImplementation(() => false);
+      }
     });
 
     it('sends nothing to an address showing another certificate, and tries the next', async () => {

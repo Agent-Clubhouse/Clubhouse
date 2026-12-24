@@ -378,6 +378,8 @@ export function createBridgeMock() {
       listDevices: async () => [],
       listNetworkMembers: async () => [],
       renameDevice: async () => true,
+      getLeaveRequest: async () => null,
+      answerLeaveRequest: async () => false,
       removeDevice: async () => false,
       onDevicesChanged: () => noop,
       removePeer: asyncNoop,

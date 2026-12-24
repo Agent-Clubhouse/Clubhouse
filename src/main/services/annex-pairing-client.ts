@@ -167,6 +167,13 @@ export function pairingCalls(client: PairingClient) {
       return { success: false, error: "That's this computer." };
     }
     const localSettings = annexSettings.getSettings();
+    // Checked before the other computer hears of this one. Without a fingerprint, a saved device is known by its
+    // certificate; one that isn't counts as new.
+    const knownAs = target.expectedFingerprint
+      ?? annexPeers.listPeers().find((p) => annexTls.sameCertificateFingerprint(p.tlsCertificateFingerprint, target.pinned.fingerprint))?.fingerprint ?? '';
+    if (annexSettings.networkEnabled(localSettings) && membership.refusesNewMember(knownAs)) {
+      return { success: false, error: 'This computer was removed from its network. Choose Leave network in Settings > Annex Network, then pair again.' };
+    }
     let res: { status: number; body: string };
     try {
       const tlsOptions = annexTls.createPinnedTlsClientOptions(localIdentity, target.pinned);
@@ -210,7 +217,13 @@ export function pairingCalls(client: PairingClient) {
     const color = typeof body.color === 'string' && body.color ? body.color : 'indigo';
     // As a member: the server's pairing into the network, never a stamp of this machine's own (#3107).
     const joined = body.network === 1 && annexSettings.networkEnabled(localSettings);
-    const serverPairing = joined ? membership.readPairing(body.serverPairing) : undefined;
+    // Again now: the removal may have arrived meanwhile. The other computer has saved this one by then.
+    if (joined && membership.refusesNewMember(fingerprint)) {
+      return { success: false, error: `This computer was removed from its network, so nothing was saved here. Remove this computer on ${alias}, choose Leave network here in Settings > Annex Network, then pair again.` };
+    }
+    const theirPairing = joined ? membership.readPairing(body.serverPairing) : undefined;
+    // A removal of it here ended that one: this machine makes its new one, which it learns from this machine's view.
+    const serverPairing = theirPairing && membership.pairingForJoiner(fingerprint, theirPairing);
     const myPairing = joined ? membership.readPairing(body.pairing) : undefined;
     // The address used, when it isn't one the link lists (an override, or pairing without a link),
     // is this machine's own route there: never shared with other members (#3608).

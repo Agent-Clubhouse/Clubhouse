@@ -227,6 +227,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/AboutSettingsView.tsx"},
     {"file":"src/renderer/features/settings/AnnexDeviceList.tsx"},
     {"file":"src/renderer/features/settings/AnnexIdentitySection.tsx"},
+    {"file":"src/renderer/features/settings/AnnexLeaveRequestNotice.tsx"},
     {"file":"src/renderer/features/settings/AnnexNetworkSettingsView.tsx"},
     {"file":"src/renderer/features/settings/AnnexPairingQr.tsx"},
     {"file":"src/renderer/features/settings/AnnexPeerStatusReport.tsx"},

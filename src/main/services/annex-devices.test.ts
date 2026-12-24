@@ -196,7 +196,16 @@ describe('annex device list', () => {
       });
     });
 
-    it('removes a member everywhere: every member is told before it is cut off', async () => {
+    it('names the members that still list a removed device', () => {
+      const devices = buildDeviceList({
+        ...empty,
+        peers: [peer({ fingerprint: 'm1', alias: 'Studio', role: 'member', tlsCertificatePem: 'PEM' })],
+        removals: [{ fingerprint: 'gone', name: 'Old Mac', confirmedBy: [], waitingOn: [], stillOn: ['m1'] }],
+      });
+      expect(devices.find((d) => d.fingerprint === 'gone')?.confirmation).toEqual({ kind: 'removal', confirmedBy: [], waitingOn: [], stillOn: ['Studio'] });
+    });
+
+    it('tells every member of a removal before the device is cut off', async () => {
       const membership = await import('./annex-network-membership');
       vi.mocked(annexPeers.getPeer).mockReturnValue(peer({ role: 'member' }));
       expect(removeDevice('fp')).toBe(true);

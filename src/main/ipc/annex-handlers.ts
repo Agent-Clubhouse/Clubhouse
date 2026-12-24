@@ -185,6 +185,10 @@ export function registerAnnexHandlers(): void {
   // Renames a network member everywhere (#3067).
   handle(IPC.ANNEX.RENAME_DEVICE, [stringArg(), stringArg({ maxLength: 200 })], (fingerprint, name) => membership.renameMember(fingerprint, name));
 
+  // Another device says this computer was removed: only the person here decides whether it leaves.
+  handleNoArgs(IPC.ANNEX.GET_LEAVE_REQUEST, () => membership.leaveRequest());
+  handle(IPC.ANNEX.ANSWER_LEAVE_REQUEST, [stringArg({ maxLength: 64 }), booleanArg()], (id, leave) => membership.answerLeaveRequest(id, leave));
+
   handle(IPC.ANNEX.REMOVE_DEVICE, [stringArg()], (fingerprint) => {
     const removed = annexDevices.removeDevice(fingerprint);
     if (removed) broadcastPeersChanged();

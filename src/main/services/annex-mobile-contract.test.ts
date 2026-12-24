@@ -410,6 +410,7 @@ vi.mock('./annex-network-membership', () => ({
   pairingForJoiner: vi.fn((_fp: string, offered?: { id: string; joinedAt: string }) => offered ?? { id: '6f1c2a3e-0000-4000-8000-00000000a001', joinedAt: '2026-11-08T10:00:00.000Z' }),
   ensureOwnPairing: vi.fn(() => ({ id: '6f1c2a3e-0000-4000-8000-00000000aaaa', joinedAt: '2026-11-01T09:00:00.000Z' })),
   adoptOwnPairing: vi.fn(),
+  refusesNewMember: vi.fn(() => false),
   noteLocalRemoval: vi.fn(),
   currentView: (to?: string) => (to === undefined ? NET.network : { members: [NET.self], removals: [] }),
   vouchFromPhone: vi.fn(() => NET.vouched),
@@ -1274,7 +1275,7 @@ function helperDispose(checks: Record<string, unknown> = { dirty: 2, unpushed: 1
 /** The Dispatcher's Remove device call held by Ask first (#3068), as ask-first.ts records it. `id` is the device's fingerprint. */
 function grantCall(at = NOW - 120_000, id = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99'): string {
   const args = { id };
-  const detail = 'Remove Phone (phone, in this network). A device in the network goes from every device in it, and comes back only when a person pairs it again.';
+  const detail = 'Remove Phone (phone, in this network). A device in the network goes from this computer and from the computers paired directly with this one. Another computer may keep it until it is removed there too. It comes back here only when a person pairs it again.';
   const argumentsText = JSON.stringify(args, null, 2);
   const result = recordGrantRequest(callKey('durable_dispatcher', 'remove_device', args), {
     kind: 'call', agentId: 'durable_dispatcher', agentName: 'Dispatcher', projectPath: DISPATCHER_PATH, actions: ['device.manage'], where: 'the app',

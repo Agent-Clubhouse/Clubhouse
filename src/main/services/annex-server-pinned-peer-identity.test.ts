@@ -835,6 +835,29 @@ describe('annex-server', () => {
         expect((await call('GET', '/api/v1/mobile/capabilities', computer)).body.controlAvailable).toBe(true);
       });
 
+      it('takes no new member while this computer was removed, saving nothing and keeping the code; one-to-one still pairs', async () => {
+        await startServer();
+        const membershipMod = await import('./annex-network-membership');
+        vi.mocked(membershipMod.refusesNewMember).mockReturnValue(true);
+        try {
+          for (const [who, body] of [[device(), {}], [device(), { pairingMode: 'persistent', icon: 'iphone' }]] as const) {
+            const refused = await pair(who, { network: 1, ...body });
+            expect(refused).toMatchObject({ status: 409, body: {
+              error: 'removed_from_network', message: 'That computer was removed from its network. On it, choose Leave network in Settings > Annex Network, then pair again.',
+            } });
+            expect(membershipMod.refusesNewMember).toHaveBeenLastCalledWith(who.fingerprint);
+            expect(peers.has(who.fingerprint)).toBe(false);
+          }
+          expect(membershipMod.ensureOwnPairing).not.toHaveBeenCalled();
+          expect(membershipMod.noteLocalJoin).not.toHaveBeenCalled();
+          const oneToOne = device();
+          expect((await pair(oneToOne, {})).status).toBe(200);
+          expect(peers.get(oneToOne.fingerprint)?.role).toBe('controller');
+        } finally {
+          vi.mocked(membershipMod.refusesNewMember).mockReturnValue(false);
+        }
+      });
+
       it("leaves phones, and desktops that don't ask, as controllers with the same answer", async () => {
         await startServer();
         const phone = device();
@@ -968,6 +991,8 @@ describe('annex-server', () => {
         expect(await call('POST', '/api/v1/mobile/network/members', member, { members: [listed] })).toEqual({ status: 200, body: { added: [AA_FP], skipped: [] } });
         expect(membershipMod.vouchFromPhone).toHaveBeenCalledWith(member.fingerprint, [memberRecord(AA_FP)]);
         expect((await call('POST', '/api/v1/mobile/network/members', member, { members: [{ ...memberRecord(AA_FP), command: 'agent:spawn' }] })).body.error).toBe('invalid_members');
+        vi.mocked(membershipMod.vouchFromPhone).mockReturnValueOnce({ added: [], skipped: [], refused: true });
+        expect(await call('POST', '/api/v1/mobile/network/members', member, { members: [memberRecord(AA_FP)] })).toMatchObject({ status: 409, body: { error: 'removed_from_network', message: expect.stringContaining('choose Leave network') } });
         const oneToOne = device();
         await pair(oneToOne, { pairingMode: 'persistent' });
         expect((await call('POST', '/api/v1/mobile/network/members', oneToOne, { members: [memberRecord(AA_FP)] })).body.error).toBe('not_a_member');

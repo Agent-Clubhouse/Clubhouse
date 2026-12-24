@@ -60,6 +60,8 @@ const membershipInit = vi.hoisted(() => ({ hooks: null as null | { connect: (fp:
 vi.mock('../services/annex-network-membership', () => ({
   initNetworkMembership: vi.fn((h: { connect: (fp: string) => void; endDevice: (fp: string) => void }) => { membershipInit.hooks = h; }),
   renameMember: vi.fn(() => true),
+  leaveRequest: vi.fn(() => ({ id: 'request-1', from: 'Studio' })),
+  answerLeaveRequest: vi.fn(() => true),
 }));
 
 vi.mock('../services/annex-devices', () => ({
@@ -375,6 +377,16 @@ describe('annex-handlers', () => {
     const membershipMod = await import('../services/annex-network-membership');
     expect(handlers.get(IPC.ANNEX.RENAME_DEVICE)!({}, 'fp:m', 'Studio')).toBe(true);
     expect(membershipMod.renameMember).toHaveBeenCalledWith('fp:m', 'Studio');
+  });
+
+  it('reads and answers a request that this computer leave the network, refusing a malformed answer', async () => {
+    const membershipMod = await import('../services/annex-network-membership');
+    expect(handlers.get(IPC.ANNEX.GET_LEAVE_REQUEST)!({})).toEqual({ id: 'request-1', from: 'Studio' });
+    expect(handlers.get(IPC.ANNEX.ANSWER_LEAVE_REQUEST)!({}, 'request-1', false)).toBe(true);
+    expect(membershipMod.answerLeaveRequest).toHaveBeenCalledExactlyOnceWith('request-1', false);
+    expect(() => handlers.get(IPC.ANNEX.ANSWER_LEAVE_REQUEST)!({}, 'request-1')).toThrow();
+    expect(() => handlers.get(IPC.ANNEX.ANSWER_LEAVE_REQUEST)!({}, 'request-1', 'yes')).toThrow();
+    expect(membershipMod.answerLeaveRequest).toHaveBeenCalledTimes(1);
   });
 
   it('LIST_NETWORK_MEMBERS answers with who this machine has heard from', () => {

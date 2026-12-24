@@ -3646,6 +3646,7 @@ const PAIR_MESSAGES = {
   peer_already_paired: 'This device is already paired here with a different certificate. Remove it in Annex settings on this computer, then pair again.',
   pairing_paused: "Pairing is paused after too many wrong codes. Allow pairing again in this computer's Annex settings.",
   client_certificate_required: 'Pairing needs the device certificate that matches its identity.',
+  removed_from_network: 'That computer was removed from its network. On it, choose Leave network in Settings > Annex Network, then pair again.',
 } as const;
 
 /** A phone or tablet's icon, as phones send at pairing. */
@@ -3817,6 +3818,7 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
   // A desktop (#3061) or a phone (#3062) with Annex Network on asks to join; with it on here too,
   // it's a member. A session-only pairing never joins.
   const joins = body.network === 1 && annexSettings.networkEnabled(settings) && !sessionOnly;
+  if (joins && membership.refusesNewMember(fingerprint)) { pairReply(409, { error: 'removed_from_network', message: PAIR_MESSAGES.removed_from_network }); return; }
   // Phones send pairingMode (the contract asks them to when joining); Clubhouse desktops never do.
   const joinsAs: 'desktop' | 'phone' = body.pairingMode !== undefined || sentByPhone(body) ? 'phone' : 'desktop';
   // Its pairing into the network (#3107): the one it already has, if it says so and no removal here ends it, else
@@ -5075,7 +5077,9 @@ async function handleMobileNetworkMembersRoute(ctx: AnnexRouteContext): Promise<
   }
   const parsed = parseNetworkMessage(JSON.stringify({ v: NETWORK_PROTOCOL_VERSION, type: 'members', members, removals: [] }));
   if ('reason' in parsed || parsed.message.type !== 'members') { sendJson(ctx.res, 400, { error: 'invalid_members' }); return; }
-  sendJson(ctx.res, 200, membership.vouchFromPhone(ctx.mobilePrincipal, parsed.message.members));
+  const { refused, ...vouched } = membership.vouchFromPhone(ctx.mobilePrincipal, parsed.message.members);
+  if (refused) { sendJson(ctx.res, 409, { error: 'removed_from_network', message: PAIR_MESSAGES.removed_from_network }); return; }
+  sendJson(ctx.res, 200, vouched);
 }
 
 const {
@@ -9154,7 +9158,7 @@ function cutOffPeer(fingerprint: string): void {
  * is refused with 401 peer_not_paired, then its open sockets close.
  */
 export function revokePeer(fingerprint: string): boolean {
-  // A network member is removed everywhere: every member hears before it's cut off (#3061).
+  // Every member is told of a network member's removal before it's cut off (#3061); each decides whether it takes it.
   membership.noteLocalRemoval(fingerprint);
   // A removed phone hears it on its open connections now, before they're cut: its own fingerprint in removals (#3062).
   if (isPhoneMember(fingerprint)) tellPhoneNow(fingerprint);

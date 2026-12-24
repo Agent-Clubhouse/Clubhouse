@@ -133,6 +133,7 @@ vi.mock('../annex-network-membership', () => ({
   pairingForJoiner: vi.fn((_fp: string, offered?: { id: string; joinedAt: string }) => offered ?? { id: '6f1c2a3e-0000-4000-8000-00000000a001', joinedAt: '2026-11-08T10:00:00.000Z' }),
   ensureOwnPairing: vi.fn(() => ({ id: '6f1c2a3e-0000-4000-8000-00000000aaaa', joinedAt: '2026-11-01T09:00:00.000Z' })),
   adoptOwnPairing: vi.fn(),
+  refusesNewMember: vi.fn(() => false),
   noteLocalRemoval: vi.fn(),
   renameMember: vi.fn(() => true),
   currentView: vi.fn(() => ({ members: [], removals: [] })),

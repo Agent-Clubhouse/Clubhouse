@@ -1730,7 +1730,7 @@ export function forgetSatellite(fingerprint: string): void {
   abortControllerReads(fingerprint);
   controllerReadObservations.delete(fingerprint.toLowerCase());
   appLog('core:annex-client', 'info', 'Forgetting satellite', { meta: { fingerprint } });
-  // A network member is removed everywhere, not just here (#3061).
+  // Every member is told of a network member's removal (#3061); each decides whether it takes it.
   membership.noteLocalRemoval(fingerprint);
   const sat = satellites.get(fingerprint);
   if (sat) {
@@ -2492,7 +2492,7 @@ export function forgetAllSatellites(): void {
   // Only our satellites: devices that control this machine are managed in Annex settings.
   for (const peer of annexPeers.listPeers()) {
     if (peer.role === 'controller') continue;
-    // A network member is removed everywhere, not just here (#3061).
+    // Every member is told of a network member's removal (#3061); each decides whether it takes it.
     membership.noteLocalRemoval(peer.fingerprint);
     annexPeers.removePeer(peer.fingerprint);
   }

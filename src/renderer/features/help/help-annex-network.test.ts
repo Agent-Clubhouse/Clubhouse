@@ -9,7 +9,7 @@ describe('Annex Network help (#3891)', () => {
     for (const part of [
       '**Annex Network on this computer**', '**Device name**', '**Only accept connections from this computer**', '**Add a device**',
       '**Discovered on this network**', '**Paste pairing link**', '**Pair without a link**', '**One-time code**', 'Clubhouse Go',
-      '**Devices**', '**Pair again**', '**Show**', '**Link** or **Keep separate**', '**Accept handoffs from other computers** is on by default',
+      '**Devices**', '**Pair again**', '**Leave this Annex Network?**', '**Leave network**', '**Keep**', '**Show**', '**Link** or **Keep separate**', '**Accept handoffs from other computers** is on by default',
       '## Each direction, and forwards', '**Allow pairing again**', '**Reset Annex Network**',
       'remote writes are limited to 512 KiB', '8 MiB maximum', 'review and preview are limited to 64 MiB',
       'local external editor is not supported', 'macOS, Linux and Windows',
