@@ -83,3 +83,14 @@ export function failRouteRequest(ctx: AnnexRouteContext, error: unknown): void {
   if (res.headersSent) { res.destroy(); return; }
   sendJson(res, 500, { error: 'internal_error' });
 }
+
+const SAFE_ERROR_TOKEN = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/** Bounded error metadata for telemetry-exempt catch logs: never message, stack, paths or content. */
+export function boundedErrorMeta(err: unknown): { errorName: string; errorCode?: string } {
+  const rawName = err instanceof Error ? err.name : typeof err;
+  const errorName = typeof rawName === 'string' && SAFE_ERROR_TOKEN.test(rawName) ? rawName : 'Error';
+  const rawCode = err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined;
+  const errorCode = typeof rawCode === 'string' && SAFE_ERROR_TOKEN.test(rawCode) ? rawCode : undefined;
+  return errorCode ? { errorName, errorCode } : { errorName };
+}

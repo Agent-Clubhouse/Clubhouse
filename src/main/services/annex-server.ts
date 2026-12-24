@@ -1,8 +1,5 @@
 import { providerSessionHistory } from '../../shared/providers/descriptors';
-import { readMobileChatStat } from './annex-chat-stat';
-import { ANNEX_CHAT_PARITY_LIMITS, createDefaultAnnexChatParityHost, type ChatParityReply } from './annex-chat-parity';
-import { ChatFileAccessError, MAX_STAT_PATHS } from './agent-runtime/chat-files';
-import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
+import { MAX_STAT_PATHS } from './agent-runtime/chat-files';
 import { sendConditionalJson, sendEncodedJson, sendJson, sendJsonAndDrain } from './annex-http';
 import { createAgentConfigRoutes } from './annex-agent-config-routes';
 import { createParityRoutes, type StrictQuery } from './annex-parity-routes';
@@ -20,7 +17,6 @@ import {
 } from './annex-telemetry-parity';
 import { createDefaultAnnexDispatcherParityHost } from './annex-dispatcher-parity';
 import { createDefaultAnnexConnectionsParityHost } from './annex-connections-parity';
-import { isRunTranscriptAgentId } from '../../shared/remote-run-transcript';
 import { CONNECTIONS_PARITY_LIMITS } from '../../shared/remote-connections-parity';
 import { DISPATCHER_PARITY_LIMITS, isSafeRemoteDispatcherId } from '../../shared/remote-dispatcher-parity';
 import { runMobileGroupCreate } from './mobile-group-create';
@@ -31,9 +27,7 @@ import { MOBILE_HANDOFF_CAPABILITY, MOBILE_HANDOFF_COMMANDS } from '../../shared
 import { MOBILE_PAIRED_CONTROLS } from '../../shared/mobile-paired-controls';
 import { AgentSessionResumeError, listAgentResumeSessions, resumeSelectedAgentSession, validSelectedSessionId } from './agent-session-resume';
 import { summarizeUpdateRecoveryAgents, type UpdateRecovery } from '../../shared/annex-update-recovery';
-import { OperationReceipts, operationIntentHash } from './operation-receipts';
-import { OPERATION_RECEIPT_FIELD, OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
-import type { OperationReply } from '../../shared/operation-receipt';
+import { OperationReceipts } from './operation-receipts';
 import { PROJECT_MANAGEMENT_CAPABILITY } from '../../shared/remote-project-management';
 import { manageRemoteProject } from './remote-project-management';
 import { readAgentRuntimeInfo, switchDurableAgentRuntime, RuntimeSwitchError } from './agent-runtime-switch';
@@ -96,19 +90,22 @@ import { onAppEvent } from './app-event-bus';
 import { REMOTE_AGENT_OBSERVATION_VERSION, parseRemoteAgentState, type RemoteAgentState } from './remote-agent-event-feed';
 import { summarizePendingQuestions, summarizePendingPermissions } from './agent-runtime/pending-interaction-summary';
 import { MobileCommandService, MobileControlError, chatControls, chatControlsOf, executeChatCommand, pendingInteractions, MOBILE_COMMAND_MAX_ENTRIES, MOBILE_COMMAND_TTL_MS } from './mobile-control';
-import { FULL_EVENT_MAX_BYTES, findFullEvent, forgetReviewedBy, fullEventDigest, queuedPermissionReview, rememberReviewed, wasReviewed } from './annex-full-events';
+import {
+  FULL_EVENT_MAX_BYTES,
+  forgetReviewedBy,
+  fullEventDigest,
+  queuedPermissionReview,
+  rememberReviewed,
+  wasReviewed,
+} from './annex-full-events';
 import { isRevertRunning } from './agent-runtime/checkpoint-tracker';
-import { agentMediaDir, readChatTranscriptPage, readChatTranscriptEvent, listChatSessions } from './agent-runtime/chat-transcript';
+import { agentMediaDir, readChatTranscriptPage, listChatSessions } from './agent-runtime/chat-transcript';
 import { chatSessionFold, pendingOf, readRuntimeSessionFold, type PendingFold } from '../../shared/chat/session-folds';
 import { isGraduatedFeatureOn } from './experimental-settings';
 import { RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
-import { readMobileChatContent } from './annex-chat-content';
-import { ZipPreviewError, ZipPreviewBusyError } from './zip-preview';
 import { ZIP_LISTING_CAPS, RECEIVED_ARTIFACT_PREVIEW_LIMITS, RECEIVED_ARTIFACT_PREVIEW_ROUTES } from '../../shared/received-artifact-previews';
-import { ArtifactPreviewNotReadyError } from './artifact-preview-content';
-import { readSentFile } from './agent-runtime/chat-sent-files';
 import { FILE_ATTACHMENTS_CAPABILITY } from '../../shared/chat';
-import { MOBILE_LINK_MAX_ENTRIES, MobileLinkQueryError, readMobileChatLink } from './annex-chat-links';
+import { MOBILE_LINK_MAX_ENTRIES } from './annex-chat-links';
 import { agentFolders } from './agent-runtime/chat-files';
 import { buildAgentDetails, buildAgentSettings, buildAgentSettingsOptions, buildCreateOptions, createMobileAgent, mobileOrchestration, updateMobileAgent, updateMobileDispatcher } from './mobile-agents';
 import { mobileExecutionPolicies, namesExecutionPolicy } from './mobile-execution-policy';
@@ -199,15 +196,11 @@ import { HUMAN_GROUP_ROLES_CAPABILITY, HUMAN_GROUP_ROLES_LIMITS, isHumanGroupRol
 import { agentRegistry } from './agent-registry';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import * as fileService from './file-service';
-import * as gitService from './git-service';
-import { gitEffectFence } from './annex-git-fence';
-import { resolveGitTarget, resolveConfinedWorktreeById, redactHomePath, GitTargetError, type GitTargetSelection, type WorktreeConfinementDeps } from './annex-git-target';
+import { resolveConfinedWorktreeById, redactHomePath, GitTargetError } from './annex-git-target';
 import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
-import { readWorktrees, type GitReadReply } from './annex-git-read';
 import { MobileAgentStarts } from './mobile-agent-starts';
 import { createUploadRoutes } from './annex-upload-routes';
-import { answerGitRead, formatGitFailure, readGitByName, type GitReadName } from './annex-git-routes';
-import { shell, app } from 'electron';
+import { app } from 'electron';
 import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from './session-reader';
 import { isSessionCapable, getProvider } from '../orchestrators';
 import { getAgentRuntime, isChatAgent, onChatEvent } from './agent-runtime';
@@ -326,14 +319,13 @@ import { TERMINAL_FILE_DROP_LIMITS } from '../../shared/terminal-file-drop';
 import { RemoteFileWatches, RemoteFileWatchError } from './remote-file-watches';
 import { fileWatchTarget } from './annex-file-watch-target';
 import { REMOTE_FILE_WATCH_LIMITS, REMOTE_FILE_WATCH_HEADER, isRemoteWatchUuid, parseRemoteWatchCredential, parseRemoteWatchIntent } from '../../shared/remote-file-watch';
-import { isArtifactId } from '../../shared/handoff-artifacts';
 import { pickFields } from '../../shared/records';
-import { artifactHost } from './handoff-artifact-host';
-import { artifactFailure } from './handoff-artifact-errors';
-import { type AnnexHttpRoute, type AnnexRouteContext, failRouteRequest, isBodyTooLarge, MAX_BODY_SIZE, parseJsonBody, privateRequestRefused, queryOf, readBody, refuseOversizedBody } from './annex-route';
+import { type AnnexHttpRoute, type AnnexRouteContext, boundedErrorMeta, failRouteRequest, isBodyTooLarge, MAX_BODY_SIZE, parseJsonBody, privateRequestRefused, queryOf, readBody, refuseOversizedBody } from './annex-route';
 import { createHostOperationRoutes } from './annex-host-operation-routes';
 import { agentCallRoutePattern, CONNECTION_DIRECTIONS_ROUTE, createNetworkRoutes, FEDERATION_CONTROLLER_ROUTE, LINKED_PROJECT_STATE_ROUTE, PROJECT_LINKS_ROUTE } from './annex-network-routes';
 import { PEER_REVOKED_CLOSE_CODE, reverseIncomingMessage, reverseLinkLiveness, reverseRequestLive, ReverseResponse, ReverseSubscriber } from './annex-reverse-io';
+import { createChatContentRoutes, receivedArtifactPreviewsEnabled } from './annex-chat-content-routes';
+import { createGitOperationRoutes, operationOwner, sendOperationRefusal } from './annex-git-operation-routes';
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -1006,6 +998,7 @@ export function getAgentExecutionMode(agentId: string): AgentExecutionMode {
 
 export { CLIPBOARD_IMAGE_MAX_BASE64 } from '../../shared/annex-binary-limits';
 export { PEER_REVOKED_CLOSE_CODE };
+export { MOBILE_RICH_READS_GLOBAL } from './annex-chat-content-routes';
 
 const CLIPBOARD_IMAGE_CLEANUP_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -3333,17 +3326,6 @@ async function answerFailure(ctx: AnnexRouteContext, fallback: string, work: () 
   try { await work(); } catch (err) { sendJson(ctx.res, status, { error: err instanceof Error ? err.message : fallback }); }
 }
 
-const SAFE_ERROR_TOKEN = /^[A-Za-z0-9_.-]{1,64}$/;
-
-/** Bounded error metadata for telemetry-exempt catch logs: never message, stack, paths or content. */
-function boundedErrorMeta(err: unknown): { errorName: string; errorCode?: string } {
-  const rawName = err instanceof Error ? err.name : typeof err;
-  const errorName = typeof rawName === 'string' && SAFE_ERROR_TOKEN.test(rawName) ? rawName : 'Error';
-  const rawCode = err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined;
-  const errorCode = typeof rawCode === 'string' && SAFE_ERROR_TOKEN.test(rawCode) ? rawCode : undefined;
-  return errorCode ? { errorName, errorCode } : { errorName };
-}
-
 type AgentLookupEntry = {
   config: Awaited<ReturnType<typeof agentConfig.listDurable>>[number];
   project: Awaited<ReturnType<typeof projectStore.list>>[number];
@@ -3428,13 +3410,6 @@ async function findMobileAgent(agentId: string): ReturnType<typeof findAgentAcro
   }
   reconcileLocalQuickAgents(localProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
   return durable;
-}
-
-/** The Dispatcher's folder is no git repo: git routes for `__dispatcher__` say so instead of project_not_found. */
-function refuseDispatcherGit(ctx: AnnexRouteContext, projectId: string): boolean {
-  if (!isDispatcherProjectId(projectId)) return false;
-  sendJson(ctx.res, 409, { error: 'not_git_repo' });
-  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -4566,296 +4541,23 @@ async function handleProjectFilesReadRoute(ctx: AnnexRouteContext, match: RegExp
   }
 }
 
-type CapturedPairing = ReturnType<typeof humanPairings.capture>;
-
-function captureRoutePairing(ctx: AnnexRouteContext): CapturedPairing | null {
-  return ctx.principal ? humanPairings.capture(ctx.principal.fingerprint) : null;
-}
-
-function refuseIfGitAuthChanged(
-  ctx: AnnexRouteContext,
-  pairing: CapturedPairing | null,
-  send: (status: number, body: unknown) => void = (status, body) => sendJson(ctx.res, status, body),
-): boolean {
-  const authorization = ctx.reauthorize();
-  if (isRefusal(authorization)) {
-    send(authorization.status, { error: authorization.error });
-    return true;
-  }
-  if (pairing && !pairing.current()) {
-    send(403, { error: 'authorization_revoked' });
-    return true;
-  }
-  return false;
-}
-
-/** Everyone whose folder a controller can select in a project: its saved agents, and running ones without a record. */
-async function gitTargetAgents(projectPath: string): Promise<Array<{ id: string; worktreePath?: string | null }>> {
-  const durable = await agentConfig.listDurable(projectPath);
-  const running = [...agentRegistry.getAllRegistrations()].filter(([, r]) => r.projectPath === projectPath).map(([id, r]) => ({ id, worktreePath: r.cwd }));
-  return [...durable, ...running.filter((r) => !durable.some((d) => d.id === r.id))];
-}
-
-async function selectedGitCwd(
-  ctx: AnnexRouteContext,
-  project: { path: string },
-  pairing: CapturedPairing | null,
-  body?: GitTargetSelection,
-  refuse?: (status: number, body: unknown) => void,
-  worktreeDeps?: WorktreeConfinementDeps,
-): Promise<string | null> {
-  const qs = queryOf(ctx);
-  const selection: GitTargetSelection = body ?? {
-    agentId: qs.get('agentId') ?? undefined,
-    expectedWorktreePath: qs.get('expectedWorktreePath') ?? undefined,
-    worktreeId: qs.get('worktreeId') ?? undefined,
-  };
-  const send = refuse ?? ((status: number, replyBody: unknown) => sendJson(ctx.res, status, replyBody));
-  try {
-    const cwd = await resolveGitTarget(project.path, selection, () => gitTargetAgents(project.path), () => gitService.listWorktrees(project.path), worktreeDeps);
-    if (refuseIfGitAuthChanged(ctx, pairing, send)) return null;
-    return cwd;
-  } catch (err) {
-    if (refuseIfGitAuthChanged(ctx, pairing, send)) return null;
-    if (err instanceof GitTargetError) {
-      send(err.status, { error: err.message });
-      return null;
-    }
-    appLog('core:annex', 'warn', 'Remote git target resolution failed', { meta: { fallback: 'git_target_failed', ...boundedErrorMeta(err) } });
-    const failure = formatGitFailure(err, 'git_target_failed');
-    send(failure.status, failure.body);
-    return null;
-  }
-}
-
-/** The project and folder a git read is about, or null once a refusal has been sent. */
-async function gitReadTarget(ctx: AnnexRouteContext, projectIdRaw: string, pairing: CapturedPairing | null): Promise<{ project: Project; cwd: string } | null> {
-  const projectId = decodeURIComponent(projectIdRaw);
-  if (refuseDispatcherGit(ctx, projectId)) return null;
-  const project = await findProjectById(projectId);
-  if (refuseIfGitAuthChanged(ctx, pairing)) return null;
-  if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return null; }
-  const cwd = await selectedGitCwd(ctx, project, pairing);
-  return cwd ? { project, cwd } : null;
-}
-
-const logGitReadFailure = (err: unknown, fallback: string): void => (
-  appLog('core:annex', 'warn', 'Remote git read failed', { meta: { fallback, ...boundedErrorMeta(err) } })
-);
-
-/** A read, or its failure, answers only a peer that is still allowed: Git's message is no more public than its output. */
-function sendGitRead(ctx: AnnexRouteContext, reply: GitReadReply, pairing: CapturedPairing | null): void {
-  if (refuseIfGitAuthChanged(ctx, pairing)) return;
-  sendJson(ctx.res, reply.status, reply.body);
-}
-
-async function handleGitReadRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const pairing = captureRoutePairing(ctx);
-  const target = await gitReadTarget(ctx, match[1], pairing);
-  if (!target) return;
-  const query = queryOf(ctx);
-  sendGitRead(ctx, await readGitByName(match[2] as GitReadName, { cwd: target.cwd, projectPath: target.project.path, query }, logGitReadFailure), pairing);
-}
-
-const GIT_LIST_WORKTREES_QUERY_KEYS = new Set(['agentId', 'expectedWorktreePath', 'worktreeId']);
-
-/**
- * List a registered host project's confined git worktrees for the remote selector (#4669).
- * Requires mTLS + `controlsThisMachine`, captures pairing before the first await,
- * enforces strict query keys, and redacts home paths & error details.
- */
-async function handleGitListWorktreesRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (privateRequestRefused(ctx)) return;
-  const pairing = captureRoutePairing(ctx);
-  const peer = ctx.principal ? findPairedPeer(ctx.principal.fingerprint) : undefined;
-  if (!peer || !annexPeers.controlsThisMachine(peer)) {
-    sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
-    return;
-  }
-  const query = queryOf(ctx);
-  if ([...query.keys()].some((key) => !GIT_LIST_WORKTREES_QUERY_KEYS.has(key))) {
-    sendJson(ctx.res, 400, { error: 'invalid_query' });
-    return;
-  }
-  await withSettingsSurface(controllerSurface(peer), ctx.principal.fingerprint, async () => {
-    const target = await gitReadTarget(ctx, match[1], pairing);
-    if (!target) return;
-    const { path: projectPath } = target.project;
-    sendGitRead(ctx, await answerGitRead('git_read_failed', async () => readWorktrees(projectPath, await agentConfig.listDurable(projectPath)), logGitReadFailure), pairing);
-  });
-}
-
-/** Captured before discovery/body I/O; session-only pairings use the same effective authorizer. */
-function operationOwner(ctx: AnnexRouteContext): string | undefined {
-  const auth = ctx.reauthorize();
-  return isRefusal(auth) ? undefined : JSON.stringify([ctx.principal.fingerprint, ctx.principal.pin, annexPeers.trustOf(auth.peer), auth.peer.kind]);
-}
-
-async function handleOperationCapabilitiesRoute(ctx: AnnexRouteContext): Promise<void> {
-  if (privateRequestRefused(ctx)) return;
-  sendJson(ctx.res, 200, operationReceipts.capabilities());
-}
-
-async function handleOperationReceiptRoute(ctx: AnnexRouteContext): Promise<void> {
-  if (privateRequestRefused(ctx)) return;
-  const query = new URL(ctx.url, 'https://localhost').searchParams;
-  if (['epoch', 'intentId', 'intentHash'].some(key => query.getAll(key).length !== 1)) {
-    sendJson(ctx.res, 400, { error: 'invalid_operation_receipt' }); return;
-  }
-  // Retained authorization scope survives successful deletion. No agent lookup or action occurs here.
-  const reply = operationReceipts.lookup(operationOwner(ctx), query.get('epoch'), query.get('intentId'), query.get('intentHash'));
-  sendJson(ctx.res, reply.status, reply.body);
-}
-
-/** Receipt work outlives a healthy 202, while cancellation, revocation and its own deadline still fence effects. */
-function operationLifetime(ctx: AnnexRouteContext, owner: string | undefined) {
-  const principal = { ...ctx.principal }, generation = serverGeneration, server = tlsServer, epoch = operationReceipts.epoch;
-  const expiresAt = Date.now() + 5 * 60_000;
-  let cancelled = false, handedOff = false, pendingResponse = false, settled = false, projectRegistrationCurrent = true;
-  const sameOwner = () => {
-    const auth = reauthorize(principal, authorizerDeps);
-    return !!owner && !isRefusal(auth)
-      && JSON.stringify([principal.fingerprint, principal.pin, annexPeers.trustOf(auth.peer), auth.peer.kind]) === owner;
-  };
-  const onAbort = () => { cancelled = true; };
-  const onClose = () => { if (!ctx.res.writableFinished) cancelled = true; };
-  const onFinish = () => { if (pendingResponse && ctx.res.writableFinished) handedOff = true; };
-  const offProjects = projectStore.onProjectsChanged(() => { projectRegistrationCurrent = false; });
-  ctx.req.once('aborted', onAbort);
-  ctx.res.on('close', onClose);
-  ctx.res.on('finish', onFinish);
-  return {
-    get settled() { return settled; },
-    sameOwner,
-    current: () => !settled && !cancelled && Date.now() < expiresAt && projectRegistrationCurrent
-      && tlsServer === server && serverGeneration === generation && operationReceipts.epoch === epoch && sameOwner()
-      && (handedOff
-        // Direct HTTP normally closes after its response. Reverse still owns its original live link.
-        ? principal.via !== 'reverse' || reverseRequestLive(ctx.req)
-        : !ctx.res.destroyed && reverseRequestLive(ctx.req) && !isRefusal(ctx.reauthorize())),
-    prepareHandoff: () => { pendingResponse = true; },
-    settle: () => {
-      settled = true;
-      offProjects();
-      ctx.req.removeListener('aborted', onAbort);
-      ctx.res.removeListener('close', onClose);
-      ctx.res.removeListener('finish', onFinish);
-    },
-  };
-}
-
-function sendOperationRefusal(ctx: AnnexRouteContext, body: Record<string, unknown>, owner: string | undefined, status: number, result: unknown): void {
-  const claim = body[OPERATION_RECEIPT_FIELD] as { version?: unknown; epoch?: unknown; intentId?: unknown } | undefined;
-  if (claim?.version === 1 && typeof claim.epoch === 'string' && typeof claim.intentId === 'string'
-    && claim.epoch.length <= 64 && claim.intentId.length <= 64 && owner && operationOwner(ctx) === owner) {
-    ctx.res.setHeader(OPERATION_REFUSAL_HEADER, JSON.stringify({ version: 1, epoch: claim.epoch, intentId: claim.intentId,
-      intentHash: operationIntentHash(ctx.url.split('?')[0], body), notDispatched: true }));
-  }
-  sendJson(ctx.res, status, result);
-}
-
-async function replyToOperation(ctx: AnnexRouteContext, body: Record<string, unknown>, owner: string | undefined,
-  run: (current?: () => boolean) => Promise<OperationReply>, onSettled?: () => void): Promise<void> {
-  const claimed = body[OPERATION_RECEIPT_FIELD] !== undefined;
-  const lifetime = claimed ? operationLifetime(ctx, owner) : undefined;
-  const current = () => lifetime ? lifetime.current() : !!owner && operationOwner(ctx) === owner && reverseRequestLive(ctx.req);
-  let started = false;
-  const guarded = async () => {
-    started = true;
-    try { return current() ? await run(lifetime?.current) : { status: 403, body: { error: 'authorization_revoked' }, notDispatched: true }; }
-    finally { lifetime?.settle(); onSettled?.(); }
-  };
-  const reply: OperationReply = !claimed ? await guarded()
-    : owner ? await operationReceipts.execute(owner, body[OPERATION_RECEIPT_FIELD], operationIntentHash(ctx.url.split('?')[0], body), guarded, work => ctx.trackOperation?.(work))
-      : { status: 403, body: { error: 'authorization_revoked' } };
-  if (!started) { lifetime?.settle(); onSettled?.(); }
-  if (ctx.res.destroyed || ctx.res.writableEnded) return;
-  if (claimed && !lifetime?.sameOwner()) {
-    const committed = reply.status === 409 && !!(reply.body && typeof reply.body === 'object' && (reply.body as { committed?: unknown }).committed === true);
-    if (committed) { sendJson(ctx.res, 409, reply.body); return; }
-    sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return;
-  }
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  if (reply.notDispatched) { sendOperationRefusal(ctx, body, owner, reply.status, reply.body); return; }
-  if (reply.status === 202 && started && !lifetime?.settled) lifetime?.prepareHandoff();
-  sendJson(ctx.res, reply.status, reply.body);
-}
-
-async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const pairing = humanPairings.capture(ctx.principal.fingerprint);
-  const owner = operationOwner(ctx);
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-  const initialPeer = findPairedPeer(principal.fingerprint);
-  if (!initialPeer || !annexPeers.controlsThisMachine(initialPeer)) {
-    sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
-    return;
-  }
-  const trust = () => { const peer = findPairedPeer(principal.fingerprint); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
-  const originalTrust = trust();
-  const originalConfigGeneration = agentConfig.agentConfigGeneration();
-  let registrationsCurrent = true;
-  let receiptActive = false;
-  let receiptCurrent: (() => boolean) | undefined;
-  const authority = () => !!originalTrust && pairing.current() && registrationsCurrent && tlsServer === server && serverGeneration === generation && (receiptCurrent ? receiptCurrent() : reverseRequestLive(ctx.req)
-    && !ctx.res.destroyed && !isRefusal(ctx.reauthorize())) && trust() === originalTrust;
-  const projectId = decodeURIComponent(match[1]);
-  if (refuseDispatcherGit(ctx, projectId)) return;
-  const operation = match[2];
-  const project = await findProjectById(projectId);
-  if (refuseIfGitAuthChanged(ctx, pairing)) return;
-  if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-  const offProjects = projectStore.onProjectsChanged(() => { registrationsCurrent = false; });
-  const releaseOnResponse = () => { if (!receiptActive) offProjects(); };
-  ctx.res.once('close', releaseOnResponse);
-  ctx.res.once('finish', releaseOnResponse);
-  const writeWorktreeDeps: WorktreeConfinementDeps = { carryPrefix: true, requireExistingPrefix: true };
-  readJsonBody(ctx, async (body) => {
-    receiptActive = body[OPERATION_RECEIPT_FIELD] !== undefined;
-    const cwd = await selectedGitCwd(ctx, project, pairing, body, (status, result) => sendOperationRefusal(ctx, body, owner, status, result), writeWorktreeDeps);
-    if (!cwd) { offProjects(); return; }
-    await withSettingsSurface(controllerSurface(initialPeer), principal.fingerprint, () =>
-      replyToOperation(ctx, body, owner, async (current) => {
-        receiptCurrent = current;
-        try {
-          const registration = typeof body.agentId === 'string' ? agentRegistry.get(body.agentId) : undefined;
-          const selectionCurrent = () => authority() && agentConfig.agentConfigGeneration() === originalConfigGeneration
-            && (typeof body.agentId !== 'string' || agentRegistry.get(body.agentId) === registration);
-          const beforeEffect = gitEffectFence({ projectPath: project.path, cwd }, selectionCurrent, async () => {
-            const currentProject = await findProjectById(projectId);
-            if (!currentProject || currentProject.path !== project.path) return null;
-            const currentCwd = await resolveGitTarget(currentProject.path, body, () => gitTargetAgents(currentProject.path), () => gitService.listWorktrees(currentProject.path), writeWorktreeDeps);
-            const finalProject = await findProjectById(projectId);
-            return finalProject?.path === project.path ? { projectPath: finalProject.path, cwd: currentCwd } : null;
-          });
-          await beforeEffect();
-          let result;
-          switch (operation) {
-            case 'discard': result = await gitService.discardFile(cwd, body.path as string, body.isUntracked === true); break;
-            case 'push-branch': result = await gitService.pushUpstream(cwd, beforeEffect); break;
-            case 'open-pull-request': result = await gitService.openPullRequest(cwd, body.url as string, (url) => shell.openExternal(url), beforeEffect); break;
-            case 'stage': result = await gitService.stage(cwd, body.path as string); break;
-            case 'unstage': result = await gitService.unstage(cwd, body.path as string); break;
-            case 'stage-all': result = await gitService.stageAll(cwd); break;
-            case 'unstage-all': result = await gitService.unstageAll(cwd); break;
-            case 'commit': result = await gitService.commit(cwd, body.message as string); break;
-            case 'push': result = await gitService.push(cwd, beforeEffect); break;
-            case 'pull': result = await gitService.pull(cwd, beforeEffect); break;
-            case 'checkout': result = await gitService.checkout(cwd, body.branch as string); break;
-            case 'stash': result = await gitService.stash(cwd); break;
-            case 'stash-pop': result = await gitService.stashPop(cwd); break;
-            default: return { status: 400, body: { error: 'unknown_operation' } };
-          }
-          if (!authority()) {
-            return { status: 409, body: { error: 'authorization_revoked', committed: true } };
-          }
-          return { status: 200, body: result };
-        } catch (err) {
-          return { status: 500, body: { error: err instanceof Error ? err.message : 'git_operation_failed' } };
-        }
-      }, offProjects));
-  });
-}
+const {
+  handleGitListWorktreesRoute, handleGitOperationRoute, handleGitReadRoute, handleOperationCapabilitiesRoute,
+  handleOperationReceiptRoute, replyToOperation,
+} = createGitOperationRoutes({
+  receipts: operationReceipts,
+  capturePairing: (fingerprint) => humanPairings.capture(fingerprint),
+  captureServerRun: () => {
+    const server = tlsServer, generation = serverGeneration;
+    return () => tlsServer === server && serverGeneration === generation;
+  },
+  reauthorize: (principal) => reauthorize(principal, authorizerDeps),
+  requestLive: reverseRequestLive,
+  findProject: findProjectById,
+  findPeer: findPairedPeer,
+  surfaceOf: controllerSurface,
+  readJsonBody,
+});
 
 function sessionRequestAuthority(ctx: AnnexRouteContext, startAgentId?: string): () => void {
   const version = projectStore.projectRegistryMutationState();
@@ -6114,246 +5816,18 @@ async function handleMobileChatRoute(ctx: AnnexRouteContext, match: RegExpMatchA
   }
 }
 
-/** Rich content stays behind the desktop setting (on unless saved off or unreadable) and pinned mobile mTLS.
- * Recheck authorization after filesystem IO; revocation may race a preview read.
- * `/content` reads a file or stored image; `/link` resolves a chat link (#3208). */
-/**
- * Test seam, unpackaged builds only: rich content reads this host answered (200), per route,
- * so a two-desktop E2E can show a controller's remote chat read its file here (#4668).
- * Counts only; never paths or bytes. Read with `electronApp.evaluate`.
- */
-export const MOBILE_RICH_READS_GLOBAL = '__clubhouseMobileRichReads';
-function countRichRead(route: 'stat' | 'content' | 'link', query: URLSearchParams): void {
-  if (app.isPackaged) return;
-  const global = globalThis as Record<string, unknown>;
-  const counts = (global[MOBILE_RICH_READS_GLOBAL] ??= { stat: 0, content: 0, media: 0, link: 0 }) as Record<string, number>;
-  // `/content` reads a file by path, or a stored image by mediaRef: counted apart.
-  counts[route === 'content' && query.has('mediaRef') ? 'media' : route]++;
-}
-
-function mobileRichContentRoute(read: (query: URLSearchParams, agentId: string, enabled: () => boolean) => Promise<unknown>, route: 'stat' | 'content' | 'link') {
-  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    ctx.res.setHeader('Cache-Control', 'no-store');
-    const principal = ctx.mobilePrincipal;
-    if (!principal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
-    const authorized = callerOf(ctx).waiting;
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-      if (!authorized() || !isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG)) throw new Error('content_authorization_revoked');
-    });
-    ctx.assertRecoveryCurrent = current;
-    try {
-      const agentId = decodeURIComponent(match[1]);
-      const info = await findMobileAgent(agentId);
-      if ((!info || isDisposedAgent(info.config)) && !trackedQuickAgents.has(agentId)) {
-        sendJson(ctx.res, 404, { error: 'agent_not_found' }); return;
-      }
-      const query = new URL(ctx.url, 'http://localhost').searchParams;
-      const result = await read(query, agentId, () => isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG));
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      ctx.res.setHeader('Cache-Control', 'no-store');
-      sendPrivateJson(ctx.res, 200, result, current);
-      countRichRead(route, query);
-    } catch (err) {
-      // telemetry-exempt: paths, bytes and credentials must never enter telemetry.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      if (!isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG)) { sendJson(ctx.res, 404, { error: 'content_unavailable' }); return; }
-      if (err instanceof ZipPreviewError) { sendPrivateJson(ctx.res, 422, { error: 'zip_preview_unavailable', reason: err.reason }, current); return; }
-      if (err instanceof ZipPreviewBusyError) { sendPrivateJson(ctx.res, 429, { error: 'preview_busy' }, current); return; }
-      if (err instanceof ChatFileAccessError) { sendPrivateJson(ctx.res, 404, { error: 'content_unavailable', ...(err.code !== 'not_allowed' && { code: err.code }) }, current); return; }
-      if (err instanceof MobileLinkQueryError) { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; }
-      sendJson(ctx.res, 404, { error: 'content_unavailable' });
-    }
-  }, { privateRead: true as const });
-}
-/**
- * A headless run's transcript for a pinned controller (#4668), from the run
- * records the host's own run views read. Admits a run the host knows: a
- * durable agent, a tracked quick agent, or a quick run it recorded. Rechecks
- * authorization after the read.
- */
-const handleRunTranscriptRoute = Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
-  const authorized = callerOf(ctx).waiting;
-  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => { if (!authorized()) throw new Error('transcript_authorization_revoked'); });
-  ctx.assertRecoveryCurrent = current;
-  try {
-    let agentId: string;
-    try { agentId = decodeURIComponent(match[1]); } catch { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; } // telemetry-exempt: a malformed id is answered.
-    if (!isRunTranscriptAgentId(agentId)) { sendJson(ctx.res, 404, { error: 'agent_not_found' }); return; }
-    const durable = await findMobileAgent(agentId);
-    if ((!durable || isDisposedAgent(durable.config)) && !trackedQuickAgents.has(agentId) && !knownQuickAgents().has(agentId)) {
-      sendJson(ctx.res, 404, { error: 'agent_not_found' }); return;
-    }
-    const body = await readRunTranscriptBody(new URL(ctx.url, 'http://localhost').searchParams, agentId);
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    sendPrivateJson(ctx.res, 200, JSON.parse(body), current);
-  } catch (err) {
-    // telemetry-exempt: transcript content and paths must never enter telemetry.
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    if (err instanceof RunTranscriptQueryError) { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; }
-    if (err instanceof RunTranscriptTooLargeError) { sendJson(ctx.res, 413, { error: 'transcript_too_large' }); return; }
-    if (err instanceof RunTranscriptRefusedError) { sendJson(ctx.res, 404, { error: 'run_record_unavailable' }); return; }
-    appLog('core:annex', 'warn', 'Mobile run transcript read failed', { meta: boundedErrorMeta(err) });
-    sendJson(ctx.res, 500, { error: 'transcript_read_failed' });
-  }
-}, { privateRead: true as const });
-
-const handleMobileStatRoute = mobileRichContentRoute(readMobileChatStat, 'stat');
-const handleMobileContentRoute = mobileRichContentRoute(readMobileChatContent, 'content');
-const handleMobileLinkRoute = mobileRichContentRoute(readMobileChatLink, 'link');
-
-let annexChatParityHost: ReturnType<typeof createDefaultAnnexChatParityHost> | null = null;
-function getAnnexChatParity() {
-  return (annexChatParityHost ??= createDefaultAnnexChatParityHost({
-    findAgent: async (agentId) => {
-      const info = await findMobileAgent(agentId);
-      if (!info || isDisposedAgent(info.config)) return null;
-      return { projectPath: info.project.path };
-    },
-    isTrackedQuickAgent: (agentId) => trackedQuickAgents.has(agentId),
-  }));
-}
-
-/**
- * Paired-controller chat parity writes (#4668): pinned mTLS, `controlsThisMachine`,
- * `withSettingsSurface`, strict query/body/UTF-8 size caps, and authorization
- * rechecked at commit (returning `409 committed` if revoked after commit).
- */
-const chatParityWriteRoute = parityRoutes.writes<ChatParityReply>({ name: 'chat parity write', noQuery: true, maxBytes: ANNEX_CHAT_PARITY_LIMITS.retryHandshakeMaxBodyBytes, tooLarge: 'body_too_large', body: 'raw', afterCommit: 'authorization_revoked' });
-
-const handleMobileImportLocalImageRoute = chatParityWriteRoute(
-  (_ctx, match, body, authorized) => getAnnexChatParity().importLocalImage(match[1], body as Buffer, authorized),
-  'import_local_image_failed',
-  ANNEX_CHAT_PARITY_LIMITS.importLocalImageMaxBodyBytes,
-);
-const handleMobileRetryHandshakeRoute = chatParityWriteRoute(
-  (_ctx, match, body, authorized) => getAnnexChatParity().retryHandshake(match[1], body as Buffer, authorized),
-  'retry_handshake_failed',
-);
-
-function receivedArtifactPreviewsEnabled(): boolean {
-  const settings = annexSettings.getSettings();
-  return isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG) && settings.enableServer && annexSettings.networkEnabled(settings) && settings.acceptHandoffs !== false;
-}
-/** Paired phone reads only. No preparation/download, destination, Save, decline or actor input. */
-const mobileArtifactPreviewRoute = (content: boolean) => Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
-  const authorized = callerOf(ctx).waiting;
-  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
-    if (!authorized() || !receivedArtifactPreviewsEnabled()) throw new Error('artifact_preview_authorization_revoked');
-  });
-  ctx.assertRecoveryCurrent = current;
-  let contentCurrent = current;
-  try {
-    current(); const query = new URL(ctx.url, 'http://localhost').searchParams;
-    if ([...query.keys()].length) { sendPrivateJson(ctx.res, 400, { error: 'invalid_query' }, current); return; }
-    let id: string | undefined;
-    if (content) {
-      try { id = decodeURIComponent(match[1]); } catch { /* telemetry-exempt: caller strings never enter errors. */ }
-      if (!isArtifactId(id)) { sendPrivateJson(ctx.res, 400, { error: 'invalid_query' }, current); return; }
-    }
-    const host = artifactHost();
-    if (content) {
-      contentCurrent = combinePrivateReadAssertions(current, host.previewPublicationCurrent(id!, current, false));
-      ctx.assertRecoveryCurrent = contentCurrent; contentCurrent();
-      const publication = host.previewPublicationCurrent(id!, contentCurrent);
-      const { data, ...metadata } = await host.readPreview(id!, contentCurrent, 'phone'); contentCurrent();
-      const result = data && data.byteLength > RECEIVED_ARTIFACT_PREVIEW_LIMITS.binaryBytes ? { ...metadata, tooLarge: true }
-        : { ...metadata, ...(data && { base64: Buffer.from(data).toString('base64') }) };
-      ctx.assertRecoveryCurrent = combinePrivateReadAssertions(contentCurrent, publication);
-      sendPrivateJson(ctx.res, 200, result, ctx.assertRecoveryCurrent);
-    } else {
-      const view = await host.listPreviews(current); current();
-      ctx.assertRecoveryCurrent = combinePrivateReadAssertions(current, host.inboxPublicationCurrent(view, current));
-      sendPrivateJson(ctx.res, 200, view, ctx.assertRecoveryCurrent);
-    }
-  } catch (error) {
-    // telemetry-exempt: no offer name, path, bytes or native error enters diagnostics or refusal bodies.
-    ctx.assertRecoveryCurrent = contentCurrent;
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    if (!receivedArtifactPreviewsEnabled()) { sendJson(ctx.res, 404, { error: 'artifact_unavailable' }); return; }
-    if (error instanceof ZipPreviewError) { sendPrivateJson(ctx.res, 422, { error: 'zip_preview_unavailable', reason: error.reason }, contentCurrent); return; }
-    if (error instanceof ZipPreviewBusyError) { sendPrivateJson(ctx.res, 429, { error: 'preview_busy' }, contentCurrent); return; }
-    if (error instanceof ArtifactPreviewNotReadyError) { sendPrivateJson(ctx.res, 409, { error: 'artifact_not_ready' }, contentCurrent); return; }
-    const failure = artifactFailure(error);
-    sendPrivateJson(ctx.res, failure.code === 'refused' ? 404 : 503, { error: failure.code === 'refused' ? 'artifact_unavailable' : 'content_unavailable' }, contentCurrent);
-  }
-}, { privateRead: true as const });
-const handleMobileArtifactInboxRoute = mobileArtifactPreviewRoute(false);
-const handleMobileArtifactContentRoute = mobileArtifactPreviewRoute(true);
-
-/** A sent-file reference is host/agent/session scoped, never an agent-relative basename. */
-async function handleSentFileRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (privateRequestRefused(ctx)) return;
-  const caller = callerOf(ctx), authorized = () => caller.waiting() && isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG);
-  if (!authorized()) { sendJson(ctx.res, 403, { version: 1, status: 'refused' }); return; }
-  try {
-    const agentId = decodeURIComponent(match[1]), ref = decodeURIComponent(match[2]);
-    const query = new URL(ctx.url, 'http://localhost').searchParams;
-    if ([...query.keys()].some(key => key !== 'sessionId' && key !== 'preview') || query.getAll('sessionId').length !== 1
-      || query.getAll('preview').length > 1 || query.has('preview') && query.get('preview') !== '1') {
-      sendJson(ctx.res, 400, { version: 1, error: 'invalid_query' }); return;
-    }
-    const agent = await findMobileAgent(agentId);
-    if (!authorized()) { sendJson(ctx.res, 403, { version: 1, status: 'refused' }); return; }
-    if ((!agent || isDisposedAgent(agent.config)) && !trackedQuickAgents.has(agentId)) { sendJson(ctx.res, 404, { version: 1, status: 'missing' }); return; }
-    const result = await readSentFile(agentId, ref, query.get('sessionId')!, query.has('preview'), authorized);
-    if (!authorized()) { sendJson(ctx.res, 403, { version: 1, status: 'refused' }); return; }
-    const statuses = { available: 200, missing: 404, expired: 410, changed: 409, unsupported: 415, too_large: 413, unreadable: 503, refused: 403, busy: 429 };
-    sendJson(ctx.res, statuses[result.status], result);
-  } catch {
-    // telemetry-exempt: source paths, bytes and credentials never enter logs or telemetry.
-    sendJson(ctx.res, authorized() ? 503 : 403, { version: 1, status: authorized() ? 'unreadable' : 'refused' });
-  }
-}
-
-/**
- * The whole of one chat event, from the transcript (#2731), for an event a phone
- * was sent only a preview of. Pinned mTLS like `/content`, rechecked after the read.
- * Fetching a permission request records that this device has all of it, so it can approve it.
- */
-async function handleMobileFullEventRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const principal = ctx.mobilePrincipal;
-  if (!principal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
-  const epoch = mobileCommands.epoch;
-  const authorized = () => mobileCommands.epoch === epoch && stillAuthorized(ctx.principal, authorizerDeps);
-  if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-  try {
-    let agentId: string;
-    try { agentId = decodeURIComponent(match[1]); } catch { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; }
-    const seq = /^\d+$/.test(match[2]) ? Number(match[2]) : NaN;
-    const sessionId = new URL(ctx.url, 'http://localhost').searchParams.get('sessionId');
-    if (!Number.isSafeInteger(seq) || seq < 1 || !sessionId || sessionId.length > 256) {
-      sendJson(ctx.res, 400, { error: 'invalid_query' }); return;
-    }
-    const info = await findMobileAgent(agentId);
-    if ((!info || isDisposedAgent(info.config)) && !trackedQuickAgents.has(agentId)) {
-      sendJson(ctx.res, 404, { error: 'agent_not_found' }); return;
-    }
-    const runtime = getAgentRuntime(agentId);
-    const live = runtime?.kind === 'chat' && runtime.isRunning() && runtime.getSessionId?.() === sessionId;
-    // Only the blocks that can hold this seq (#4449), the same first match findFullEvent takes.
-    const found = live && runtime.readTranscriptEvent ? await runtime.readTranscriptEvent(sessionId, seq)
-      : live ? findFullEvent((await runtime.readTranscript()).events ?? [], sessionId, seq) : await readChatTranscriptEvent(agentId, { sessionId, eventSessionId: sessionId, seq });
-    // An event the Dispatcher's group chat doesn't show isn't there for a phone either (#3043).
-    const event = found ? phoneChatEvent(found) : undefined;
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-    if (!event || event.agentId !== agentId) { sendJson(ctx.res, 404, { error: 'event_not_found' }); return; }
-    const body = JSON.stringify({ version: 1, agentId, sessionId, seq, digest: fullEventDigest(event), event });
-    const bytes = Buffer.byteLength(body);
-    if (bytes > FULL_EVENT_MAX_BYTES) {
-      sendJson(ctx.res, 413, { error: 'event_too_large', bytes, maximumBytes: FULL_EVENT_MAX_BYTES }); return;
-    }
-    if (event.type === 'permission_request') rememberReviewed(principal, epoch, event);
-    sendEncodedJson(ctx.req, ctx.res, 200, body, { 'Cache-Control': 'no-store' });
-  } catch (err) {
-    // telemetry-exempt: transcript content never leaves in a log; the caller gets a bounded error.
-    appLog('core:annex', 'warn', 'Mobile full event read failed', { meta: boundedErrorMeta(err) });
-    sendJson(ctx.res, 500, { error: 'event_unavailable' });
-  }
-}
+const {
+  handleMobileArtifactContentRoute, handleMobileArtifactInboxRoute, handleMobileContentRoute, handleMobileFullEventRoute,
+  handleMobileImportLocalImageRoute, handleMobileLinkRoute, handleMobileRetryHandshakeRoute, handleMobileStatRoute,
+  handleRunTranscriptRoute, handleSentFileRoute,
+} = createChatContentRoutes({
+  callerOf,
+  epoch: () => mobileCommands.epoch,
+  controls: (principal) => stillAuthorized(principal, authorizerDeps),
+  findAgent: findMobileAgent,
+  isQuickAgent: (agentId) => trackedQuickAgents.has(agentId),
+  parityRoutes,
+});
 
 async function handleMobileChatSessionsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   try {
