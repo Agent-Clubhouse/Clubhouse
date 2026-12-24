@@ -828,7 +828,7 @@ describe('four desktops (#3107)', () => {
     } finally {
       vi.useRealTimers();
     }
-  }, 30_000);
+  }, 30_000); // 300 random sequences
 
   it.each([true, false])('a computer told of its removal by another member can still be paired again by the one that made it (keeps its place: %s)', async (keeps) => {
     vi.useFakeTimers({ toFake: ['Date'] });
