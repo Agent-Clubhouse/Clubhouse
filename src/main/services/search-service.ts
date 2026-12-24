@@ -159,9 +159,10 @@ function readRgLine(line: RgJsonText | undefined): { text: string; at: (byte: nu
   let lastAt = 0;
   return { text, at: (byte) => {
     if (bytes.length === text.length) return byte;
-    lastAt += bytes.toString('utf8', lastByte, byte).length;
-    lastByte = byte;
-    return lastAt;
+    const here = lastAt + bytes.toString('utf8', lastByte, byte).length;
+    // An empty match can fall inside a character. Only start again from a whole one, or the rest of the line drifts.
+    if ((bytes[byte] & 0xC0) !== 0x80) { lastAt = here; lastByte = byte; }
+    return here;
   } };
 }
 

@@ -278,6 +278,14 @@ describe('search-service', () => {
       expect(matches.map(shown)).toEqual(['café', 'café']);
     });
 
+    it('is not thrown off by an empty match inside a character', async () => {
+      // What ripgrep prints for the pattern (hello)? on this line: é is two bytes, with a match before each.
+      await ripgrepPrints(matchLine('uni.ts', { text: 'é hello\n' }, [[0, 0], [1, 1], [2, 2], [3, 8]]));
+      const { results: [{ matches }] } = await searchFiles(tmpDir, '(hello)?', { regex: true });
+      expect(matches[3]).toMatchObject({ column: 3, length: 5 });
+      expect(shown(matches[3])).toBe('hello');
+    });
+
     it('shows a line that is not UTF-8', async () => {
       await ripgrepPrints(matchLine('latin.txt', { bytes: Buffer.from('caf\u00e9 hello\n', 'latin1').toString('base64') }, [[5, 10]]));
       const { results: [{ matches: [match] }] } = await searchFiles(tmpDir, 'hello');
