@@ -108,9 +108,19 @@ describe('ReverseSubscriber', () => {
     subscriber.send(Buffer.from('one'));
     subscriber.close();
     subscriber.send('two');
-    subscriber.pause();
     expect(sink.send.mock.calls).toEqual([['one']]);
-    expect(sink.pauseReading).not.toHaveBeenCalled();
+  });
+
+  it('stops reading its connection only while it is open, and can always resume', () => {
+    const { sink, subscriber } = setUp();
+    subscriber.pause();
+    expect(sink.pauseReading).toHaveBeenCalledTimes(1);
+    subscriber.close();
+    subscriber.pause();
+    expect(sink.pauseReading).toHaveBeenCalledTimes(1);
+    expect(sink.resumeReading).not.toHaveBeenCalled();
+    subscriber.resume();
+    expect(sink.resumeReading).toHaveBeenCalledTimes(1);
   });
 
   it.each([
