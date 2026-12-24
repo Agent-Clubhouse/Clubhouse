@@ -24,11 +24,9 @@ import { MANAGED_SETUP_PREFIX, MANAGED_SETUP_LIMITS, isManagedSetupTarget, sameM
 import { isAgentLaunchCatalogTarget, isAgentLaunchCatalogView, LAUNCH_CATALOG_PREFIX, LAUNCH_CATALOG_LIMITS, type AgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
 import type { RemoteLaunchWrapperWriteResult } from '../../shared/remote-project-management';
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS, isCheckpointView, isCheckpointAdmission, isCheckpointReceipt, sameCheckpointTarget, type CheckpointTarget } from '../../shared/remote-checkpoint-operation';
-import { notePairingRenewed } from './annex-pairing-renewal';
 import { isAgentSessionResumeResult, type AgentSessionResumeResult } from '../../shared/agent-session-resume';
 import { UPDATE_RECOVERY_PATH, isUpdateRecovery, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
-import { freshSavedPairing } from './annex-pairing-incarnation';
 import { AnnexOperationClient } from './annex-operation-client';
 import { DESKTOP_CLIENT_APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type AgentRuntimeSwitchResult, type RuntimeMode } from '../../shared/agent-runtime-switch';
@@ -82,7 +80,7 @@ import { applyFetchedIcons, carryRemoteIcons, fetchLeftOutIcons, iconVersionOf, 
 import { ANNEX_FRAME_MAX_BYTES, ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import type * as http from 'http';
-import { bracketHost, pinnedPost, plainGet, requestOnce, requestOverRoute } from './annex-request';
+import { bracketHost, plainGet, requestOnce, requestOverRoute } from './annex-request';
 import * as tls from 'tls';
 import type Bonjour from 'bonjour-service';
 import type { Browser, Service as RemoteService } from 'bonjour-service';
@@ -95,7 +93,7 @@ import { annexLinkHealth, annexLinkId, annexTransport, type AnnexLiveLink } from
 import { peerRoutes, selectRequestRoute } from './annex-routes';
 import * as membership from './annex-network-membership';
 import {
-  formatAddress, parseTypedHost, rankAddresses, reachCandidates, rememberHost, routeCollision, savedLoopbackRoutes,
+  formatAddress, parseTypedHost, rankAddresses, reachCandidates, routeCollision, savedLoopbackRoutes,
   type ReachAddress, type RouteCollision,
 } from './annex-reach';
 import { WebSocket } from 'ws';
@@ -108,13 +106,14 @@ import { appLog } from './log-service';
 import { logFailure } from './log-failure';
 import { backoff, pendingCall } from './timing';
 import { SatelliteLink, type LinkHalt } from './annex-satellite-link';
+import { pairingCalls, type PairingClient } from './annex-pairing-client';
 import { listenerSet } from '../util/listener-set';
 
 import { parseRemoteAgentState, REMOTE_AGENT_OBSERVATION_VERSION, publishRemoteAgentEvent } from './remote-agent-event-feed';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { IPC } from '../../shared/ipc-channels';
 import { CONTROLLER_CHAT_PATH, CONTROLLER_CHAT_MAX_BYTES, type ControllerChatQuery, type ControllerChatPage, type ControllerChatSessions, type ControllerReadResult } from '../../shared/controller-chat';
-import { normalizeCertFingerprint, parsePairingUrl } from './annex-pairing-url';
+import { parsePairingUrl } from './annex-pairing-url';
 import { devicesChanged, onDevicesChanged, onDevicePresenceChanged } from './annex-device-signal';
 import { annexStatusChanged } from './annex-status-signal';
 import { hostRosterChanged, markRosterChanged } from './group-change-signal';
@@ -125,7 +124,6 @@ import {
   classifyConnectionError,
   classifyRefusal,
   describeAnnexProblem,
-  isAnnexLoopback,
   type AnnexProblem,
   type AnnexProblemCode,
 } from '../../shared/annex-problems';
@@ -140,8 +138,6 @@ import {
   resetConnectLoop,
   disconnectReasonFor,
   connectErrorFor,
-  pairFlow,
-  pairResultFor,
   recordDisconnect,
   recordDiscover,
   recordHeartbeatRtt,
@@ -3388,242 +3384,9 @@ export const {
 } = telemetryParityCalls(satelliteHttpsRequest);
 export type { RemoteLaunchWrapperWriteResult };
 
-export interface PairResultForUi { success: boolean; error?: string; alias?: string; fingerprint?: string }
-
-/** Certificates read from discovered services, waiting for the person to compare and enter a PIN. */
-const probedCertificates = new Map<string, annexTls.PinnedCertificate & { host: string; port: number }>();
-
-/**
- * Reads the certificate a discovered service shows, so the person can compare
- * its code with the one in that computer's Annex settings before sending a PIN.
- */
-export async function probeService(fingerprint: string): Promise<{ success: boolean; certFingerprint?: string; error?: string }> {
-  // A discovered service, or a satellite that needs pairing again at its last announced address.
-  const discovered = discoveredServices.get(fingerprint);
-  const known = satellites.get(fingerprint);
-  const host = discovered?.host || known?.host;
-  const port = discovered?.mainPort || known?.mainPort;
-  if (!discovered && !known) return { success: false, error: 'Service not found. It may have gone offline.' };
-  if (!host || !port) return { success: false, error: "That computer hasn't been found on the network yet. Paste its pairing link instead." };
-  try {
-    const cert = await annexTls.probePeerCertificate(host, port);
-    probedCertificates.set(fingerprint, { ...cert, host, port });
-    return { success: true, certFingerprint: cert.fingerprint };
-  } catch (err) { // telemetry-exempt: shown to the person pairing
-    return { success: false, error: pairingReachError(err, discovered?.alias || known?.alias || '', host) };
-  }
-}
-
-/**
- * Pair with a discovered service, after `probeService` and the person confirming
- * the certificate code matches. The PIN only ever goes to that certificate.
- */
-export function pairWithService(fingerprint: string, pin: string): Promise<PairResultForUi> {
-  return pairFlow(() => pairWithServiceImpl(fingerprint, pin), (r) => (r.success ? 'ok' : pairResultFor(r.error)));
-}
-
-async function pairWithServiceImpl(fingerprint: string, pin: string): Promise<PairResultForUi> {
-  const probed = probedCertificates.get(fingerprint);
-  if (!probed) return { success: false, error: "Check the computer's certificate code first." };
-  const pairingPort = discoveredServices.get(fingerprint)?.pairingPort ?? satellites.get(fingerprint)?.pairingPort ?? 0;
-  return pairOverTls({
-    host: probed.host,
-    port: probed.port,
-    pinned: { certPem: probed.certPem, fingerprint: probed.fingerprint },
-    expectedFingerprint: fingerprint,
-    pairingPort,
-    pin,
-    alias: discoveredServices.get(fingerprint)?.alias ?? satellites.get(fingerprint)?.alias,
-  });
-}
-
-/**
- * Pair using another computer's pairing link (the one its Annex settings show
- * as a QR code). The link names the certificate, so nothing needs comparing by
- * eye: an address showing any other certificate is never sent the PIN.
- */
-export function pairWithLink(link: string, addressOverride?: string): Promise<PairResultForUi> {
-  return pairFlow(() => pairWithLinkImpl(link, addressOverride), (r) => (r.success ? 'ok' : pairResultFor(r.error)));
-}
-
-async function pairWithLinkImpl(link: string, addressOverride?: string): Promise<PairResultForUi> {
-  const parts = parsePairingUrl(link);
-  if (!parts) return { success: false, error: "That isn't a Clubhouse pairing link. Copy it from the other computer's Annex settings." };
-  const override = addressOverride?.trim() ? parseTypedHost(addressOverride) : undefined;
-  if (override === null) return { success: false, error: 'Enter a host name or IP address, optionally followed by a TLS port, such as 127.0.0.1:7443.' };
-  const hosts = override ? [override.host] : parts.hosts;
-  const port = override?.port ?? parts.port;
-  return pairWithExpectedCertificate({
-    hosts, port, certFingerprint: parts.certFingerprint, pin: parts.pin, alias: parts.name,
-    expectedFingerprint: parts.fingerprint, linkHosts: parts.hosts, linkPort: parts.port,
-    mismatchError: 'The computer at that address is not the one in the link.',
-  });
-}
-
-/** Pair without a link, trusting only the certificate fingerprint supplied out of band. */
-export function pairWithEndpoint(address: string, pin: string, certificateFingerprint: string): Promise<PairResultForUi> {
-  return pairFlow(async () => {
-    const endpoint = parseTypedHost(address);
-    if (!endpoint?.port) return { success: false, error: 'Enter a host name or IP address and its main TLS port, such as 127.0.0.1:7443.' };
-    const certFingerprint = normalizeCertFingerprint(certificateFingerprint);
-    if (!certFingerprint) return { success: false, error: "Enter the full certificate fingerprint from the other computer's Pairing link section, not its short certificate code." };
-    if (!/^\d{6}$/.test(pin)) return { success: false, error: 'Enter the six-digit one-time code shown on the other computer.' };
-    return pairWithExpectedCertificate({
-      hosts: [endpoint.host], port: endpoint.port, certFingerprint, pin,
-      mismatchError: "The certificate at that address doesn't match the fingerprint you entered. The one-time code was not sent. Check the fingerprint and address.",
-    });
-  }, (r) => (r.success ? 'ok' : pairResultFor(r.error)));
-}
-
-async function pairWithExpectedCertificate(target: {
-  hosts: string[];
-  port: number;
-  certFingerprint: string;
-  pin: string;
-  alias?: string;
-  expectedFingerprint?: string;
-  linkHosts?: string[];
-  linkPort?: number;
-  mismatchError: string;
-}): Promise<PairResultForUi> {
-  let lastError = 'Could not reach that computer at any of its addresses.';
-  for (const host of target.hosts) {
-    let cert: annexTls.PinnedCertificate;
-    try {
-      cert = await annexTls.probePeerCertificate(host, target.port);
-    } catch (err) { // telemetry-exempt: the next address is tried, and the last error is shown
-      lastError = pairingReachError(err, target.alias ?? '', host);
-      continue;
-    }
-    if (!annexTls.sameCertificateFingerprint(cert.fingerprint, target.certFingerprint)) {
-      appLog('core:annex-client', 'warn', 'Pairing address showed a different certificate; not sending the PIN', { meta: { host, port: target.port } });
-      lastError = target.mismatchError;
-      continue;
-    }
-    return pairOverTls({ ...target, host, pinned: cert, pairingPort: 0 });
-  }
-  return { success: false, error: lastError };
-}
-
-/** A failure to reach a computer while pairing, as what happened and what to do. */
-function pairingReachError(err: unknown, alias: string, host: string): string {
-  return annexProblemText(describeAnnexProblem(classifyConnectionError(err), alias, { pairing: true, host }));
-}
-
-/** Plain messages for a satellite's pairing refusals that don't carry their own. */
-function pairErrorMessage(status: number, body: { error?: string; message?: string }): string {
-  if (typeof body.message === 'string' && body.message) return body.message;
-  if (status === 404) return 'That computer needs a newer version of Clubhouse to pair. Update it, then pair again.';
-  if (body.error === 'invalid_pin') return "That code doesn't match. Check the code on the other computer and try again.";
-  if (body.error === 'rate_limited') return 'Too many attempts. Wait a moment and try again.';
-  return body.error || `Pairing failed (HTTP ${status})`;
-}
-
-async function pairOverTls(target: {
-  host: string;
-  port: number;
-  pinned: annexTls.PinnedCertificate;
-  expectedFingerprint?: string;
-  pairingPort: number;
-  pin: string;
-  /** The name it's known by so far, for messages. */
-  alias?: string;
-  /** Every host its pairing link lists, remembered as other ways to reach it (#3058). */
-  linkHosts?: string[];
-  linkPort?: number;
-}): Promise<PairResultForUi> {
-  const localIdentity = annexIdentity.getOrCreateIdentity();
-  if (target.expectedFingerprint?.toLowerCase() === localIdentity.fingerprint.toLowerCase()) {
-    return { success: false, error: "That's this computer." };
-  }
-  const localSettings = annexSettings.getSettings();
-  let res: { status: number; body: string };
-  try {
-    const tlsOptions = annexTls.createPinnedTlsClientOptions(localIdentity, target.pinned);
-    res = await pinnedJsonPost(target.host, target.port, '/pair', tlsOptions, {
-      pin: target.pin,
-      publicKey: localIdentity.publicKey,
-      alias: localSettings.alias,
-      icon: localSettings.icon,
-      color: localSettings.color,
-      certBinding: annexTls.signCertBinding(localIdentity),
-      // Ask to join as an Annex Network member (#3061); a satellite with it on agrees.
-      ...(annexSettings.networkEnabled(localSettings) && { network: 1 }),
-      // This machine's pairing into its network, if it has one, so it keeps it (#3107).
-      ...(annexSettings.networkEnabled(localSettings) && membership.ownPairing() && { selfPairing: membership.ownPairing() }),
-    });
-  } catch (err) { // telemetry-exempt: shown to the person pairing; the pair flow records the result
-    return { success: false, error: pairingReachError(err, target.alias ?? '', target.host) };
-  }
-
-  let body: Record<string, unknown> = {};
-  try { body = JSON.parse(res.body) as Record<string, unknown>; } catch { /* telemetry-exempt: the status still says what happened */ }
-  if (res.status !== 200) {
-    return { success: false, error: pairErrorMessage(res.status, body as { error?: string; message?: string }) };
-  }
-
-  // Believe nothing in the answer that doesn't check out against what we pinned.
-  const fingerprint = typeof body.fingerprint === 'string' ? body.fingerprint.toLowerCase() : '';
-  const publicKey = typeof body.publicKey === 'string' ? body.publicKey : '';
-  if (!fingerprint || !publicKey || annexIdentity.computeFingerprint(publicKey) !== fingerprint
-    || (target.expectedFingerprint && fingerprint !== target.expectedFingerprint.toLowerCase())) {
-    return { success: false, error: "That computer's answer didn't match its identity. Nothing was saved." };
-  }
-  if (fingerprint === localIdentity.fingerprint.toLowerCase()) return { success: false, error: "That's this computer." };
-  if (typeof body.tlsCertificateFingerprint === 'string'
-    && !annexTls.sameCertificateFingerprint(body.tlsCertificateFingerprint, target.pinned.fingerprint)) {
-    return { success: false, error: "That computer's answer didn't match its certificate. Nothing was saved." };
-  }
-
-  const alias = typeof body.alias === 'string' && body.alias ? body.alias : 'Clubhouse';
-  const icon = typeof body.icon === 'string' && body.icon ? body.icon : 'computer';
-  const color = typeof body.color === 'string' && body.color ? body.color : 'indigo';
-  // As a member: the server's pairing into the network, never a stamp of this machine's own (#3107).
-  const joined = body.network === 1 && annexSettings.networkEnabled(localSettings);
-  const serverPairing = joined ? membership.readPairing(body.serverPairing) : undefined;
-  const myPairing = joined ? membership.readPairing(body.pairing) : undefined;
-  // The address used, when it isn't one the link lists (an override, or pairing without a link),
-  // is this machine's own route there: never shared with other members (#3608).
-  const ownRoute = !(target.linkHosts ?? []).some((host) => host.toLowerCase() === target.host.toLowerCase());
-  const stored = annexPeers.getPeer(fingerprint);
-  // Saved routes carry over only to the same identity with the same pinned certificate: nothing in a
-  // pairing answer proves a new certificate belongs to it, so a changed one holds them back instead.
-  const certContinuity = !!stored?.tlsCertificateFingerprint
-    && annexTls.sameCertificateFingerprint(stored.tlsCertificateFingerprint, target.pinned.fingerprint);
-  annexPeers.addPeer(freshSavedPairing(annexPeers.withSavedRoutes(stored, {
-    fingerprint,
-    publicKey,
-    alias,
-    icon,
-    color,
-    pairedAt: serverPairing?.joinedAt ?? new Date().toISOString(),
-    ...(serverPairing && { pairingId: serverPairing.id }),
-    lastSeen: new Date().toISOString(),
-    // We paired with them, so they're our satellite; as network members each controls the other.
-    role: body.network === 1 && annexSettings.networkEnabled(localSettings) ? 'member' : 'satellite',
-    ...(body.network === 1 && annexSettings.networkEnabled(localSettings) && { kind: 'desktop' as const, addedBy: localIdentity.fingerprint }),
-    tlsCertificateFingerprint: target.pinned.fingerprint,
-    tlsCertificatePem: target.pinned.certPem,
-    knownHosts: rememberHost(target.linkHosts, target.host),
-    hostPorts: {
-      ...Object.fromEntries((target.linkHosts ?? []).map((host) => [host.toLowerCase(), target.linkPort ?? target.port])),
-      [target.host.toLowerCase()]: target.port,
-    },
-    // An address of this machine's own never becomes the default port when the old one can stand.
-    mainPort: target.linkPort ?? (ownRoute && certContinuity && stored?.mainPort ? stored.mainPort : target.port),
-    ...(ownRoute && { privateHosts: [target.host.toLowerCase()] }),
-    // The link's own endpoints came from the device itself: shared at the link's port, even if a host was also typed here.
-    ...((target.linkHosts ?? []).some((host) => !isAnnexLoopback(host)) && {
-      sharedEndpoints: Object.fromEntries((target.linkHosts ?? []).filter((host) => !isAnnexLoopback(host))
-        .map((host) => [host.toLowerCase(), target.linkPort ?? target.port])),
-    }),
-  }, certContinuity)));
-
-  probedCertificates.delete(fingerprint);
-  // A new pairing starts new read lifetimes on this side too (#4129); earlier pending reads end.
-  notePairingRenewed(fingerprint);
-  if (myPairing) membership.adoptOwnPairing(myPairing);
-  if (body.network === 1 && annexSettings.networkEnabled(localSettings)) membership.noteLocalJoin(fingerprint);
+/** A computer was just paired and saved. */
+function connectPaired(paired: Parameters<PairingClient['connectPaired']>[0]): void {
+  const { fingerprint } = paired;
   if (discoveredServices.delete(fingerprint)) broadcastDiscoveredChanged();
   const previous = satellites.get(fingerprint);
   if (previous) disconnectSatellite(previous);
@@ -3632,21 +3395,19 @@ async function pairOverTls(target: {
   annexControl.closeFor(fingerprint, 'both', true);
 
   const sat: SatelliteConnectionInternal = {
-    ...newSatellite({ fingerprint, alias, icon, color }, 'disconnected'),
-    host: target.host, mainPort: target.port, pairingPort: target.pairingPort,
+    ...newSatellite(paired, 'disconnected'), ...pickFields(paired, ['host', 'mainPort', 'pairingPort']),
   };
   satellites.set(fingerprint, sat);
   broadcastSatellitesChanged();
   connectToSatellite(sat);
-
-  appLog('core:annex-client', 'info', 'Paired with satellite', { meta: { fingerprint, alias } });
-  return { success: true, alias, fingerprint };
 }
 
-function pinnedJsonPost(host: string, port: number, urlPath: string, tlsOptions: tls.ConnectionOptions, data: unknown): Promise<{ status: number; body: string }> {
-  return pinnedPost(host, port, urlPath, tlsOptions, JSON.stringify(data),
-    { [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! }, 10_000, 'Timed out pairing with that computer');
-}
+const pairing = pairingCalls({
+  discovered: (fingerprint) => discoveredServices.get(fingerprint),
+  known: (fingerprint) => satellites.get(fingerprint),
+  connectPaired,
+});
+export const { probeService, pairWithService, pairWithLink, pairWithEndpoint } = pairing;
 
 /**
  * Forget all satellites: disconnect all, remove all peers, clear all state.
@@ -3667,7 +3428,7 @@ export function forgetAllSatellites(): void {
     membership.noteLocalRemoval(peer.fingerprint);
     annexPeers.removePeer(peer.fingerprint);
   }
-  probedCertificates.clear();
+  pairing.forgetProbed();
   discoveredServices.clear();
   broadcastSatellitesChanged();
   broadcastDiscoveredChanged();
