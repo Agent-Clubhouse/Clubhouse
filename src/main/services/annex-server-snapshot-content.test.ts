@@ -99,7 +99,7 @@ describe('annex-server', () => {
 
     it('carries terminal input state and kind in snapshots and live status without changing the legacy enum', async () => {
       vi.mocked(ptyManagerModule.isRunning).mockReturnValue(true);
-      const prompt = terminalPromptState.observe('durable_1', 'codex-cli', '› 1. Sign in with ChatGPT\n  2. Sign in with a device code');
+      const prompt = terminalPromptState.observe('durable_1', 'codex-cli', 'Sign in with ChatGPT');
       try {
         const snapshot = await annexServer._testing.buildSnapshot() as any;
         expect(snapshot.protocolVersion).toBe(2);

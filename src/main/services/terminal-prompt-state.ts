@@ -17,11 +17,15 @@ type Patterns = ReadonlyArray<readonly [TerminalPromptKind, RegExp]>;
  */
 interface PromptWords {
   /** Beside a menu that offers Yes, and No or a typed reply. */
-  answer: Patterns;
+  answer?: Patterns;
   /** Beside a menu with other options. */
   choice?: Patterns;
   /** Starting the last line of the screen, where the CLI waits for a key or a typed answer. */
   line?: Patterns;
+  /** Anywhere on a page with no input line and no marked option. Typed or quoted words always have an input line near them. */
+  signIn?: RegExp;
+  /** Anywhere on the screen, for a CLI whose prompts have been captured whole. */
+  screen?: Patterns;
 }
 
 const YES_NO_LINE = ['confirmation', /^\s?\S.{0,200}(?:\[y\/n\]|\(y\/n\)|\(yes\/no\))\s*[:?>]?$/i] as const;
@@ -38,6 +42,7 @@ const PROMPTS: Readonly<Record<string, PromptWords>> = {
     // The question picker's key hint is from memory.
     choice: [['login', /select login method/i], ['confirmation', /enter to select\b.*\besc to cancel/i]],
     line: [['login', /^\s?paste (?:code here|(?:the )?(?:authentication|authorization) code)/i], YES_NO_LINE, CONTINUE_LINE],
+    signIn: /(?:select login method|sign in with (?:your )?(?:claude|anthropic)|paste (?:the )?(?:authentication|authorization) code|paste code here|use the url below to sign in)/i,
   },
   // Codex starts its input line with the same mark as a chosen option, so its words are the narrowest.
   'codex-cli': {
@@ -47,6 +52,7 @@ const PROMPTS: Readonly<Record<string, PromptWords>> = {
     ],
     choice: [['login', /(?:^|\n)sign in with (?:chatgpt|a device code)(?:\n|$)/i]],
     line: [['login', /^\s?(?:paste|enter) (?:your |an )?(?:api key|authorization code)/i], YES_NO_LINE, CONTINUE_LINE],
+    signIn: /(?:sign in with (?:chatgpt|a device code)|paste (?:your |an )?api key|enter (?:your )?(?:api key|authorization code))/i,
   },
   'copilot-cli': {
     answer: [
@@ -57,18 +63,18 @@ const PROMPTS: Readonly<Record<string, PromptWords>> = {
       ['login', /^\s?(?:sign in (?:to|with) github|login with github|enter (?:the |your )?(?:one-time|device) code|press enter to (?:open|continue).*browser)/i],
       YES_NO_LINE, CONTINUE_LINE,
     ],
+    signIn: /(?:sign in (?:to|with) github|login with github|enter (?:the |your )?(?:one-time|device) code|press enter to (?:open|continue).*browser)/i,
   },
+  [ANTIGRAVITY_PROVIDER_ID]: { screen: [
+    // agy 1.5.25. Trust and sign-in are its own screens. The permission panels need a
+    // model turn to reach, so their wording is from antigravity.google/docs (modes, sandbox).
+    ['trust', /do you trust the contents of this project\?[\s\S]{0,600}?yes, i trust this folder/i],
+    ['login', /select login method:[\s\S]{0,200}?google oauth/i],
+    ['permission', /(?:do you want to proceed|allow sandbox bypass for command execution)\?[\s\S]{0,1500}?^[^\w\n]*1\.\s*yes\b/im],
+    ['permission', /accept this file edit\?[\s\S]{0,600}?yes, accept this change/i],
+    ['permission', /allow creation of this file\?[\s\S]{0,600}?yes, allow creation/i],
+  ] },
 };
-
-const AGY_PATTERNS: Patterns = [
-  // agy 1.5.25. Trust and sign-in are its own screens. The permission panels need a
-  // model turn to reach, so their wording is from antigravity.google/docs (modes, sandbox).
-  ['trust', /do you trust the contents of this project\?[\s\S]{0,600}?yes, i trust this folder/i],
-  ['login', /select login method:[\s\S]{0,200}?google oauth/i],
-  ['permission', /(?:do you want to proceed|allow sandbox bypass for command execution)\?[\s\S]{0,1500}?^[^\w\n]*1\.\s*yes\b/im],
-  ['permission', /accept this file edit\?[\s\S]{0,600}?yes, accept this change/i],
-  ['permission', /allow creation of this file\?[\s\S]{0,600}?yes, allow creation/i],
-];
 
 const LABELS: Record<TerminalPromptKind, string> = {
   permission: 'Permission required in terminal',
@@ -136,8 +142,8 @@ function readScreen(screen: string): { lines: string[]; box?: { from: number; to
 interface Menu { words: string; options: string[]; shown: string[] }
 /** What tells that a prompt is still up: a menu's options, or the line that asks. */
 interface Shown { options?: string[]; line?: string }
-/** Codex draws no box around its input line, so its screen can't always tell a draft from a menu. */
-const drawsBox = (provider: string) => provider !== 'codex-cli';
+/** Without a box around the input line, a screen can't always tell a draft from a menu. */
+const drawsBox = (provider: string) => !providerDescriptor(provider)?.terminalInputWithoutBox;
 
 /** A line without what a redraw changes: spaces, the mark, a checkbox. */
 const squash = (line: string) => line.replace(/\[[ x✓✔]?\]|\([ ox•*]?\)|[\s❯›>○◯●◉◌☐☑☒✔✓□■◻◼…]/g, '');
@@ -198,7 +204,7 @@ function menuOf(lines: string[], boxed: boolean): Menu | undefined {
   if (footer.length > MENU_FOOTER) return undefined;
   const one = lastIndex(lines, (line, i) => (at < 0 || i <= at) && optionNumber(line) === 1);
   const first = one < 0 ? Math.max(at, 0) : one;
-  const options = lines.slice(first, last + 1).flatMap((line) => OPTION.exec(line)?.[2].trim() ?? []);
+  const options = lines.slice(first, last + 1).flatMap((line): string | string[] => OPTION.exec(line)?.[2].trim() ?? []);
   return { words: [...lines.slice(Math.max(0, first - MENU_REACH), first), ...footer].join(' ').replace(/\s+/g, ' '), options, shown: shownOptions(lines, first, last, at) };
 }
 
@@ -209,21 +215,23 @@ const find = (patterns: Patterns | undefined, text: string) => patterns?.find(([
 
 /** The prompt that ends the screen, and what shows that it is still up. */
 function readPrompt(provider: string, screen: string): { kind: TerminalPromptKind; shown?: Shown } | undefined {
-  const agy = provider === ANTIGRAVITY_PROVIDER_ID;
   const known = PROMPTS[provider];
-  if (!known && !agy) return undefined;
-  const worded = agy ? find(AGY_PATTERNS, screen.slice(-16_384)) : undefined;
+  if (!known) return undefined;
+  const worded = find(known.screen, screen.slice(-16_384));
   if (worded) return { kind: worded };
   const { lines, box } = readScreen(screen);
   const below = lines.slice(box ? box.to + 1 : 0);
   const rest = below.slice(lastIndex(below, (line) => MARKED.test(line)) + 1);
   const asks = rest[lastIndex(rest, (text) => !!text.trim())] ?? '';
-  const line = find(known?.line, asks);
+  const line = find(known.line, asks);
   if (line) return { kind: line, shown: { line: squash(asks) } };
+  // A draft taller than the screen hides its mark, but not the rule or the hint below it.
+  const page = lines.slice(lastIndex(lines, (text) => BOX_END.test(text)) + 1).join('\n');
+  if (known.signIn?.test(page) && !INPUT_HINT.test(asks) && !lines.some((text) => MARKED.test(text))) return { kind: 'login' };
   const menu = menuOf(below, drawsBox(provider));
   // The words only choose the label.
-  const kind = menu && ((offersYesNo(menu.options) ? find(known?.answer, menu.words) : undefined)
-    ?? find(known?.choice, [menu.words, ...menu.options].join('\n')) ?? 'confirmation');
+  const kind = menu && ((offersYesNo(menu.options) ? find(known.answer, menu.words) : undefined)
+    ?? find(known.choice, [menu.words, ...menu.options].join('\n')) ?? 'confirmation');
   return kind && { kind, shown: { options: menu.shown } };
 }
 
@@ -234,7 +242,7 @@ function readPrompt(provider: string, screen: string): { kind: TerminalPromptKin
  */
 type InputLine = 'free' | 'typed' | 'beside';
 export function recognizeInputLine(provider: string, screen: string): InputLine | undefined {
-  if (!PROMPTS[provider] || readPrompt(provider, screen)) return undefined;
+  if (!PROMPTS[provider] || PROMPTS[provider].screen || readPrompt(provider, screen)) return undefined;
   const { lines, box } = readScreen(screen);
   // Codex draws no box, and a suggestion in an empty line reads like typed text.
   const from = box ? box.from : INPUT_HINT.test(written(lines).pop() ?? '') ? lastIndex(lines, (line) => MARKED.test(line)) : -1;

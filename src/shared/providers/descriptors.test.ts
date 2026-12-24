@@ -167,12 +167,12 @@ describe('descriptors reproduce the former lists exactly', () => {
   it('policy, MCP installation, terminal, session output and chat control behavior (#5489)', () => {
     expect(BUILTIN_PROVIDER_IDS.map((id) => {
       const d = providerDescriptor(id);
-      return [id, d?.legacyAccessMapping, d?.quickToolsIgnoreAccess, d?.requiresBridgeAuthForTools, d?.terminalActivityFromScreen];
+      return [id, d?.legacyAccessMapping, d?.quickToolsIgnoreAccess, d?.requiresBridgeAuthForTools, d?.terminalActivityFromScreen, d?.terminalInputWithoutBox];
     })).toEqual([
-      ['claude-code', 'standard', undefined, undefined, undefined],
-      ['codex-cli', 'standard', undefined, undefined, undefined],
-      ['copilot-cli', undefined, true, undefined, undefined],
-      ['antigravity-cli', 'free_agent_bypass', undefined, true, true],
+      ['claude-code', 'standard', undefined, undefined, undefined, undefined],
+      ['codex-cli', 'standard', undefined, undefined, undefined, true],
+      ['copilot-cli', undefined, true, undefined, undefined, undefined],
+      ['antigravity-cli', 'free_agent_bypass', undefined, true, true, undefined],
     ]);
     expect(BUILTIN_PROVIDER_IDS.map((id) => {
       const d = providerDescriptor(id);

@@ -120,6 +120,32 @@ describe('text typed to an agent, and what agents say', () => {
 
 const box = (typed = '', hint = '  ? for shortcuts') => `${RULE}\n❯ ${typed}\n${RULE}\n${hint}`;
 
+describe('sign-in pages without a menu', () => {
+  const pages = [
+    ['codex-cli', 'one line', 'Sign in with ChatGPT'],
+    ['codex-cli', 'the browser', '  Sign in with ChatGPT to use Codex as part of your paid plan\n\n  Finish signing in via your browser\n\n  Press Esc to cancel'],
+    ['codex-cli', 'a device code', '  Follow these steps to sign in with ChatGPT using device code authorization:\n\n  1. Open this link in your browser\n\n  2. Enter this one-time code\n\n  Press Esc to cancel'],
+    ['claude-code', 'the browser', 'Browser didn\'t open? Use the url below to sign in\n\nhttps://example.test/sign-in'],
+    ['copilot-cli', 'a device code', 'Enter one-time code: SAMPLE at https://example.test/device\n\nWaiting for authorization…'],
+  ] as const;
+
+  it.each(pages)('%s waits on %s until its input line is back (UNVERIFIED wording, from memory)', (provider, _what, screen) => {
+    vi.useFakeTimers();
+    const state = new TerminalPromptState();
+    expect(state.observe('a', provider, screen)).toMatchObject({ terminalPrompt: { kind: 'login' } });
+    expect(state.isWaiting('a')).toBe(true);
+    state.observe('a', provider, ECHOES[provider]('')[0]);
+    vi.advanceTimersByTime(60_000);
+    expect(state.isWaiting('a')).toBe(false);
+  });
+
+  it.each(pages)('%s does not wait after the words for %s are typed or said, or while a long draft with them hides its mark', (provider, _what, screen) => {
+    const [typed] = ECHOES[provider](`First line\n${screen}`);
+    const drawn = [...ECHOES[provider](screen), `${screen}\n\n${ECHOES[provider]('')[0]}`, typed.slice(typed.indexOf('First line'))];
+    for (const text of drawn) expect(recognizeTerminalPrompt(provider, text)).toBeUndefined();
+  });
+});
+
 describe('menus known by their form', () => {
   it.each([
     ['claude-code', 'a new MCP server', 'New MCP server found: docs\n\n❯ 1. Use this MCP server\n  2. Continue without it\n\nEnter to confirm · Esc to cancel'],
