@@ -49,6 +49,7 @@ vi.mock('../project-store', () => ({ list: mocks.projects }));
 vi.mock('../agent-artifact-sandbox', () => ({ openAgentArtifactSandbox: mocks.open }));
 import { AgentArtifactManager, agentArtifactThemeCss } from './manager';
 import { agentArtifactRateBudget } from './data-store';
+import { AGENT_ARTIFACT_CAPS } from '../../../shared/agent-artifact-types';
 
 // Snapshots on Windows need its native file calls, as in manager.test.ts.
 describe.skipIf(process.platform === 'win32')('an artifact from publishing to deletion', () => {
@@ -120,7 +121,7 @@ describe.skipIf(process.platform === 'win32')('an artifact from publishing to de
       expect(start().list()).toHaveLength(1);
     });
 
-    it('does not offer artifacts another host made', async () => {
+    it('refuses artifacts another host made', async () => {
       await publish();
       fs.writeFileSync(path.join(manager.snapshots.root, 'host.json'), JSON.stringify('00000000-0000-4000-8000-000000000000'));
       manager = start();
@@ -159,6 +160,7 @@ describe.skipIf(process.platform === 'win32')('an artifact from publishing to de
 
   describe('an open view', () => {
     let owner: WebContents, view: string;
+    const themeListener = () => mocks.theme.on.mock.calls.find(([event]) => event === 'updated')![1] as () => void;
     beforeEach(async () => {
       await publish();
       owner = windowOwner();
@@ -227,16 +229,31 @@ describe.skipIf(process.platform === 'win32')('an artifact from publishing to de
       emit('did-finish-load');
       await vi.waitFor(() => expect(webContents.insertCSS).toHaveBeenCalledWith(agentArtifactThemeCss(false), { cssOrigin: 'user' }));
       mocks.theme.shouldUseDarkColors = true;
-      emit('did-finish-load');
+      themeListener()();
       await vi.waitFor(() => expect(webContents.removeInsertedCSS).toHaveBeenCalledWith(agentArtifactThemeCss(false)));
       expect(webContents.insertCSS).toHaveBeenLastCalledWith(agentArtifactThemeCss(true), { cssOrigin: 'user' });
     });
 
     it('leaves nothing behind when its window goes away', async () => {
-      sandboxes[0].emit('destroyed');
-      expect(mocks.theme.off).toHaveBeenCalledWith('updated', expect.any(Function));
+      const [{ emit, notify }] = sandboxes;
+      const listener = themeListener();
+      emit('destroyed');
+      expect(mocks.theme.off).toHaveBeenCalledWith('updated', listener);
+      manager.agentData('agent', 'nonce', 'report', { op: 'set', key: 'choice', value: 'c' });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(notify).not.toHaveBeenCalled();
       await expect(manager.close(owner, view)).rejects.toThrow('denied');
     });
+  });
+
+  it('can be opened again however often its window went away', async () => {
+    await publish();
+    // One artifact's data takes only so many listeners, so one left behind each time would soon refuse the next.
+    for (let i = 0; i <= AGENT_ARTIFACT_CAPS.subscribers; i++) {
+      await manager.open(windowOwner(), 'report', 1);
+      sandboxes[i].emit('destroyed');
+    }
+    expect(sandboxes).toHaveLength(AGENT_ARTIFACT_CAPS.subscribers + 1);
   });
 
   it('closes the page again when it fails to load', async () => {
