@@ -10,6 +10,9 @@ import { orIfMissing } from '../util/missing-file';
 import { replaceFile } from './settings-store';
 import type { SettingsCommitPrecondition } from './settings-store';
 
+/** What the files kept for groups shared with other computers are called when one isn't readable. */
+export const NETWORK_STATE = 'Group project network state';
+
 /** A write for an answer that no longer holds (its pairing ended or was replaced): nothing was written. */
 export class StaleAnswerError extends Error {
   constructor() { super('The answer this change came from no longer holds. Nothing was changed.'); }

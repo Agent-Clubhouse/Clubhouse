@@ -22,6 +22,8 @@ const STORE_FILES = new Set([
   'services/group-project-remote-create.ts',
   // #3548: a copy's saved roster from its host, in the copy's own folder; never a group's record.
   'services/group-project-roster.ts',
+  // The host's saved answers to other computers' writes; never a group's record.
+  'services/group-project-write-receipts.ts',
 ]);
 
 function sourceFiles(dir: string): string[] {
@@ -57,7 +59,7 @@ const RULES: Array<{ name: string; applies: (text: string) => boolean; pattern: 
   {
     name: 'store module import',
     applies: () => true,
-    pattern: /from\s+['"][./]*(?:services\/)?group-project-(membership-file|json-file|paths)['"]/,
+    pattern: /from\s+['"][./]*(?:services\/)?group-project-(membership-file|json-file|paths|write-receipts)['"]/,
   },
   {
     name: 'file write under group-projects/',
