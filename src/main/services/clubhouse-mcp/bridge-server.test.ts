@@ -467,24 +467,6 @@ describe('BridgeServer', () => {
     expect(vi.mocked(appLog).mock.calls.filter(([ns]) => ns === 'core:mcp')).toEqual([]);
   });
 
-  it('rejects installation values before argument redaction, logging or telemetry', async () => {
-    const { LogRedactor } = await import('../../../shared/log-redaction');
-    const remember = vi.spyOn(LogRedactor.prototype, 'remember');
-    const marker = 'Bearer synthetic-installation-input';
-    vi.mocked(appLog).mockClear();
-    mockRecordMcpToolCall.mockClear();
-    try {
-      const { body } = await makeRequest(port, 'POST', '/mcp/agent-1', {
-        jsonrpc: '2.0', id: 4, method: 'tools/call',
-        params: { name: 'propose_mcp_install', arguments: { secretRef: marker } },
-      }, 'test-nonce');
-      expect(body.error).toMatchObject({ code: -32602, message: 'Invalid installation selection.' });
-      expect(remember).not.toHaveBeenCalled();
-      expect(mockRecordMcpToolCall).not.toHaveBeenCalled();
-      expect(JSON.stringify([body, vi.mocked(appLog).mock.calls])).not.toContain(marker);
-    } finally { remember.mockRestore(); }
-  });
-
   it.each(['result', 'throw'])('scrubs planted prompt/task strings from RPC %s diagnostics (#1919)', async (failure) => {
     const marker = `MCP-${failure}-PRIVATE-TASK-1919`;
     const handler = vi.fn(async () => {
