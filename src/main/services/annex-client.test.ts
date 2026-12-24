@@ -5686,6 +5686,20 @@ describe('annex-client', () => {
         expect(vi.getTimerCount()).toBe(0);
       });
 
+      it('closes the socket and tries again when a ping cannot be sent', async () => {
+        await discover();
+        const ws = sockets[0];
+        ws.handlers.open();
+        ws.ping.mockImplementation(() => { throw new Error('not open'); });
+        await vi.advanceTimersByTimeAsync(annexClient.HEARTBEAT_INTERVAL_MS);
+        expect(ws.terminate).toHaveBeenCalledOnce();
+        expect(annexClient.getSatellite(FP)).toMatchObject({ state: 'disconnected', problem: { code: 'stopped-answering' } });
+        // What the old socket still reports is not about the next connection.
+        ws.handlers.close(1006, Buffer.from(''));
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(sockets).toHaveLength(2);
+      });
+
       it('does not let a replaced socket pong cancel the current socket heartbeat deadline', async () => {
         await discover();
         const old = sockets[0];
