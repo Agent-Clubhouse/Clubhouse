@@ -122,8 +122,9 @@ export class ControllerShells {
     return this.claims.get(id);
   }
 
-  /** Makes `ws` the owner under a new claim. */
+  /** Makes `ws` the owner under a new claim. A shell with an owner is never also waiting for a device. */
   claim(id: string, ws: WebSocket, reattaching = false): ShellClaim {
+    this.undetach(id);
     const claim = { reattaching };
     this.owners.set(id, ws);
     this.claims.set(id, claim);

@@ -177,6 +177,17 @@ describe('ControllerShells', () => {
       expect(pty.running.has('s')).toBe(false);
     });
 
+    it('no longer waits for its device once a socket has claimed it', () => {
+      const ws = socket(), next = socket();
+      start('s', ws);
+      shells.disconnected(ws, false);
+      shells.claim('s', next);
+      expect(shells.detached.has('s')).toBe(false);
+      vi.advanceTimersByTime(SHELL_REATTACH_GRACE_MS);
+      expect(pty.running.has('s')).toBe(true);
+      expect(shells.owners.get('s')).toBe(next);
+    });
+
     it('counts shells waiting for a device toward its limit', () => {
       const ws = socket(), back = socket(), other = socket({ fingerprint: 'other', pin: 'pin' });
       for (let i = 0; i < MAX_SHELLS_PER_CONNECTION; i++) start(`s${i}`, ws);
