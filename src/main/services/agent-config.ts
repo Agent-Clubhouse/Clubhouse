@@ -1,28 +1,26 @@
 import { captureIconCleanup } from './icon-cleanup';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
-import type { SettingsCommitPrecondition } from './settings-store';
-import { noteProviderSelection, withAgentActivity } from './agent-transition';
+import { asAgentActivity, noteProviderSelection, withAgentActivity } from './agent-transition';
 import * as path from 'path';
 import { app } from 'electron';
-import { DurableAgentConfig, DurableConfigUpdates, OrchestratorId, SessionInfo, DeleteResult, HelperCascadeResult, HelperDeleteChoice, HelperDisposeBlock, HelperDisposeChecks, HelperHandoff, HelperHandoffHow, HELPER_HANDOFF_HOWS } from '../../shared/types';
+import {
+  DurableAgentConfig, DurableConfigUpdates, OrchestratorId, DeleteResult, HelperCascadeResult, HelperDeleteChoice, HelperDisposeBlock,
+  HelperDisposeChecks,
+} from '../../shared/types';
 import type { DurableWorktreeOptions } from '../../shared/types';
 import { type DurableConfigPersistence, type DurableConfigUpdateResult } from '../../shared/durable-config-result';
-import { isDisposedAgent, parentLinkError } from '../../shared/agent-helpers';
+import { isDisposedAgent } from '../../shared/agent-helpers';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
 import { type AccessLevel } from '../../shared/agent-access';
 import { resolveOrchestrator } from './agent-system';
-import type { HelperContextStatus, HelperRouting } from '../../shared/helper-routing';
 import { auditChanges, type AuditKeyFormat } from './settings-audit';
 import { contextWindowCheck } from './context-window';
-import { pathExists } from './fs-utils';
-import type { ScribeRun } from '../../shared/scribe';
 import { setAgentIdleSleep } from './chat-idle-settings';
 import { validateAgentGitName } from '../../shared/agent-name';
-import { type HelperRequestedAccess, type OrchestrationPolicyConfig } from '../../shared/orchestration-policy';
+import { type OrchestrationPolicyConfig } from '../../shared/orchestration-policy';
 import { witnessWorktree, type WorktreeWitness } from './clubhouse-delivered-files';
-import { branchesDisposedWith, hasWorkAtRisk, LANDING_COMMIT_PATTERN, removeScratchWorktrees, SHA_PATTERN, workLostWith } from './agent-loss-checks';
-import { CLUBHOUSE_MCP_PART_ID, managedPluginSelections, type ManagedAgentSetup } from '../../shared/managed-agents-types';
+import { branchesDisposedWith, hasWorkAtRisk, removeScratchWorktrees, workLostWith } from './agent-loss-checks';
 import { noteManagedSettingsChanged } from './managed-agents/changed-notice';
 import { forgetDelivery } from './managed-agents/delivery-records';
 import { removeAgentChatMedia } from './agent-runtime/chat-media-retention';
@@ -36,36 +34,28 @@ import { errorText } from '../../shared/error-text';
 import { currentCreationGit, execGitFileAsync } from './agent-git';
 import { type SavedBeforeDelete, saveWorktreeBeforeDelete, saveRefusedMessage, savedDeleteMessage, planWorktreeSessionConfigSave, SAVE_MAX_BUFFER, assertTreeSessionConfigClassifiable, assertNoUnpushedSessionConfigCommits, gitFailureText } from './save-worktree-before-delete';
 import { writeAgentIconFile } from './agent-icon-files';
-import { isSameProject } from './agent-ids';
 import { inNamedOrder } from '../../shared/named-order';
 import {
-  type AgentConfigWritePrecondition,
-  agentsBackupPath,
-  agentsConfigPath,
-  baselineOf,
-  cloneAgent,
-  cloneAgents,
-  configCache,
-  durableConfigFailure,
-  DurableConfigValidationError,
-  flushAgentConfig,
-  isAgentRecord,
-  noteFailureStage,
-  notifyAgentConfigChanged,
-  readAgents,
-  readAgentsEntry,
-  setCreationRecovery,
-  writeAgents,
+  type AgentConfigWritePrecondition, agentsBackupPath, agentsConfigPath, baselineOf, cloneAgent, cloneAgents, configCache, durableConfigFailure,
+  DurableConfigValidationError, flushAgentConfig, isAgentRecord, noteFailureStage, notifyAgentConfigChanged, readAgents, readAgentsEntry,
+  setCreationRecovery, writeAgents,
 } from './agent-config-store';
 import { getDurableConfig, peekDurableConfigs, peekDurableConfigsComplete } from './agent-config-queries';
 import { afterDeletion, helpersEnded, isLocalHelperOf, releaseForeignHelpersOf, releaseHelpersOf } from './agent-ending';
 import { removeAgentWorktree, savePatchScope } from './agent-worktree-removal';
 import {
-  activeCreations, beginDurableCreation, creationInProgressResult, type DurableCreationCopyOptions, isCreationOwnedElsewhere,
-  isDurableCreationActive, recoverInterruptedCreations, stopDurableCreation, writeCreationMutation,
+  activeCreations, beginDurableCreation, creationInProgressResult, type DurableCreationCopyOptions, isCreationOwnedElsewhere, isDurableCreationActive,
+  recoverInterruptedCreations, stopDurableCreation, writeCreationMutation,
 } from './agent-durable-creation';
 import { assertNotReviewed, prepareSaveAsPatch, savePatchFailure } from './agent-patch-delete';
-import { applyIdentity, applyUpdates, assertValidUpdates, type ContextWindowPreflight, type DurableSettingsIdentityPatch, forgetCliState, setOrDrop } from './agent-record-update';
+import { applyIdentity, applyUpdates, assertValidUpdates, type ContextWindowPreflight, type DurableSettingsIdentityPatch, setOrDrop } from './agent-record-update';
+import { type ManagedSetupCommitPrecondition, mutateGuardedRecord } from './agent-managed-setup';
+
+export { addSessionEntry, getSessionHistory, quarantineSession, touchSessionEntry, updateSessionName } from './agent-session-history';
+export { setClubhouseFeatures, setManagedSetup } from './agent-managed-setup';
+export type { ManagedSetupCommitPrecondition } from './agent-managed-setup';
+export { setHelperHandoff, setHelperStartFields, transferHelperParent } from './agent-helper-link';
+export type { HelperStartFields, HelperStartFieldsGuard, TransferHelperParentParams } from './agent-helper-link';
 export type { DurableSettingsIdentityPatch } from './agent-record-update';
 export { resolveAgentWorktreePath, branchFromProblem } from './agent-worktree-plan';
 export { projectKey, isSameProject } from './agent-ids';
@@ -80,17 +70,16 @@ export {
   type AgentConfigWritePrecondition,
 } from './agent-config-store';
 export {
-  CACHED_DURABLE_CONFIGS_MAX_AGENTS, CACHED_DURABLE_CONFIGS_MAX_BYTES, getBackupInfo, getDurableConfig, isLoadedDurableAgentId,
-  listDurable, listDurableChecked, peekCachedDurableConfig, peekCachedDurableConfigs, peekDurableConfigs, peekDurableConfigsChecked,
-  peekDurableConfigsComplete, readDurableRegistrationLease, restoreFromBackup, type CachedDurableConfigsSnapshot,
-  type DurableRegistrationLease, type DurableSource,
+  CACHED_DURABLE_CONFIGS_MAX_AGENTS, CACHED_DURABLE_CONFIGS_MAX_BYTES, getBackupInfo, getDurableConfig, isLoadedDurableAgentId, listDurable,
+  listDurableChecked, peekCachedDurableConfig, peekCachedDurableConfigs, peekDurableConfigs, peekDurableConfigsChecked, peekDurableConfigsComplete,
+  readDurableRegistrationLease, restoreFromBackup, type CachedDurableConfigsSnapshot, type DurableRegistrationLease, type DurableSource,
 } from './agent-config-queries';
 export { setDeletionCleanup } from './agent-ending';
 export { deleteAgentBranch, getWorktreeStatus } from './agent-worktree-removal';
 export {
   beginDurableCreation, checkDurableCreation, DurableCreationCancelledError, finishImportedCreation, INTERRUPTED_CREATION_REASON,
-  isDurableCreationActive, onDurableCreationEvent, preserveImportedCreationFailure, recoverInterruptedCreations,
-  type DurableCreationCopyOptions, type DurableCreationHandle, type DurableCreationListener, type DurableCreationRunOptions,
+  isDurableCreationActive, onDurableCreationEvent, preserveImportedCreationFailure, recoverInterruptedCreations, type DurableCreationCopyOptions,
+  type DurableCreationHandle, type DurableCreationListener, type DurableCreationRunOptions,
 } from './agent-durable-creation';
 export { captureSavePatchPreview, prepareSaveAsPatch, withSavePatchPreview } from './agent-patch-delete';
 export { AgentNotFoundError, ManagedAgentClubhouseFeaturesError };
@@ -300,110 +289,6 @@ async function updateDurableConfigInner(
 export async function updateSessionId(projectPath: string, agentId: string, sessionId: string | null): Promise<void> {
   await getDurableConfig(projectPath, agentId, { forLaunch: true });
   await updateDurableConfig(projectPath, agentId, { lastSessionId: sessionId });
-}
-
-/** How many quarantined session ids an agent keeps. Older ones are long gone from its resume id. */
-const MAX_QUARANTINED_SESSIONS = 20;
-
-/**
- * Stop resuming a native session that fails every turn (#3240): it joins the
- * agent's quarantined ids, and stops being its resume id when it is one. The
- * session history entry stays, so it is still listed under Sessions. Returns
- * whether the resume id was cleared.
- */
-export async function quarantineSession(projectPath: string, agentId: string, sessionId: string): Promise<boolean> {
-  await getDurableConfig(projectPath, agentId, { forLaunch: true });
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
-  if (!agent) return false;
-  const kept = (agent.quarantinedSessionIds ?? []).filter((id) => id !== sessionId);
-  agent.quarantinedSessionIds = [...kept, sessionId].slice(-MAX_QUARANTINED_SESSIONS);
-  const cleared = agent.lastSessionId === sessionId;
-  if (cleared) delete agent.lastSessionId;
-  await writeAgents(projectPath, agents);
-  return cleared;
-}
-
-/** Maximum number of sessions to keep in history per agent */
-const MAX_SESSION_HISTORY = 50;
-
-const mostRecentFirst = (a: SessionInfo, b: SessionInfo) => new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime();
-
-/** Add or update a session entry in the agent's session history */
-export async function addSessionEntry(projectPath: string, agentId: string, entry: SessionInfo, beforeCommit?: () => void): Promise<void> {
-  await getDurableConfig(projectPath, agentId, { forLaunch: true });
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
-  if (!agent) return;
-
-  beforeCommit?.();
-
-  agent.sessionHistory ??= [];
-
-  // Update existing entry or add new one
-  const idx = agent.sessionHistory.findIndex((s) => s.sessionId === entry.sessionId);
-  if (idx >= 0) {
-    // Preserve existing friendly name if the new entry doesn't have one
-    agent.sessionHistory[idx] = { ...entry, friendlyName: entry.friendlyName || agent.sessionHistory[idx].friendlyName };
-  } else {
-    agent.sessionHistory.push(entry);
-  }
-
-  // Trim to max size (keep most recent)
-  if (agent.sessionHistory.length > MAX_SESSION_HISTORY) {
-    agent.sessionHistory = agent.sessionHistory.sort(mostRecentFirst).slice(0, MAX_SESSION_HISTORY);
-  }
-
-  // Preserve late history, but never restore an old provider's resume pointer
-  // after a saved provider change, or a quarantined session's (#3240).
-  const quarantined = agent.quarantinedSessionIds?.includes(entry.sessionId) ?? false;
-  if (!quarantined && (!entry.orchestrator || !agent.orchestrator || entry.orchestrator === agent.orchestrator)) {
-    agent.lastSessionId = entry.sessionId;
-  }
-
-  await writeAgents(projectPath, agents);
-}
-
-/**
- * Record that a session is active now: add it to the agent's session history
- * (started now) if it isn't there, otherwise move its lastActiveAt, keeping
- * when it started and its friendly name. Also sets lastSessionId. Chat runs
- * call this when the CLI reports its native session id and when the session
- * ends, so chat sessions reach the Sessions picker the way terminal runs do.
- */
-export async function touchSessionEntry(projectPath: string, agentId: string, sessionId: string, orchestrator: OrchestratorId, at: string = new Date().toISOString()): Promise<void> {
-  await getDurableConfig(projectPath, agentId, { forLaunch: true });
-  const { agentsById } = await readAgentsEntry(projectPath);
-  const existing = agentsById.get(agentId)?.sessionHistory?.find((s) => s.sessionId === sessionId);
-  await addSessionEntry(projectPath, agentId, {
-    sessionId,
-    startedAt: existing?.startedAt ?? at,
-    lastActiveAt: at,
-    orchestrator,
-    ...(existing?.friendlyName && { friendlyName: existing.friendlyName }),
-  });
-}
-
-/** Set or clear the friendly name for a session */
-export async function updateSessionName(projectPath: string, agentId: string, sessionId: string, friendlyName: string | null): Promise<void> {
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
-  if (!agent?.sessionHistory) return;
-
-  const session = agent.sessionHistory.find((s) => s.sessionId === sessionId);
-  if (!session) return;
-
-  if (friendlyName) session.friendlyName = friendlyName;
-  else delete session.friendlyName;
-
-  await writeAgents(projectPath, agents);
-}
-
-/** Get session history for an agent */
-export async function getSessionHistory(projectPath: string, agentId: string): Promise<SessionInfo[]> {
-  const agent = await getDurableConfig(projectPath, agentId);
-  if (!agent?.sessionHistory) return [];
-  return [...agent.sessionHistory].sort(mostRecentFirst);
 }
 
 // ---------------------------------------------------------------------------
@@ -768,142 +653,6 @@ export async function listHelpers(
   return agents.filter((a) => isLocalHelperOf(a, agentId) && (options.includeDisposed || !isDisposedAgent(a)));
 }
 
-/** Parameters for atomically reassigning a helper's managing orchestrator (#5888). */
-export interface TransferHelperParentParams {
-  expectedParentId: string;
-  newParentId: string;
-  /** The new manager's project path; stored as `parentProjectPath` only when it differs from the helper's project. */
-  newParentProjectPath: string;
-  /** Optional predicate run under `withAgentActivity` right before committing; return a refusal reason to abort. */
-  guard?: (agent: Readonly<DurableAgentConfig>) => string | null;
-}
-
-/**
- * Atomically reassign a helper's managing orchestrator (`parentAgentId` and
- * `parentProjectPath`) without touching its worktree, branch, session or files
- * (#5888). Serialized under `withAgentActivity` so concurrent config edits,
- * wakes or disposals cannot interleave.
- */
-async function transferHelperParentGuardedInner(
-  projectPath: string,
-  helperId: string,
-  params: TransferHelperParentParams,
-): Promise<DurableAgentConfig> {
-  const { expectedParentId, newParentId, newParentProjectPath, guard } = params;
-  const sameProject = await isSameProject(projectPath, newParentProjectPath);
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(helperId);
-  if (!agent) throw new Error('Helper not found');
-  if (isDisposedAgent(agent)) throw new Error('A disposed helper cannot be transferred');
-  if (!agent.parentAgentId) throw new Error('Only helper agents can be transferred');
-  if (agent.scribe === true) throw new Error('A Scribe helper cannot be transferred');
-  if (agent.controllerHelper === true) throw new Error('A Dispatcher controller helper cannot be transferred');
-  if (agent.parentAgentId !== expectedParentId) {
-    throw new Error('Helper ownership changed while preparing the transfer');
-  }
-  if (agent.creation?.state === 'creating') {
-    throw new Error('A helper that is still being created cannot be transferred');
-  }
-  if (agent.creation?.state === 'failed') {
-    throw new Error('A helper that failed to create cannot be transferred');
-  }
-  if (newParentId === helperId) {
-    throw new Error('A helper cannot be its own parent');
-  }
-  if (sameProject) {
-    const error = parentLinkError(agents, helperId, newParentId);
-    if (error) throw new Error(error);
-    if (isDisposedAgent(agentsById.get(newParentId))) {
-      throw new Error('A disposed agent cannot manage helpers');
-    }
-  }
-  if (guard) {
-    const refusal = guard(agent);
-    if (refusal) throw new Error(refusal);
-  }
-  agent.parentAgentId = newParentId;
-  if (sameProject) delete agent.parentProjectPath;
-  else agent.parentProjectPath = newParentProjectPath;
-  await writeAgents(projectPath, agents);
-  return cloneAgent(agent);
-}
-
-/**
- * Record how a helper's parent took its work (#2229, #5883). Only a live helper
- * of `parentAgentId` can be handed off. Automatically captures the helper
- * worktree's current HEAD SHA when readable and stores an optional validated
- * `landingCommit` hint. The hand-off record alone is never disposal proof.
- * Returns the stored record. Never disposes.
- */
-export async function setHelperHandoff(
-  projectPath: string,
-  helperId: string,
-  parentAgentId: string,
-  handoff: { how: HelperHandoffHow; note: string; landingCommit?: string },
-): Promise<HelperHandoff> {
-  if (!HELPER_HANDOFF_HOWS.includes(handoff.how)) throw new Error(`Unknown handoff: ${String(handoff.how)}`);
-  let landingCommit: string | undefined;
-  if (handoff.landingCommit !== undefined) {
-    const trimmed = handoff.landingCommit.trim();
-    if (!LANDING_COMMIT_PATTERN.test(trimmed)) {
-      throw new Error('Invalid landingCommit: must be a 7-64 character hex commit SHA');
-    }
-    landingCommit = trimmed.toLowerCase();
-  }
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const helper = agentsById.get(helperId);
-  if (!helper || helper.parentAgentId !== parentAgentId) throw new Error('Not a helper of this agent');
-  if (isDisposedAgent(helper)) throw new Error(`${helper.name} was already deleted`);
-  let headSha: string | undefined;
-  const wt = helper.worktreePath;
-  if (wt && await pathExists(path.join(wt, '.git'))) {
-    try {
-      const sha = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], wt)).trim();
-      if (SHA_PATTERN.test(sha)) headSha = sha.toLowerCase();
-    } catch {
-      // telemetry-exempt: HEAD SHA capture at hand-off is advisory and must never fail hand_off
-    }
-  }
-  const record: HelperHandoff = {
-    how: handoff.how,
-    note: handoff.note,
-    at: new Date().toISOString(),
-    ...(headSha ? { headSha } : {}),
-    ...(landingCommit ? { landingCommit } : {}),
-  };
-  helper.handoff = record;
-  await writeAgents(projectPath, agents);
-  return record;
-}
-
-/** Check `precondition` and apply `fn` to an agent's record without yielding in between, then save it. A missing agent throws. */
-async function mutateGuardedRecord(
-  projectPath: string,
-  agentId: string,
-  precondition: ManagedSetupCommitPrecondition | undefined,
-  writtenFields: readonly string[],
-  fn: (agent: DurableAgentConfig) => void,
-  /** Asked when the write happens, not when the change was requested. */
-  deferWrites?: () => boolean | undefined,
-): Promise<DurableAgentConfig> {
-  const scope = currentCreationGit();
-  // Preparation may let the file watcher replace a clean cache. Read the
-  // mutation snapshot afterward, so its disk baseline still precedes it.
-  if (scope) await scope.assertCurrent();
-  if (precondition) await precondition.prepare();
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
-  if (!agent) throw new AgentNotFoundError();
-  precondition?.check(agent);
-  scope?.assertConsent();
-  scope?.assertFilesystem();
-  const before = scope ? cloneAgent(agent) : undefined;
-  const persistenceBefore = precondition?.persistence ? cloneAgent(agent) : undefined;
-  fn(agent);
-  await writeCreationMutation(projectPath, agents, agent, before, { deferFlush: deferWrites?.(), accepted: precondition?.accepted, persistence: precondition?.persistence, persistenceBefore, writtenFields });
-  return agent;
-}
-
 /**
  * Store an agent's own orchestration policy fields (#2228), or clear them all
  * with undefined. Callers go through services/orchestration-policy.ts, which
@@ -926,171 +675,6 @@ async function setOrchestrationConfigInner(
     if (config && Object.keys(config).length > 0) agent.orchestration = { ...config };
     else delete agent.orchestration;
   });
-}
-
-/**
- * Clubhouse-managed agents (#2819): set or clear what an agent is built from.
- * Written only by services/managed-agents. Clearing leaves the files the last
- * managed start wrote, now the person's to manage. A missing agent throws.
- */
-export interface ManagedSetupCommitPrecondition {
-  prepare(): Promise<void>;
-  check(agent: DurableAgentConfig): void;
-  /** Private detached receipt, before synchronous listeners; never authority or a persistence claim. */
-  accepted?(snapshot: Readonly<DurableAgentConfig>): void;
-  /** Retained until this accepted dirty revision reaches the atomic primary rename. */
-  persistence?: SettingsCommitPrecondition;
-}
-
-async function setManagedSetupInner(projectPath: string, agentId: string, setup: ManagedAgentSetup | null, precondition?: ManagedSetupCommitPrecondition): Promise<void> {
-  let managedBefore!: ReturnType<typeof managedAuditFields>;
-  const fields = ['managed', 'switchedToManagedAt'] as const;
-  const agent = await mutateGuardedRecord(projectPath, agentId, precondition, fields, (agent) => {
-    managedBefore = managedAuditFields(agent);
-    if (setup) {
-      if (setup.version !== 1 && setup.version !== 2) throw new Error('Managed setup version is unsupported.');
-      if (agent.managed && agent.managed.version !== 1 && agent.managed.version !== 2) throw new Error('Saved managed setup version is unsupported.');
-      if (agent.managed?.plugins?.length && setup.plugins === undefined) throw new Error('Explicitly preserve or clear managed plugin selections.');
-      const plugins = managedPluginSelections(setup.plugins);
-      // When it was first switched: tells a saved switch from one that was cut short.
-      if (!agent.managed && !agent.switchedToManagedAt) agent.switchedToManagedAt = new Date().toISOString();
-      // The Clubhouse MCP part is in every managed setup and can't be left out: the Clubhouse MCP always runs.
-      const mcps = setup.mcps.includes(CLUBHOUSE_MCP_PART_ID) ? [...setup.mcps] : [CLUBHOUSE_MCP_PART_ID, ...setup.mcps];
-      agent.managed = {
-        version: plugins.length ? 2 : 1, blocks: [...setup.blocks], skills: [...setup.skills], mcps,
-        ...(plugins.length ? { plugins } : {}),
-        ...(setup.templateId ? { templateId: setup.templateId } : {}),
-        // Bookkeeping for Details (D90, D91): what start_helper changed, and who saved it when.
-        ...(setup.helperChanges ? { helperChanges: { added: [...setup.helperChanges.added], removed: [...setup.helperChanges.removed] } } : {}),
-        ...(setup.updatedAt ? { updatedAt: setup.updatedAt } : {}),
-        ...(setup.updatedBy ? { updatedBy: setup.updatedBy } : {}),
-      };
-      // A saved persona or Clubhouse features off stays in the record (saved legacy values are never deleted):
-      // nothing reads them while the agent is managed, and Switch to plain finds them as they were.
-    } else {
-      delete agent.managed;
-    }
-  }, () => activeCreations.get(agentId)?.deferWritesUntilReady);
-  await auditChanges('agent', 'agent', agentId, managedBefore, managedAuditFields(agent), MANAGED_AUDIT_CATALOG);
-}
-
-/**
- * A managed setup in the settings audit (D13): whether the agent is managed
- * and the template it came from as values; the part lists only as changed.
- * Part ids say nothing secret, but a list isn't a value to keep.
- */
-const MANAGED_AUDIT_CATALOG: Readonly<Record<string, AuditKeyFormat>> = {
-  managed: 'value',
-  'managed.templateId': 'value',
-  'managed.blocks': 'changed',
-  'managed.skills': 'changed',
-  'managed.mcps': 'changed',
-  // Managing an agent clears these two.
-  clubhouseFeatures: 'value',
-  persona: 'value',
-};
-
-function managedAuditFields(agent: DurableAgentConfig): Record<string, unknown> {
-  return {
-    managed: !!agent.managed,
-    'managed.templateId': agent.managed?.templateId,
-    'managed.blocks': agent.managed?.blocks,
-    'managed.skills': agent.managed?.skills,
-    'managed.mcps': agent.managed?.mcps,
-    clubhouseFeatures: agent.clubhouseFeatures,
-    persona: agent.persona,
-  };
-}
-
-/**
- * Unmanaged agents (#2893): false turns off Clubhouse hooks (status,
- * permission prompts). The Clubhouse MCP always runs, so it stays on.
- */
-async function setClubhouseFeaturesInner(projectPath: string, agentId: string, on: boolean, precondition?: ManagedSetupCommitPrecondition): Promise<void> {
-  if (precondition) await precondition.prepare();
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
-  if (!agent) throw new AgentNotFoundError();
-  if (agent.managed) throw new ManagedAgentClubhouseFeaturesError();
-  precondition?.check(agent);
-  const before = { clubhouseFeatures: agent.clubhouseFeatures };
-  if (on) delete agent.clubhouseFeatures;
-  else agent.clubhouseFeatures = false;
-  await writeAgents(projectPath, agents);
-  precondition?.accepted?.(cloneAgent(agent));
-  await auditChanges('agent', 'agent', agentId, before, { clubhouseFeatures: agent.clubhouseFeatures }, { clubhouseFeatures: 'value' });
-}
-
-/** Serialized precondition checked under withAgentActivity before setHelperStartFields writes (#5260). */
-export interface HelperStartFieldsGuard {
-  /** Require `agent.parentAgentId === parentAgentId` and not disposed; otherwise skip the mutation. */
-  parentAgentId?: string;
-  /** Require `agent.pendingTask ?? null` to equal this exact value before mutating. */
-  expectedPendingTask?: string | null;
-  /** Require an additional predicate against the live record under withAgentActivity. */
-  match?: (agent: Readonly<DurableAgentConfig>) => boolean;
-}
-
-/** What start_helper keeps on a helper (#2227). null clears a field; undefined leaves it. */
-export interface HelperStartFields {
-  pendingTask?: string | null;
-  requestedAccess?: HelperRequestedAccess | null;
-  /** What became of a context choice at the start, recorded on the helper's `routing`. */
-  routingContext?: HelperContextStatus;
-  /** A Scribe's changed watch list, brief or end time. */
-  scribeRun?: ScribeRun;
-  /**
-   * Auto re-routing on wake: switches an Auto helper's CLI/model/effort and
-   * saves the new routing decision while keeping its worktree, branch and identity.
-   * When the CLI changes, clears the previous CLI's resume session id and context choice.
-   */
-  reroute?: {
-    orchestrator: OrchestratorId;
-    model: string | null;
-    effort: string | null;
-    routing: HelperRouting;
-  };
-  /** Optional serialized precondition checked under withAgentActivity before writing (#5260). */
-  guard?: HelperStartFieldsGuard;
-}
-
-/**
- * Record or clear the start_helper fields of a helper (#2227): the task it
- * has yet to receive and the access start asked for. A person's explicit Access
- * edit in updateDurableConfig also keeps requestedAccess in sync (#5260). A
- * missing agent or failed guard is a no-op returning false.
- */
-async function setHelperStartFieldsInner(projectPath: string, agentId: string, fields: HelperStartFields): Promise<boolean> {
-  const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const existing = agentsById.get(agentId);
-  if (!existing) return false;
-  const { guard } = fields;
-  if (guard?.parentAgentId !== undefined && (existing.parentAgentId !== guard.parentAgentId || isDisposedAgent(existing))) return false;
-  if (guard?.expectedPendingTask !== undefined && (existing.pendingTask ?? null) !== guard.expectedPendingTask) return false;
-  if (guard?.match && !guard.match(existing)) return false;
-  const agent = fields.reroute ? cloneAgent(existing) : existing;
-  const nextAgents = fields.reroute ? agents.map((entry) => (entry === existing ? agent : entry)) : agents;
-  const before = `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}`;
-  if (fields.scribeRun) agent.scribeRun = structuredClone(fields.scribeRun);
-  if (fields.pendingTask !== undefined) setOrDrop(agent, 'pendingTask', fields.pendingTask);
-  if (fields.requestedAccess !== undefined) setOrDrop(agent, 'requestedAccess', fields.requestedAccess);
-  let reroutedCli: OrchestratorId | undefined;
-  if (fields.reroute) {
-    const { orchestrator, model, effort, routing } = fields.reroute;
-    if (orchestrator !== agent.orchestrator) {
-      forgetCliState(agent, agent.orchestrator);
-      agent.orchestrator = orchestrator;
-      reroutedCli = orchestrator;
-    }
-    setOrDrop(agent, 'model', model !== 'default' && model);
-    setOrDrop(agent, 'effort', effort);
-    agent.routing = structuredClone(routing);
-  }
-  if (fields.routingContext && agent.routing) agent.routing = { ...agent.routing, context: { status: fields.routingContext } };
-  if (!fields.reroute && !fields.scribeRun && `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}` === before) return true;
-  await writeAgents(projectPath, nextAgents);
-  if (reroutedCli) noteProviderSelection(agentId, reroutedCli);
-  return true;
 }
 
 /**
@@ -1430,18 +1014,8 @@ export async function updateDurableConfigResult(projectPath: string, agentId: st
   }
 }
 
-/** The same change, run as an activity of the agent it is for. */
-function asAgentActivity<Args extends [projectPath: string, agentId: string, ...rest: unknown[]], Result>(
-  change: (...args: Args) => Promise<Result>,
-): (...args: Args) => Promise<Result> {
-  return (...args) => withAgentActivity(args[1], () => change(...args));
-}
-
 export const updateDurable = asAgentActivity(updateDurableInner);
 export const setOrchestrationConfig = asAgentActivity(setOrchestrationConfigInner);
-export const setManagedSetup = asAgentActivity(setManagedSetupInner);
-export const setClubhouseFeatures = asAgentActivity(setClubhouseFeaturesInner);
-export const setHelperStartFields = asAgentActivity(setHelperStartFieldsInner);
 export const renameDurable = asAgentActivity(renameDurableGuardedInner);
 export const deleteDurable = asAgentActivity(deleteDurableGuardedInner);
 export const deleteCommitAndPush = asAgentActivity(deleteCommitAndPushGuardedInner);
@@ -1449,4 +1023,3 @@ export const deleteWithCleanupBranch = asAgentActivity(deleteWithCleanupBranchGu
 export const deleteSaveAsPatch = asAgentActivity(deleteSaveAsPatchGuardedInner);
 export const deleteForce = asAgentActivity(deleteForceGuardedInner);
 export const deleteUnregister = asAgentActivity(deleteUnregisterGuardedInner);
-export const transferHelperParent = asAgentActivity(transferHelperParentGuardedInner);
