@@ -62,6 +62,7 @@ describe('who can reach Forget everything (#4663)', () => {
     expect(matching(/\b(sendChatCommand|answerRemoteChatInteraction)\b/)).toEqual([
       'main/ipc/annex-client-handlers.ts',
       'main/services/annex-client.ts',
+      'main/services/annex-command-client.ts',
       'main/services/remote-managed.ts',
     ]);
     const managed = files.find(({ file }) => file === 'main/services/remote-managed.ts')!.text;
