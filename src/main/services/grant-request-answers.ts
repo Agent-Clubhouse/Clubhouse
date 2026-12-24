@@ -13,7 +13,8 @@ import { reviewApprovalView } from '../../shared/approval-routing';
  *
  * Either way the agent is told. An agent that isn't running gets the answer
  * when it next starts (#4442): once its start has finished, or when it connects
- * to Clubhouse with a session that can take it. It isn't woken for it.
+ * to Clubhouse with a session that can take it. It isn't woken for it. An agent
+ * that is waiting for an answer in its terminal gets it with its next turn.
  */
 
 import { answerBrowserEvaluateApproval } from './browser-evaluate-approval';
@@ -27,7 +28,7 @@ import { finishGrantAnswer, grantRequestKey, peekGrantRequest, type QueuedAnswer
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { onAgentInputReady } from './agent-input-ready';
 import { getAgentRuntime } from './agent-runtime';
-import { isSubmitUnconfirmedError } from './agent-runtime/submit-unconfirmed';
+import { isAgentWaitingError, MAY_REPEAT, mayHaveLanded, onMayTakeInput, TypedNotSubmittedError } from './agent-runtime/terminal-input-guard';
 import { appLog } from './log-service';
 import { recordGrantRequest } from './grant-telemetry';
 import { currentSettingsOrigin } from './settings-audit';
@@ -51,7 +52,8 @@ let deliversOnStart: (() => void) | null = null;
  * for it), so the end of a chat start is the other moment to try. Whichever
  * comes first with a session that takes it delivers; the other finds nothing
  * kept. A terminal's start ends before its CLI is up (the command waits for the
- * shell), so a terminal agent gets it on the handshake only.
+ * shell), so a terminal agent gets it on the handshake, or once a prompt it was
+ * waiting on is over.
  */
 function deliverOnStart(): void {
   if (deliversOnStart) return;
@@ -59,20 +61,24 @@ function deliverOnStart(): void {
   const offReady = onAgentInputReady((agentId) => {
     if (getAgentRuntime(agentId)?.kind === 'chat') deliverKeptAnswers(agentId);
   });
-  deliversOnStart = () => { offConnect(); offReady(); };
+  const offInput = onMayTakeInput(deliverKeptAnswers);
+  deliversOnStart = () => { offConnect(); offReady(); offInput(); };
 }
 
-/** A send that threw is kept to try again, unless it may have landed. */
+const markRepeat = (text: string) => (text.endsWith(MAY_REPEAT) ? text : `${text} ${MAY_REPEAT}`);
+
+/** A send that threw is kept to try again, unless it may have been submitted. One left in the input box says it may repeat. */
 function keepUnlessMaybeSent(agentId: string, answer: QueuedAnswer, err: unknown): void {
-  if (!isSubmitUnconfirmedError(err)) queueAnswerFor(agentId, answer);
+  if (err instanceof TypedNotSubmittedError) queueAnswerFor(agentId, { ...answer, text: markRepeat(answer.text) });
+  else if (!mayHaveLanded(err)) queueAnswerFor(agentId, answer);
 }
 
-/** Keep an answer for the agent's next start: its context may have moved on by then, so it says when. */
-function keepForLater(request: GrantRequest, text: string, answeredAt: number): void {
-  const late = `While you weren't running, the user answered the request you made at ${utcClock(Date.parse(request.createdAt))} (answered at ${utcClock(answeredAt)}). ${text}`;
+/** Keep an answer until the agent can take it: its context may have moved on by then, so it says when. */
+function keepForLater(request: GrantRequest, text: string, answeredAt: number, meanwhile = 'While you weren\'t running'): void {
+  const late = `${meanwhile}, the user answered the request you made at ${utcClock(Date.parse(request.createdAt))} (answered at ${utcClock(answeredAt)}). ${text}`;
   queueAnswerFor(request.agentId, { text: late, until: Date.parse(request.expiresAt) });
   deliverOnStart();
-  appLog('core:mcp', 'info', 'Permission answer kept for the agent\'s next start', { meta: { agentId: request.agentId } });
+  appLog('core:mcp', 'info', 'Permission answer kept until the agent can take it', { meta: { agentId: request.agentId } });
 }
 
 /** Give an agent the answers it missed, now that it is connected. One that still can't go is kept. */
@@ -95,6 +101,11 @@ function tell(request: GrantRequest, text: string): void {
   send(agentId, text).then((delivery) => {
     if (delivery !== 'delivered') keepForLater(request, text, answeredAt);
   }).catch((err: unknown) => {
+    // It was not submitted, so the answer can still go.
+    const typed = err instanceof TypedNotSubmittedError;
+    if (typed || isAgentWaitingError(err)) {
+      return keepForLater(request, typed ? markRepeat(text) : text, answeredAt, 'While you were waiting for an answer in your terminal');
+    }
     // telemetry-exempt: logged; the answer stands whether or not the agent hears it
     appLog('core:mcp', 'warn', 'Permission answer not delivered', { meta: { agentId, error: errorText(err) } });
   });

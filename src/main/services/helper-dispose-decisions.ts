@@ -11,6 +11,7 @@ import { appLog } from './log-service';
 import { captureHelperEval } from './helper-evals-store';
 import { captureHelperTurnCutOff, captureHelperUsage, isHelperMidTurn } from './helper-evals-capture';
 import { deliverToAgent } from './deliver-to-agent';
+import { mayHaveLanded } from './agent-runtime/terminal-input-guard';
 import { takeDisposeRequest, findDisposeRequest } from './helper-dispose-requests';
 import type { HelperDisposeChecks, HelperDisposeDecision, HelperDisposeResult } from '../../shared/types';
 
@@ -132,7 +133,15 @@ export async function sleepDisposeRequest(projectPath: string, helperId: string,
   return { ok: true, stopped, message: 'Kept the helper and its files.' };
 }
 
-async function deliverDisposeDecision(config: { name: string }, parentId: string, decision: HelperDisposeDecision): Promise<{ ok: boolean; delivered: boolean; message: string }> {
+/** The orchestrator still hears of it: with its next turn, or when it wakes. */
+async function keepDisposeDecision(config: { id: string; name: string }, parentId: string, text: string, unconfirmed = false): Promise<void> {
+  const { keepForOwner } = await import('./helper-ownership/owner-delivery');
+  keepForOwner(parentId, {
+    kind: 'message', text: `[Clubhouse] ${text}`, routed: [{ fromClubhouse: true, text }], helperId: config.id, helperName: config.name,
+  }, unconfirmed);
+}
+
+async function deliverDisposeDecision(config: { id: string; name: string }, parentId: string, decision: HelperDisposeDecision): Promise<{ ok: boolean; delivered: boolean; message: string }> {
   const text = decision === 'disposed'
     ? `The user approved your request and disposed of ${config.name}.`
     : `The user declined your request to dispose of ${config.name}. Nothing was changed.`;
@@ -142,9 +151,13 @@ async function deliverDisposeDecision(config: { name: string }, parentId: string
         source: 'mcp', taskId: `dispose_${Date.now().toString(36)}`, routed: [{ fromClubhouse: true, text }],
       },
     });
-    if (outcome.outcome === 'refused') return { ok: true, delivered: false, message: "The orchestrator isn't running" };
+    if (outcome.outcome === 'refused') {
+      await keepDisposeDecision(config, parentId, text);
+      return { ok: true, delivered: false, message: "The orchestrator isn't running. It is told when it next wakes." };
+    }
     if (outcome.outcome === 'stopping') {
-      const message = 'The orchestrator is shutting down, so it was not told.';
+      await keepDisposeDecision(config, parentId, text);
+      const message = 'The orchestrator is shutting down. It is told when it next wakes.';
       appLog('core:orchestration', 'warn', 'Dispose decision not delivered', { meta: { orchestratorId: parentId, error: message } });
       return { ok: true, delivered: false, message };
     }
@@ -152,7 +165,8 @@ async function deliverDisposeDecision(config: { name: string }, parentId: string
   } catch (err) {
     // telemetry-exempt: logged; the user's decision already stands
     const message = err instanceof Error ? err.message : String(err);
-    appLog('core:orchestration', 'warn', 'Dispose decision not delivered', { meta: { orchestratorId: parentId, error: message } });
+    appLog('core:orchestration', 'warn', 'Dispose decision not delivered; keeping it for the orchestrator', { meta: { orchestratorId: parentId, error: message } });
+    await keepDisposeDecision(config, parentId, text, mayHaveLanded(err));
     return { ok: true, delivered: false, message };
   }
 }

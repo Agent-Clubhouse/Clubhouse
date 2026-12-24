@@ -108,6 +108,7 @@ vi.mock('../app-event-bus', () => ({
   setAgentChain: vi.fn(),
   currentAgentChain: () => undefined,
   isHookWaiting: (id: string) => h.hookWaiting.has(id),
+  isHookAsking: () => false,
 }));
 vi.mock('../app-event-sources', () => ({ knownAgent: (id: string) => h.known.get(id), knownAgents: () => h.known }));
 vi.mock('../clubhouse-mcp/binding-manager', () => ({ bindingManager: { getBindingsForAgent: () => [], getAllBindings: () => h.bindings } }));

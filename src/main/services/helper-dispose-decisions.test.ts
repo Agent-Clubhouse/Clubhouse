@@ -14,6 +14,8 @@ const { configs, sent } = vi.hoisted(() => ({
 }));
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+const keepForOwner = vi.hoisted(() => vi.fn());
+vi.mock('./helper-ownership/owner-delivery', () => ({ keepForOwner }));
 vi.mock('./agent-config', () => ({
   getDurableConfig: vi.fn(async (p: string, id: string) => (configs.get(p) ?? []).find((a) => a.id === id) ?? null),
   getDisposeChecks: vi.fn(async (): Promise<HelperDisposeChecks> => ({ dirty: 0, unpushed: 0, unmerged: 0 })),
@@ -118,18 +120,26 @@ it('claims Just sleep once before stopping, and never deletes files', async () =
 
 import { getAgentRuntime } from './agent-runtime';
 import { AgentStoppingError } from './agent-runtime/agent-stopping';
+import { SubmitUnconfirmedError } from './agent-runtime/submit-unconfirmed';
+import { AgentWaitingError } from './agent-runtime/terminal-input-guard';
 import { appLog } from './log-service';
 
-it.each(['missing', 'asleep', 'stopping', 'error'] as const)('reports delivery refusal: %s', async (mode) => {
+it.each(['missing', 'asleep', 'stopping', 'error', 'waiting', 'unconfirmed'] as const)('reports a delivery that failed, and keeps the decision for the orchestrator: %s', async (mode) => {
   recordDisposeRequest(helperProject, 'durable_far', 'durable_orch', {
     projectPath: helperProject, orchestratorId: 'durable_orch', helperId: 'durable_far', helperName: 'far', checks: clean, forceRequested: false,
   });
+  const failure = mode === 'stopping' ? new AgentStoppingError('durable_orch') : mode === 'waiting' ? new AgentWaitingError('durable_orch')
+    : mode === 'unconfirmed' ? new SubmitUnconfirmedError('durable_orch') : new Error('ordinary failure');
   const sendMessage = vi.fn(async () => {
-    throw mode === 'stopping' ? new AgentStoppingError('durable_orch') : new Error('ordinary failure');
+    throw failure;
   });
   vi.mocked(getAgentRuntime).mockReturnValueOnce(mode === 'missing' ? undefined : { agentId: 'durable_orch', kind: 'chat', isRunning: () => mode !== 'asleep', getState: () => 'idle', sendMessage } as never);
-  const message = (mode === 'asleep' || mode === 'missing') ? "The orchestrator isn't running" : mode === 'stopping' ? 'The orchestrator is shutting down, so it was not told.' : 'ordinary failure';
+  const message = (mode === 'asleep' || mode === 'missing') ? "The orchestrator isn't running. It is told when it next wakes."
+    : mode === 'stopping' ? 'The orchestrator is shutting down. It is told when it next wakes.' : failure.message;
   expect(await reportDisposeDecision(helperProject, 'durable_far', 'declined')).toEqual({ ok: true, delivered: false, message });
   if (mode === 'asleep' || mode === 'missing') { expect(sendMessage).not.toHaveBeenCalled(); expect(appLog).not.toHaveBeenCalled(); }
-  else expect(appLog).toHaveBeenCalledWith('core:orchestration', 'warn', 'Dispose decision not delivered', { meta: { orchestratorId: 'durable_orch', error: message } });
+  else expect(appLog).toHaveBeenCalledWith('core:orchestration', 'warn', expect.stringContaining('Dispose decision not delivered'), { meta: { orchestratorId: 'durable_orch', error: message } });
+  expect(keepForOwner).toHaveBeenCalledExactlyOnceWith('durable_orch', expect.objectContaining({
+    kind: 'message', text: '[Clubhouse] The user declined your request to dispose of far. Nothing was changed.', helperId: 'durable_far',
+  }), mode === 'unconfirmed');
 });

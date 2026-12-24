@@ -6276,6 +6276,19 @@ describe('annex-server', () => {
         }
       });
 
+    it('answers an inject into a terminal that waits for an answer with the reason', async () => {
+      const { AgentWaitingError } = await import('./agent-runtime/terminal-input-guard');
+      const { port } = await startAndPair();
+      const registration = vi.spyOn(agentRegistry, 'get').mockReturnValue({ agentId: 'a' } as unknown as ReturnType<typeof agentRegistry.get>);
+      const lookup = vi.spyOn(runtimeModule, 'getAgentRuntime').mockReturnValue({ agentId: 'a', kind: 'pty', isRunning: () => true } as unknown as AgentRuntime);
+      const inject = vi.spyOn(ptyInputModule, 'injectPtyText').mockRejectedValue(new AgentWaitingError('a'));
+      try {
+        const answer = await request(port, 'POST', '/api/v1/inject-message', { agentId: 'a', message: 'fixture' });
+        expect(answer.status).toBe(409);
+        expect(JSON.parse(answer.body)).toEqual({ error: 'agent_waiting_for_answer', message: expect.stringContaining('waiting for an answer in its terminal') });
+      } finally { registration.mockRestore(); lookup.mockRestore(); inject.mockRestore(); }
+    });
+
     it('answers a body read rejection with structured 400 and preserves read diagnostics', async () => {
       const { port } = await startAndPair();
       const uploads = await import('./mobile-attachments');

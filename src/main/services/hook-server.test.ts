@@ -63,8 +63,12 @@ vi.mock('./log-service', () => ({
 }));
 
 const mockCreatePermission = vi.fn();
+const mockCancelPermission = vi.fn();
+const mockPending = vi.fn((): unknown[] => []);
 vi.mock('./annex-permission-queue', () => ({
   createPermission: (...args: unknown[]) => mockCreatePermission(...args),
+  cancelPermission: (...args: unknown[]) => mockCancelPermission(...args),
+  listPendingForAgent: () => mockPending(),
   PERMISSION_QUEUE_TIMEOUT_MS: 110_000,
 }));
 
@@ -162,6 +166,7 @@ describe('hook-server', () => {
   afterEach(() => {
     stop();
     terminalPromptState.clear('agent-1');
+    forgetHookTurn('agent-1');
     realRegistry.untrack('agent-1');
     realRegistry.untrack('agent-2');
   });
@@ -396,6 +401,27 @@ describe('hook-server', () => {
         off();
         forgetHookTurn('agent-1');
       }
+    });
+
+    it('keeps the first session id of a run when its hooks report another', async () => {
+      const { clearHookSessionIds, takeHookSessionId } = await import('./hook-session-ids');
+      clearHookSessionIds();
+      mockResolveOrchestrator.mockResolvedValue({
+        id: 'claude-code',
+        parseHookEvent: (raw: { session_id: string }) => ({ kind: 'pre_tool', toolName: 'Bash', sessionId: raw.session_id, keepsFirstSessionId: true }),
+      });
+      for (const session_id of ['own', 'other']) await postToServer(port, '/hook/agent-1', { session_id }, { 'X-Clubhouse-Nonce': VALID_NONCE });
+      expect(takeHookSessionId('agent-1', 'claude-code', 0)).toBe('own');
+
+      const KINDS: Record<string, string> = { UserPromptSubmit: 'notification', Notification: 'notification', PreToolUse: 'pre_tool', Stop: 'stop' };
+      mockResolveOrchestrator.mockResolvedValue({
+        id: 'claude-code',
+        parseHookEvent: (raw: { session_id: string; hook_event_name: string }) => ({ kind: KINDS[raw.hook_event_name], sessionId: raw.session_id, keepsFirstSessionId: true }),
+      });
+      const post = (hook_event_name: string, session_id: string) => postToServer(port, '/hook/agent-1', { hook_event_name, session_id }, { 'X-Clubhouse-Nonce': VALID_NONCE });
+      for (const [event, id] of [['UserPromptSubmit', 'own'], ['PreToolUse', 'own'], ['UserPromptSubmit', 'nested'], ['Stop', 'nested'], ['UserPromptSubmit', 'nested-2'],
+        ['Stop', 'own'], ['Notification', 'own'], ['UserPromptSubmit', 'after-clear'], ['PreToolUse', 'after-clear']]) await post(event, id);
+      expect(takeHookSessionId('agent-1', 'claude-code', 0)).toBe('after-clear');
     });
 
     it('does not override existing hook_event_name with URL hint', async () => {
@@ -1056,6 +1082,110 @@ describe('hook-server', () => {
         realRegistry.untrack('agent-1');
         clock.mockRestore();
       }
+    });
+
+    it('withdraws a request whose hook connection the CLI closed, and waits for its screen', async () => {
+      let settle!: (result: string) => void;
+      mockCreatePermission.mockReturnValue({ requestId: 'req-closed', decision: new Promise<string>((resolve) => { settle = resolve; }) });
+      mockCancelPermission.mockReset();
+      mockCancelPermission.mockImplementation(() => { settle('timeout'); return true; });
+      mockResolveOrchestrator.mockResolvedValue({
+        parseHookEvent: vi.fn(() => ({ kind: 'permission_request', toolName: 'Bash' })), toolVerb: vi.fn(),
+      });
+      const req = http.request({ hostname: '127.0.0.1', port, path: '/hook/agent-1', method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Clubhouse-Nonce': VALID_NONCE } });
+      req.on('error', () => { /* closed below */ });
+      req.end(JSON.stringify({ hook_event_name: 'PermissionRequest' }));
+      try {
+        await vi.waitFor(() => expect(mockCreatePermission).toHaveBeenCalled());
+        expect(mockCancelPermission).not.toHaveBeenCalled();
+        req.destroy();
+        await vi.waitFor(() => expect(mockCancelPermission).toHaveBeenCalledWith('req-closed', 'hook_closed', 'agent-1'));
+        // The prompt itself may still be open.
+        await vi.waitFor(() => expect(terminalPromptState.isWaiting('agent-1')).toBe(true));
+      } finally { terminalPromptState.clear('agent-1'); }
+    });
+
+    it('does not withdraw a request that was answered', async () => {
+      mockCancelPermission.mockReset();
+      mockCreatePermission.mockReturnValue({ requestId: 'req-done', decision: Promise.resolve('allow') });
+      mockResolveOrchestrator.mockResolvedValue({
+        parseHookEvent: vi.fn(() => ({ kind: 'permission_request', toolName: 'Bash' })), toolVerb: vi.fn(),
+      });
+      await postToServerWithBody(port, '/hook/agent-1', { hook_event_name: 'PermissionRequest' }, { 'X-Clubhouse-Nonce': VALID_NONCE, Connection: 'close' });
+      expect(mockCancelPermission).not.toHaveBeenCalled();
+      expect(terminalPromptState.isWaiting('agent-1')).toBe(false);
+    });
+
+    describe('when the turn that asked is over before the request is answered', () => {
+      const asked = 1_000_000;
+      let now = asked;
+      let settle: (result: string) => void;
+      const post = (body: Record<string, unknown>) => postToServerWithBody(port, '/hook/agent-1', body, { 'X-Clubhouse-Nonce': VALID_NONCE });
+      beforeEach(() => {
+        now = asked;
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
+        realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
+        mockCancelPermission.mockReset();
+        mockCreatePermission.mockReset();
+        mockCreatePermission.mockImplementation(() => ({ requestId: 'req-late', decision: new Promise<string>((resolve) => { settle = resolve; }) }));
+        mockResolveOrchestrator.mockResolvedValue({
+          parseHookEvent: vi.fn((raw: { hook_event_name: string }) => (raw.hook_event_name === 'Stop'
+            ? { kind: 'stop' } : { kind: 'permission_request', toolName: 'Bash' })),
+          toolVerb: vi.fn(() => 'Running command'),
+        });
+      });
+      afterEach(() => { vi.mocked(Date.now).mockRestore(); realRegistry.untrack('agent-1'); terminalPromptState.clear('agent-1'); });
+
+      it('withdraws the request, and does not record a wait at its deadline', async () => {
+        const request = post({ hook_event_name: 'PermissionRequest' });
+        await vi.waitFor(() => expect(mockCreatePermission).toHaveBeenCalled());
+        now += 5_000;
+        await post({ hook_event_name: 'Stop' });
+        expect(mockCancelPermission).toHaveBeenCalledWith('req-late', 'turn_moved_on', 'agent-1');
+        now = asked + 110_000;
+        settle('timeout');
+        await request;
+        expect(terminalPromptState.isWaiting('agent-1')).toBe(false);
+        expect(isHookWaiting('agent-1')).toBe(false);
+      });
+
+      it('keeps a subagent\'s request, which can outlast the turn', async () => {
+        const request = post({ hook_event_name: 'PermissionRequest', agent_id: 'sub-1' });
+        await vi.waitFor(() => expect(mockCreatePermission).toHaveBeenCalled());
+        now += 5_000;
+        await post({ hook_event_name: 'Stop' });
+        expect(mockCancelPermission).not.toHaveBeenCalled();
+        settle('allow');
+        expect(JSON.parse((await request).body).hookSpecificOutput.permissionDecision).toBe('allow');
+      });
+
+      it('records a subagent\'s wait at its deadline, although the agent\'s turn is over', async () => {
+        const request = post({ hook_event_name: 'PermissionRequest', agent_id: 'sub-1' });
+        await vi.waitFor(() => expect(mockCreatePermission).toHaveBeenCalled());
+        now += 5_000;
+        await post({ hook_event_name: 'Stop' });
+        now = asked + 110_000;
+        settle('timeout');
+        await request;
+        expect(terminalPromptState.isWaiting('agent-1')).toBe(true);
+      });
+    });
+
+    it('keeps an open prompt while the agent or a subagent uses other tools, until it leaves the screen', async () => {
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
+      mockResolveOrchestrator.mockResolvedValue({
+        parseHookEvent: vi.fn((raw: { tool_name: string }) => ({ kind: 'pre_tool', toolName: raw.tool_name })), toolVerb: vi.fn(),
+      });
+      const tool = (body: Record<string, unknown>) => postToServerWithBody(port, '/hook/agent-1', { hook_event_name: 'PreToolUse', ...body }, { 'X-Clubhouse-Nonce': VALID_NONCE });
+      try {
+        await tool({ tool_name: 'AskUserQuestion', tool_use_id: 'q1' });
+        terminalPromptState.observe('agent-1', 'claude-code', 'Do you want to proceed?\n❯ 1. Yes\n  2. No');
+        await tool({ tool_name: 'Bash', tool_use_id: 'b1', agent_id: 'sub-1' });
+        expect(terminalPromptState.get('agent-1')).toBeDefined();
+        await tool({ tool_name: 'Bash', tool_use_id: 'b2' });
+        expect(terminalPromptState.get('agent-1')).toBeDefined();
+        expect(isHookWaiting('agent-1')).toBe(true);
+      } finally { realRegistry.untrack('agent-1'); }
     });
 
     it('does not treat withdrawal before the deadline as a CLI prompt', async () => {

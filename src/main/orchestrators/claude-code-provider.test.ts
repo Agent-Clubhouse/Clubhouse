@@ -334,6 +334,14 @@ describe('ClaudeCodeProvider', () => {
       expect(provider.parseHookEvent({ hook_event_name: 'PreToolUse', tool_name: 'Bash' })).not.toHaveProperty('permissionLevel');
     });
 
+    it('gives the run\'s session id, not a subagent\'s or one that is no id (UNVERIFIED payload fields)', () => {
+      const session_id = 'a27ef93a-2030-45fd-943e-6e07ac0a811c';
+      const parse = (extra: Record<string, unknown>) => provider.parseHookEvent({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id, ...extra });
+      expect(parse({})).toMatchObject({ sessionId: session_id, keepsFirstSessionId: true });
+      expect(parse({ agent_id: 'sub-1' })).not.toHaveProperty('sessionId');
+      expect(parse({ session_id: '../other' })).not.toHaveProperty('sessionId');
+    });
+
     it('parses PreToolUse as pre_tool', () => {
       const result = provider.parseHookEvent({
         hook_event_name: 'PreToolUse',
@@ -904,6 +912,18 @@ describe('ClaudeCodeProvider', () => {
       const buffer = 'resume: fedcba98-7654-3210-fedc-ba9876543210';
       const result = provider.extractSessionId!(buffer);
       expect(result).toBe('fedcba98-7654-3210-fedc-ba9876543210');
+    });
+
+    const PRINTED = 'fedcba98-7654-3210-fedc-ba9876543210';
+    const OTHER = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
+    const BOX = `${'─'.repeat(40)}\n❯ \n${'─'.repeat(40)}\n  ? for shortcuts`;
+
+    it('takes the id printed at the end, not one the conversation names (UNVERIFIED wording)', () => {
+      const talk = `⏺ Run claude --resume ${OTHER}\n\n${BOX}`;
+      expect(provider.extractSessionId!(talk)).toBeNull();
+      expect(provider.extractSessionId!(talk.replace(/\n/g, '\x1b[1;1H'))).toBeNull();
+      expect(provider.extractSessionId!(`${talk}\n\x1b[2mResume this session with:\r\nclaude --resume ${PRINTED}\x1b[22m\r\n\x1b[?25h`)).toBe(PRINTED);
+      expect(provider.extractSessionId!(`session: ${OTHER}\nresume: ${PRINTED}`)).toBe(PRINTED);
     });
 
     it('returns null when no session ID found', () => {

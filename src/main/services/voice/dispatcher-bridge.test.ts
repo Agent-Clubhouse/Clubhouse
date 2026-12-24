@@ -1,4 +1,5 @@
 import { AgentStoppingError } from '../agent-runtime/agent-stopping';
+import { AgentWaitingError } from '../agent-runtime/agent-waiting';
 /**
  * The voice bridge over the real Dispatcher port, with a fake chat runtime
  * and a voice backend that is not GPT-Live (the test voice backend): the
@@ -70,7 +71,7 @@ vi.mock('../annex-client', () => ({ answerRemoteGrantRequest: grantAnswers.answe
 import { createDispatcherPort } from './dispatcher-port';
 import { requestVoiceCallContext, VOICE_CONTEXT_WAIT_MS } from './voice-call-context';
 import {
-  CHECKING_LINE, DELEGATION_TIMEOUT_MS, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE,
+  CHECKING_LINE, DELEGATION_TIMEOUT_MS, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, TERMINAL_WAITING_LINE, UNAVAILABLE_LINE,
   NEWS_INTRO, NEWS_ITEM_MAX_CHARS, NEWS_MAX_ITEMS,
   PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES, PROGRESS_MAX, progressLineFor,
   VoiceDispatcherBridge, speakable, type VoiceBridgeOptions,
@@ -256,7 +257,7 @@ beforeEach(() => {
 });
 
 describe('the voice speaks as the Dispatcher, never about it', () => {
-  const lines = [CHECKING_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE, NEWS_INTRO, ...Object.values(PROGRESS_LINES)];
+  const lines = [CHECKING_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, TERMINAL_WAITING_LINE, UNAVAILABLE_LINE, NEWS_INTRO, ...Object.values(PROGRESS_LINES)];
   it.each(lines)('%j names no Dispatcher or controller', (line) => {
     expect(line).not.toMatch(/dispatcher|controller/i);
   });
@@ -460,6 +461,21 @@ describe('the Dispatcher round trip', () => {
     await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, UNAVAILABLE_LINE]));
     expect(coordinator.sendMessage).not.toHaveBeenCalled();
     expect(chat.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an open terminal prompt', new AgentWaitingError('dispatcher'), TERMINAL_WAITING_LINE],
+    ['the agent shutting down', new AgentStoppingError('dispatcher'), UNAVAILABLE_LINE],
+    ['any other error', new Error('send failed'), UNAVAILABLE_LINE],
+  ])('after a send refused by %s, says the line for it and ends the delegation', async (_name, error, line) => {
+    coordinator.sendMessage.mockRejectedValueOnce(error);
+    const bridge = startBridge();
+    live.hear('yes');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, line]));
+    expect(coordinator.sendMessage).toHaveBeenCalledTimes(1);
+    expect(bridge.pending).toEqual([]);
+    expectNothingAnswered();
   });
 
   it('asks again when nothing was heard, and sends nothing', async () => {

@@ -51,6 +51,8 @@ const ALLOWED_APP_IMPORTS = new Set([
   // Message delivery and stopping errors only; neither answers a pending approval.
   'src/main/services/deliver-to-agent',
   'src/main/services/agent-runtime/agent-stopping',
+  // The refusal while a terminal prompt is open, to say it needs the person. It imports nothing and answers nothing.
+  'src/main/services/agent-runtime/agent-waiting',
   'src/main/services/agent-runtime',
   'src/main/services/agent-runtime/chat-event-bus',
   'src/main/services/dispatcher/dispatcher-channel',

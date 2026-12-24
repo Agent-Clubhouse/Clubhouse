@@ -49,6 +49,8 @@ export interface InboxItem {
   text: string;
   routed?: RoutedMessagePart[];
   at: number;
+  /** Sends of it that ended unconfirmed, so its owner may already have it. Absent: none. */
+  unconfirmed?: number;
 }
 
 interface InboxFile {
@@ -192,6 +194,15 @@ export function pendingForOwner(ownerId: string): InboxItem[] {
 export function listPending(): InboxItem[] {
   load();
   return [...pending];
+}
+
+/** A send of these ended unconfirmed. Returns them with their new counts. */
+export function countUnconfirmed(ids: Iterable<string>): InboxItem[] {
+  load();
+  const sent = new Set(ids);
+  pending = pending.map((i) => (sent.has(i.id) ? { ...i, unconfirmed: (i.unconfirmed ?? 0) + 1 } : i));
+  saves.schedule();
+  return pending.filter((i) => sent.has(i.id));
 }
 
 export function removePending(ids: Iterable<string>): void {

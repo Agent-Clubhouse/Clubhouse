@@ -2,7 +2,7 @@
  * Who is in charge of a helper, and getting things to them.
  *
  * Whoever starts a helper owns it. A helper's questions, its reports and
- * Clubhouse's shoulder taps about it go to that owner, never straight to the
+ * Clubhouse's shoulder taps about it go to that owner, not straight to the
  * person:
  *
  * - An owner that is running gets them now (busy owners in a batch, #2414).
@@ -10,6 +10,11 @@
  *   owner inbox, which survives a restart. Only the Dispatcher is woken for
  *   them, as any agent's message to it already does (#3037). No other owner
  *   is woken.
+ * - An owner whose terminal waits for an answer gets them when that is over,
+ *   or with its next turn. A new question goes to the person instead.
+ * - An owner that may already have an item (its terminal didn't confirm the
+ *   send, or a chat Restart cut it off) gets it again, marked as a possible repeat: a lost report is worse.
+ *   After MAX_UNCONFIRMED_SENDS it waits for the owner's next wake.
  * - An owner that is gone (disposed, or its record unreadable) or can't use
  *   Clubhouse tools hands its helpers' items to its own owner, and from the
  *   top of the chain to the Dispatcher.
@@ -27,6 +32,8 @@ import { isDisposedAgent } from '../../../shared/agent-helpers';
 import * as agentConfig from '../agent-config';
 import { agentRegistry } from '../agent-registry';
 import { getAgentRuntime } from '../agent-runtime';
+import { isAgentStoppingError } from '../agent-runtime/agent-stopping';
+import { isAgentWaitingError, MAY_REPEAT, mayHaveLanded, onWaitOver } from '../agent-runtime/terminal-input-guard';
 import { onAppEvent } from '../app-event-bus';
 import { knownAgent } from '../app-event-sources';
 import { findParent } from '../helper-index';
@@ -37,13 +44,17 @@ import { deliverHelperUpdate } from '../clubhouse-mcp/tools/helper-delivery';
 import { isDispatcherCoordinatorId as isDispatcherAgentId } from '../clubhouse-mcp/dispatcher-gate';
 import { isDispatcherEnabled } from '../dispatcher/dispatcher-settings';
 import {
-  enqueueForOwner, inboxNow, listPending, markReported, pendingForOwner, removePending, wasReported,
+  countUnconfirmed, enqueueForOwner, inboxNow, listPending, markReported, pendingForOwner, removePending, wasReported,
   getRoutedQuestion, deleteRoutedQuestion, type InboxItem, type InboxItemKind,
 } from './owner-inbox';
 import { errorText } from '../../../shared/error-text';
 
 /** An owner asleep this long with items waiting is named to the Dispatcher, once. */
 export const OWNER_ASLEEP_REPORT_MS = 2 * 60 * 60 * 1000;
+/** Unconfirmed sends of one item before turns stop sending it again: the first and two repeats. */
+export const MAX_UNCONFIRMED_SENDS = 3;
+/** Tries of one item in one drain that is asked again while it runs. */
+const MAX_DRAIN_TRIES = 3;
 /** How far up an owner chain is followed before the Dispatcher takes over. */
 const MAX_CHAIN = 8;
 
@@ -155,7 +166,8 @@ export async function resolveFrom(projectPath: string, helper: DurableAgentConfi
 
 // ── Delivery ────────────────────────────────────────────────────────────────
 
-export type OwnerDelivery = 'delivered' | 'queued';
+/** Kept like `queued`: `unconfirmed`, but the owner may already have it; `failed`, as sending it to a running owner went wrong. */
+export type OwnerDelivery = 'delivered' | 'queued' | 'unconfirmed' | 'failed';
 
 export interface OwnerMessage {
   kind: InboxItemKind;
@@ -166,8 +178,11 @@ export interface OwnerMessage {
   questionId?: string;
 }
 
-/** Wake-and-deliver to the Dispatcher, as the Dispatcher itself (waking yourself needs no grant). */
-async function deliverToTheDispatcher(dispatcherId: string, message: OwnerMessage): Promise<boolean> {
+/**
+ * Wake-and-deliver to the Dispatcher, as the Dispatcher itself (waking yourself needs no grant).
+ * `admission`: checked right before delivery and before a wake.
+ */
+async function deliverToTheDispatcher(dispatcherId: string, message: OwnerMessage, admission?: () => boolean): Promise<boolean> {
   const [{ deliverToDispatcher }, { dispatcherDisplayName }] = await Promise.all([dispatcherDelivery(), dispatcherService()]);
   const delivery = await deliverToDispatcher({
     senderId: dispatcherId,
@@ -180,6 +195,7 @@ async function deliverToTheDispatcher(dispatcherId: string, message: OwnerMessag
     toolName: `helper_owner_${message.kind}`,
     args: {},
     fromAction: true,
+    ...(admission && { admission }),
     ...(message.kind === 'tap' && { messageOptions: { delivery: 'queued' as const } }),
   });
   return delivery.delivered;
@@ -190,6 +206,7 @@ async function deliverToTheDispatcher(dispatcherId: string, message: OwnerMessag
  * Dispatcher is woken for it; any other owner is not. Never throws.
  */
 export async function deliverToOwner(ownerId: string, message: OwnerMessage): Promise<OwnerDelivery> {
+  let kept: OwnerDelivery = 'queued';
   try {
     if (isRunning(ownerId)) {
       // Running: batched with its other helper updates (#2414), the Dispatcher too.
@@ -199,17 +216,18 @@ export async function deliverToOwner(ownerId: string, message: OwnerMessage): Pr
     if (isDispatcherAgentId(ownerId) && await deliverToTheDispatcher(ownerId, message)) return 'delivered';
   } catch (err) {
     // telemetry-exempt: logged; the message waits for the owner instead
+    kept = mayHaveLanded(err) ? 'unconfirmed' : isAgentWaitingError(err) || isAgentStoppingError(err) ? 'queued' : 'failed';
     appLog('core:orchestration', 'warn', 'Could not deliver to a helper owner; keeping it for its next wake', {
       meta: { ownerId, kind: message.kind, error: errorText(err) },
     });
   }
-  keepForOwner(ownerId, message);
-  return 'queued';
+  keepForOwner(ownerId, message, kept === 'unconfirmed');
+  return kept;
 }
 
-/** Keep something for an owner's next wake (it is asleep, or its delivery failed). */
-export function keepForOwner(ownerId: string, message: OwnerMessage): void {
-  enqueueForOwner({ id: `oi_${randomUUID().replace(/-/g, '').slice(0, 12)}`, ownerId, ...message });
+/** Keep something for an owner that is asleep, or whose delivery failed. `unconfirmed`: it may already have it. */
+export function keepForOwner(ownerId: string, message: OwnerMessage, unconfirmed = false): void {
+  enqueueForOwner({ id: `oi_${randomUUID().replace(/-/g, '').slice(0, 12)}`, ownerId, ...message, ...(unconfirmed && { unconfirmed: 1 }) });
   scheduleAsleepReport(ownerId);
   appLog('core:orchestration', 'info', 'Kept a helper item for its sleeping owner', {
     meta: { ownerId, kind: message.kind, helperId: message.helperId },
@@ -232,14 +250,42 @@ function stillOpen(item: InboxItem): boolean {
 }
 
 const draining = new Set<string>();
+/** Owners that could take their items again while a drain ran, and whether they had just woken. */
+const drainAgain = new Map<string, boolean>();
 
-/** Give a woken owner what waited for it, oldest first, as one message. */
-export async function drainOwner(ownerId: string): Promise<void> {
-  if (draining.has(ownerId)) return;
-  let items = pendingForOwner(ownerId);
-  if (items.length === 0) return;
-  if (!isDispatcherAgentId(ownerId) && !isRunning(ownerId)) return;
+const sendsLeft = (item: InboxItem) => (item.unconfirmed ?? 0) < MAX_UNCONFIRMED_SENDS;
+
+/**
+ * Give an owner what waited for it, oldest first, as one message. An item out
+ * of unconfirmed sends goes only when the owner has just woken (`woke`). Asked
+ * again meanwhile, it runs again, for what was kept or refused since: each item
+ * is tried at most MAX_DRAIN_TRIES times, so a send that asks again can't loop.
+ */
+export async function drainOwner(ownerId: string, woke = false): Promise<void> {
+  if (draining.has(ownerId)) {
+    drainAgain.set(ownerId, woke || !!drainAgain.get(ownerId));
+    return;
+  }
   draining.add(ownerId);
+  try {
+    const tries = new Map<string, number>();
+    for (let next: boolean | undefined = woke; next !== undefined; next = drainAgain.get(ownerId)) {
+      drainAgain.delete(ownerId);
+      await drainOnce(ownerId, next, tries);
+    }
+  } finally {
+    draining.delete(ownerId);
+    drainAgain.delete(ownerId);
+  }
+}
+
+/** `tries` counts what this drain tried; an item the owner may have got without confirming is not tried again. */
+async function drainOnce(ownerId: string, woke: boolean, tries: Map<string, number>): Promise<void> {
+  let items = pendingForOwner(ownerId).filter((i) => (tries.get(i.id) ?? 0) < MAX_DRAIN_TRIES && (woke || sendsLeft(i)));
+  // Kept items never wake their owner, the Dispatcher included: they go to one that runs.
+  if (items.length === 0 || !isRunning(ownerId)) return;
+  for (const { id } of items) tries.set(id, (tries.get(id) ?? 0) + 1);
+  let sending: InboxItem[] = [];
   try {
     const queuedQuestions = items.filter((i) => i.kind === 'question');
     if (queuedQuestions.length && questionLifecycle && !canAnswerNow(ownerId)) {
@@ -259,12 +305,20 @@ export async function drainOwner(ownerId: string): Promise<void> {
     const closed = items.filter((i) => !open.includes(i)).map((i) => i.id);
     if (closed.length) removePending(closed);
     if (open.length === 0) return;
-    const header = `[Clubhouse] While you were asleep, ${open.length === 1 ? 'this came' : `${open.length} things came`} in about your helpers:`;
-    const text = [header, ...open.map((i) => i.text)].join('\n\n');
-    const routed: RoutedMessagePart[] = open.flatMap((i) => i.routed ?? [{ fromClubhouse: true, text: i.text }]);
+    const header = `[Clubhouse] ${open.length === 1 ? 'This was' : `These ${open.length} things were`} kept until you could take ${open.length === 1 ? 'it' : 'them'}, about your helpers:`;
+    const text = [header, ...open.map((i) => (i.unconfirmed ? `${MAY_REPEAT}\n${i.text}` : i.text))].join('\n\n');
+    const routed: RoutedMessagePart[] = open.flatMap((i) => [
+      ...(i.unconfirmed ? [{ fromClubhouse: true as const, text: MAY_REPEAT }] : []),
+      ...(i.routed ?? [{ fromClubhouse: true as const, text: i.text }]),
+    ]);
+    sending = open;
     let delivered = false;
     if (isDispatcherAgentId(ownerId)) {
-      delivered = await deliverToTheDispatcher(ownerId, { kind: 'message', text, routed });
+      const { isStopping } = await import('../pty-manager');
+      const awake = () => isRunning(ownerId) && !isStopping(ownerId);
+      if (!awake()) return;
+      // A chat Dispatcher may restart its conversation within the delivery, so only a terminal one is checked again there.
+      delivered = await deliverToTheDispatcher(ownerId, { kind: 'message', text, routed }, getAgentRuntime(ownerId)?.kind === 'pty' ? awake : undefined);
     } else {
       delivered = (await deliverHelperUpdate(ownerId, text, { fromClubhouse: true, text })) === 'delivered';
     }
@@ -276,11 +330,18 @@ export async function drainOwner(ownerId: string): Promise<void> {
     }
   } catch (err) {
     // telemetry-exempt: logged; the items stay queued for the next try
+    if (mayHaveLanded(err)) {
+      for (const { id } of sending) tries.set(id, MAX_DRAIN_TRIES);
+      const held = countUnconfirmed(sending.map((i) => i.id)).filter((i) => !sendsLeft(i));
+      if (held.length) {
+        appLog('core:orchestration', 'warn', 'Helper items were sent several times without confirmation; keeping them for their owner\'s next wake', {
+          meta: { ownerId, itemIds: held.map((i) => i.id), sends: MAX_UNCONFIRMED_SENDS },
+        });
+      }
+    }
     appLog('core:orchestration', 'warn', 'Could not deliver queued helper items to their owner', {
       meta: { ownerId, error: errorText(err) },
     });
-  } finally {
-    draining.delete(ownerId);
   }
 }
 
@@ -329,14 +390,17 @@ async function reportAsleepOwner(ownerId: string): Promise<void> {
 
 let stop: (() => void) | null = null;
 
-/** Deliver queued items when their owner wakes or finishes a turn; resume the asleep reports. */
+/** Deliver queued items when their owner wakes, its turn moves on or its terminal prompt is over; resume the asleep reports. */
 export function startOwnerDelivery(): void {
   if (stop) return;
+  const offWait = onWaitOver((agentId) => {
+    if (pendingForOwner(agentId).length > 0) void drainOwner(agentId);
+  });
   const unsubscribe = onAppEvent((event) => {
     if (event.type === 'agent.awake') {
       const timer = asleepTimers.get(event.agentId);
       if (timer) { clearTimeout(timer); asleepTimers.delete(event.agentId); }
-      void drainOwner(event.agentId);
+      void drainOwner(event.agentId, true);
     } else if (event.type === 'turn.ended' || event.type === 'turn.started') {
       if (pendingForOwner(event.agentId).length > 0) void drainOwner(event.agentId);
     }
@@ -344,6 +408,7 @@ export function startOwnerDelivery(): void {
   for (const ownerId of new Set(listPending().map((i) => i.ownerId))) scheduleAsleepReport(ownerId);
   stop = () => {
     unsubscribe();
+    offWait();
     for (const t of asleepTimers.values()) clearTimeout(t);
     asleepTimers.clear();
   };
@@ -353,4 +418,5 @@ export function stopOwnerDelivery(): void {
   stop?.();
   stop = null;
   draining.clear();
+  drainAgain.clear();
 }

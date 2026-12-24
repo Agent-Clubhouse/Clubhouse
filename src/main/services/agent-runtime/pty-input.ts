@@ -10,6 +10,7 @@ import { AgentStoppingError } from './agent-stopping';
 import { hookTurnState, onAppEvent, reportsPromptHooks } from '../app-event-bus';
 import { appLog } from '../log-service';
 import { SubmitUnconfirmedError, withoutSubmitConfirmation } from './submit-unconfirmed';
+import { guardTerminalInput, TypedNotSubmittedError } from './terminal-input-guard';
 
 export { SubmitUnconfirmedError, isSubmitUnconfirmedError, withoutSubmitConfirmation } from './submit-unconfirmed';
 
@@ -171,6 +172,13 @@ async function submitAfterPasteSteps(
   /** Until the screen is quiet, for at most `maxWaitMs`; all of it for a CLI with no quiescence timing. */
   const settle = (maxWaitMs: number): Promise<unknown> =>
     quiescenceMs ? waitForBufferQuiescence(agentId, { quiescenceMs, maxWaitMs, pollMs }) : sleep(maxWaitMs);
+  /** Enter once more. The first may have submitted the text, so a prompt by now leaves that unknown. */
+  const enterAgain = (): void => {
+    try { beforeInput?.(); } catch (error) {
+      throw error instanceof TypedNotSubmittedError ? new SubmitUnconfirmedError(agentId) : error;
+    }
+    ptyManager.write(agentId, '\r');
+  };
   const bufferBefore = ptyManager.getBuffer(agentId)?.length ?? 0;
 
   await settle(timing.initialDelayMs);
@@ -183,8 +191,7 @@ async function submitAfterPasteSteps(
     let confirmed = await confirm.watch.wait(confirm.firstWaitMs);
     if (!confirmed) {
       // The first Enter may only have accepted the paste preview.
-      beforeInput?.();
-      ptyManager.write(agentId, '\r');
+      enterAgain();
       attempts = 2;
       confirmed = await confirm.watch.wait(confirm.finalWaitMs);
     }
@@ -200,26 +207,30 @@ async function submitAfterPasteSteps(
   if (bufferAfterFirst > bufferBefore) return; // First Enter worked
 
   // Second Enter — submit the message
-  beforeInput?.();
-  ptyManager.write(agentId, '\r');
+  enterAgain();
   await sleep(timing.finalCheckDelayMs);
 }
 
 
 /**
  * Type one line and press Enter after a fixed delay. Kept byte-for-byte for
- * the call sites that always used it (MCP send_file notifications).
+ * the call sites that always used it (MCP send_file notifications). Refused
+ * while the agent waits for an answer in its terminal.
  */
 export async function writeLineThenEnter(agentId: string, line: string, delayMs: number): Promise<void> {
   if (ptyManager.isStopping(agentId)) throw new AgentStoppingError(agentId);
+  const check = guardTerminalInput(agentId);
+  check();
   ptyManager.write(agentId, line);
   await sleep(delayMs);
+  check();
   ptyManager.write(agentId, '\r');
 }
 
 /**
  * Group-project inject delivery as it has always worked: a single line is
  * typed with an immediate Enter; multi-line text is pasted and submitted.
+ * Refused while the agent waits for an answer in its terminal.
  */
 export async function injectPtyText(
   agentId: string,
@@ -229,13 +240,14 @@ export async function injectPtyText(
 ): Promise<void> {
   if (ptyManager.isStopping(agentId)) throw new AgentStoppingError(agentId);
   timing = withoutSubmitConfirmation(timing, text);
+  const check = guardTerminalInput(agentId, beforeInput);
   if (text.includes('\n')) {
-    await writeChunkedBracketedPaste(agentId, text, timing.chunkSize, timing.chunkDelayMs, DEFAULT_POST_END_MARKER_DELAY_MS, beforeInput);
-    await submitAfterPaste(agentId, timing, beforeInput);
+    await writeChunkedBracketedPaste(agentId, text, timing.chunkSize, timing.chunkDelayMs, DEFAULT_POST_END_MARKER_DELAY_MS, check);
+    await submitAfterPaste(agentId, timing, check);
   } else {
-    beforeInput?.();
+    check();
     ptyManager.write(agentId, text);
-    beforeInput?.();
+    check();
     ptyManager.write(agentId, '\r');
   }
 }

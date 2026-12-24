@@ -15,6 +15,7 @@ import { createGroupWakeRegistrationFence } from './group-wake-registration';
 import { AsyncLocalStorage } from 'async_hooks';
 import { captureGroupCallRegistration } from './group-call-registration';
 import { getAgentRuntime } from './agent-runtime';
+import { waitsForAnswer } from './agent-runtime/terminal-input-guard';
 import { processIdentity } from './pty-manager';
 import { capturePairing } from './pairing-bindings';
 import { compactResult } from './clubhouse-mcp/tool-result';
@@ -90,8 +91,7 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
       const outsideGroupQueue = AsyncLocalStorage.snapshot();
       const check = () => { if (!active) throw new Error('group_call_scope_retired'); current(); assertRequest(); };
       // A terminal takes typed text: one that is starting, stopping or showing a prompt would read it as an answer.
-      const takesCommand = () => compactRuntime?.kind !== 'pty' || agentInputReadiness(body.to) === 'running'
-        && !['waiting_permission', 'waiting_input'].includes(compactRuntime.getTurnState?.() ?? 'unknown');
+      const takesCommand = () => compactRuntime?.kind !== 'pty' || agentInputReadiness(body.to) === 'running' && !waitsForAnswer(body.to);
       const checkCommand = () => { check(); if (!takesCommand()) throw new Error('group_call_terminal_not_ready'); };
       try {
         if (requestIds && pending.size && canonical([...requestIds].sort()) === canonical([...pending.values()].map(p => p.id).sort())) acceptPersonGrantChange();

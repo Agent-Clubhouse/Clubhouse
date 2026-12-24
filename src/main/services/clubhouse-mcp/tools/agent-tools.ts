@@ -18,7 +18,6 @@ import { isTrackedDispatcher } from '../dispatcher-gate';
 import { agentRegistry } from '../../agent-registry';
 import { captureControllerPublication, captureRemoteCallAdmission, captureHeldMessageInput, currentRemoteCaller, type AgentToolRunResult } from '../../annex-agent-calls';
 import { prepareDirectRemoteWireInput } from '../../remote-turn-provenance';
-import { isSubmitUnconfirmedError } from '../../agent-runtime/submit-unconfirmed';
 import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
 import { requireString, optionalString, numberWithDefault } from './validation';
@@ -30,6 +29,7 @@ import { pendingFold, pendingOf, readRuntimeSessionFold } from '../../../../shar
 import { writeLineThenEnter } from '../../agent-runtime/pty-input';
 import { DEFAULT_PASTE_TIMING } from '../../agent-runtime/pty-runtime';
 import { AgentStoppingError, isAgentStoppingError } from '../../agent-runtime/agent-stopping';
+import { isAgentWaitingError, mayHaveLanded } from '../../agent-runtime/terminal-input-guard';
 import { getProvider } from '../../../orchestrators';
 import { agentInputReadiness, sleepAgent, wakeWiredAgent } from './agent-lifecycle';
 import { deliverToDispatcher, isDispatcherTarget, sleepingDispatcherHint, wakeDispatcher, type DispatcherDelivery, type DispatcherDeliveryRequest } from './dispatcher-delivery';
@@ -136,9 +136,6 @@ const RESTART_DELIVERY_UNKNOWN = "Delivery unknown. Clubhouse was restarting the
 function isRestartDeliveryUnknownError(error: unknown): boolean {
   return (error as { code?: unknown })?.code === 'chat_input_outcome_unknown';
 }
-function isUncertainDeliveryError(error: unknown): boolean {
-  return isSubmitUnconfirmedError(error) || isRestartDeliveryUnknownError(error);
-}
 function restartDeliveryUnknown(error: unknown): AgentToolRunResult | undefined {
   if (!isRestartDeliveryUnknownError(error)) return;
   const message = RESTART_DELIVERY_UNKNOWN + ((error as { preservedQueueRemovalFailed?: boolean }).preservedQueueRemovalFailed ? ' The saved waiting messages could not be updated. Do not wake this agent again until the storage error is fixed.' : '');
@@ -186,12 +183,18 @@ interface SendCall {
   taskId: string;
 }
 
-/** The caller on another computer, if any, and whether its Dispatcher still reaches this one. */
+/**
+ * The caller on another computer, if any. `receiverWake`: it may wake this
+ * Dispatcher, which takes a link, a pairing that is still current and the
+ * Dispatcher being on. `revoked`: it is linked, but the rest no longer holds.
+ */
 function remoteSender(targetId: string) {
   const remote = currentRemoteCaller();
   const publication = remote?.machineId ? captureControllerPublication(remote.machineId) : undefined;
   const linked = () => !!remote && !!federationMessageDirection({ agentId: remote.agentId, machineId: remote.machineId }, { agentId: targetId });
-  return { remote, linked, receiverAdmission: () => !!publication?.current() && isDispatcherEnabled() && linked() };
+  const receiverAdmission = () => !!publication?.current() && isDispatcherEnabled() && linked();
+  const receiverWake = isDispatcherTarget(targetId) && receiverAdmission();
+  return { remote, receiverAdmission, receiverWake, revoked: isDispatcherTarget(targetId) && !receiverWake && linked() };
 }
 
 type RemoteTurn = ReturnType<typeof prepareDirectRemoteWireInput>;
@@ -202,7 +205,7 @@ async function inRemoteTurn<T>(targetId: string, delivery: 'queued' | 'prompt', 
   try {
     return await send(turn);
   } catch (err) {
-    if (isUncertainDeliveryError(err)) turn?.accepted('prompt');
+    if (mayHaveLanded(err)) turn?.accepted('prompt');
     else turn?.notSubmitted();
     throw err;
   }
@@ -235,6 +238,17 @@ function sendToDispatcher(delivery: 'queued' | 'prompt', req: DispatcherDelivery
   });
 }
 
+/** The answer when a linked computer's caller may no longer reach this Dispatcher. */
+function senderRevoked(targetName: string, what: string): AgentToolRunResult {
+  return remoteDelivery(errorResult(`The ${what} was not delivered: this computer no longer accepts input for ${targetName} from yours. Check that both computers are still paired and that the Dispatcher is on here, then send it again.`), 'refused', 'authorization_revoked');
+}
+
+/** The answer when the target's CLI shows its own prompt: nothing was typed, and nothing is kept to send later. */
+function waitingForAnswer(targetName: string, what: string): AgentToolRunResult {
+  return remoteDelivery(errorResult(`${targetName} is waiting for an answer in its terminal, so the ${what} was not delivered and won't be sent later. `
+    + 'Someone needs to answer it there first; then send it again. If its terminal shows no question, submit any message there; this clears when that turn ends.'), 'refused', 'target_waiting_for_answer');
+}
+
 /** The answer when sending threw. */
 function sendFailed({ tool, agentId, targetId, targetName, taskId }: SendCall, err: unknown, logText: string, secrets: string[] = []): McpToolResult {
   const unknown = restartDeliveryUnknown(err);
@@ -242,6 +256,10 @@ function sendFailed({ tool, agentId, targetId, targetName, taskId }: SendCall, e
   if (isAgentStoppingError(err)) {
     appLog('core:mcp', 'info', `${tool}: target is shutting down`, { meta: { sourceAgent: agentId, targetAgent: targetId, taskId } });
     return errorResult(`${targetName} is shutting down, so the ${tool === 'send_file' ? 'file notice' : 'message'} was not delivered.`);
+  }
+  if (isAgentWaitingError(err)) {
+    appLog('core:mcp', 'info', `${tool}: target is waiting for an answer in its terminal`, { meta: { sourceAgent: agentId, targetAgent: targetId, taskId } });
+    return waitingForAnswer(targetName, tool === 'send_file' ? 'file notice' : 'message');
   }
   appLog('core:mcp', 'error', logText, {
     meta: { sourceAgent: agentId, targetAgent: targetId, error: secrets.length ? new LogRedactor([], secrets).text(errorText(err)) : errorText(err) },
@@ -308,7 +326,9 @@ export function registerAgentTools(): void {
       '3. If UNIDIRECTIONAL: poll read_output and search for your task_id marker. Output may contain ' +
       'unrelated content — filter by the marker. Allow time for the agent to process.\n\n' +
       'Use check_connectivity to determine the connection direction if unsure.\n\n' +
-      'A sleeping Dispatcher is woken to take the message, if you have permission to wake it.',
+      'A sleeping Dispatcher is woken to take the message, if you have permission to wake it.\n\n' +
+      'An agent in the Terminal view that is waiting for an answer there gets nothing: the call fails and says so. ' +
+      'Send it again once someone has answered.',
     inputSchema: objectSchema({
       message: stringField('The message to send to the agent.'),
       task_id: stringField('Optional correlation ID. If provided, the message is prefixed with [TASK:<task_id>] ' +
@@ -339,8 +359,8 @@ export function registerAgentTools(): void {
         : `Message sent to ${targetName}. task_id=${taskId} — ` +
           `poll read_output for TASK_RESULT:${taskId}.${wokeNote}${submitNote}`;
     };
-    const { remote, linked, receiverAdmission } = remoteSender(targetId);
-    const receiverWake = isDispatcherTarget(targetId) && linked();
+    const { remote, receiverAdmission, receiverWake, revoked } = remoteSender(targetId);
+    if (revoked) return senderRevoked(senderOf(agentId, targetId).targetName, 'message');
     const notReady = remoteInputPreflight(targetId, receiverWake, true);
     if (notReady) return notReady;
 
@@ -602,8 +622,8 @@ export function registerAgentTools(): void {
     const filename = path.basename(rawFilename);
 
     const reg = agentRegistry.get(targetId);
-    const { receiverAdmission } = remoteSender(targetId);
-    const receiverWake = isDispatcherTarget(targetId) && receiverAdmission();
+    const { receiverAdmission, receiverWake, revoked } = remoteSender(targetId);
+    if (revoked) return senderRevoked(senderOf(agentId, targetId).targetName, 'file notice');
     if (!reg && !isDispatcherTarget(targetId)) {
       return sleepingError(agentId, targetId, 'sending files', true);
     }
@@ -684,6 +704,7 @@ export function registerAgentTools(): void {
         appLog('core:mcp', 'info', `${command}_agent: /${command} sent`, { meta: { sourceAgent: agentId, targetAgent: targetId } });
         return textResult(`Sent /${command} to agent ${targetId}.`);
       } catch (err) {
+        if (isAgentWaitingError(err)) return waitingForAnswer(senderOf(agentId, targetId).targetName, `/${command} command`);
         return errorResult(`Failed to send /${command}: ${errorText(err)}`);
       }
     }, { grant: { actions: ['agent.reset'], target: 'bound' } });
@@ -717,6 +738,7 @@ export function registerAgentTools(): void {
     } catch (error) {
       const unknown = restartDeliveryUnknown(error);
       if (unknown) return unknown;
+      if (isAgentWaitingError(error)) return waitingForAnswer(targetName, 'message');
       throw error;
     }
   }, { grant: [{ actions: ['agent.wake'], target: 'bound' }, { actions: ['agent.message'], target: 'bound', ifArgs: ['message'] }] });

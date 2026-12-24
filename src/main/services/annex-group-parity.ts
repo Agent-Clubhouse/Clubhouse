@@ -48,6 +48,8 @@ import { answerWith, changing, refuse, whileAuthorized, type ParityAccess } from
 import { bodyFields, cappedOk, countFrom, emptyBody, idFrom, invalidBody, invalidQuery, pageFrom, pageOf, queryValues } from './annex-parity-input';
 import type { ParityReply } from './annex-parity-routes';
 import { lazyFunctions } from '../util/lazy-functions';
+import { isAgentWaitingError } from './agent-runtime/terminal-input-guard';
+import { isSubmitUnconfirmedError } from './agent-runtime/submit-unconfirmed';
 
 export type GroupParityRuntimeHandle = import('./deliver-to-agent').DeliveryRuntime;
 
@@ -390,7 +392,10 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
         beforeInput();
         await deliverWithRuntime(runtime, message, { asleep: 'refuse', busy: 'send', options: { source: 'group_project' }, beforeInput }, () => new Error('runtime_unsupported'));
       }
-    }, undefined, (sent) => (sent ? OUTCOME_UNKNOWN : undefined));
+    }, (error) => {
+      if (isAgentWaitingError(error)) return refuse(409, error.code, error.message);
+      return isSubmitUnconfirmedError(error) ? OUTCOME_UNKNOWN : undefined;
+    }, (sent) => (sent ? OUTCOME_UNKNOWN : undefined));
     return { ...cappedOk({ injected: true }, maxBytes), committed: true };
   });
 

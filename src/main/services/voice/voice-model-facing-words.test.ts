@@ -42,7 +42,7 @@ function everyModelFacingString(): Array<[string, string]> {
 describe('no model-facing string speaks of the voice in the third person', () => {
   it('covers the canned lines the bridge speaks', () => {
     expect(cannedLines()).toEqual(expect.arrayContaining([
-      bridge.CHECKING_LINE, bridge.NEEDS_YOU_LINE, bridge.NO_ANSWER_LINE, bridge.UNAVAILABLE_LINE,
+      bridge.CHECKING_LINE, bridge.NEEDS_YOU_LINE, bridge.NO_ANSWER_LINE, bridge.UNAVAILABLE_LINE, bridge.TERMINAL_WAITING_LINE,
       bridge.NOT_HEARD_LINE, bridge.SLASH_LINE, bridge.REVERTING_LINE, bridge.NEWS_INTRO, bridge.PROGRESS_LINES.reading,
     ]));
     expect(cannedLines()).not.toContain('Something else needs you in Clubhouse.');
@@ -65,12 +65,13 @@ describe('no model-facing string speaks of the voice in the third person', () =>
   it('pins every canned line', () => {
     expect({
       checking: bridge.CHECKING_LINE, needsYou: bridge.NEEDS_YOU_LINE, noAnswer: bridge.NO_ANSWER_LINE,
-      unavailable: bridge.UNAVAILABLE_LINE, notHeard: bridge.NOT_HEARD_LINE, slash: bridge.SLASH_LINE, reverting: bridge.REVERTING_LINE, news: bridge.NEWS_INTRO,
+      unavailable: bridge.UNAVAILABLE_LINE, terminalWaiting: bridge.TERMINAL_WAITING_LINE, notHeard: bridge.NOT_HEARD_LINE, slash: bridge.SLASH_LINE, reverting: bridge.REVERTING_LINE, news: bridge.NEWS_INTRO,
     }).toEqual({
       checking: 'Checking.',
       needsYou: 'This needs you in Clubhouse.',
       noAnswer: "I'm still working on it. You'll see the result in Clubhouse.",
       unavailable: "I can't do that right now. Check Clubhouse.",
+      terminalWaiting: "I couldn't send that. I'm waiting for an answer in my terminal.",
       notHeard: "I didn't catch that. Could you say it again?",
       slash: 'Slash commands need the keyboard.',
       reverting: "I'm restoring files right now. Ask again when that is done.",

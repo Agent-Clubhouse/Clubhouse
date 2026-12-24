@@ -4,9 +4,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { nativeImage, nativeTheme, type WebContents } from 'electron';
-import { AGENT_ARTIFACT_REMOTE_DISCLOSURE, AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactFrame, type AgentArtifactInput, type AgentArtifactIdentity, type AgentArtifactMetadata, type AgentArtifactFence, type AgentArtifactAnchor, type AgentArtifactObservation, type AgentArtifactConsent, type AgentArtifactStorageRow, type AgentArtifactDataOperation, type AgentArtifactPin } from '../../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_AGENT_WAITING, AGENT_ARTIFACT_REMOTE_DISCLOSURE, AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactFrame, type AgentArtifactInput, type AgentArtifactIdentity, type AgentArtifactMetadata, type AgentArtifactFence, type AgentArtifactAnchor, type AgentArtifactObservation, type AgentArtifactConsent, type AgentArtifactStorageRow, type AgentArtifactDataOperation, type AgentArtifactPin } from '../../../shared/agent-artifact-types';
 import { agentRegistry } from '../agent-registry';
 import { getAgentRuntime } from '../agent-runtime';
+import { isAgentWaitingError } from '../agent-runtime/terminal-input-guard';
 import { getBaseDirPath } from '../base-dir';
 import * as projectStore from '../project-store';
 import { isTrackedDispatcherChat } from '../clubhouse-mcp/dispatcher-gate';
@@ -275,9 +276,13 @@ export class AgentArtifactManager {
     const confirmation = this.confirmations.preview(comment ? 'comment' : 'send-changes', fence, revision, content, current, async payload => {
       const runtime = getAgentRuntime(view.identity.agentId);
       if (!runtime?.isRunning()) throw new Error('agent-artifact:unavailable');
-      await deliverWithRuntime(runtime, payload, { asleep: 'refuse', busy: 'send', options: { source: 'user' }, beforeInput: () => {
+      // The person confirmed a message, not an answer: a terminal agent takes it as text Clubhouse types.
+      const source = runtime.kind === 'pty' ? 'system' : 'user';
+      await deliverWithRuntime(runtime, payload, { asleep: 'refuse', busy: 'send', options: { source }, beforeInput: () => {
         const live = current(); if (JSON.stringify(live.fence) !== JSON.stringify(fence) || live.revision !== revision) throw new Error('agent-artifact:stale');
-      } }, () => new Error('agent-artifact:unavailable'));
+      } }, () => new Error('agent-artifact:unavailable')).catch((error: unknown) => {
+        throw isAgentWaitingError(error) ? new Error(AGENT_ARTIFACT_AGENT_WAITING) : error;
+      });
       if (reviewedComment !== undefined && reviewedAnchor) this.commentStore(view.identity).add(view.version, reviewedAnchor, reviewedComment);
     });
     return { ...confirmation, ...(image ? { image } : {}) };

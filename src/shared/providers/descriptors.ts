@@ -154,6 +154,8 @@ export interface ProviderDescriptor {
   requiresBridgeAuthForTools?: true;
   /** Idle and Working are read from the terminal screen, and the screen is left alone where its hooks run. */
   terminalActivityFromScreen?: true;
+  /** The CLI draws no box around its input line in the terminal. */
+  terminalInputWithoutBox?: true;
   /** A session's output files sit in the CLI's session-state folder. */
   sessionOutputInStateDir?: true;
   /** The Context control shows whether the saved tier was requested and confirmed. */
@@ -258,6 +260,7 @@ const CODEX_CLI = {
   usesAgentsMdInstructions: true,
   supportsReadOnlyManagedMcpArgs: true,
   voiceApprovalProtocol: 'codex',
+  terminalInputWithoutBox: true,
   legacyAccessMapping: 'standard',
   hookEnableHint: 'Approve once with /hooks in a Codex agent.',
   sessionHistory: 'supported',

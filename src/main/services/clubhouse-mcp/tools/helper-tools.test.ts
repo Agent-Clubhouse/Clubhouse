@@ -13,7 +13,11 @@ const evalStore = {
   handoff: vi.fn(async (..._args: unknown[]) => {}),
   dispose: vi.fn(async (..._args: unknown[]) => {}),
 };
-import { flushOwnerInbox, listPending, _setOwnerInboxDepsForTesting } from '../../helper-ownership/owner-inbox';
+import { flushOwnerInbox, listPending, _reloadOwnerInboxForTesting, _setOwnerInboxDepsForTesting } from '../../helper-ownership/owner-inbox';
+import { startOwnerDelivery, stopOwnerDelivery } from '../../helper-ownership/owner-delivery';
+import { SubmitUnconfirmedError } from '../../agent-runtime/submit-unconfirmed';
+import { guardTerminalInput } from '../../agent-runtime/terminal-input-guard';
+import { terminalPromptState } from '../../terminal-prompt-state';
 import { rerouteOnWake } from '../../helper-ownership/reroute-wake-notes';
 
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
@@ -233,6 +237,10 @@ function beginStop(id: string, onExit?: () => void) {
 const sent = new Map<string, string[]>();
 /** Terminal agents whose runtime refuses input because they are shutting down. */
 const refusing = new Set<string>();
+/** Terminal agents whose CLI doesn't confirm what it is sent. */
+const unconfirmed = new Set<string>();
+/** Agents whose send fails before anything reaches them. */
+const failing = new Set<string>();
 vi.mock('../../agent-runtime', () => ({
   getAgentRuntime: (id: string) => (running.has(id)
     ? {
@@ -242,6 +250,9 @@ vi.mock('../../agent-runtime', () => ({
       getState: () => 'idle',
       sendMessage: async (text: string) => {
         if (refusing.has(id)) throw new AgentStoppingError(id);
+        guardTerminalInput(id)();
+        if (failing.has(id)) throw new Error('write failed');
+        if (unconfirmed.has(id)) throw new SubmitUnconfirmedError(id);
         sent.set(id, [...(sent.get(id) ?? []), text]);
         return { delivered: true };
       },
@@ -445,6 +456,8 @@ beforeEach(() => {
   running.clear();
   stopping.clear();
   refusing.clear();
+  unconfirmed.clear();
+  failing.clear();
   sent.clear();
   for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
   _resetForTesting();
@@ -2981,6 +2994,70 @@ describe('start approvals', () => {
     expect(mockStartDurableCreation).not.toHaveBeenCalled();
   });
 
+  it('a notice for an orchestrator that waits for an answer is kept through a restart, then given once', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-inbox-'));
+    _setOwnerInboxDepsForTesting({ file: () => path.join(dir, 'inbox.json'), now: () => Date.now() });
+    const turnEnds = () => {
+      publishFromHookEvent('orch', { kind: 'notification', rawName: 'UserPromptSubmit' });
+      publishFromHookEvent('orch', { kind: 'stop', rawName: 'Stop' });
+    };
+    try {
+      startOwnerDelivery();
+      const id = await ask();
+      terminalPromptState.hookTimedOut('orch');
+      expect(await declineHelperStart(PROJECT, id)).toEqual({ ok: true, message: 'Declined' });
+      await vi.waitFor(() => expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', text: expect.stringContaining('The user declined your request') })]));
+      expect(sent.get('orch')).toBeUndefined();
+
+      await flushOwnerInbox();
+      _reloadOwnerInboxForTesting();
+      expect(listPending()).toHaveLength(1);
+
+      terminalPromptState.clear('orch');
+      turnEnds();
+      await vi.waitFor(() => expect(listPending()).toEqual([]));
+      turnEnds();
+      await flushOwnerInbox();
+      expect(sent.get('orch')).toEqual([expect.stringContaining('The user declined your request')]);
+    } finally {
+      terminalPromptState.clear('orch');
+      stopOwnerDelivery();
+      forgetHookTurn('orch');
+      await flushOwnerInbox();
+      _setOwnerInboxDepsForTesting(null);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a notice the orchestrator may already have is kept and sent again once, saying so', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-inbox-'));
+    _setOwnerInboxDepsForTesting({ file: () => path.join(dir, 'inbox.json'), now: () => Date.now() });
+    const turnEnds = () => {
+      publishFromHookEvent('orch', { kind: 'notification', rawName: 'UserPromptSubmit' });
+      publishFromHookEvent('orch', { kind: 'stop', rawName: 'Stop' });
+    };
+    try {
+      startOwnerDelivery();
+      const id = await ask();
+      unconfirmed.add('orch');
+      await declineHelperStart(PROJECT, id);
+      await vi.waitFor(() => expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', unconfirmed: 1 })]));
+
+      unconfirmed.delete('orch');
+      turnEnds();
+      await vi.waitFor(() => expect(listPending()).toEqual([]));
+      turnEnds();
+      await flushOwnerInbox();
+      expect(sent.get('orch')).toEqual([expect.stringContaining('This may repeat a message you already have.\n[Clubhouse] The user declined your request')]);
+    } finally {
+      stopOwnerDelivery();
+      forgetHookTurn('orch');
+      await flushOwnerInbox();
+      _setOwnerInboxDepsForTesting(null);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('refuses an unknown request and one from another project', async () => {
     expect((await approveHelperStart(PROJECT, 'hstart_nope')).ok).toBe(false);
     expect((await declineHelperStart(PROJECT, 'hstart_nope')).ok).toBe(false);
@@ -3374,6 +3451,40 @@ describe('message_parent', () => {
       expect(result.isError).toBeFalsy();
       expect(result.content[0].text).toBe('Orch is asleep. Your message waits and reaches it when it wakes.');
       expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', kind: 'message', helperId: 'mine' })]);
+    });
+
+    it('keeps the message for a parent that waits for an answer, and says so', async () => {
+      addAgent({ id: 'mine', name: 'Mine', parentAgentId: 'orch' });
+      runAgent('mine', false);
+      terminalPromptState.hookTimedOut('orch');
+      try {
+        const result = await callTool('mine', 'message_parent', { text: 'hi' });
+        expect(result.isError).toBeFalsy();
+        expect(result.content[0].text).toContain('Orch is waiting for an answer in its terminal. Your message is kept');
+        expect(result.content[0].text).not.toContain('asleep');
+        expect(sent.get('orch')).toBeUndefined();
+        expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', text: '[FROM HELPER:Mine (mine)] hi' })]);
+      } finally { terminalPromptState.clear('orch'); }
+    });
+
+    it('says a running parent did not confirm the message, not that it is asleep', async () => {
+      addAgent({ id: 'mine', name: 'Mine', parentAgentId: 'orch' });
+      runAgent('mine', false);
+      unconfirmed.add('orch');
+      const result = await callTool('mine', 'message_parent', { text: 'hi' });
+      expect(result.content[0].text).toContain('Orch is running, but Clubhouse couldn\'t confirm that your message arrived. It is kept');
+      expect(result.content[0].text).not.toContain('asleep');
+      expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', unconfirmed: 1 })]);
+    });
+
+    it('says a message that failed for a running parent was not delivered, rather than unconfirmed', async () => {
+      addAgent({ id: 'mine', name: 'Mine', parentAgentId: 'orch' });
+      runAgent('mine', false);
+      failing.add('orch');
+      const result = await callTool('mine', 'message_parent', { text: 'hi' });
+      expect(result.content[0].text).toContain('Orch is running, but your message wasn\'t delivered. It is kept');
+      expect(result.content[0].text).not.toContain('confirm');
+      expect(listPending()).toEqual([expect.not.objectContaining({ unconfirmed: 1 })]);
     });
 
     it('keeps the message for a sleeping parent instead of dropping it', async () => {

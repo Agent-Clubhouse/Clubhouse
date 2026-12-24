@@ -112,6 +112,8 @@ vi.mock('./dispatcher-delivery', () => ({
 }));
 
 import { AgentStoppingError } from '../../agent-runtime/agent-stopping';
+import { SubmitUnconfirmedError } from '../../agent-runtime/submit-unconfirmed';
+import { AgentWaitingError } from '../../agent-runtime/terminal-input-guard';
 import { appLog } from '../../log-service';
 import { deliverToChat } from '../../dispatcher/dispatcher-channel';
 import { deliverToDispatcher } from './dispatcher-delivery';
@@ -119,6 +121,7 @@ import {
   formatHelperQuestion,
   parseHelperAnswers,
   registerHelperQuestionTools,
+  rerouteHelperQuestionsOnTransfer,
   routeHelperQuestion,
   _resetHelperQuestionsForTesting,
 } from './helper-question-tools';
@@ -373,7 +376,7 @@ describe('routeHelperQuestion', () => {
     await drainOwner('orch');
     await flushHelperUpdates('orch');
     expect(woken.sent).toHaveLength(1);
-    expect(woken.sent[0]).toContain('While you were asleep');
+    expect(woken.sent[0]).toContain('This was kept until you could take it, about your helpers:');
     const id = /requestId "(hq_[a-z0-9]+)"/.exec(woken.sent[0])?.[1];
     expect(listPending()).toEqual([]);
     const result = await callTool('orch', 'answer_helper_question', { requestId: id, answer: 'dev' });
@@ -720,6 +723,38 @@ describe('answer_helper_question', () => {
     const result = await callTool('orch', 'answer_helper_question', { requestId: id, answer: 'main' });
     expect(result.isError).toBe(true);
     expect((await callTool('lead', 'answer_helper_question', { requestId: id, answer: 'main' })).isError).toBeFalsy();
+  });
+
+  it.each([
+    ['waits for an answer', new AgentWaitingError('lead'), undefined],
+    ['did not confirm it', new SubmitUnconfirmedError('lead'), 1],
+  ] as const)('keeps a question passed up to an owner that %s, for that owner', async (_name, error, unconfirmed) => {
+    addAgent({ id: 'lead', name: 'Lead' });
+    const lead = run('lead', true);
+    addAgent({ id: 'orch', name: 'Orch', parentAgentId: 'lead' });
+    const id = await ask(helper, 'q1', [BRANCH], orch);
+    lead.sendError = error;
+    for (const listener of [...orch.exitListeners]) listener();
+    await vi.waitFor(() => expect(listPending()).toHaveLength(1));
+    expect(listPending()[0]).toMatchObject({ ownerId: 'lead', kind: 'question', questionId: id });
+    expect(listPending()[0].unconfirmed).toBe(unconfirmed);
+    expect(helper.escalated).toEqual([]);
+
+    lead.sendError = undefined;
+    await drainOwner('lead');
+    await flushHelperUpdates('lead');
+    expect(lead.sent.join('\n')).toContain(id);
+    expect((await callTool('lead', 'answer_helper_question', { requestId: id, answer: 'main' })).isError).toBeFalsy();
+  });
+
+  it('marks a transferred question as a possible repeat when the new owner may have it', async () => {
+    addAgent({ id: 'lead', name: 'Lead' });
+    const lead = run('lead', true);
+    await ask(helper, 'q1', [BRANCH], orch);
+    lead.sendError = new SubmitUnconfirmedError('lead');
+    expect(await rerouteHelperQuestionsOnTransfer('helper', 'orch', { ownerId: 'lead', ownerName: 'Lead' })).toBe(1);
+    expect(lead.attempts).toHaveLength(1);
+    expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'lead', kind: 'question', unconfirmed: 1 })]);
   });
 
   it('gives open questions to the person when the owner stops and nobody can take them', async () => {

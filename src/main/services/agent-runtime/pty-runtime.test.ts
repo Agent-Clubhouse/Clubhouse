@@ -8,9 +8,10 @@ vi.mock('../pty-manager', () => pty);
 const input = vi.hoisted(() => ({ writeChunkedBracketedPaste: vi.fn(async () => {}), submitAfterPaste: vi.fn(async () => {}), sleep: vi.fn(async () => {}) }));
 vi.mock('./pty-input', () => input);
 const timing = { initialDelayMs: 1200, retryDelayMs: 400, finalCheckDelayMs: 300, chunkSize: 256, chunkDelayMs: 40, postEndMarkerDelayMs: 200 };
-vi.mock('../../orchestrators', () => ({ getProvider: () => ({ getPasteSubmitTiming: () => timing, getExitCommand: () => '/quit\r' }) }));
-const registry = vi.hoisted(() => ({ markConversationStart: vi.fn(), provider: 'copilot-cli' }));
-vi.mock('../agent-registry', () => ({ agentRegistry: { get: () => ({ orchestrator: registry.provider, runtime: 'pty', projectPath: '/p' }), markConversationStart: registry.markConversationStart } }));
+const session = vi.hoisted(() => ({ printed: null as string | null }));
+vi.mock('../../orchestrators', () => ({ isSessionCapable: () => true, getProvider: (id: string) => ({ id, getPasteSubmitTiming: () => timing, getExitCommand: () => '/quit\r', extractSessionId: () => session.printed }) }));
+const registry = vi.hoisted(() => ({ markConversationStart: vi.fn(), provider: 'copilot-cli', nonce: 'run-1' }));
+vi.mock('../agent-registry', () => ({ agentRegistry: { get: () => ({ orchestrator: registry.provider, runtime: 'pty', projectPath: '/p', nonce: registry.nonce }), markConversationStart: registry.markConversationStart } }));
 const queueListeners = vi.hoisted(() => new Set<() => void>());
 const exits = vi.hoisted(() => new Set<(id: string) => void>());
 vi.mock('../agent-exit-broadcast', () => ({ onAgentExit: (listener: (id: string) => void) => { exits.add(listener); return () => { exits.delete(listener); }; } }));
@@ -20,20 +21,48 @@ vi.mock('../annex-permission-queue', () => queue);
 import { PtyAgentRuntime, contentToText } from './pty-runtime';
 import { runAgentWork } from '../launch-gate';
 import { publishFromHookEvent, resetAppEventBus, HOOK_TURN_STALE_MS } from '../app-event-bus';
+import { clearHookSessionIds, noteHookSessionId, takeHookSessionId } from '../hook-session-ids';
 
 beforeEach(() => { vi.clearAllMocks(); registry.provider = 'copilot-cli'; });
 
 describe('PtyAgentRuntime', () => {
   const rt = new PtyAgentRuntime('a1');
 
-  it('reports a CLI input wait without changing terminal input delivery', async () => {
+  it('reports a CLI input wait, refuses automatic text and commands during it, and lets a person type', async () => {
     terminalPromptState.hookTimedOut('a1');
     try {
       expect(rt.getState()).toBe('waiting_input');
-      await rt.sendMessage('hello', { source: 'mcp' });
-      expect(pty.write).toHaveBeenCalledWith('a1', 'hello');
+      for (const source of ['mcp', 'action', 'group_project', 'mission'] as const) {
+        await expect(rt.sendMessage('hello', { source })).rejects.toMatchObject({ code: 'agent_waiting_for_answer' });
+      }
+      await expect(rt.clearContext()).rejects.toMatchObject({ code: 'agent_waiting_for_answer' });
+      await expect(rt.compact()).rejects.toMatchObject({ code: 'agent_waiting_for_answer' });
+      expect(pty.write).not.toHaveBeenCalled();
+      expect(input.submitAfterPaste).not.toHaveBeenCalled();
+      expect(registry.markConversationStart).not.toHaveBeenCalled();
+      await rt.sendMessage('1', { source: 'user' });
+      expect(pty.write).toHaveBeenCalledExactlyOnceWith('a1', '1');
+      expect(input.submitAfterPaste).toHaveBeenCalledOnce();
       expect(rt.getState()).toBe('waiting_input');
     } finally { terminalPromptState.clear('a1'); }
+  });
+
+  it('gives the session id a running Claude agent\'s hooks reported, unless one was printed or it is an earlier run\'s', () => {
+    clearHookSessionIds();
+    try {
+      registry.provider = 'claude-code';
+      expect(rt.getNativeSessionId()).toBeUndefined();
+      noteHookSessionId('a1', 'claude-code', 'hooked', undefined, { id: 'run-1' });
+      expect(rt.getNativeSessionId()).toBe('hooked');
+      session.printed = 'printed';
+      expect(rt.getNativeSessionId()).toBe('printed');
+      session.printed = null;
+      registry.nonce = 'run-2';
+      expect(rt.getNativeSessionId()).toBeUndefined();
+      registry.nonce = 'run-1';
+      expect(takeHookSessionId('a1', 'claude-code', 0)).toBe('hooked');
+      expect(rt.getNativeSessionId()).toBeUndefined();
+    } finally { registry.nonce = 'run-1'; session.printed = null; clearHookSessionIds(); }
   });
 
   it('reports the turn its hooks show, and unknown where they show none (#4647)', () => {
@@ -89,7 +118,7 @@ describe('PtyAgentRuntime', () => {
     const result = await rt.sendMessage('hello', { source: 'mcp' });
     expect(pty.write).toHaveBeenCalledWith('a1', 'hello');
     expect(input.writeChunkedBracketedPaste).not.toHaveBeenCalled();
-    expect(input.submitAfterPaste).toHaveBeenCalledWith('a1', timing);
+    expect(input.submitAfterPaste).toHaveBeenCalledWith('a1', timing, expect.any(Function));
     expect(result).toEqual({ delivery: 'prompt' });
     expect(pty.processIdentity).not.toHaveBeenCalled();
   });
@@ -111,7 +140,7 @@ describe('PtyAgentRuntime', () => {
 
   it('pastes multi-line text with chunking and the post-paste delay', async () => {
     await rt.sendMessage('line 1\nline 2', { source: 'shoulder_tap' });
-    expect(input.writeChunkedBracketedPaste).toHaveBeenCalledWith('a1', 'line 1\nline 2', 256, 40, 200);
+    expect(input.writeChunkedBracketedPaste).toHaveBeenCalledWith('a1', 'line 1\nline 2', 256, 40, 200, expect.any(Function));
   });
 
   it('refuses to write into a terminal that is shutting down', async () => {
@@ -176,6 +205,16 @@ describe('PtyAgentRuntime', () => {
     // Only /clear starts a new conversation.
     expect(registry.markConversationStart.mock.calls).toEqual([['a1']]);
     expect(pty.kill).toHaveBeenCalledWith('a1');
+  });
+
+  it.each(['voice', 'annex', 'mcp', 'system'] as const)('types nothing from %s while the CLI shows its own prompt', async (source) => {
+    terminalPromptState.hookTimedOut('a1');
+    try {
+      await expect(rt.sendMessage('yes', { source })).rejects.toMatchObject({ code: 'agent_waiting_for_answer' });
+      expect(pty.write).not.toHaveBeenCalled();
+    } finally { terminalPromptState.clear('a1'); }
+    await rt.sendMessage('yes', { source });
+    expect(pty.write).toHaveBeenCalledWith('a1', 'yes');
   });
 
   it.each(['y', 'n'])('leaves an inert Antigravity terminal approval pending until local input %s', async (answer) => {

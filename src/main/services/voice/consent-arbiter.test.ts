@@ -14,6 +14,9 @@ import {
   ALLOWED_LINE, CONFIRM_GRACE_MS, ConsentArbiter, INPUT_SETTLE_MS, LEAVE_LINE, LISTEN_WINDOW_MS, OUTPUT_QUIET_MS, REMIND_LINE,
   SPOKEN_CHARS_PER_SECOND, TAP_LINE, classifyConsent, isPureNo, type ConsentGate,
 } from './consent-arbiter';
+import { AgentWaitingError } from '../agent-runtime/agent-waiting';
+import { CHECKING_LINE, TERMINAL_WAITING_LINE, VoiceDispatcherBridge } from './dispatcher-bridge';
+import type { VoiceDispatcherPort } from './dispatcher-port';
 import { FakeVoiceSession } from './__tests__/fake-voice-backend';
 import { requestVoiceCallContext, writeVoiceCallContext } from './voice-call-context';
 
@@ -353,5 +356,70 @@ describe('ConsentArbiter', () => {
     expect(heard).not.toHaveBeenCalled();
     await flush();
     expect(heard).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('with the bridge, after a message is refused because a terminal prompt is open', () => {
+  const question = `You can say yes to allow this once. ${item().question}`;
+  let send: ReturnType<typeof vi.fn>;
+  let bridge: VoiceDispatcherBridge;
+
+  function startBridge(): void {
+    send = vi.fn(async () => { throw new AgentWaitingError('dispatcher'); });
+    const port: VoiceDispatcherPort = {
+      available: () => true, displayName: () => 'Juniper', personality: () => ({ preset: 'default', text: '' }),
+      sendVoiceMessage: send as unknown as VoiceDispatcherPort['sendVoiceMessage'],
+      waitingOnPerson: () => (items.length ? 'elsewhere' : null),
+      waitingItems: () => ({ status: 'fresh', capturedAt: 0, items: [] }),
+      listAsks: () => [], onAsksChanged: () => () => {}, registerVoiceCallSink: () => () => {},
+      turnCarries: () => false, turnIsNews: () => false,
+      sendCallContextRequest: () => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel() {} }),
+      onDispatcherEvent: () => () => {},
+    };
+    bridge = new VoiceDispatcherBridge(session, port, { consent: arbiter, consentDelivery: arbiter, log: vi.fn() });
+  }
+  /** The voice says each line for the delegation, then has finished playing them. */
+  function voiceSays(id: string): void {
+    for (const line of session.linesFor(id)) session.say(line);
+    vi.advanceTimersByTime(playback(session.linesFor(id).join(' ')));
+  }
+  async function ask(words: string, id: string): Promise<void> {
+    session.hear(words);
+    session.delegate(id);
+    for (let i = 0; i < 4; i++) await flush();
+  }
+
+  afterEach(() => { void bridge.stop(); });
+
+  it('says so when nothing else waits, and names no approval card', async () => {
+    items = [];
+    startBridge();
+    await ask('ship the build', 'd1');
+    expect(session.linesFor('d1')).toEqual([CHECKING_LINE, TERMINAL_WAITING_LINE]);
+  });
+
+  it('says so after another agent\'s request was just read out, and a later yes allows nothing else', async () => {
+    startBridge();
+    await ask('ship the build', 'd1');
+    expect(session.linesFor('d1')).toEqual([`${CHECKING_LINE} ${question}`, TERMINAL_WAITING_LINE]);
+    voiceSays('d1');
+    // The question is no longer the last thing heard, so this yes isn't taken for it either.
+    personSays('yes');
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('puts the question after it when another agent\'s request arrives meanwhile, and a later yes allows only that request', async () => {
+    items = [];
+    startBridge();
+    send.mockImplementationOnce(async () => { items = [item()]; throw new AgentWaitingError('dispatcher'); });
+    await ask('ship the build', 'd1');
+    expect(session.linesFor('d1')).toEqual([CHECKING_LINE, `${TERMINAL_WAITING_LINE} ${question}`]);
+    voiceSays('d1');
+    personSays('yes');
+    await flush();
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(approve.mock.calls[0][1]).toEqual({ agentId: 'agent-1', requestId: 'perm-1', fingerprint: 'fp-1' });
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });

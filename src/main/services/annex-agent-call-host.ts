@@ -17,6 +17,7 @@ import { getDispatcherPath, getDispatcherState, isDispatcherAgentId, isDispatche
 import { peekProjects, peekProjectsChecked, projectRegistryMutationState } from './project-store';
 import type { AnnexDeliveryFailure } from '../../shared/annex-delivery';
 import { getAgentRuntime } from './agent-runtime';
+import { isAgentWaitingError } from './agent-runtime/terminal-input-guard';
 import { actionsReady, recordExternalRun } from './actions';
 import { federationMessageDirection } from './dispatcher-federation-policy';
 import { remoteDispatcherPermissionHash } from './dispatcher-remote-permissions';
@@ -126,6 +127,7 @@ const FAILURE_REASONS: Record<string, string> = {
   held_source_unavailable: 'Not delivered: current sender authorization could not be confirmed.',
   held_revocation_pending: 'Authorization was withdrawn. Cancellation is pending; prior input acceptance is not yet confirmed. No new input will be sent.',
   target_sleeping: 'The recipient is sleeping. Wake it first, then send new work. This delivery will not retry.',
+  target_waiting_for_answer: 'The recipient is waiting for an answer in its terminal. Send new work once someone has answered it there. This delivery will not retry.',
   expired: 'No receiving-tool receipt arrived within seven days.',
   authorization_revoked: 'The sender connection or permission was revoked.',
   peer_revoked: 'The target computer was removed from the Annex Network.',
@@ -170,8 +172,12 @@ export async function reportAnnexDeliveryFailure(notice: AnnexDeliveryFailure): 
   const outcome = await deliverToAgent(runtime, `[Clubhouse] ${detail} delivery_id=${notice.callId}. ${notice.state === 'indeterminate' ? 'Inspect the target before sending new work under a new key.' : 'Use get_delivery for the retained state.'}`, {
     asleep: 'refuse', busy: 'send', options: { source: 'mcp', taskId: id, clientCommandId: id,
     routed: [{ fromClubhouse: true, text: detail }],
-  } }, { getRuntime: () => runtime, isStoppingError: () => false });
-  return outcome.outcome === 'sent' && outcome.result.delivery !== 'queued';
+  } }, { getRuntime: () => runtime, isStoppingError: () => false }).catch((err: unknown): null => {
+    // telemetry-exempt: nothing was typed; tried again later, and other senders still get theirs now
+    if (isAgentWaitingError(err)) return null;
+    throw err;
+  });
+  return outcome?.outcome === 'sent' && outcome.result.delivery !== 'queued';
 }
 
 /** The identity published by this pinned member, never a model-supplied name or flag. */

@@ -14,8 +14,9 @@ import { PendingChatRequestError } from '../../../../shared/chat';
  * - An owner that is gone, or can't use Clubhouse tools, passes it to its own
  *   owner, and from the top of the chain to the Dispatcher. The same happens
  *   to a question already sent when its owner exits or loses Clubhouse tools.
- * - Only when there is nobody (the Dispatcher is off) does it stay with the
- *   person, in the helper's chat.
+ * - Only when there is nobody (the Dispatcher is off), or it can't be sent to
+ *   a running owner (its terminal waits for an answer, say), does it stay with
+ *   the person, in the helper's chat.
  *
  * The owner answers with answer_helper_question, or decides the person should
  * answer with `escalate`: the question then shows in the helper's chat as the
@@ -35,6 +36,7 @@ import type { McpToolResult } from '../types';
 import * as agentConfig from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
 import { getAgentRuntime } from '../../agent-runtime';
+import { mayHaveLanded } from '../../agent-runtime/terminal-input-guard';
 import { deliverToAgent } from '../../deliver-to-agent';
 import { logFailure } from '../../log-failure';
 import { appLog } from '../../log-service';
@@ -191,7 +193,12 @@ async function passQuestionsUp(ownerId: string, why: string): Promise<void> {
         if (!next) break;
         const moved = { ...entry, ownerId: next.ownerId };
         putRoutedQuestion(moved);
-        const outcome = await sendQuestion(moved, next);
+        const outcome = await sendQuestion(moved, next).catch((err: unknown): SendOutcome => {
+          // telemetry-exempt: logged; the question is that owner's now, so it waits for it
+          logFailure('core:mcp', 'Could not send a helper question to the next owner up; keeping it for them', err, { helperId: entry.helperId, to: next.ownerId });
+          keepForOwner(next.ownerId, questionDelivery(moved), mayHaveLanded(err));
+          return 'queued';
+        });
         appLog('core:mcp', 'info', 'Helper question passed to the next owner up', {
           meta: { helperId: entry.helperId, from: ownerId, to: next.ownerId, questionId: entry.id, outcome },
         });
@@ -230,7 +237,7 @@ export async function rerouteHelperQuestionsOnTransfer(
 ): Promise<number> {
   pruneRouted();
   let rerouted = 0;
-  const queueForNewOwner = (moved: RoutedQuestionRecord): void => { keepForOwner(newOwner.ownerId, questionDelivery(moved)); };
+  const queueForNewOwner = (moved: RoutedQuestionRecord, unconfirmed = false): void => { keepForOwner(newOwner.ownerId, questionDelivery(moved), unconfirmed); };
   const canDeliverDirectlyToNewOwner = (): boolean => {
     if (isDispatcherAgentId(newOwner.ownerId)) return true;
     const ownerRuntime = getAgentRuntime(newOwner.ownerId);
@@ -272,7 +279,7 @@ export async function rerouteHelperQuestionsOnTransfer(
       });
     } catch (err) {
       // telemetry-exempt: logged; ownerId is already moved and queued for the new manager
-      queueForNewOwner(moved);
+      queueForNewOwner(moved, mayHaveLanded(err));
       rerouted++;
       logFailure('core:mcp', 'Could not immediately deliver transferred helper question; queued for new manager', err, { helperId, to: newOwner.ownerId, questionId: entry.id });
     }

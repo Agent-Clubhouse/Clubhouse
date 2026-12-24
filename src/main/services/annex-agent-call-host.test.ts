@@ -51,6 +51,7 @@ vi.mock('./annex-settings', () => ({ peekStatusSettings: () => ({ alias: 'Recipi
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { readHeldAgentIdentity } from './held-agent-identity';
 import { peekProjects, peekProjectsChecked } from './project-store';
+import { AgentWaitingError } from './agent-runtime/terminal-input-guard';
 import { isConfigDispatcher, readConfigForRemoteCaller, readProjectsForRemoteCaller, authorizeQueuedAnnexCall, reportAnnexDeliveryFailure } from './annex-agent-call-host';
 
 const item: DeliveryOutboxItem = {
@@ -206,6 +207,20 @@ describe('durable Annex host integration', () => {
     expect(record).toContain('recipient is sleeping. Wake it first, then send new work');
     expect(record).toContain('This delivery will not retry');
     expect(record).not.toContain('SECRET_PAYLOAD');
+  });
+
+  it('leaves the notice pending, without an error, while its sender waits for an answer', async () => {
+    const sendMessage = vi.fn(async () => { throw new AgentWaitingError('sender'); });
+    mocks.runtime = { agentId: 'sender', kind: 'pty', isRunning: () => true, getState: () => 'idle', sendMessage } as never;
+    expect(await reportAnnexDeliveryFailure(notice)).toBe(false);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('records why a recipient that waits for an answer took nothing', async () => {
+    await reportAnnexDeliveryFailure({ ...notice, state: 'refused', reason: 'target_waiting_for_answer' });
+    const record = JSON.stringify(mocks.records.get('annex-delivery:call'));
+    expect(record).toContain('waiting for an answer in its terminal. Send new work once someone has answered it there');
+    expect(record).toContain('This delivery will not retry');
   });
 
   it.each(['stopping', 'ordinary'] as const)('propagates notice send errors: %s', async mode => {

@@ -38,6 +38,7 @@
  * a bounded summary and saved-page pointer for the next person message.
  */
 import type { ChatEvent, ToolKind } from '../../../shared/chat';
+import { isAgentWaitingError } from '../agent-runtime/agent-waiting';
 import { appLog } from '../log-service';
 import { VOICE_ANSWER_MAX_CHARS, type VoiceAnswerKind, type VoiceBackendSession, type VoiceEvent } from './backend';
 import type { DispatcherRole, PersonWaitingItem, PersonWaitingSnapshot, VoiceChannelUpdate, VoiceDispatcherPort, VoiceSendOutcome } from './dispatcher-port';
@@ -53,6 +54,8 @@ export const CHECKING_LINE = 'Checking.';
 export const NEEDS_YOU_LINE = 'This needs you in Clubhouse.';
 export const NO_ANSWER_LINE = "I'm still working on it. You'll see the result in Clubhouse.";
 export const UNAVAILABLE_LINE = "I can't do that right now. Check Clubhouse.";
+/** The message was refused: a prompt is open in the terminal. Unlike NEEDS_YOU_LINE, a voice-approval line never replaces it, only follows it. */
+export const TERMINAL_WAITING_LINE = "I couldn't send that. I'm waiting for an answer in my terminal.";
 export const NOT_HEARD_LINE = "I didn't catch that. Could you say it again?";
 export const SLASH_LINE = 'Slash commands need the keyboard.';
 /** Said when the voice hands over words that were only the answer to a voice-approval question. */
@@ -491,18 +494,20 @@ export class VoiceDispatcherBridge {
     if (this.stopped || !this.queue.includes(d)) return;
     if (!d.request) { this.finish(d, NOT_HEARD_LINE); return; }
     let outcome: VoiceSendOutcome;
+    let needsAnswer = false;
     this.sending = d;
     try {
       outcome = await this.port.sendVoiceMessage(d.request);
     } catch (err) {
-      // telemetry-exempt: logged by kind; the person hears UNAVAILABLE_LINE.
+      // telemetry-exempt: logged by kind; the person hears TERMINAL_WAITING_LINE when a prompt is open there, or UNAVAILABLE_LINE.
       this.log(NS, 'warn', 'Voice message to the Dispatcher failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+      needsAnswer = isAgentWaitingError(err);
       outcome = { kind: 'unavailable' };
     } finally {
       this.sending = null;
     }
     if (this.stopped || !this.queue.includes(d)) return;
-    if (outcome.kind !== 'sent') { this.finish(d, outcomeLine(outcome.kind)); return; }
+    if (outcome.kind !== 'sent') { this.finish(d, needsAnswer ? TERMINAL_WAITING_LINE : outcomeLine(outcome.kind)); return; }
     if (!d.messageId && outcome.messageId) d.messageId = outcome.messageId;
     if (!d.requestId && outcome.requestId) {
       d.requestId = outcome.requestId;

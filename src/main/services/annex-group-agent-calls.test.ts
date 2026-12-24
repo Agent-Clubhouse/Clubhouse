@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AsyncLocalStorage } from 'async_hooks';
 
 const compactFx = vi.hoisted(() => ({ runtime: undefined as any, session: 'original-session', process: 'original-process',
-  realRuntime: undefined as undefined | ((agentId: string) => unknown), readiness: 'running', turn: 'idle', written: [] as string[] }));
+  realRuntime: undefined as undefined | ((agentId: string) => unknown), readiness: 'running', written: [] as string[] }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: (id: string) => compactFx.realRuntime ? compactFx.realRuntime(id) : compactFx.runtime }));
 vi.mock('./pty-manager', () => ({ processIdentity: () => compactFx.process, isRunning: () => true, write: (_id: string, text: string) => { compactFx.written.push(text); } }));
 
@@ -72,7 +72,7 @@ beforeEach(() => seedPairedPeers());
 afterEach(() => clearPairedPeers());
 beforeEach(() => {
   compactFx.runtime = undefined; compactFx.session = 'original-session'; compactFx.process = 'original-process';
-  compactFx.realRuntime = undefined; compactFx.readiness = 'running'; compactFx.turn = 'idle'; compactFx.written = [];
+  compactFx.realRuntime = undefined; compactFx.readiness = 'running'; compactFx.written = [];
   resetGroupCallRegistrationsForTesting(); fx.registrationListeners.clear();
   fx.base = fs.mkdtempSync(path.join(os.tmpdir(), 'group-call-admission-')); fx.effects = 0;
   fx.group = { id: 'gp', name: 'Team', createdAt: 'original', scope: { level: 'app', reach: 'network' } };
@@ -489,8 +489,6 @@ it.each([['compact_agent', '/compact'], ['clear_agent', '/clear']] as const)('%s
   compactFx.realRuntime = getAgentRuntime;
   const terminal = () => ({ projectPath: '/project', cwd: '/project', orchestrator: 'claude-code', runtime: 'pty', nonce: 'run' });
   fx.target = terminal();
-  const runtime = getAgentRuntime('target')!;
-  vi.spyOn(runtime, 'getTurnState').mockReturnValue('idle');
   expect((await nativeGroupCallReceiver.capture(machine, { ...body(), tool, args: {} }, () => {}).run(() => {})).kind).toBe('completed');
   expect(compactFx.written).toEqual([command, '\r']);
   // The same process and nonce, registered again: another run.
@@ -503,16 +501,16 @@ it.each([['compact_agent', '/compact'], ['clear_agent', '/clear']] as const)('%s
 it.each(['compact_agent', 'clear_agent'] as const)('%s waits for a terminal that takes a command, and is refused while it starts, stops or shows a prompt', async tool => {
   await grants('agent.reset', 'allow');
   const effect = vi.fn(async (check: () => void) => { check(); fx.effects++; });
-  compactFx.runtime = { kind: 'pty', isRunning: () => true, getTurnState: () => compactFx.turn, compact: effect, clearContext: effect };
+  const { terminalPromptState } = await import('./terminal-prompt-state');
+  compactFx.runtime = { kind: 'pty', isRunning: () => true, compact: effect, clearContext: effect };
   const call = (callId: string) => nativeGroupCallReceiver.capture(machine, { ...body(), callId, tool, args: {} }, () => {}).run(() => {});
   const refused = { kind: 'refused', code: tool === 'compact_agent' ? 'group_compact_unavailable' : 'group_clear_unavailable' };
   for (const readiness of ['starting', 'stopping']) { compactFx.readiness = readiness; expect(await call(readiness)).toEqual(refused); }
   compactFx.readiness = 'running';
-  for (const turn of ['waiting_permission', 'waiting_input']) { compactFx.turn = turn; expect(await call(turn)).toEqual(refused); }
+  terminalPromptState.hookTimedOut('target'); expect(await call('prompt')).toEqual(refused); terminalPromptState.clear('target');
   expect(effect).not.toHaveBeenCalled();
   // A prompt that appears while the terminal's command is being prepared stops it too.
-  compactFx.turn = 'unknown';
-  effect.mockImplementationOnce(async check => { compactFx.turn = 'waiting_permission'; check(); fx.effects++; });
+  effect.mockImplementationOnce(async check => { terminalPromptState.hookTimedOut('target'); check(); fx.effects++; });
   await expect(call('late')).rejects.toThrow('group_call_terminal_not_ready'); expect(fx.effects).toBe(0);
-  compactFx.turn = 'unknown'; expect((await call('ready')).kind).toBe('completed'); expect(fx.effects).toBe(1);
+  terminalPromptState.clear('target'); expect((await call('ready')).kind).toBe('completed'); expect(fx.effects).toBe(1);
 });

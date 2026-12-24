@@ -28,9 +28,10 @@ import {
 } from './types';
 import { BaseProvider, knownHookEvent, nodeManagerPaths, packageManagerPaths } from './base-provider';
 import { probeClaudeModels, type ModelProbeContext } from './model-probes';
-import { cliStateDir, homePath, validateHookUrl, buildHookCurlCommand, writeTerminalHooksConfig, resolveEncodedPathDir, firstSessionId } from './shared';
+import { cliStateDir, homePath, validateHookUrl, buildHookCurlCommand, writeTerminalHooksConfig, resolveEncodedPathDir } from './shared';
 import { isClubhouseHookEntry, preserveUnchangedSnapshot } from '../services/config-pipeline';
 import { logFailure } from '../services/log-failure';
+import { stripTerminalEscapes } from '../../shared/terminal-text';
 import { isClaudeModelAlias } from './claude-model-aliases';
 import { modelArgs, resumeArgs, toolArgs } from './cli-args';
 
@@ -59,6 +60,15 @@ const MODEL_OPTIONS = [
 
 const DEFAULT_DURABLE_PERMISSIONS = ['Bash(git:*)', 'Bash(npm:*)', 'Bash(npx:*)'];
 const DEFAULT_QUICK_PERMISSIONS = ['Bash(git:*)', 'Bash(npm:*)', 'Bash(npx:*)', 'Read', 'Write', 'Edit', 'Glob', 'Grep'];
+
+const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const PRINTED_SESSION_ID = /(?:session|resume)[:\s]+([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/gi;
+/** Fewer than the input box and its footer take, so the conversation above them is never read. */
+const SESSION_ID_LINES = 3;
+const SESSION_ID_REACH = 16_384;
+/** A redraw moves the cursor to another line instead of printing a newline. */
+// eslint-disable-next-line no-control-regex -- matches literal terminal escapes
+const CURSOR_MOVE = /\x1b\[[\d;]*[ABEFHdf]/g;
 
 const EVENT_NAME_MAP: Record<string, NormalizedHookEvent['kind']> = {
   PreToolUse: 'pre_tool',
@@ -241,6 +251,9 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
       kind,
       ...(typeof obj.prompt_id === 'string' && obj.prompt_id ? { turnId: obj.prompt_id } : {}),
       ...(eventName === 'StopFailure' ? { outcome: 'failed' as const } : {}),
+      // Not from a subagent (agent_id).
+      ...(typeof obj.session_id === 'string' && SESSION_ID.test(obj.session_id) && !obj.agent_id
+        ? { sessionId: obj.session_id, keepsFirstSessionId: true as const } : {}),
       toolName: obj.tool_name as string | undefined,
       toolInput: obj.tool_input as Record<string, unknown> | undefined,
       message: eventName === 'StopFailure'
@@ -446,15 +459,12 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
   }
 
   /**
-   * Extract session ID from PTY buffer output.
-   * Looks for UUID patterns that Claude Code uses as session identifiers.
+   * The session id Claude printed as it ended: the last one in the last lines of
+   * the output. Further up is the conversation, which can name other sessions.
    */
   extractSessionId(ptyBuffer: string): string | null {
-    // Claude Code session IDs are UUIDs. Match the first UUID in the output.
-    // Look specifically for session-related context first.
-    return firstSessionId(ptyBuffer, [
-      /session[:\s]+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i,
-      /resume[:\s]+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i,
-    ]);
+    const end = stripTerminalEscapes(ptyBuffer.slice(-SESSION_ID_REACH).replace(CURSOR_MOVE, '\n'))
+      .split('\n').filter((line) => line.trim()).slice(-SESSION_ID_LINES).join('\n');
+    return [...end.matchAll(PRINTED_SESSION_ID)].pop()?.[1] ?? null;
   }
 }
