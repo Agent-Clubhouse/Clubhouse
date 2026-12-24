@@ -33,6 +33,7 @@ import { isInsideGitRepo } from './git-service';
 import { stepUnderFlow } from '../telemetry/workspace';
 import { persist } from '../telemetry/persist';
 import { normalizeIdleSleep } from '../../shared/idle-sleep';
+import type { ScribeRun } from '../../shared/scribe';
 import { setAgentIdleSleep } from './chat-idle-settings';
 import { validateAgentGitName } from '../../shared/agent-name';
 import { helperAccessRequest, helperRequestedAccessFor, type HelperRequestedAccess, type OrchestrationPolicyConfig } from '../../shared/orchestration-policy';
@@ -49,9 +50,6 @@ import { trackOperation } from './main-stall-monitor';
 import { dropGrantRequestsFor } from './grant-requests';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { assertDeleteReview, hasDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
-import { projectLoadedConnectionEndpointFieldsForDisplay } from './connection-endpoint-fields-display';
-import type { DisplayReceipt } from './display-settings';
-import { hasAsciiControl } from '../../shared/ascii-control';
 import { providerDescriptor } from '../../shared/providers/descriptors';
 import { patchRemovalAdmission, selectedPatchRemoval, PatchRemovalError, PatchRemovalProgress, removeOriginalPatchWorktree } from './delete-patch-removal';
 import { patchRemovalEffects, runPatchBranchDeletion } from './delete-patch-native-effects';
@@ -559,11 +557,7 @@ async function readAgentsFromDisk(projectPath: string, verified?: VerifiedRecord
     // current file had to be recovered from backup first, or when the current
     // file held invalid records (copying it into the backup would replace the
     // last known-good snapshot with a damaged one).
-    if (droppedInvalid) {
-      await writeAgentsToDiskSkippingBackup(projectPath, deduped);
-    } else {
-      await writeAgentsToDisk(projectPath, deduped);
-    }
+    await writeAgentsToDisk(projectPath, deduped, { skipBackup: droppedInvalid });
   }
 
   return { agents: deduped, uncertain };
@@ -630,14 +624,6 @@ export function normalizeHelperFields(agents: DurableAgentConfig[]): number {
   return changed.size;
 }
 
-async function writeAgentsToDisk(projectPath: string, agents: DurableAgentConfig[], options: { precondition?: SettingsCommitPrecondition; committed?(): void; snapshot?: string; text?: string } = {}): Promise<void> {
-  await writeAgentsToDiskWithOptions(projectPath, agents, { ...options, skipBackup: false });
-}
-
-async function writeAgentsToDiskSkippingBackup(projectPath: string, agents: DurableAgentConfig[]): Promise<void> {
-  await writeAgentsToDiskWithOptions(projectPath, agents, { skipBackup: true });
-}
-
 class AgentConfigBackupGuardError extends Error {
   readonly telemetryName = 'AgentConfigBackupGuardError';
   constructor(message = 'Primary agent records were committed, but backup refresh was refused after its authority retired.') { super(message); }
@@ -691,7 +677,7 @@ function agentsFileText(agents: DurableAgentConfig[]): string {
   return JSON.stringify(agents, null, 2);
 }
 
-async function writeAgentsToDiskWithOptions(
+async function writeAgentsToDisk(
   projectPath: string,
   agents: DurableAgentConfig[],
   /** `snapshot` and `text`: `agents` as compact JSON and as the file's own text, when the caller already has them. */
@@ -1001,14 +987,16 @@ function flushFailureKind(error: unknown, creation: boolean): AgentConfigFlushFa
   return FLUSH_RETRY_CODES.has((error as NodeJS.ErrnoException | undefined)?.code ?? '') ? 'io' : 'policy';
 }
 
+function cancelFlushTimer(entry: CacheEntry): void {
+  if (entry.flushTimer) clearTimeout(entry.flushTimer);
+  entry.flushTimer = null;
+}
+
 async function flushEntry(
   projectPath: string, entry: CacheEntry,
   onFailure?: (kind: AgentConfigFlushFailureKind) => void,
 ): Promise<void> {
-  if (entry.flushTimer) {
-    clearTimeout(entry.flushTimer);
-    entry.flushTimer = null;
-  }
+  cancelFlushTimer(entry);
   while (entry.pendingFlush || entry.dirty) {
     const pending = entry.pendingFlush;
     const attempt = pending ?? startFlush(projectPath, entry);
@@ -1154,9 +1142,7 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
 
 function scheduleFlush(projectPath: string, entry: CacheEntry, delay = FLUSH_DELAY_MS): void {
   if (entry.flushBarriers > 0) return;
-  if (entry.flushTimer) {
-    clearTimeout(entry.flushTimer);
-  }
+  cancelFlushTimer(entry);
   entry.flushTimer = setTimeout(() => {
     entry.flushTimer = null;
     void flushEntry(projectPath, entry).catch((err) => {
@@ -1417,10 +1403,7 @@ function dropCacheEntry(projectPath: string, entry: CacheEntry): void {
     }
   }
   configGeneration++;
-  if (entry.flushTimer) {
-    clearTimeout(entry.flushTimer);
-    entry.flushTimer = null;
-  }
+  cancelFlushTimer(entry);
   configCache.delete(projectPath);
 }
 
@@ -1433,12 +1416,7 @@ export function clearAgentConfigCache(projectPath?: string): void {
   invalidateColdWrites(projectPath);
   configGeneration++;
   const entries = projectPath ? [configCache.get(projectPath)].filter((entry): entry is CacheEntry => !!entry) : configCache.values();
-  for (const entry of entries) {
-    if (entry.flushTimer) {
-      clearTimeout(entry.flushTimer);
-      entry.flushTimer = null;
-    }
-  }
+  for (const entry of entries) cancelFlushTimer(entry);
   if (projectPath) {
     droppedBaselines.delete(projectPath);
     loggedWatchFailures.delete(projectPath);
@@ -1472,28 +1450,25 @@ export function initializeDurableProject(projectPath: string, turn?: Promise<voi
     // An already active project's local edits are authoritative until flush.
     // Initialization must not turn a passive waiter into a persistence barrier.
     if (pending?.dirty || pending?.pendingFlush) return;
-    let verified: VerifiedRecords | undefined;
-    if (!pending?.dirty && !pending?.pendingFlush) {
-      const signature = await agentsFileSignature(projectPath);
-      let raw: string;
-      try { raw = await fsp.readFile(agentsConfigPath(projectPath), 'utf-8'); }
-      catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
-        try { await fsp.readFile(agentsBackupPath(projectPath), 'utf-8'); }
-        catch (backupErr) { if ((backupErr as NodeJS.ErrnoException)?.code === 'ENOENT') return; throw backupErr; }
-        throw new Error('Cannot verify the saved execution policy. Restore saved backup in agent Settings.');
-      }
-      const parsed: unknown = JSON.parse(raw);
-      if (!Array.isArray(parsed) || !parsed.every(isAgentRecord)) throw new Error('Cannot verify saved agent settings for initialization.');
-      const policies = new Map<string, string>();
-      for (const agent of parsed) {
-        validateStoredExecutionPolicy(agent);
-        const policy = JSON.stringify([agent.sandbox, agent.approvalPolicy, agent.access, agent.freeAgentMode]);
-        if (policies.has(agent.id) && policies.get(agent.id) !== policy) throw new Error('Duplicate agent records disagree about access. Repair .clubhouse/agents.json before starting an agent.');
-        policies.set(agent.id, policy);
-      }
-      if (signature && signature !== 'missing') verified = { agents: parsed, signature };
+    const signature = await agentsFileSignature(projectPath);
+    let raw: string;
+    try { raw = await fsp.readFile(agentsConfigPath(projectPath), 'utf-8'); }
+    catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      try { await fsp.readFile(agentsBackupPath(projectPath), 'utf-8'); }
+      catch (backupErr) { if ((backupErr as NodeJS.ErrnoException)?.code === 'ENOENT') return; throw backupErr; }
+      throw new Error('Cannot verify the saved execution policy. Restore saved backup in agent Settings.');
     }
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed) || !parsed.every(isAgentRecord)) throw new Error('Cannot verify saved agent settings for initialization.');
+    const policies = new Map<string, string>();
+    for (const agent of parsed) {
+      validateStoredExecutionPolicy(agent);
+      const policy = JSON.stringify([agent.sandbox, agent.approvalPolicy, agent.access, agent.freeAgentMode]);
+      if (policies.has(agent.id) && policies.get(agent.id) !== policy) throw new Error('Duplicate agent records disagree about access. Repair .clubhouse/agents.json before starting an agent.');
+      policies.set(agent.id, policy);
+    }
+    const verified = signature && signature !== 'missing' ? { agents: parsed, signature } : undefined;
     await readAgents(projectPath, verified);
     await creationRecoveries.get(projectPath);
     await flushAgentConfig(projectPath);
@@ -1597,7 +1572,7 @@ export async function restoreFromBackup(projectPath: string): Promise<{ restored
     if (!info.backupAgents.length) throw new Error('No valid backup is available. Repair .clubhouse/agents.json before starting an agent.');
     // This is the explicit, user-confirmed recovery action. Keep the backup
     // intact; passive reads and lifecycle writes never take this path.
-    await writeAgentsToDiskSkippingBackup(projectPath, info.backupAgents);
+    await writeAgentsToDisk(projectPath, info.backupAgents, { skipBackup: true });
     clearAgentConfigCache(projectPath);
     await initializeDurableProject(projectPath);
     notifyAgentConfigChanged(projectPath);
@@ -1632,8 +1607,7 @@ export async function restoreFromBackup(projectPath: string): Promise<{ restored
   const merged = [...currentAgents, ...(reassignment?.agents ?? missing)];
   await writeAgents(projectPath, merged);
   // Flush immediately — don't risk losing the restore
-  const entry = configCache.get(projectPath);
-  if (entry) await flushEntry(projectPath, entry);
+  await flushAgentConfig(projectPath);
 
   appLog('core:agent-config', 'info', `Restored ${missing.length} agent(s) from backup`, {
     meta: { projectPath, restoredIds: merged.slice(currentAgents.length).map((a) => a.id) },
@@ -1780,74 +1754,6 @@ export function commitPatchMembership(projectPath: string, originalRows: readonl
       },
     };
   } catch (error) { release(); throw error; }
-}
-
-export interface AgentConnectionCacheDisplay {
-  scope: 'host-session-cache';
-  availability: 'loaded' | 'not-loaded' | 'not-in-loaded-index' | 'namespace-unconfirmed' | 'invalid' | 'changed';
-  /** When the cache was inspected, not a load/spawn/disk verification time. */
-  observedAt: number;
-  fields?: ReturnType<typeof projectLoadedConnectionEndpointFieldsForDisplay>;
-}
-// Receipt tokens have no backreferences. Weak keys do not make a retired cache
-// or raw agent record live merely because a selected display receipt survives.
-const connectionDisplayCacheTokens = new WeakMap<CacheEntry, object>();
-const connectionDisplayAgentTokens = new WeakMap<DurableAgentConfig, object>();
-function connectionDisplayToken<T extends object>(tokens: WeakMap<T, object>, key: T): object {
-  let token = tokens.get(key);
-  if (!token) { token = {}; tokens.set(key, token); }
-  return token;
-}
-function connectionDisplayFieldsSignature(fields: ReturnType<typeof projectLoadedConnectionEndpointFieldsForDisplay>): string {
-  // Only the already bounded selected projection, never the raw config.
-  return JSON.stringify(fields, (key, value) => key === 'inputs' ? undefined : value);
-}
-/** Separate factory retains primitives/tokens, not old CacheEntry/agent objects. */
-function connectionCacheDisplayReceipt(projectPath: string, agentId: string, cacheToken: object, agentToken: object, namespace: string, signature: string): DisplayReceipt {
-  return { current: () => {
-    try {
-      const entry = configCache.get(projectPath);
-      if (!entry || connectionDisplayCacheTokens.get(entry) !== cacheToken || entry.identity !== namespace || agentIdOwners.get(agentId) !== namespace) return false;
-      const agent = entry.agentsById.get(agentId);
-      return !!agent && connectionDisplayAgentTokens.get(agent) === agentToken
-        && connectionDisplayFieldsSignature(projectLoadedConnectionEndpointFieldsForDisplay(agentId, agent)) === signature;
-    } catch { return false; }
-  } };
-}
-/**
- * Selected relationship metadata from an ALREADY LOADED owner cache only.
- * No load/clone/disk/watcher/claim/provider/default/grant/flush calls. Caller
- * separately admits the exact related project and retains source/target/role/
- * run/auth/pin receipts. Namespace association here is host-memory evidence,
- * never authoritative registration, actual runtime or effective permission.
- * Optional expectedProjectNamespace comes only from an admitted held primary
- * root. Equality checks observed dev/ino tuples, not historical ABA. Caller
- * retains that primary receipt through final assembly; this getter adds no IO.
- */
-export function readAgentConnectionCacheForDisplay(projectPath: string, agentId: string, options: { receipts: DisplayReceipt[]; expectedProjectNamespace?: string }): AgentConnectionCacheDisplay {
-  const observedAt = Date.now();
-  const unavailable = (availability: AgentConnectionCacheDisplay['availability']): AgentConnectionCacheDisplay => ({ scope: 'host-session-cache', availability, observedAt });
-  if (typeof projectPath !== 'string' || !projectPath || projectPath.length > 4096 || !path.isAbsolute(projectPath) || projectPath.includes('\0')
-    || typeof agentId !== 'string' || !agentId.trim() || agentId.length > 200 || hasAsciiControl(agentId) || !Array.isArray(options?.receipts)) return unavailable('invalid');
-  // Private admission input from the held primary root, never a route value.
-  // Equality joins observed namespace tuples only, not runtime/authority/ABA.
-  const expectedNamespace = options.expectedProjectNamespace;
-  if (expectedNamespace !== undefined && (typeof expectedNamespace !== 'string' || !expectedNamespace || expectedNamespace.length > 8192 || expectedNamespace.includes('\0'))) return unavailable('invalid');
-  const entry = configCache.get(projectPath);
-  if (!entry) return unavailable('not-loaded');
-  const agent = entry.agentsById.get(agentId);
-  if (!agent) return unavailable('not-in-loaded-index');
-  const namespace = entry.identity;
-  if (typeof namespace !== 'string' || !namespace || namespace.length > 8192 || agentIdOwners.get(agentId) !== namespace
-    || expectedNamespace !== undefined && expectedNamespace !== namespace) return unavailable('namespace-unconfirmed');
-  try {
-    const fields = projectLoadedConnectionEndpointFieldsForDisplay(agentId, agent);
-    if (fields.state !== 'ok') return unavailable('invalid');
-    const receipt = connectionCacheDisplayReceipt(projectPath, agentId, connectionDisplayToken(connectionDisplayCacheTokens, entry), connectionDisplayToken(connectionDisplayAgentTokens, agent), namespace, connectionDisplayFieldsSignature(fields));
-    options.receipts.push(receipt);
-    if (!receipt.current()) return unavailable('changed');
-    return { scope: 'host-session-cache', availability: 'loaded', observedAt, fields };
-  } catch { return unavailable('invalid'); }
 }
 
 export interface DurableRegistrationLease {
@@ -2427,7 +2333,7 @@ async function updateDurableConfigInner(
     else delete agent.orchestration;
   }
   try {
-    await writeCreationMutation(projectPath, agents, agent, importedBefore, false, precondition?.accepted, precondition?.persistence, persistenceBefore, [...writtenFields], writePrecondition);
+    await writeCreationMutation(projectPath, agents, agent, importedBefore, { accepted: precondition?.accepted, persistence: precondition?.persistence, persistenceBefore, writtenFields: [...writtenFields], writePrecondition });
     // Guided Save acknowledges durable persistence, not just the debounced cache.
     if (rollbackProvider) await flushAgentConfig(projectPath).catch((error: unknown) => { throw noteFailureStage(error, 'flush'); });
   } catch (err) {
@@ -2497,6 +2403,8 @@ export async function quarantineSession(projectPath: string, agentId: string, se
 /** Maximum number of sessions to keep in history per agent */
 const MAX_SESSION_HISTORY = 50;
 
+const mostRecentFirst = (a: SessionInfo, b: SessionInfo) => new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime();
+
 /** Add or update a session entry in the agent's session history */
 export async function addSessionEntry(projectPath: string, agentId: string, entry: SessionInfo, beforeCommit?: () => void): Promise<void> {
   await getDurableConfig(projectPath, agentId, { forLaunch: true });
@@ -2506,29 +2414,20 @@ export async function addSessionEntry(projectPath: string, agentId: string, entr
 
   beforeCommit?.();
 
-  if (!agent.sessionHistory) {
-    agent.sessionHistory = [];
-  }
+  agent.sessionHistory ??= [];
 
   // Update existing entry or add new one
   const idx = agent.sessionHistory.findIndex((s) => s.sessionId === entry.sessionId);
   if (idx >= 0) {
     // Preserve existing friendly name if the new entry doesn't have one
-    const existing = agent.sessionHistory[idx];
-    agent.sessionHistory[idx] = {
-      ...entry,
-      friendlyName: entry.friendlyName || existing.friendlyName,
-    };
+    agent.sessionHistory[idx] = { ...entry, friendlyName: entry.friendlyName || agent.sessionHistory[idx].friendlyName };
   } else {
     agent.sessionHistory.push(entry);
   }
 
   // Trim to max size (keep most recent)
   if (agent.sessionHistory.length > MAX_SESSION_HISTORY) {
-    agent.sessionHistory.sort((a, b) =>
-      new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime()
-    );
-    agent.sessionHistory = agent.sessionHistory.slice(0, MAX_SESSION_HISTORY);
+    agent.sessionHistory = agent.sessionHistory.sort(mostRecentFirst).slice(0, MAX_SESSION_HISTORY);
   }
 
   // Preserve late history, but never restore an old provider's resume pointer
@@ -2580,10 +2479,7 @@ export async function updateSessionName(projectPath: string, agentId: string, se
 export async function getSessionHistory(projectPath: string, agentId: string): Promise<SessionInfo[]> {
   const agent = await getDurableConfig(projectPath, agentId);
   if (!agent?.sessionHistory) return [];
-  // Return sorted by most recently active first
-  return [...agent.sessionHistory].sort((a, b) =>
-    new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime()
-  );
+  return [...agent.sessionHistory].sort(mostRecentFirst);
 }
 
 // ---------------------------------------------------------------------------
@@ -2709,9 +2605,15 @@ function cloneAgent(agent: DurableAgentConfig): DurableAgentConfig {
   return JSON.parse(JSON.stringify(agent)) as DurableAgentConfig;
 }
 
+interface CreationMutationOptions {
+  deferFlush?: boolean; accepted?: (snapshot: Readonly<DurableAgentConfig>) => void; persistence?: SettingsCommitPrecondition;
+  persistenceBefore?: DurableAgentConfig; writtenFields?: readonly string[]; writePrecondition?: AgentConfigWritePrecondition;
+}
+
 async function writeCreationMutation(
   projectPath: string, agents: DurableAgentConfig[], agent: DurableAgentConfig,
-  before: DurableAgentConfig | undefined, deferFlush = false, accepted?: (snapshot: Readonly<DurableAgentConfig>) => void, persistence?: SettingsCommitPrecondition, persistenceBefore?: DurableAgentConfig, writtenFields?: readonly string[], writePrecondition?: AgentConfigWritePrecondition,
+  before: DurableAgentConfig | undefined,
+  { deferFlush, accepted, persistence, persistenceBefore, writtenFields, writePrecondition }: CreationMutationOptions,
 ): Promise<void> {
   const attempted = before && cloneAgent(agent);
   // Ordinary eager saves need ownership receipts too. This identity adds no authority;
@@ -2813,18 +2715,7 @@ async function mutateAgentRecord(
   assertAgentMutationAuthority();
   const before = scope ? cloneAgent(agent) : undefined;
   fn(agent);
-  await writeCreationMutation(
-    projectPath,
-    agents,
-    agent,
-    before,
-    activeCreations.get(agentId)?.deferWritesUntilReady,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    writePrecondition,
-  );
+  await writeCreationMutation(projectPath, agents, agent, before, { deferFlush: activeCreations.get(agentId)?.deferWritesUntilReady, writePrecondition });
   if (flush) await flushAgentConfig(projectPath);
   return cloneAgent(agent);
 }
@@ -2921,14 +2812,11 @@ export async function deleteAgentBranch(
           return keep('it has moved since the agent was created', error);
         }
       }
-      check();
-      if (stillCurrent) await runPatchBranchDeletion(projectPath, ['branch', '-D', '--', branch], check);
-      else await execGitFileAsync(['branch', '-D', '--', branch], projectPath);
-    } else {
-      check();
-      if (stillCurrent) await runPatchBranchDeletion(projectPath, ['branch', '-d', '--', branch], check);
-      else await execGitFileAsync(['branch', '-d', '--', branch], projectPath);
     }
+    check();
+    const args = ['branch', agent.branchStartSha ? '-D' : '-d', '--', branch];
+    if (stillCurrent) await runPatchBranchDeletion(projectPath, args, check);
+    else await execGitFileAsync(args, projectPath);
     report?.({ status: 'removed' });
     return true;
   } catch (err) {
@@ -3185,8 +3073,7 @@ export async function beginDurableCreation(
     ...(isControllerHelper ? { controllerHelper: true as const } : {}),
     ...(isControllerHelper && params.targetProjectPath ? { targetProjectPath: params.targetProjectPath } : {}),
     ...(params.scribe ? { scribe: true as const } : {}),
-    ...(params.scribeJudge ? { scribeJudge: true as const } : {}),
-    ...(params.scribe && params.scribeTargets ? { scribeTargets: [...params.scribeTargets] } : {}),
+    ...(params.scribe && params.scribeRun ? { scribeRun: structuredClone(params.scribeRun) } : {}),
     creation: {
       ...(params.creationRequestId && { requestId: params.creationRequestId }),
       state: 'creating',
@@ -3213,12 +3100,8 @@ export async function beginDurableCreation(
   activeCreations.set(id, active);
   agents.push(config);
   try {
-    if (options.writePrecondition) {
-      const preCheck: AgentConfigWritePrecondition = { check: () => options.writePrecondition!.check() };
-      await writeAgents(projectPath, agents, false, undefined, undefined, undefined, preCheck);
-    } else {
-      await writeAgents(projectPath, agents);
-    }
+    const { writePrecondition } = options;
+    await writeAgents(projectPath, agents, false, undefined, undefined, undefined, writePrecondition && { check: () => writePrecondition.check() });
     // With a worktree to make, the record must be on disk before git starts,
     // so a quit mid-create is found on the next launch. Without one there is
     // nothing to clean up, so the usual debounced write is enough.
@@ -4492,10 +4375,10 @@ async function mutateGuardedRecord(
   projectPath: string,
   agentId: string,
   precondition: ManagedSetupCommitPrecondition | undefined,
-  fields: Parameters<typeof writeCreationMutation>[8],
+  writtenFields: readonly string[],
   fn: (agent: DurableAgentConfig) => void,
   /** Asked when the write happens, not when the change was requested. */
-  deferWrites: () => Parameters<typeof writeCreationMutation>[4] = () => false,
+  deferWrites?: () => boolean | undefined,
 ): Promise<DurableAgentConfig> {
   const scope = currentCreationGit();
   // Preparation may let the file watcher replace a clean cache. Read the
@@ -4511,7 +4394,7 @@ async function mutateGuardedRecord(
   const before = scope ? cloneAgent(agent) : undefined;
   const persistenceBefore = precondition?.persistence ? cloneAgent(agent) : undefined;
   fn(agent);
-  await writeCreationMutation(projectPath, agents, agent, before, deferWrites(), precondition?.accepted, precondition?.persistence, persistenceBefore, fields);
+  await writeCreationMutation(projectPath, agents, agent, before, { deferFlush: deferWrites?.(), accepted: precondition?.accepted, persistence: precondition?.persistence, persistenceBefore, writtenFields });
   return agent;
 }
 
@@ -4648,6 +4531,8 @@ export interface HelperStartFields {
   requestedAccess?: HelperRequestedAccess | null;
   /** What became of a context choice at the start, recorded on the helper's `routing`. */
   routingContext?: HelperContextStatus;
+  /** A Scribe's changed watch list, brief or end time. */
+  scribeRun?: ScribeRun;
   /**
    * Auto re-routing on wake: switches an Auto helper's CLI/model/effort and
    * saves the new routing decision while keeping its worktree, branch and identity.
@@ -4673,29 +4558,21 @@ async function setHelperStartFieldsInner(projectPath: string, agentId: string, f
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const existing = agentsById.get(agentId);
   if (!existing) return false;
-  if (fields.guard) {
-    if (fields.guard.parentAgentId !== undefined && (existing.parentAgentId !== fields.guard.parentAgentId || isDisposedAgent(existing))) {
-      return false;
-    }
-    if (fields.guard.expectedPendingTask !== undefined && (existing.pendingTask ?? null) !== fields.guard.expectedPendingTask) {
-      return false;
-    }
-    if (fields.guard.match && !fields.guard.match(existing)) {
-      return false;
-    }
-  }
+  const { guard } = fields;
+  if (guard?.parentAgentId !== undefined && (existing.parentAgentId !== guard.parentAgentId || isDisposedAgent(existing))) return false;
+  if (guard?.expectedPendingTask !== undefined && (existing.pendingTask ?? null) !== guard.expectedPendingTask) return false;
+  if (guard?.match && !guard.match(existing)) return false;
   const agent = fields.reroute ? cloneAgent(existing) : existing;
   const nextAgents = fields.reroute ? agents.map((entry) => (entry === existing ? agent : entry)) : agents;
   const before = `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}`;
+  if (fields.scribeRun) agent.scribeRun = structuredClone(fields.scribeRun);
   if (fields.pendingTask !== undefined) setOrDrop(agent, 'pendingTask', fields.pendingTask);
   if (fields.requestedAccess !== undefined) setOrDrop(agent, 'requestedAccess', fields.requestedAccess);
   let reroutedCli: OrchestratorId | undefined;
   if (fields.reroute) {
     const { orchestrator, model, effort, routing } = fields.reroute;
-    const previous = agent.orchestrator;
-    const cliChanged = orchestrator !== previous;
-    if (cliChanged) {
-      forgetCliState(agent, previous);
+    if (orchestrator !== agent.orchestrator) {
+      forgetCliState(agent, agent.orchestrator);
       agent.orchestrator = orchestrator;
       reroutedCli = orchestrator;
     }
@@ -4704,7 +4581,7 @@ async function setHelperStartFieldsInner(projectPath: string, agentId: string, f
     agent.routing = structuredClone(routing);
   }
   if (fields.routingContext && agent.routing) agent.routing = { ...agent.routing, context: { status: fields.routingContext } };
-  if (!fields.reroute && `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}` === before) return true;
+  if (!fields.reroute && !fields.scribeRun && `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}` === before) return true;
   await writeAgents(projectPath, nextAgents);
   if (reroutedCli) noteProviderSelection(agentId, reroutedCli);
   return true;
@@ -4910,12 +4787,6 @@ export async function disposeHelper(
     };
   }
   try {
-    try {
-      const { captureHelperSnapshotBeforeDispose } = await import('./scribe/event-collector');
-      await captureHelperSnapshotBeforeDispose(projectPath, agent, checks);
-    } catch {
-      // telemetry-exempt: snapshot module load or capture failure must never block helper disposal
-    }
     await disposeAgent(projectPath, agentId, { expectedParentId: options.expectedParentId, admitted });
   } catch (err) {
     // telemetry-exempt: returned to the caller as a failed result

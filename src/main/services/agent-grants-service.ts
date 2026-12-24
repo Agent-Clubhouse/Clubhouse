@@ -174,7 +174,6 @@ function factsOf(agentId: string, config: DurableAgentConfig) {
   return {
     dispatcher,
     ...(scribe && { scribe: true }),
-    ...(scribe && config.scribeTargets !== undefined && { scribeTargets: config.scribeTargets }),
     dispatcherConnected: !helper && !scribe && policy.connectToDispatcher,
     helper,
     orchestrates,
@@ -363,7 +362,7 @@ export async function setAgentGrant(
   if (!checked) throw new Error('Not a Clubhouse permission: an action, a target, and off, ask or allow');
   const config = await configOf(projectPath, agentId);
   const facts = factsOf(agentId, config);
-  if (isFixedGrant(checked, facts)) throw new Error('This permission is always on.');
+  if (isFixedGrant(checked)) throw new Error('This permission is always on.');
   if (facts.scribe && checked.mode !== 'off' && !SCRIBE_ALLOWED_ACTIONS.has(checked.action)) {
     throw new Error('Scribes are observe-only and can hold only agent.observe and agent.read permissions.');
   }
@@ -399,7 +398,7 @@ export async function applySelfGrantChange(
   if (!checked) throw new Error('Not a Clubhouse permission: an action, a target, and off, ask or allow');
   const config = await configOf(projectPath, agentId);
   const facts = factsOf(agentId, config);
-  if (isFixedGrant(checked, facts)) throw new Error('This permission is always on.');
+  if (isFixedGrant(checked)) throw new Error('This permission is always on.');
   if (facts.scribe) throw new Error('Scribes are observe-only and cannot change permissions.');
   if (checked.action === 'agent.grant' && checked.target.kind === 'self') {
     throw new Error('You can\'t change agent.grant on yourself.');

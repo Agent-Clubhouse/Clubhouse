@@ -9,9 +9,8 @@
  * - Hook ownership is validated strictly by exact structural grammar matching
  *   only Clubhouse-generated hook commands (never substring matching, and
  *   requiring EVERY handler in every nested group to match).
- * - Codex `.codex/config.toml` is inspected by a structural TOML parser
- *   covering bare/quoted/dotted keys, standard & array tables, inline tables,
- *   multiline strings, and comments — failing closed on malformed TOML.
+ * - Codex `.codex/config.toml` is read as TOML 1.0, failing closed on
+ *   anything malformed.
  * - Antigravity `.agents/mcp_config.json` is structurally inspected against
  *   admitted/owned Clubhouse MCP definitions (failing closed on ambient
  *   tracked or unreviewed servers).
@@ -27,6 +26,7 @@ import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { stripComments } from 'jsonc-parser';
+import { parseTOML, type AST } from 'toml-eslint-parser';
 import type {
   ManagedNativeInputFinding,
   ManagedNativeInputPreflightReport,
@@ -50,6 +50,7 @@ import {
 } from '../../orchestrators/antigravity/workspace-json';
 import { isManagedStartRefused, ManagedStartRefused } from './start-refused';
 import { insideWithoutLinks, trackedFiles } from './worktree-paths';
+import { errorText } from '../../../shared/error-text';
 import { isRecord } from '../../../shared/records';
 
 const MAX_INSPECT_BYTES = 1024 * 1024;
@@ -224,381 +225,33 @@ function hasUnownedHooksMap(hooksObj: unknown, commandMatcher: (cmd: string) => 
   return unownedHookProblem(hooksObj, (entry) => isStrictClubhouseHookEntry(entry, commandMatcher), 'hook');
 }
 
-// ── Structural TOML parser for .codex/config.toml (bare/quoted/dotted keys, inline tables, arrays, fail-closed) ──
+// ── TOML scan of .codex/config.toml ──
 
 type TomlScanResult = { ok: true; rootKeys: string[] } | { ok: false; reason: string };
 
-/** Ends a scan; its message is the reason. */
-class MalformedToml extends Error {}
+const MAX_TOML_DEPTH = 32;
 
-const TOML_ESCAPES: Readonly<Record<string, string>> = { '"': '"', '\\': '\\', b: '\b', t: '\t', n: '\n', f: '\f', r: '\r' };
-
-function decodeBasicString(raw: string, start: number): { value: string; end: number } {
-  let out = '';
-  let i = start + 1;
-  while (i < raw.length) {
-    const ch = raw[i];
-    if (ch === '\n' || ch === '\r') throw new MalformedToml('unterminated basic string');
-    if (ch === '"') return { value: out, end: i + 1 };
-    if (ch === '\\') {
-      const next = raw[i + 1];
-      if (next === undefined) throw new MalformedToml('unterminated escape in basic string');
-      if (next in TOML_ESCAPES) { out += TOML_ESCAPES[next]; i += 2; continue; }
-      if (next === 'u' && /^[0-9A-Fa-f]{4}$/.test(raw.slice(i + 2, i + 6))) {
-        out += String.fromCharCode(parseInt(raw.slice(i + 2, i + 6), 16));
-        i += 6;
-        continue;
-      }
-      if (next === 'U' && /^[0-9A-Fa-f]{8}$/.test(raw.slice(i + 2, i + 10))) {
-        const cp = parseInt(raw.slice(i + 2, i + 10), 16);
-        if (cp > 0x10ffff) throw new MalformedToml('invalid unicode escape');
-        out += String.fromCodePoint(cp);
-        i += 10;
-        continue;
-      }
-      throw new MalformedToml('invalid escape in basic string');
-    }
-    out += ch;
-    i++;
-  }
-  throw new MalformedToml('unterminated basic string');
+function nestedTooDeep(node: AST.TOMLContentNode, depth = 0): boolean {
+  if (depth > MAX_TOML_DEPTH) return true;
+  if (node.type === 'TOMLArray') return node.elements.some((element) => nestedTooDeep(element, depth + 1));
+  return node.type === 'TOMLInlineTable' && node.body.some(({ value }) => nestedTooDeep(value, depth + 1));
 }
 
-function decodeLiteralString(raw: string, start: number): { value: string; end: number } {
-  let i = start + 1;
-  while (i < raw.length) {
-    const ch = raw[i];
-    if (ch === '\n' || ch === '\r') throw new MalformedToml('unterminated literal string');
-    if (ch === "'") return { value: raw.slice(start + 1, i), end: i + 1 };
-    i++;
-  }
-  throw new MalformedToml('unterminated literal string');
-}
-
-function skipWs(raw: string, i: number): number {
-  while (i < raw.length && (raw[i] === ' ' || raw[i] === '\t')) i++;
-  return i;
-}
-
-function skipWsAndComments(raw: string, i: number): number {
-  while (i < raw.length) {
-    const ch = raw[i];
-    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') { i++; continue; }
-    if (ch === '#') {
-      while (i < raw.length && raw[i] !== '\n') i++;
-      continue;
-    }
-    break;
-  }
-  return i;
-}
-
-function parseDottedKey(raw: string, start: number): { segments: string[]; end: number } {
-  const segments: string[] = [];
-  let i = skipWs(raw, start);
-  for (;;) {
-    if (i >= raw.length) throw new MalformedToml('unexpected end of key');
-    const ch = raw[i];
-    if (ch === '"' || ch === "'") {
-      const str = ch === '"' ? decodeBasicString(raw, i) : decodeLiteralString(raw, i);
-      segments.push(str.value);
-      i = str.end;
-    } else {
-      let end = i;
-      while (end < raw.length && /[A-Za-z0-9_-]/.test(raw[end])) end++;
-      if (end === i) throw new MalformedToml('invalid bare key character');
-      segments.push(raw.slice(i, end));
-      i = end;
-    }
-    i = skipWs(raw, i);
-    if (raw[i] === '.') {
-      i = skipWs(raw, i + 1);
-      continue;
-    }
-    return { segments, end: i };
-  }
-}
-
-interface TomlValueNode {
-  kind: 'value';
-}
-
-interface TomlTableNode {
-  kind: 'table';
-  children: Map<string, TomlNode>;
-  /** Defined via an explicit `[a.b]` header. */
-  explicit: boolean;
-  /** Implicitly created via dotted key `a.b = ...`; cannot be reopened by `[a]`. */
-  dotted: boolean;
-}
-
-interface TomlArrayTableNode {
-  kind: 'array_of_tables';
-  items: TomlTableNode[];
-}
-
-type TomlNode = TomlValueNode | TomlTableNode | TomlArrayTableNode;
-
-function makeTomlTable(explicit: boolean, dotted: boolean): TomlTableNode {
-  return { kind: 'table', children: new Map(), explicit, dotted };
-}
-
-function insertTomlDottedValue(table: TomlTableNode, segments: string[]): void {
-  let cur = table;
-  for (let idx = 0; idx < segments.length - 1; idx++) {
-    const seg = segments[idx];
-    const existing = cur.children.get(seg);
-    if (!existing) {
-      const next = makeTomlTable(false, true);
-      cur.children.set(seg, next);
-      cur = next;
-    } else if (existing.kind === 'table') {
-      if (existing.explicit) throw new MalformedToml(`cannot reopen explicit TOML table "${seg}" via dotted key`);
-      cur = existing;
-    } else {
-      throw new MalformedToml(`cannot extend non-table TOML key "${seg}"`);
-    }
-  }
-  const leaf = segments[segments.length - 1];
-  if (cur.children.has(leaf)) {
-    throw new MalformedToml(`duplicate TOML key "${leaf}"`);
-  }
-  cur.children.set(leaf, { kind: 'value' });
-}
-
-function enterTomlHeaderTable(root: TomlTableNode, segments: string[], arrayTable: boolean): TomlTableNode {
-  let cur = root;
-  for (let idx = 0; idx < segments.length - 1; idx++) {
-    const seg = segments[idx];
-    const existing = cur.children.get(seg);
-    if (!existing) {
-      const next = makeTomlTable(false, false);
-      cur.children.set(seg, next);
-      cur = next;
-    } else if (existing.kind === 'table') {
-      // TOML v1.0.0 allows defining a new subtable (e.g. `[profiles.work.features]`)
-      // beneath an ancestor table created via dotted keys (`work.model = "gpt-5"`),
-      // while still forbidding redefining the dotted table itself at the leaf below.
-      cur = existing;
-    } else if (existing.kind === 'array_of_tables') {
-      cur = existing.items[existing.items.length - 1];
-    } else {
-      throw new MalformedToml(`cannot define TOML table under value key "${seg}"`);
-    }
-  }
-  const leaf = segments[segments.length - 1];
-  const existing = cur.children.get(leaf);
-  if (arrayTable) {
-    const item = makeTomlTable(true, false);
-    if (!existing) {
-      cur.children.set(leaf, { kind: 'array_of_tables', items: [item] });
-    } else if (existing.kind === 'array_of_tables') {
-      existing.items.push(item);
-    } else {
-      throw new MalformedToml(`duplicate TOML table "${leaf}" conflicts with existing key`);
-    }
-    return item;
-  }
-  if (!existing) {
-    const next = makeTomlTable(true, false);
-    cur.children.set(leaf, next);
-    return next;
-  }
-  if (existing.kind !== 'table' || existing.explicit || existing.dotted) {
-    throw new MalformedToml(`duplicate TOML table "${leaf}"`);
-  }
-  existing.explicit = true;
-  return existing;
-}
-
-const TOML_DEC_INT = /^[+-]?(?:0|[1-9](?:_?[0-9])*)$/;
-const TOML_HEX_INT = /^0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*$/;
-const TOML_OCT_INT = /^0o[0-7](?:_?[0-7])*$/;
-const TOML_BIN_INT = /^0b[01](?:_?[01])*$/;
-const TOML_FLOAT = /^[+-]?(?:0|[1-9](?:_?[0-9])*)(?:\.[0-9](?:_?[0-9])*(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[eE][+-]?[0-9](?:_?[0-9])*)$/;
-const TOML_SPECIAL_FLOAT = /^[+-]?(?:inf|nan)$/;
-const TOML_DATE_PART = /^(\d{4})-(\d{2})-(\d{2})$/;
-const TOML_TIME_PART = /^(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?$/;
-const TOML_DATETIME = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:([Zz])|([+-])(\d{2}):(\d{2}))?$/;
-
-function validYmd(year: number, month: number, day: number): boolean {
-  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
-  const maxDay = month === 2
-    ? ((year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28)
-    : ([4, 6, 9, 11].includes(month) ? 30 : 31);
-  return day <= maxDay;
-}
-
-function validHms(hour: number, minute: number, second: number): boolean {
-  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 && second >= 0 && second <= 60;
-}
-
-function isValidTomlScalar(token: string): boolean {
-  if (token === 'true' || token === 'false') return true;
-  if (TOML_DEC_INT.test(token) || TOML_HEX_INT.test(token) || TOML_OCT_INT.test(token) || TOML_BIN_INT.test(token)) return true;
-  if (TOML_FLOAT.test(token) || TOML_SPECIAL_FLOAT.test(token)) return true;
-  const dt = TOML_DATETIME.exec(token);
-  if (dt) {
-    if (!validYmd(Number(dt[1]), Number(dt[2]), Number(dt[3]))) return false;
-    if (!validHms(Number(dt[4]), Number(dt[5]), Number(dt[6]))) return false;
-    if (dt[8] !== undefined) {
-      const offH = Number(dt[9]);
-      const offM = Number(dt[10]);
-      if (offH > 23 || offM > 59) return false;
-    }
-    return true;
-  }
-  const d = TOML_DATE_PART.exec(token);
-  if (d) return validYmd(Number(d[1]), Number(d[2]), Number(d[3]));
-  const t = TOML_TIME_PART.exec(token);
-  if (t) return validHms(Number(t[1]), Number(t[2]), Number(t[3]));
-  return false;
-}
-
-/** The end of the multiline string whose closing quotes start at `i`; up to two quotes just before them belong to its text. */
-function closeMultilineString(raw: string, i: number, quote: '"' | "'", kind: 'basic' | 'literal'): number {
-  let end = i + 3;
-  while (raw[end] === quote) end++;
-  if (end - i > 5) throw new MalformedToml(`too many quotes closing multiline ${kind} string`);
-  return end;
-}
-
-/** The index just after the value that starts at `start`. */
-function skipTomlValue(raw: string, start: number, depth = 0): number {
-  if (depth > 32) throw new MalformedToml('TOML nesting limit exceeded');
-  let i = skipWs(raw, start);
-  if (i >= raw.length || raw[i] === '\n' || raw[i] === '\r' || raw[i] === '#') {
-    throw new MalformedToml('missing TOML value');
-  }
-  if (raw.startsWith('"""', i)) {
-    i += 3;
-    while (i < raw.length) {
-      if (raw[i] === '\\') {
-        const next = raw[i + 1];
-        if (next === undefined) throw new MalformedToml('unterminated escape in multiline basic string');
-        if (next === ' ' || next === '\t' || next === '\r' || next === '\n') {
-          let j = i + 1;
-          while (j < raw.length && (raw[j] === ' ' || raw[j] === '\t')) j++;
-          if (raw[j] === '\r' && raw[j + 1] === '\n') j += 2;
-          else if (raw[j] === '\n') j += 1;
-          else throw new MalformedToml('invalid line-ending backslash in multiline basic string');
-          while (j < raw.length && (raw[j] === ' ' || raw[j] === '\t' || raw[j] === '\r' || raw[j] === '\n')) j++;
-          i = j;
-          continue;
-        }
-        if (next in TOML_ESCAPES) { i += 2; continue; }
-        if (next === 'u' && /^[0-9A-Fa-f]{4}$/.test(raw.slice(i + 2, i + 6))) { i += 6; continue; }
-        if (next === 'U' && /^[0-9A-Fa-f]{8}$/.test(raw.slice(i + 2, i + 10))) {
-          if (parseInt(raw.slice(i + 2, i + 10), 16) > 0x10ffff) throw new MalformedToml('invalid unicode escape');
-          i += 10;
-          continue;
-        }
-        throw new MalformedToml('invalid escape in multiline basic string');
-      }
-      if (raw.startsWith('"""', i)) return closeMultilineString(raw, i, '"', 'basic');
-      i++;
-    }
-    throw new MalformedToml('unterminated multiline basic string');
-  }
-  if (raw.startsWith("'''", i)) {
-    i += 3;
-    while (i < raw.length) {
-      if (raw.startsWith("'''", i)) return closeMultilineString(raw, i, "'", 'literal');
-      i++;
-    }
-    throw new MalformedToml('unterminated multiline literal string');
-  }
-  if (raw[i] === '"') return decodeBasicString(raw, i).end;
-  if (raw[i] === "'") return decodeLiteralString(raw, i).end;
-  if (raw[i] === '[') {
-    i = skipWsAndComments(raw, i + 1);
-    while (i < raw.length && raw[i] !== ']') {
-      i = skipWsAndComments(raw, skipTomlValue(raw, i, depth + 1));
-      if (raw[i] === ',') {
-        i = skipWsAndComments(raw, i + 1);
-      } else if (raw[i] !== ']') {
-        throw new MalformedToml('expected comma or closing bracket in array');
-      }
-    }
-    if (raw[i] !== ']') throw new MalformedToml('unterminated TOML array');
-    return i + 1;
-  }
-  if (raw[i] === '{') {
-    const inlineTable = makeTomlTable(true, false);
-    i = skipWs(raw, i + 1);
-    while (i < raw.length && raw[i] !== '}') {
-      const key = parseDottedKey(raw, i);
-      insertTomlDottedValue(inlineTable, key.segments);
-      i = skipWs(raw, key.end);
-      if (raw[i] !== '=') throw new MalformedToml('expected = in inline table');
-      i = skipWs(raw, skipTomlValue(raw, i + 1, depth + 1));
-      if (raw[i] === ',') {
-        i = skipWs(raw, i + 1);
-        if (raw[i] === '}') throw new MalformedToml('trailing comma in inline table');
-      } else if (raw[i] !== '}') {
-        throw new MalformedToml('expected comma or closing brace in inline table');
-      }
-    }
-    if (raw[i] !== '}') throw new MalformedToml('unterminated inline table');
-    return i + 1;
-  }
-  // Strict scalar value (boolean, integer, float, or RFC 3339 date/time).
-  let end = i;
-  while (end < raw.length && !/[\r\n#,}\]]/.test(raw[end])) end++;
-  const token = raw.slice(i, end).replace(/[ \t]+$/, '');
-  if (!token) throw new MalformedToml('empty TOML scalar');
-  if (!isValidTomlScalar(token)) throw new MalformedToml('invalid TOML scalar value');
-  return end;
-}
-
-function requireTomlLineEnd(raw: string, i: number, after: string): void {
-  if (i < raw.length && raw[i] !== '\n' && raw[i] !== '\r' && raw[i] !== '#') {
-    throw new MalformedToml(`unexpected trailing tokens after ${after}`);
-  }
-}
-
-function readTomlRootKeys(raw: string): string[] {
-  const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-  const root = makeTomlTable(true, false);
-  let activeTable = root;
-  let i = skipWsAndComments(text, 0);
-  while (i < text.length) {
-    if (text[i] === '[') {
-      const arrayTable = text[i + 1] === '[';
-      const key = parseDottedKey(text, i + (arrayTable ? 2 : 1));
-      i = skipWs(text, key.end);
-      if (arrayTable) {
-        if (!text.startsWith(']]', i)) throw new MalformedToml('unterminated array-of-tables header');
-        i += 2;
-      } else {
-        if (text[i] !== ']') throw new MalformedToml('unterminated table header');
-        i += 1;
-      }
-      i = skipWs(text, i);
-      requireTomlLineEnd(text, i, 'table header');
-      activeTable = enterTomlHeaderTable(root, key.segments, arrayTable);
-    } else {
-      const key = parseDottedKey(text, i);
-      i = skipWs(text, key.end);
-      if (text[i] !== '=') throw new MalformedToml('expected = after TOML key');
-      i = skipTomlValue(text, i + 1);
-      insertTomlDottedValue(activeTable, key.segments);
-      i = skipWs(text, i);
-      requireTomlLineEnd(text, i, 'TOML value');
-    }
-    i = skipWsAndComments(text, i);
-  }
-  return [...root.children.keys()];
-}
-
-/** Structural TOML scanner that extracts every top-level key and table root segment, failing closed on malformed syntax, invalid scalars, or duplicate keys/tables. */
+/** Every top-level key and table name, or why the text isn't valid TOML 1.0. Anything the parser can't read is refused. */
 export function scanTomlRootKeys(raw: string): TomlScanResult {
+  // TOML has no lone carriage return, but the parser ends a line there, so a comment could hide what follows.
+  if (LONE_CARRIAGE_RETURN.test(raw)) return { ok: false, reason: 'carriage return without a line feed' };
   try {
-    return { ok: true, rootKeys: readTomlRootKeys(raw) };
+    const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+    // The line feed: without one, the parser drops what follows a date and a space at the very end.
+    const rows = parseTOML(`${text}\n`, { tomlVersion: '1.0.0' }).body[0].body;
+    if (rows.flatMap((row) => (row.type === 'TOMLTable' ? row.body : [row])).some(({ value }) => nestedTooDeep(value))) {
+      return { ok: false, reason: 'TOML nesting limit exceeded' };
+    }
+    return { ok: true, rootKeys: [...new Set(rows.map(({ key: { keys: [first] } }) => (first.type === 'TOMLBare' ? first.name : first.value)))] };
   } catch (err) {
-    if (!(err instanceof MalformedToml)) throw err;
     // telemetry-exempt: the reason is part of the start refusal
-    return { ok: false, reason: err.message };
+    return { ok: false, reason: err instanceof RangeError ? 'too long a string or too deeply nested to check' : errorText(err) };
   }
 }
 

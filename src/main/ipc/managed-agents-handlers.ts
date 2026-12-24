@@ -174,13 +174,6 @@ export function registerManagedAgentsHandlers(): void {
     (id, agent, name) => s().forkPart({ id, ...(agent && { agent }), ...(name && { name }) }));
   call(IPC.MANAGED.BACK_TO_SHARED, [stringArg(), idArg(), idArg()], (projectPath, agentId, id) => s().backToShared({ projectPath, agentId, id }));
   call(IPC.MANAGED.DELETE_PART, [idArg(), numberArg(), modeArg()], (id, expectedRevision, mode) => s().deletePart({ id, expectedRevision, mode }));
-  call(IPC.MANAGED.PERSONA_COPIES, [stringArg(), idArg()], (projectPath, agentId) => s().personaCopies(projectPath, agentId));
-  call(IPC.MANAGED.REMOVE_PERSONA_COPIES,
-    [stringArg(), idArg(), idArg(), numberArg({ integer: true, min: 1 }), numberArg({ integer: true, min: 1 })],
-    (projectPath, agentId, id, expectedRevision, expectedRemoved) => s().removePersonaCopies({ projectPath, agentId, id, expectedRevision, expectedRemoved }));
-  call(IPC.MANAGED.RESTORE_PART_REVISION,
-    [idArg(), numberArg({ integer: true, min: 1 }), numberArg({ integer: true, min: 1 })],
-    (id, revision, expectedRevision) => s().restorePartRevision({ id, revision, expectedRevision }));
   call(IPC.MANAGED.CONSUMERS, [idArg()], (id) => s().consumers(id));
   call(IPC.MANAGED.GET_SETUP, [stringArg(), idArg()], (projectPath, agentId) => s().getSetup(projectPath, agentId));
   call(IPC.MANAGED.SAVE_SETUP, [stringArg(), idArg(), setupArg()], (projectPath, agentId, setup) => s().saveSetup(projectPath, agentId, setup));

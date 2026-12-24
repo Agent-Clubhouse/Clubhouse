@@ -57,7 +57,7 @@ function emit(change: StartRequestChange): void {
 const ARG_KEYS: ReadonlyArray<keyof HelperStartArgs> = ['name', 'task', 'persona', 'cli', 'model', 'effort', 'difficulty', 'access', 'branchFrom', 'folder', 'project'];
 
 function sameArgs(a: HelperStartArgs, b: HelperStartArgs): boolean {
-  return ARG_KEYS.every((k) => (a[k] ?? null) === (b[k] ?? null));
+  return ARG_KEYS.every((k) => (a[k] ?? null) === (b[k] ?? null)) && JSON.stringify(a.scribe) === JSON.stringify(b.scribe);
 }
 
 /** Drop every expired request. */

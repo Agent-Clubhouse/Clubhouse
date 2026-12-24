@@ -3,8 +3,6 @@ import {
   ALL_PLUGIN_PERMISSIONS,
   PERMISSION_HIERARCHY,
   PERMISSION_RISK_LEVELS,
-  getParentPermission,
-  getRequiredParentPermissions,
 } from './plugin-types';
 import type { PluginPermission } from './plugin-types';
 
@@ -77,46 +75,6 @@ describe('permission hierarchy', () => {
       expect(PERMISSION_RISK_LEVELS['terminal']).toBe('elevated');
       expect(PERMISSION_RISK_LEVELS['process']).toBe('elevated');
       expect(PERMISSION_RISK_LEVELS['annex']).toBe('elevated');
-    });
-  });
-
-  describe('getParentPermission', () => {
-    it('returns parent for child permissions', () => {
-      expect(getParentPermission('files.external')).toBe('files');
-      expect(getParentPermission('files.watch')).toBe('files');
-      expect(getParentPermission('agent-config.cross-project')).toBe('agent-config');
-      expect(getParentPermission('agent-config.permissions')).toBe('agent-config');
-      expect(getParentPermission('agent-config.mcp')).toBe('agent-config');
-      expect(getParentPermission('agents.free-agent-mode')).toBe('agents');
-    });
-
-    it('returns null for root permissions', () => {
-      expect(getParentPermission('files')).toBeNull();
-      expect(getParentPermission('git')).toBeNull();
-      expect(getParentPermission('terminal')).toBeNull();
-      expect(getParentPermission('agents')).toBeNull();
-      expect(getParentPermission('agent-config')).toBeNull();
-    });
-  });
-
-  describe('getRequiredParentPermissions', () => {
-    it('returns empty array for root permissions', () => {
-      expect(getRequiredParentPermissions('files')).toEqual([]);
-      expect(getRequiredParentPermissions('agents')).toEqual([]);
-      expect(getRequiredParentPermissions('agent-config')).toEqual([]);
-    });
-
-    it('returns single parent for direct child permissions', () => {
-      expect(getRequiredParentPermissions('files.external')).toEqual(['files']);
-      expect(getRequiredParentPermissions('files.watch')).toEqual(['files']);
-      expect(getRequiredParentPermissions('agents.free-agent-mode')).toEqual(['agents']);
-      expect(getRequiredParentPermissions('agent-config.cross-project')).toEqual(['agent-config']);
-    });
-
-    it('returns all ancestors for deeply nested permissions (if any)', () => {
-      // Currently the hierarchy is only one level deep, but this tests the recursion
-      const parents = getRequiredParentPermissions('agent-config.mcp');
-      expect(parents).toEqual(['agent-config']);
     });
   });
 });

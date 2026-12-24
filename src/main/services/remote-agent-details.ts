@@ -9,13 +9,7 @@ import { REMOTE_ACTION_PAGE_SOURCE } from '../../shared/remote-action-page';
 import { readSelectedActionDetailsPageForAgent, peekActionProjectName } from './actions';
 import { actionDetailsNames } from './actions/details-names';
 import { readSelectedHelperPage } from './selected-helper-page';
-import { readSavedGroupConnectionsForDisplay } from './saved-group-connections-display';
-import { readHelperParentConnectionForDisplay } from './helper-parent-connection-display';
-import { readSavedCanvasConnectionsForDisplay } from './saved-canvas-connections-display';
-import { readSavedToolConnectionsForDisplay } from './saved-tool-connections-display';
-import { isRemoteDetailsQuery, REMOTE_CONNECTION_PAGE_SOURCES, type RemoteDetailsQuery } from '../../shared/remote-details-query';
-import { readConfiguredRegisteredConnectionsForDisplay } from './configured-registered-connections-display';
-import { projectConnectionEndpointFieldsForDisplay } from './connection-endpoint-fields-display';
+import { isRemoteDetailsQuery, type RemoteDetailsQuery } from '../../shared/remote-details-query';
 /** Read-only host projections for the selected agent's Details cards (#3733). */
 import { readHistoricalSessionCard } from './remote-session-history';
 import { card, row, section, display, selectedConnectionPageEnvelope } from './remote-details-presentation';
@@ -39,7 +33,6 @@ import { readStartRequestsForDisplay } from './helper-start-requests';
 import { getAgentConnection, getCurrentAgentConnection } from './clubhouse-mcp/bridge-server';
 import { isDispatcherIdentityAgentId } from './dispatcher/dispatcher-service';
 import { dispatcherControllerForDisplay, readDispatcherCard } from './remote-dispatcher-card';
-import { configuredDispatcherDirections } from './configured-dispatcher-directions';
 import { readMcpConfig, readLaunchWrapper, readDefaultMcps } from './agent-settings-service';
 import { getProvider } from '../orchestrators';
 import { agentDisplayState } from './agent-display-state';
@@ -47,7 +40,6 @@ import { getAgentRuntime } from './agent-runtime';
 import { helpersSummary } from '../../shared/helper-work-summary';
 import { captureReadOnlyConfigTargetWitness } from './read-only-config-target';
 import { captureDisplayProvider } from './display-provider';
-import { readAgentConnectionCacheForDisplay } from './agent-config';
 import { readSelectedOutgoingWiresForDisplay } from './selected-outgoing-wires-display';
 
 /** No caller-supplied paths, store objects, instructions, action prompts or MCP definitions leave here. */
@@ -69,6 +61,8 @@ export async function readRemoteAgentDetails(agentId: string, authorized: () => 
     if (!authorized()) return refused();
     const { agent, project } = target;
     if (!isSelectedRemoteAgentTarget(target, agentId)) return { status: 404, body: { error: 'agent_not_found' } };
+    // The saved connections don't say which wires a zone made, so that list is no longer shared.
+    if (query?.source === 'zone-records') return { status: 404, body: { error: 'connection_source_not_shared' } };
     const dispatcher = isDispatcherIdentityAgentId(agentId);
     const targetWitness = captureReadOnlyConfigTargetWitness(target);
     const helperReceipts: Array<{ current(): boolean }> = [];
@@ -99,7 +93,7 @@ export async function readRemoteAgentDetails(agentId: string, authorized: () => 
     const byId = Object.fromEntries(cards.map((c) => [c.id, c])) as Record<RemoteDetailsCardId, RemoteDetailsCard>;
     if (dispatcher) for (const id of ['dispatcher', 'orchestrate', 'skills-mcp', 'session', 'canvases', 'changes'] as const) byId[id].state = 'not-applicable';
     if (agent.parentAgentId) byId.dispatcher.state = 'not-applicable';
-    const result: RemoteAgentDetails = { version: 1, connectionPages: 1, connectionPageEnvelope: 1, connectionPageSources: REMOTE_CONNECTION_PAGE_SOURCES.filter((source) => source === 'helper-parent' ? !!agent.parentAgentId && !dispatcher : source === 'dispatcher-auto' ? dispatcher : source === 'manual-dispatcher' ? !dispatcher && !agent.parentAgentId : source === 'helpers' ? !dispatcher : true), readOnly: true, agentId, readAt: Date.now(), providerId, providerLabel: providerLabel(providerId), running, status: lifecycle.status, spawnedAt: lifecycle.spawnedAt ?? null, sessionId, nativeSessionId, settings: null, cards };
+    const result: RemoteAgentDetails = { version: 1, connectionPages: 1, connectionPageEnvelope: 1, connectionPageSources: ['outgoing', 'incoming'], readOnly: true, agentId, readAt: Date.now(), providerId, providerLabel: providerLabel(providerId), running, status: lifecycle.status, spawnedAt: lifecycle.spawnedAt ?? null, sessionId, nativeSessionId, settings: null, cards };
     result.inventoryPages = 1; result.inventorySources = [REMOTE_ACTION_PAGE_SOURCE, ...(!dispatcher ? [REMOTE_CANVAS_MEMBERSHIP_SOURCE] : []), ...(!dispatcher && agent.managed?.version === 1 ? REMOTE_MANAGED_INVENTORY_SOURCES : [])];
     if (query?.card === 'skills-mcp' || query?.card === 'actions' || query?.card === 'canvases') {
       // The board is never advertised (older clients reject unknown sources); it rides on the membership source.
@@ -207,44 +201,13 @@ export async function readRemoteAgentDetails(agentId: string, authorized: () => 
       if (!running && enabled) c.notes.push('The helper tools appear the next time this agent starts.');
     });
     await read('dispatcher', (c) => readDispatcherCard(c, target, readPolicy().fields.connectToDispatcher, { receipts: dispatcherReceipts, authorized, controller }));
-    const argumentsQuery = query;
     await read('connections', async (c) => {
-      const query = argumentsQuery?.card === 'connections' ? argumentsQuery : undefined;
-      const page = { authorized, receipts: connectionReceipts, projectOffset: query?.projectOffset, offset: query?.offset };
-      const selectedFor = (chosen: AgentConfigTarget) => {
-        const receipt = captureReadOnlyConfigTargetWitness(chosen); connectionReceipts.push(receipt);
-        return { agentId: chosen.agent.id, projectId: chosen.project.id, projectPath: chosen.project.path, receipt };
-      };
-      const groupsFor = (chosen: AgentConfigTarget) => {
-        if (query?.source !== 'group-records') return undefined;
-        const fields = projectConnectionEndpointFieldsForDisplay(chosen.agent.id, chosen.agent); if (fields.state !== 'ok') return undefined;
-        return readSavedGroupConnectionsForDisplay({ ...selectedFor(chosen), fields: fields.value }, page);
-      };
-      const canvasFor = (chosen: AgentConfigTarget) => {
-        if (query?.source !== 'canvas-records' && query?.source !== 'zone-records') return undefined;
-        return readSavedCanvasConnectionsForDisplay(selectedFor(chosen), query.source === 'canvas-records' ? 'canvas' : 'zone', page);
-      };
-      const toolsFor = (chosen: AgentConfigTarget) => query?.source === 'tool-records' ? readSavedToolConnectionsForDisplay(selectedFor(chosen), page) : undefined;
-      const registeredFor = (chosen: AgentConfigTarget): ReturnType<typeof readConfiguredRegisteredConnectionsForDisplay> | undefined => {
-        if (query?.source !== 'helpers' && query?.source !== 'dispatcher-auto' && query?.source !== 'helper-parent') return undefined;
-        const fields = projectConnectionEndpointFieldsForDisplay(chosen.agent.id, chosen.agent);
-        if (fields.state !== 'ok' || (query.source === 'dispatcher-auto') !== dispatcher) return undefined;
-        const selected = { ...selectedFor(chosen), fields: fields.value };
-        if (query.source === 'helper-parent') return readHelperParentConnectionForDisplay({ ...selected, parentAgentId: chosen.agent.parentAgentId, parentProjectPath: chosen.agent.parentProjectPath }, page);
-        return readConfiguredRegisteredConnectionsForDisplay(selected,
-          query.source === 'helpers' ? 'helper-children' : 'dispatcher-auto', { authorized, receipts: connectionReceipts, projectOffset: query.projectOffset, matchOffset: query.offset, readLoadedCache: readAgentConnectionCacheForDisplay });
-      };
-      if (!dispatcher) {
-        const connect = readPolicy().fields.connectToDispatcher;
-        const canonical = connect.state === 'ok' && connect.value ? await controller() : undefined;
-        if (!authorized()) return;
-        const automatic = configuredDispatcherDirections({ id: agentId, name: agent.name }, connect, canonical && { id: canonical.agent.id, name: canonical.agent.name });
-        return readConnectionCard(c, agentId, { receipts: connectionReceipts, authorized, page: query, registered: registeredFor(target), tools: toolsFor(target), canvas: canvasFor(target), groups: groupsFor(target), name: agent.name, projectPath: project.path, connectToDispatcher: connect, automatic, automaticControllerProjectPath: canonical?.project.path, endpoint: !agent.parentAgentId ? { target: targetWitness, readCache: readAgentConnectionCacheForDisplay } : undefined, family: { parentId: agent.parentAgentId, helperIds: connectionHelpers } });
-      }
+      const cardOptions = { authorized, page: query?.card === 'connections' ? query : undefined };
+      if (!dispatcher) return readConnectionCard(c, agentId, { ...cardOptions, family: { parentId: agent.parentAgentId, helperIds: connectionHelpers } });
       const canonical = await controller();
       if (!authorized()) return;
       if (!canonical) { c.state = 'error'; c.summary = 'Connection identity unavailable'; c.notes.push('The host Dispatcher’s canonical connection identity is unavailable. Connections cannot be verified until its host identity is available.'); return; }
-      return readConnectionCard(c, canonical.agent.id, { receipts: connectionReceipts, authorized, page: query, registered: registeredFor(canonical), tools: toolsFor(canonical), canvas: canvasFor(canonical), groups: groupsFor(canonical), dispatcher: true, name: canonical.agent.name, projectPath: canonical.project.path });
+      return readConnectionCard(c, canonical.agent.id, cardOptions);
     });
     await read('actions', (c) => readActionCard(c, agentId, project.id, dispatcher, { agentName: agent.name, projectName: project.displayName || project.name }));
     await read('skills-mcp', async (c) => {

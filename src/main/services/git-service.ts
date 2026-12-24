@@ -254,17 +254,11 @@ async function classifyStatusSessionConfigRow(
   }
 
   const headRaw = await readSessionConfigTreeBlob(topRoot, 'HEAD', origRel ?? rel);
-  let hasRealChange = false;
-
-  if (x !== ' ' && x !== '?') {
-    const indexRaw = await readSessionConfigIndexBlob(topRoot, rel);
-    if (reconcileSessionConfigDiffOrThrow(rel, headRaw, indexRaw).changed) hasRealChange = true;
-  }
-  if (y !== ' ') {
-    const workingRaw = await readSessionConfigWorkingBlob(topRoot, rel);
-    if (reconcileSessionConfigDiffOrThrow(rel, headRaw, workingRaw).changed) hasRealChange = true;
-  }
-  return hasRealChange;
+  const differs = (raw: Buffer | null) => reconcileSessionConfigDiffOrThrow(rel, headRaw, raw).changed;
+  // Both sides are read even when the first differs: either may refuse.
+  const staged = x !== ' ' && x !== '?' && differs(await readSessionConfigIndexBlob(topRoot, rel));
+  const edited = y !== ' ' && differs(await readSessionConfigWorkingBlob(topRoot, rel));
+  return staged || edited;
 }
 
 function gitExec(
@@ -378,15 +372,14 @@ function opRun(op: GitOp, args: string[], cwd: string): Promise<GitOpResult> {
   return gitOp(op, () => runResultDetailed(args, cwd, undefined, op));
 }
 
-const noRemote = (): Attempt<GitOpResult> => ({
-  value: { ok: false, message: 'No remote configured' },
-  failure: { errorType: 'no_remote', timedOut: false },
+/** An operation that failed without a git command failing. */
+const refused = (message: string, errorType: GitFailure['errorType'] = 'validation'): Attempt<GitOpResult> => ({
+  value: { ok: false, message },
+  failure: { errorType, timedOut: false },
 });
-
-const unknownBranch = (): Attempt<GitOpResult> => ({
-  value: { ok: false, message: 'Could not determine the current branch. Refresh git status and try again.' },
-  failure: { errorType: 'validation', timedOut: false },
-});
+const noRemote = () => refused('No remote configured', 'no_remote');
+const unknownBranch = () => refused('Could not determine the current branch. Refresh git status and try again.');
+const detachedHead = (verb: string) => refused(`HEAD is detached. Check out a branch to ${verb} it.`);
 
 /**
  * Check whether a directory is inside a git work tree.
@@ -605,19 +598,12 @@ export async function checkout(dirPath: string, branchName: string): Promise<Git
 
 // Stage, unstage and discard take a file's name as a literal pathspec: a name
 // with `*`, `?`, `[` or a leading `:` means that one file, never a pattern or magic.
-export async function stage(dirPath: string, filePath: string): Promise<GitOpResult> {
-  return gitOp('stage', () => {
-    validateFilePath(filePath);
-    return runResultDetailed(['add', '--', filePath], dirPath, undefined, 'stage', false, undefined, true);
-  });
-}
-
-export async function unstage(dirPath: string, filePath: string): Promise<GitOpResult> {
-  return gitOp('unstage', () => {
-    validateFilePath(filePath);
-    return runResultDetailed(['reset', 'HEAD', '--', filePath], dirPath, undefined, 'unstage', false, undefined, true);
-  });
-}
+const fileOp = (op: GitOp, ...command: string[]) => (dirPath: string, filePath: string): Promise<GitOpResult> => gitOp(op, () => {
+  validateFilePath(filePath);
+  return runResultDetailed([...command, '--', filePath], dirPath, undefined, op, false, undefined, true);
+});
+export const stage = fileOp('stage', 'add');
+export const unstage = fileOp('unstage', 'reset', 'HEAD');
 
 export async function commit(dirPath: string, message: string): Promise<GitOpResult> {
   return opRun('commit', ['commit', '-m', message], dirPath);
@@ -628,11 +614,6 @@ export async function commit(dirPath: string, message: string): Promise<GitOpRes
  * (#4459). A slow link or a large branch takes longer than a local command.
  */
 const NETWORK_OP_TIMEOUT_MS = 10 * 60_000;
-
-const detachedHead = (verb: string): Attempt<GitOpResult> => ({
-  value: { ok: false, message: `HEAD is detached. Check out a branch to ${verb} it.` },
-  failure: { errorType: 'validation', timedOut: false },
-});
 
 /** Push or pull the branch with its upstream remote, else origin, else the only remote (#4459). */
 function transfer(dirPath: string, op: 'push' | 'pull', verb: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
@@ -815,13 +796,11 @@ async function readFileDiff(
   return { original, modified };
 }
 
-export async function stageAll(dirPath: string): Promise<GitOpResult> {
-  return opRun('stage_all', ['add', '-A'], dirPath);
-}
-
-export async function unstageAll(dirPath: string): Promise<GitOpResult> {
-  return opRun('unstage_all', ['reset', 'HEAD'], dirPath);
-}
+const plainOp = (op: GitOp, ...args: string[]) => (dirPath: string): Promise<GitOpResult> => opRun(op, args, dirPath);
+export const stageAll = plainOp('stage_all', 'add', '-A');
+export const unstageAll = plainOp('unstage_all', 'reset', 'HEAD');
+export const stash = plainOp('stash', 'stash');
+export const stashPop = plainOp('stash_pop', 'stash', 'pop');
 
 export async function discardFile(dirPath: string, filePath: string, isUntracked: boolean): Promise<GitOpResult> {
   return gitOp('discard', async () => {
@@ -834,21 +813,13 @@ export async function discardFile(dirPath: string, filePath: string, isUntracked
         return { value: { ok: true, message: 'Deleted untracked file' } };
       } catch (err: any) {
         // A filesystem error, not a git exit; the span still records the failure.
-        return { value: { ok: false, message: err?.message || 'Failed to delete file' }, failure: { errorType: 'nonzero_exit', timedOut: false } };
+        return refused(err?.message || 'Failed to delete file', 'nonzero_exit');
       } finally {
         invalidateGitQueryCache();
       }
     }
     return runResultDetailed(['restore', '--', filePath], dirPath, undefined, 'discard', false, undefined, true);
   });
-}
-
-export async function stash(dirPath: string): Promise<GitOpResult> {
-  return opRun('stash', ['stash'], dirPath);
-}
-
-export async function stashPop(dirPath: string): Promise<GitOpResult> {
-  return opRun('stash_pop', ['stash', 'pop'], dirPath);
 }
 
 /** Validate that a string looks like a hex commit hash (short or full). */
@@ -1003,16 +974,8 @@ async function readWorktrees(dirPath: string): Promise<GitWorktreeEntry[]> {
       current.branch = ref.replace('refs/heads/', '');
     } else if (line === '') {
       // Empty line terminates a worktree block
-      if (current.path) {
-        const wtPath = current.path;
-        const segments = wtPath.replace(/\/+$/, '').split('/');
-        entries.push({
-          path: wtPath,
-          label: segments[segments.length - 1] || wtPath,
-          branch: current.branch || '',
-          isBare: current.isBare || false,
-        });
-      }
+      const { path: wtPath, branch = '', isBare = false } = current;
+      if (wtPath) entries.push({ path: wtPath, label: wtPath.replace(/\/+$/, '').split('/').pop() || wtPath, branch, isBare });
       current = {};
     }
   }
@@ -1456,9 +1419,7 @@ export async function openPullRequest(dirPath: string, url: string, open: (url: 
     const remoteUrl = remote ? await tryGitExec(['remote', 'get-url', '--', remote], dirPath, 'open_pr') : null;
     const repo = remoteUrl ? githubRepoOf(remoteUrl) : null;
     const href = repo ? pullRequestHref(url, repo) : null;
-    if (!href) {
-      return { value: { ok: false, message: 'That page isn\u2019t this repository\u2019s pull request on GitHub.' }, failure: { errorType: 'validation', timedOut: false } };
-    }
+    if (!href) return refused('That page isn\u2019t this repository\u2019s pull request on GitHub.');
     // The parsed, normalized URL, never the raw string that was checked.
     await beforeEffect?.();
     await open(href);

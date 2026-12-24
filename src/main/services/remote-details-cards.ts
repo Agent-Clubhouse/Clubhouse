@@ -1,11 +1,10 @@
 import { actionDetailsNames } from './actions/details-names';
 import type { RemoteDetailsCard } from '../../shared/remote-agent-details';
-import { readPassiveConnectionCard, type ConnectionCardReadOptions } from './remote-connection-card';
 import { readActionDetailsForAgent, peekActionProjectName } from './actions';
 import { getAgentCanvasMemberships } from './canvas-store-reader';
 import { row } from './remote-details-presentation';
 
-export const readConnectionCard = (c: RemoteDetailsCard, wiresId: string, options: ConnectionCardReadOptions) => readPassiveConnectionCard(c, wiresId, options);
+export { readConnectionCard } from './remote-connection-card';
 
 export function readActionCard(c: RemoteDetailsCard, agentId: string, projectId: string, dispatcher = false, selectedNames?: { agentName?: string; projectName?: string }) {
   const resolver = actionDetailsNames(peekActionProjectName, { agentId, projectId, ...selectedNames });

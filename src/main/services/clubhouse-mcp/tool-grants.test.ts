@@ -152,6 +152,7 @@ describe('tool grant declarations (#2967)', () => {
       "action_history: action.read on app
       add_group_project_member: group_project.admin on group_project_arg
       add_project: project.add on project_arg
+      add_scribe_note: agent.observe on app
       add_to_group_project: connection.manage on agent_arg
       agent change_provider: agent.configure on bound
       agent check_connectivity: agent.read on bound
@@ -211,7 +212,7 @@ describe('tool grant declarations (#2967)', () => {
       dismiss_group_project_refusals: group_project.admin on group_project_arg
       dispose_helper: agent.dispose on my_helpers
       exclude_group_project_member: group_project.admin on group_project_arg
-      extend_scribe: agent.observe on app; agent.create on my_helpers
+      extend_scribe: agent.observe on app
       fetch_annex_peer_report: annex.read on app
       fork_agent_part: library.write on library; agent.grant on agent_arg if agent
       get_agent_activation: agent.read on agent_arg
@@ -314,16 +315,6 @@ describe('tool grant declarations (#2967)', () => {
       restart_agent: agent.restart on agent_arg; agent.sleep on agent_arg if now is true
       run_action: action.run on action_arg; group_project.admin on action_group_project
       save_agent_template: template.write on library
-      scribe_calibration_summary: agent.observe on app
-      scribe_emit_finding: agent.observe on app
-      scribe_list_findings: agent.observe on app
-      scribe_read_episodes: agent.observe on app
-      scribe_read_raw: agent.observe on app
-      scribe_record_episode: agent.observe on app
-      scribe_run_shadow: agent.observe on app; agent.create on my_helpers
-      scribe_run_synthesis: agent.observe on app; agent.create on my_helpers
-      scribe_search: agent.observe on app
-      scribe_update_finding: agent.observe on app
       search_memory: agent.read on self
       send_file_to_computer: handoff.send_file on app
       send_file_to_remote_dispatcher: agent.message on remote_dispatcher
@@ -345,7 +336,7 @@ describe('tool grant declarations (#2967)', () => {
       sleep_remote_agent: (called_tool)
       start_adding_device: device.manage on app
       start_helper: agent.create on project_arg; agent.grant on project_arg if template or addParts or removeParts or access
-      start_scribe: agent.observe on app; agent.create on my_helpers
+      start_scribe: agent.observe on app; agent.read on agent_arg if agents or remoteAgents; project.read on project_arg if projects; connection.manage on agent_arg if remoteAgents; agent.create on my_helpers
       start_work: agent.message on self
       stop_scribe: agent.observe on app
       subscribe: action.write on app; agent.watch on app if any-agent source
@@ -361,12 +352,11 @@ describe('tool grant declarations (#2967)', () => {
       update_group_project: group_project.admin on group_project_arg
       update_my_card: agent.display on self
       update_project: project.display on project_arg
-      update_scribe: agent.observe on app; agent.create on my_helpers
+      update_scribe: agent.observe on app; agent.read on agent_arg if agents or remoteAgents; project.read on project_arg if projects; connection.manage on agent_arg if remoteAgents
       update_telemetry_export: settings.app.write on app
       update_voice_settings: settings.app.write on app
       verify_mcp_install: agent.read, agent.configure on agent_arg
       voice_call_context: agent.message on self
-      voice_offer_floor: agent.message on self
       wake_helper: agent.wake on my_helpers; agent.message on my_helpers if message
       write_helper_closeout: agent.read on agent_arg
       write_memory: memory.write on self

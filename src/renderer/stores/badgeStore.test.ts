@@ -13,7 +13,6 @@ function reset() {
     enabled: true,
     pluginBadges: true,
     projectRailBadges: true,
-    projectOverrides: {},
   });
 }
 

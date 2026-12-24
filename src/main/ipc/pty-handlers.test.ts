@@ -158,7 +158,7 @@ describe('pty-handlers', () => {
   });
 
   it('refuses non-host senders on ipcMain.on channels without throwing and logs meta.channel', () => {
-    const subframe = createMockHostEvent({ subframeUrl: 'clubhouse-plugin-sandbox://probe-plugin-a/runtime.html' });
+    const subframe = createMockHostEvent({ subframeUrl: 'https://frame.example/page.html' });
     const webview = createMockHostEvent({ type: 'webview', url: 'https://example.com/' });
     const destroyed = createMockHostEvent({ destroyed: true });
     const nullFrame = createMockHostEvent({ nullSenderFrame: true });

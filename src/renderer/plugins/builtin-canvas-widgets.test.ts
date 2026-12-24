@@ -421,14 +421,6 @@ describe('pre-registered widgets without activation do not crash renderer', () =
       expect(screen.getByText(/Ghost Widget is not available/)).toBeInTheDocument();
     });
   });
-
-  it('group-project manifest declares requiresMcp: true', () => {
-    const allPlugins = getBuiltinPlugins();
-    const groupProject = allPlugins.find((p) => p.manifest.id === 'group-project');
-    expect(groupProject).toBeDefined();
-    expect(groupProject!.manifest.requiresMcp).toBe(true);
-  });
-
 });
 
 // ── Enabling canvas cascades to its sub-plugins ─────────────────────────

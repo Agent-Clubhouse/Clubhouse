@@ -17,7 +17,7 @@ export interface AuthenticatedAnnexOrigin {
   agentName: string;
 }
 
-export type AnnexDeliveryState = 'queued' | 'sending' | 'retry_later' | 'delivered' | 'refused' | 'expired' | 'indeterminate';
+type AnnexDeliveryState = 'queued' | 'sending' | 'retry_later' | 'delivered' | 'refused' | 'expired' | 'indeterminate';
 
 export interface AnnexDeliveryReceipt {
   callId: string;

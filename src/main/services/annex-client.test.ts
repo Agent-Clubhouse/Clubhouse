@@ -1,4 +1,3 @@
-import { ScribeRemoteObserver, DEFAULT_REMOTE_POLL_INTERVAL_MS, type RemoteObservedEvent, type RemoteObserveReadResult } from './scribe/remote-observer';
 import { subscribe as subscribeRemoteAgentEvents, type RemoteAgentFeedEvent } from './remote-agent-event-feed';
 import { canonicalHash } from './asset-catalog/canonical-hash';
 import { createHash } from 'node:crypto';
@@ -598,23 +597,6 @@ describe('annex-client', () => {
         if (route === '/api/v1/projects/p1/mcp-catalog') return { ok: true, count: 1 };
         if (route === '/api/v1/projects/p1/default-mcps') return { ok: true, mcpIds: ['ado'] };
         if (route === '/api/v1/projects/p1/reset') return { ok: true };
-        if (route === '/api/v1/projects/imports/retire-review') {
-          return {
-            ok: true,
-            value: {
-              id: 'rev-1', importId: 'imp-1', agentId: 'dispatcher', destination: '/projects/repo',
-              outcome: { phase: 'failed', failedAt: 'initializing', reason: 'history_unavailable' },
-            },
-          };
-        }
-        if (route === '/api/v1/projects/imports/retire') {
-          return {
-            ok: true,
-            value: {
-              id: 'imp-1', plan: { destination: '/projects/repo' }, phase: 'failed', recovery: 'Retired.',
-            },
-          };
-        }
         return {};
       }, async (asked) => {
         await expect(annexClient.requestProjectWriteLaunchWrapper(fingerprint, 'p1', {
@@ -623,14 +605,11 @@ describe('annex-client', () => {
         await expect(annexClient.requestProjectWriteMcpCatalog(fingerprint, 'p1', [{ id: 'ado', name: 'ADO', description: 'Boards' }])).resolves.toEqual({ count: 1 });
         await expect(annexClient.requestProjectWriteDefaultMcps(fingerprint, 'p1', ['ado'])).resolves.toEqual(['ado']);
         await expect(annexClient.requestProjectReset(fingerprint, 'p1', 'Project One')).resolves.toBe(true);
-        await expect(annexClient.requestProjectImportRetireReview(fingerprint, 'dispatcher', 'imp-1', '/projects/repo')).resolves.toMatchObject({ ok: true, value: { id: 'rev-1' } });
-        await expect(annexClient.requestProjectImportRetire(fingerprint, 'rev-1')).resolves.toMatchObject({ ok: true, value: { id: 'imp-1' } });
 
         // Client-side validation rejects malformed inputs before dialling.
         await expect(annexClient.requestProjectWriteLaunchWrapper(fingerprint, '../bad', null)).rejects.toThrow(/invalid/i);
         await expect(annexClient.requestProjectReset(fingerprint, 'p1', '')).rejects.toThrow(/invalid project reset confirmation/i);
-        await expect(annexClient.requestProjectImportRetire(fingerprint, '')).rejects.toThrow(/invalid import retirement confirmation/i);
-        expect(asked).toHaveLength(6);
+        expect(asked).toHaveLength(4);
       });
 
       // Rejects malformed responses and any response echoing an `env` field.
@@ -641,8 +620,6 @@ describe('annex-client', () => {
         await expect(annexClient.requestProjectWriteMcpCatalog(fingerprint, 'p1', [])).rejects.toThrow(/invalid project write-mcp-catalog/i);
         await expect(annexClient.requestProjectWriteDefaultMcps(fingerprint, 'p1', [])).rejects.toThrow(/invalid project write-default-mcps/i);
         await expect(annexClient.requestProjectReset(fingerprint, 'p1', 'Alpha')).rejects.toThrow(/invalid project reset/i);
-        await expect(annexClient.requestProjectImportRetireReview(fingerprint, 'dispatcher', 'imp-1', '/p')).rejects.toThrow(/invalid project import-retire-review/i);
-        await expect(annexClient.requestProjectImportRetire(fingerprint, 'rev-1')).rejects.toThrow(/invalid project import-retire/i);
       });
     });
 
@@ -2197,43 +2174,6 @@ describe('annex-client', () => {
       subscriptions[1].handlers.onFrame(snapshot(1));
       subscriptions[0].handlers.onFrame(snapshot(100));
       expect(annexClient.getSatellite(fingerprint)?.snapshot?.lastSeq).toBe(1);
-    });
-
-    it.each(['end', 'authorization'] as const)('re-baselines Scribe after reverse %s retirement and an offline lifecycle change', async reason => {
-      vi.useFakeTimers();
-      const events: RemoteObservedEvent[] = [];
-      const read = vi.fn(async (): Promise<RemoteObserveReadResult> => ({ ok: false, reason: 'unexpected_poll' }));
-      const observer = new ScribeRemoteObserver({ now: () => 1, localMachineId: () => 'local',
-        onRemoteAgentEvent: subscribeRemoteAgentEvents, onSatelliteSnapshot: annexClient.onSatelliteSnapshot,
-        getSatellite: annexClient.getSatellite, getSatellites: annexClient.getSatellites,
-        readRemoteStatus: read, inspectRemoteHelper: read,
-      }, event => { events.push(event); });
-      const snapshot = (lastSeq: number, running: boolean): Record<string, unknown> => ({ type: 'snapshot', payload: {
-        protocolVersion: 2, lastSeq, projects: [], quickAgents: {}, agents: { project: [{ id: 'durable', status: running ? 'running' : 'sleeping' }] },
-        agentObservation: { version: 1, lastSeq, states: { durable: {
-          running, runtime: running ? 'chat' : null, turnState: 'idle', pendingQuestions: [], pendingPermissions: [],
-        } } },
-      } });
-      try {
-        subscriptionCapable = true; devicesChanged();
-        subscriptions[0].handlers.onFrame(snapshot(50, false));
-        observer.syncTargets([{ id: 's', kind: 'scribe', targets: [{ kind: 'machine', machineId: fingerprint }] }]);
-        expect(events).toEqual([]);
-        if (reason === 'end') subscriptions[0].handlers.onEnd('closed');
-        else { accepted = false; devicesChanged(); }
-        expect(annexClient.getSatellite(fingerprint)?.snapshotReceipt).toBeUndefined();
-        await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS);
-        accepted = true; epoch++; devicesChanged();
-        expect(subscriptions).toHaveLength(2);
-        subscriptions[1].handlers.onFrame(snapshot(1, true)); // The agent woke while this stream was offline.
-        await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS * 2);
-        expect(events).toEqual([]); // Fresh baseline, without a synthetic awake/asleep/create/delete.
-        subscriptions[1].handlers.onFrame({ type: 'agent:observation', seq: 2, payload: { agentId: 'durable', state: {
-          running: true, runtime: 'chat', turnState: 'running', pendingQuestions: [], pendingPermissions: [],
-        } } });
-        expect(events.map(event => event.type)).toEqual(['turn.started']);
-        expect(read).not.toHaveBeenCalled();
-      } finally { observer.reset(); vi.useRealTimers(); }
     });
 
     it.each(['stop', 'disconnect', 'forget', 'pin', 'link'] as const)('retires the owned stream before late frames after %s', (reason) => {
@@ -5314,7 +5254,7 @@ describe('annex-client', () => {
           observe(7, 'idle');
           expect(current().snapshot?.agentObservation?.lastSeq).toBe(8);
           expect(current().snapshot?.agentObservation?.states.durable).toEqual(state);
-          expect(delivered()).toHaveLength(1); // No unsequenced or stale state reaches Scribe.
+          expect(delivered()).toHaveLength(1); // No unsequenced or stale state is delivered.
           send(0, 'snapshot', { ...payload(3), agents: { project: [{ id: 'durable', status: 'sleeping' }] } });
           expect(current().snapshot?.lastSeq).toBe(8);
           expect(current().snapshot?.agents.project).toEqual([{ id: 'durable', status: 'running' }]);
@@ -6031,7 +5971,7 @@ describe('annex-client', () => {
       // Requests start only in the transport module (#4406; the lint rule bans http(s).get/request here):
       // no file that asks another computer imports http or https except for types, or turns the certificate check off.
       const askers = fs.readdirSync(__dirname).filter((f) => /^annex-(client.*|.+-client|(host|parity)-call)\.ts$/.test(f) && !/\.(test|qa)\.ts$/.test(f));
-      expect(askers).toEqual(expect.arrayContaining(['annex-client.ts', 'annex-group-parity-client.ts', 'annex-host-call.ts', 'annex-parity-call.ts']));
+      expect(askers).toEqual(expect.arrayContaining(['annex-client.ts', 'annex-host-call.ts', 'annex-parity-call.ts']));
       for (const name of askers) {
         const text = fs.readFileSync(path.join(__dirname, name), 'utf8');
         expect(text, name).not.toMatch(/^import (?!type )[^;]*from ['"](node:)?https?['"]/m);
@@ -7097,97 +7037,6 @@ describe('annex-client', () => {
         answers.push({ status: 200, body: { version: 1, state: 'unavailable', reason: 'changed' }, hold: callback => { finish = callback; } });
         const pending = annexClient.requestManagedLibrary(FP, { kind: 'block' }, doc.scope), rejected = expect(pending).rejects.toThrow();
         await vi.waitFor(() => expect(finish).toBeTypeOf('function')); if (kind === 'window') doc.controller.abort(); else annexClient.disconnect(FP); finish(); await rejected;
-      });
-    });
-
-    describe('group-project membership writes and create-on-host parity (#4677)', () => {
-      const REMOTE_FP = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
-      const validMembership = {
-        membership: {
-          groupProjectId: 'gp_1',
-          managed: true,
-          autoJoin: false,
-          includeLinkedComputers: false,
-          members: [{ agentId: 'a1', name: 'Lead', kind: 'durable', via: 'explicit' }],
-          excluded: [],
-        },
-      };
-      const validHosts = {
-        hosts: [
-          { machine: null, name: 'This computer', state: 'online' },
-          { machine: REMOTE_FP, name: 'Studio', state: 'online' },
-        ],
-      };
-      const validOutcome = {
-        outcome: {
-          requestId: 'rc_1',
-          host: REMOTE_FP,
-          hostName: 'Studio',
-          status: 'created',
-          groupProjectId: 'gp_remote',
-          project: null,
-        },
-      };
-
-      it('routes all 6 group-project parity endpoints with pre-dial validation and omits undefined fields', async () => {
-        answers.push(
-          { status: 200, body: validMembership },
-          { status: 200, body: validMembership },
-          { status: 200, body: validMembership },
-          { status: 200, body: validMembership },
-          { status: 200, body: validHosts },
-          { status: 200, body: validOutcome },
-          { status: 200, body: validOutcome },
-        );
-
-        expect(await annexClient.requestGroupParityAddMember(FP, 'gp_1', `a1@${REMOTE_FP}`)).toEqual(validMembership);
-        expect(await annexClient.requestGroupParityExcludeMember(FP, 'gp_1', 'a1')).toEqual(validMembership);
-        expect(await annexClient.requestGroupParityConfirmUnlinkedMembers(FP, 'gp_1', [`a1@${REMOTE_FP}`])).toEqual(validMembership);
-        expect(await annexClient.requestGroupParitySetAutomaticMembership(FP, 'gp_1', { autoJoin: false, includeLinkedComputers: true })).toEqual(validMembership);
-        expect(await annexClient.requestGroupParityCreateHosts(FP)).toEqual(validHosts);
-        expect(await annexClient.requestGroupParityCreateOnHost(FP, REMOTE_FP, 'Squad', { scope: { level: 'app', reach: 'network' } })).toEqual(validOutcome);
-        expect(await annexClient.requestGroupParityCreateOnHost(FP, REMOTE_FP, 'Squad', undefined, 'rc_1')).toEqual(validOutcome);
-
-        expect(requests.map((r) => [r.method, new URL(r.url).pathname])).toEqual([
-          ['POST', '/api/v1/group-projects/gp_1/members/add'],
-          ['POST', '/api/v1/group-projects/gp_1/members/exclude'],
-          ['POST', '/api/v1/group-projects/gp_1/members/confirm-unlinked'],
-          ['POST', '/api/v1/group-projects/gp_1/automatic-membership'],
-          ['GET', '/api/v1/group-projects/create-hosts'],
-          ['POST', '/api/v1/group-projects/create-on-host'],
-          ['POST', '/api/v1/group-projects/create-on-host'],
-        ]);
-        expect(requests[5].body).toEqual({ host: REMOTE_FP, name: 'Squad', options: { scope: { level: 'app', reach: 'network' } } });
-        expect(requests[6].body).toEqual({ host: REMOTE_FP, name: 'Squad', retryOf: 'rc_1' });
-
-        // Pre-dial rejections do not send any HTTP request.
-        await expect(annexClient.requestGroupParityAddMember(FP, '../bad', 'a1')).rejects.toThrow('Invalid groupProjectId');
-        await expect(annexClient.requestGroupParityAddMember(FP, 'gp_1', '../escape')).rejects.toThrow('Invalid agentId');
-        await expect(annexClient.requestGroupParityExcludeMember(FP, 'gp_1', 'a1@not-a-fp')).rejects.toThrow('Invalid agentId');
-        await expect(annexClient.requestGroupParityConfirmUnlinkedMembers(FP, 'gp_1', ['../bad'])).rejects.toThrow('Invalid confirmLeaving');
-        await expect(annexClient.requestGroupParitySetAutomaticMembership(FP, 'gp_1', { autoJoin: true, includeLinkedComputers: false, extra: 1 } as never)).rejects.toThrow('Invalid automatic membership options');
-        await expect(annexClient.requestGroupParityCreateOnHost(FP, 'bad-host', 'Squad', { scope: { level: 'app', reach: 'network' } })).rejects.toThrow('Invalid host');
-        await expect(annexClient.requestGroupParityCreateOnHost(FP, REMOTE_FP, 'Bad\u202EName', { scope: { level: 'app', reach: 'network' } })).rejects.toThrow('Invalid group project name');
-        await expect(annexClient.requestGroupParityCreateOnHost(FP, REMOTE_FP, 'Squad', { scope: { level: 'app', reach: 'local' } })).rejects.toThrow('Invalid network scope');
-        expect(requests).toHaveLength(7);
-      });
-
-      it('rejects malformed server reply shapes on all 6 group-project parity endpoints', async () => {
-        answers.push(
-          { status: 200, body: { membership: { groupProjectId: 'gp_1', managed: 'yes' } } },
-          { status: 200, body: { membership: null } },
-          { status: 200, body: { bogus: true } },
-          { status: 200, body: { membership: { groupProjectId: 'gp_1', managed: true, autoJoin: true, members: 'bad', excluded: [] } } },
-          { status: 200, body: { hosts: [{ machine: null, name: 'This computer', state: 'bogus' }] } },
-          { status: 200, body: { outcome: { requestId: 'rc_1', host: REMOTE_FP, hostName: 'Studio', status: 'created', groupProjectId: 123, project: null } } },
-        );
-
-        await expect(annexClient.requestGroupParityAddMember(FP, 'gp_1', 'a1')).rejects.toThrow('Invalid group-project add-member response');
-        await expect(annexClient.requestGroupParityExcludeMember(FP, 'gp_1', 'a1')).rejects.toThrow('Invalid group-project exclude-member response');
-        await expect(annexClient.requestGroupParityConfirmUnlinkedMembers(FP, 'gp_1', ['a1'])).rejects.toThrow('Invalid group-project confirm-unlinked-members response');
-        await expect(annexClient.requestGroupParitySetAutomaticMembership(FP, 'gp_1', { autoJoin: false, includeLinkedComputers: false })).rejects.toThrow('Invalid group-project automatic-membership response');
-        await expect(annexClient.requestGroupParityCreateHosts(FP)).rejects.toThrow('Invalid group-project create-hosts response');
-        await expect(annexClient.requestGroupParityCreateOnHost(FP, REMOTE_FP, 'Squad', { scope: { level: 'app', reach: 'network' } })).rejects.toThrow('Invalid group-project create-on-host response');
       });
     });
 

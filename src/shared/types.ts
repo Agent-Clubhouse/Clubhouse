@@ -435,10 +435,8 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   targetProjectPath?: string;
   /** Scribe helper (#4750): observe-only helper owned by the Dispatcher controller. */
   scribe?: boolean;
-  /** Scribe Tier 2 judge/shadow helper (#4758): read-only judge with zero Scribe tool surface. */
-  scribeJudge?: boolean;
-  /** Optional target scopes for a Scribe helper's `agent.observe` and `agent.read` grants (#4750). */
-  scribeTargets?: import('./agent-grants').GrantTarget[];
+  /** With `scribe`: what it watches, and until when. */
+  scribeRun?: import('./scribe').ScribeRun;
   /**
    * Helpers (#2224): ISO time the agent was disposed. A disposed agent keeps
    * its row and session history but has no worktree and never spawns.
@@ -679,6 +677,8 @@ export interface HelperStartArgs {
   addParts?: string[];
   /** Agent part ids to leave out for this helper only (#2899). */
   removeParts?: string[];
+  /** Makes the helper a Scribe. Only start_scribe sets it; start_helper has no such argument. */
+  scribe?: import('./scribe').ScribeStart;
 }
 
 /**
@@ -827,10 +827,8 @@ export interface StartDurableCreationParams extends DurableWorktreeOptions {
   targetProjectPath?: string;
   /** Observe-only Scribe helper (#4750, #4755): enforces `facts.scribe` minimal grant profile. */
   scribe?: true;
-  /** Scribe Tier 2 judge/shadow helper (#4758): read-only judge with zero Scribe tool surface. */
-  scribeJudge?: true;
-  /** Scoped target grants for an observe-only Scribe helper (#4750, #4755). */
-  scribeTargets?: import('./agent-grants').GrantTarget[];
+  /** With `scribe`: what it watches, and until when. */
+  scribeRun?: import('./scribe').ScribeRun;
 }
 
 /** Maps an orchestrator ID to its wrapper subcommand */
@@ -1060,7 +1058,6 @@ export interface BadgeSettings {
   enabled: boolean;
   pluginBadges: boolean;
   projectRailBadges: boolean;
-  projectOverrides?: Record<string, Partial<Pick<BadgeSettings, 'enabled' | 'pluginBadges' | 'projectRailBadges'>>>;
 }
 
 export interface NotificationSettings {
@@ -1189,7 +1186,7 @@ export const PREVIEW_ONLY_EXPERIMENTAL_FLAGS: readonly string[] = [
   'goobers', // The removed Goobers view (#4720). Read by nothing; older apps and the phone still list its row.
   DISPATCHER_DEBUG_FLAG,
   'copilotSdk', // Legacy preference retained for downgrade compatibility only.
-  'voiceGroupCalls', // VOICE_GROUP_CALLS_FLAG (shared/voice-group): one call with two Dispatchers (#5189).
+  'voiceGroupCalls', // Removed group voice calls (#5189). Read by nothing; older apps and the phone still list its row.
 ];
 
 // --- Security settings ---

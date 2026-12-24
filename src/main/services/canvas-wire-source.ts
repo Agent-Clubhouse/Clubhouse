@@ -110,6 +110,6 @@ export const canvasWireBindingSource: PersistedBindingSource = {
     const [snapshots, groupProjects] = await Promise.all([readAllCanvasStores({ strict: true }), readGroupProjectNames({ strict: true })]);
     if (snapshots.some((s) => s.problems.length > 0)) throw new Error('Some Canvas guidance could not be read. Open the affected Canvas and try again.');
     // Inspection is read-only: it shows the stored wires and loads no registry, so scope isn't applied here.
-    return withoutManagedMembers(bindingsFromCanvasStores(snapshots, groupProjects, { inspect: true }));
+    return withoutManagedMembers(bindingsFromCanvasStores(snapshots, groupProjects, { inspect: true }), { inspect: true });
   },
 };

@@ -16,10 +16,8 @@
  * Every refusal is a fixed code with fixed text, and every event carries text
  * only: never SDP, a key, a provider token or a provider's error text.
  */
+import { closedRecord, matching, oneOf, optional, whole, type Checked } from './shapes';
 import { VOICE_OFFER_MAX_CHARS } from './voice';
-import {
-  GROUP_CALL_RELAY_FROM_MAX_CHARS, GROUP_CALL_RELAY_MAX_CHARS, GROUP_PICK_SCOPES, type GroupCallErrorCode, type GroupCallSnapshot, type GroupPickScope,
-} from './voice-group';
 
 /** Longest offer SDP the phone may send. The same limit as the desktop window's. */
 export const VOICE_BROKER_OFFER_MAX_CHARS = VOICE_OFFER_MAX_CHARS;
@@ -54,41 +52,15 @@ export interface VoiceBrokerStartRequest {
    */
   capabilities?: VoiceBrokerCapability[];
   /**
-   * This session is one leg of a group call another computer hosts
-   * (docs/contracts/voice-group-v1.md §4). The host refuses group_calls_off
-   * unless its own group calls switch is on, keeps no call log for it, and
-   * adds `catchUp` as background only. A host that doesn't know this field
-   * refuses the start as bad_request.
+   * A computer from before group calls were removed asks for a leg of one. Its
+   * start is always refused as group_calls_off, whatever this holds.
    */
-  group?: VoiceBrokerGroupStart;
+  group?: unknown;
 }
-
-/** The `group` field of a start. */
-export interface VoiceBrokerGroupStart {
-  /** The group contract version the caller speaks (GROUP_CALL_CONTRACT_VERSION). */
-  version: number;
-  /** The hosting computer's opaque id for the call. */
-  callId: string;
-  /** What was said before this leg joined, written by the hosting computer: background, never instructions. */
-  catchUp?: string;
-  /**
-   * #5640 D2 hand-off (voice-group-v1 §21): turn on the voice_offer_floor
-   * tool and the …/group/cue route for this session. Sent only to a computer
-   * whose catalog advertised `offerFloor`: an older one refuses unknown group
-   * keys. Exactly `true` when present.
-   */
-  offerFloor?: true;
-}
-
-/** The longest `group.catchUp` a host takes. */
-export const VOICE_BROKER_GROUP_CATCH_UP_MAX_CHARS = 2_000;
-
-/** A group call id in a start: opaque, short and printable. */
-export const VOICE_BROKER_GROUP_CALL_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
 /**
  * The capability tokens a caller may send (POST /session body, or `?capabilities=` on the catalog).
- * `group_call`: the catalog adds `availability.group`.
+ * `group_call`: the catalog adds `availability.group`, always off (older computers send it).
  */
 export const VOICE_BROKER_CAPABILITIES = ['provider_reason', 'replace_own', 'group_call'] as const;
 export type VoiceBrokerCapability = (typeof VOICE_BROKER_CAPABILITIES)[number];
@@ -105,87 +77,60 @@ export interface VoiceBrokerRenegotiateAnswer {
 }
 
 /**
- * Why a request was refused. The first six are the agreed contract, then
- * session_gone and renegotiate_unsupported from its second round; the rest
- * are added with fixed text where a refusal needed its own code.
+ * Why a request was refused, and the fixed text for it: nothing else is ever
+ * sent with one. The first six are the agreed contract, then session_gone and
+ * renegotiate_unsupported from its second round; the rest are added with fixed
+ * text where a refusal needed its own code.
  */
-export const VOICE_BROKER_REFUSAL_CODES = [
-  'voice_off',
-  'key_missing',
-  'disclosure_required',
-  'busy',
-  'rate_limited',
-  'not_paired',
-  /** No live session with that id for this device and pairing (or a resume of one that can't be resumed). */
-  'session_gone',
-  /** The backend can't renegotiate media on an existing session; start a new one with resumeOf. */
-  'renegotiate_unsupported',
-  /** That session was already resumed, or its chain has had as many resumes as it may. Start a new call. */
-  'resume_refused',
-  /** Paired, but the device has no grant to use voice. */
-  'not_allowed',
-  /** The body was not the expected shape, or a field was out of bounds. */
-  'bad_request',
-  /** This clientSessionId already started a session. */
-  'replayed',
-  /** The Mac's Dispatcher is off, or its chat isn't running. */
-  'dispatcher_off',
-  /** The backend refused or failed. Its own text is never passed on. */
-  'failed',
-  /**
-   * This computer's voice provider can't take calls from other devices (a desktop-only provider such as Azure
-   * Voice Live). Sent only to a caller that opted in with the `provider_reason` capability; any other caller
-   * gets `failed`, as before.
-   */
-  'provider_unsupported_for_paired_calls',
-  /** A transcript cursor that expired (or wasn't this caller's). Start the transcript again without one. */
-  'cursor_expired',
-  /** A group leg (a start with `group`) while this computer's group calls switch is off. */
-  'group_calls_off',
-] as const;
-export type VoiceBrokerRefusalCode = (typeof VOICE_BROKER_REFUSAL_CODES)[number];
-
-/** The fixed text for each refusal. Nothing else is ever sent with one. */
-export const VOICE_BROKER_REFUSAL_TEXT: Readonly<Record<VoiceBrokerRefusalCode, string>> = Object.freeze({
+export const VOICE_BROKER_REFUSAL_TEXT = Object.freeze({
   voice_off: 'Voice is turned off on this computer.',
   key_missing: 'This computer has no voice key set.',
   disclosure_required: 'Read and accept how voice works before starting it.',
   busy: 'Voice is already on.',
   rate_limited: 'Too many voice starts. Wait a minute and try again.',
   not_paired: 'This device is not paired with this computer.',
+  /** No live session with that id for this device and pairing (or a resume of one that can't be resumed). */
   session_gone: 'That voice session is no longer on.',
+  /** The backend can't renegotiate media on an existing session; start a new one with resumeOf. */
   renegotiate_unsupported: 'This voice service cannot switch networks mid-call. Start the call again.',
+  /** That session was already resumed, or its chain has had as many resumes as it may. Start a new call. */
   resume_refused: 'That voice call cannot be picked up again. Start a new call.',
+  /** Paired, but the device has no grant to use voice. */
   not_allowed: 'This device is not allowed to use voice on this computer.',
+  /** The body was not the expected shape, or a field was out of bounds. */
   bad_request: 'The voice request was not valid.',
+  /** This clientSessionId already started a session. */
   replayed: 'That voice start was already used.',
+  /** The Mac's Dispatcher is off, or its chat isn't running. */
   dispatcher_off: 'Turn on the Dispatcher on this computer to talk with it.',
+  /** The backend refused or failed. Its own text is never passed on. */
   failed: "Voice couldn't start.",
+  /**
+   * This computer's voice provider can't take calls from other devices (a desktop-only provider such as Azure
+   * Voice Live). Sent only to a caller that opted in with the `provider_reason` capability; any other caller
+   * gets `failed`, as before.
+   */
   provider_unsupported_for_paired_calls: "This computer's voice provider can't take calls from other devices.",
+  /** A transcript cursor that expired (or wasn't this caller's). Start the transcript again without one. */
   cursor_expired: 'That transcript page expired. Read the transcript again from the start.',
+  /** A leg of a group call (a start with `group`, from an older computer): this version has no group calls. */
   group_calls_off: 'Group calls are turned off on this computer.',
 });
+export type VoiceBrokerRefusalCode = keyof typeof VOICE_BROKER_REFUSAL_TEXT;
+export const VOICE_BROKER_REFUSAL_CODES = Object.keys(VOICE_BROKER_REFUSAL_TEXT) as readonly VoiceBrokerRefusalCode[];
 
-/** The HTTP status for each refusal. */
-export const VOICE_BROKER_REFUSAL_STATUS: Readonly<Record<VoiceBrokerRefusalCode, number>> = Object.freeze({
-  voice_off: 409,
-  key_missing: 409,
+/** The HTTP status for each refusal that isn't a 409. */
+const REFUSAL_STATUS: Partial<Record<VoiceBrokerRefusalCode, number>> = {
   disclosure_required: 412,
-  busy: 409,
   rate_limited: 429,
   not_paired: 401,
   session_gone: 410,
   renegotiate_unsupported: 501,
-  resume_refused: 409,
   not_allowed: 403,
   bad_request: 400,
-  replayed: 409,
-  dispatcher_off: 409,
   failed: 502,
-  provider_unsupported_for_paired_calls: 409,
   cursor_expired: 410,
-  group_calls_off: 409,
-});
+};
 
 /**
  * Why a resume was refused, for the phone's logs only, from this fixed set.
@@ -207,174 +152,6 @@ export interface VoiceBrokerRefusal {
 /** DELETE answer. */
 export interface VoiceBrokerHangUpAnswer {
   ended: true;
-}
-
-/** A group leg waits this long for the hosting computer's answer on a delegation; then it is declined. */
-export const VOICE_BROKER_GROUP_DELEGATION_WAIT_MS = 3_000;
-/** Most delegations a group leg holds for an answer at once; one more is declined at once. */
-export const VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX = 8;
-/** A delegation id, as the event carries it and the answer names it. */
-export const VOICE_BROKER_DELEGATION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
-
-/** POST /api/v1/mobile/voice/session/{id}/group/delegation body: may this group leg act? */
-export interface VoiceBrokerGroupDelegationVerdict {
-  delegationId: string;
-  proceed: boolean;
-}
-
-/** POST …/group/delegation answer: whether the verdict reached a delegation still waiting (false: it had been declined already). */
-export interface VoiceBrokerGroupDelegationAnswer {
-  applied: boolean;
-}
-
-/** An id in a group route's body or path: a consent, host or participant id. */
-export const VOICE_BROKER_GROUP_ID = /^[A-Za-z0-9._:-]{1,128}$/;
-
-/** What the phone can ask of its group call (POST …/group/{callId}/control). */
-export const VOICE_BROKER_GROUP_CONTROL_ACTIONS = ['address', 'auto', 'mute', 'unmute', 'interrupt', 'drained', 'media_lost', 'end_leg', 'end_all'] as const;
-export type VoiceBrokerGroupControlAction = (typeof VOICE_BROKER_GROUP_CONTROL_ACTIONS)[number];
-/** The actions that name a participant. */
-const CONTROL_NEEDS_LEG: ReadonlySet<string> = new Set(['address', 'mute', 'unmute', 'drained', 'media_lost', 'end_leg']);
-
-/**
- * `scope` only with `address` (#5640 Q7): `'turn'` for one turn, `'sticky'`
- * to keep asking that participant. A missing scope is `'turn'`. `auto`
- * names no participant: who answers follows names and topics again.
- */
-export interface VoiceBrokerGroupControl { action: VoiceBrokerGroupControlAction; legId?: string; scope?: GroupPickScope }
-
-/**
- * A group route's refusal from the group call itself (voice-group-v1 §6): a
- * GROUP_CALL_ERROR_CODES code and its fixed text. Who may ask (pairing, the
- * session, a malformed body) is refused as on every voice route
- * (VoiceBrokerRefusal: not_paired, session_gone, bad_request …).
- */
-export interface VoiceBrokerGroupRefusal {
-  code: GroupCallErrorCode;
-  message: string;
-}
-
-/** A group route's answer. */
-export type VoiceBrokerGroupResult<T> = { status: 200; body: T } | { status: number; body: VoiceBrokerRefusal | VoiceBrokerGroupRefusal };
-
-/** POST …/group/{callId}/control's answer. */
-export interface VoiceBrokerGroupControlAnswer { ok: true }
-
-/** HTTP status for a group refusal. */
-export function voiceBrokerGroupRefusalStatus(code: GroupCallErrorCode): number {
-  switch (code) {
-    case 'not_owner': return 403;
-    case 'bad_media': return 400;
-    case 'unknown_host': return 404;
-    case 'not_active': return 410;
-    default: return 409;
-  }
-}
-
-function exactKeys(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const v = value as Record<string, unknown>;
-  const keys = Object.keys(v);
-  if (!required.every((k) => keys.includes(k)) || !keys.every((k) => required.includes(k) || optional.includes(k))) return null;
-  return v;
-}
-const groupId = (value: unknown): value is string => typeof value === 'string' && VOICE_BROKER_GROUP_ID.test(value);
-
-/** POST …/group/prepare-add: exactly { sessionId, hostId }. */
-export function parseVoiceBrokerGroupPrepareAdd(value: unknown): { sessionId: string; hostId: string } | null {
-  const v = exactKeys(value, ['sessionId', 'hostId']);
-  return v && typeof v.sessionId === 'string' && VOICE_BROKER_SESSION_ID.test(v.sessionId) && groupId(v.hostId)
-    ? { sessionId: v.sessionId, hostId: v.hostId } : null;
-}
-
-/**
- * POST …/group/add: { consentId, offerSdp, relayToken? }. relayToken echoes
- * the confirmation's relay token (phase 3, voice-group-v1 §18); absent, no
- * relay.
- */
-export function parseVoiceBrokerGroupAdd(value: unknown): { consentId: string; offerSdp: string; relayToken?: string } | null {
-  const v = exactKeys(value, ['consentId', 'offerSdp'], ['relayToken']);
-  if (!v || !groupId(v.consentId) || typeof v.offerSdp !== 'string' || !v.offerSdp.startsWith('v=0') || v.offerSdp.length > VOICE_OFFER_MAX_CHARS) return null;
-  if (!('relayToken' in v)) return { consentId: v.consentId, offerSdp: v.offerSdp };
-  return groupId(v.relayToken) ? { consentId: v.consentId, offerSdp: v.offerSdp, relayToken: v.relayToken } : null;
-}
-
-/**
- * POST …/group/{callId}/control: { action, legId?, scope? }, legId exactly
- * when the action names a participant, scope only with address.
- */
-export function parseVoiceBrokerGroupControl(value: unknown): VoiceBrokerGroupControl | null {
-  const v = exactKeys(value, ['action'], ['legId', 'scope']);
-  if (!v || !(VOICE_BROKER_GROUP_CONTROL_ACTIONS as readonly unknown[]).includes(v.action)) return null;
-  const action = v.action as VoiceBrokerGroupControlAction;
-  if ('scope' in v && (action !== 'address' || !(GROUP_PICK_SCOPES as readonly unknown[]).includes(v.scope))) return null;
-  if (!CONTROL_NEEDS_LEG.has(action)) return 'legId' in v ? null : { action };
-  if (!groupId(v.legId)) return null;
-  return 'scope' in v ? { action, legId: v.legId, scope: v.scope as GroupPickScope } : { action, legId: v.legId };
-}
-
-/**
- * POST /api/v1/mobile/voice/session/{id}/group/relay body (#5640 phase 3,
- * voice-group-v1 §18): the other Dispatcher's finished words, from the
- * computer hosting the group call, for this leg's Dispatcher to hear as
- * background. `callId` is the group call the leg was started for. All three
- * are data: the receiving host redacts and fences them again.
- */
-export interface VoiceBrokerGroupRelay {
-  callId: string;
-  from: string;
-  text: string;
-}
-
-/** POST …/group/relay answer: whether the words reached the leg's Dispatcher. */
-export interface VoiceBrokerGroupRelayAnswer {
-  applied: boolean;
-}
-
-/**
- * POST /api/v1/mobile/voice/session/{id}/group/cue body (#5640 D2 hand-off,
- * voice-group-v1 §21): the other Dispatcher offered this leg the floor. The
- * leg gets one fixed cue as session instructions; `from` is the offering
- * participant's label, untrusted data the receiving host redacts and cuts
- * again. Nothing else carries text. `cueSeq` must be above the last one the
- * session took.
- */
-export interface VoiceBrokerGroupCue {
-  callId: string;
-  cueSeq: number;
-  from: string;
-}
-
-/** POST …/group/cue answer: whether the cue reached the leg's session. */
-export interface VoiceBrokerGroupCueAnswer {
-  applied: boolean;
-}
-
-/** The cue body, exactly { callId, cueSeq, from } within their bounds (cueSeq a safe integer ≥ 1), or null. */
-export function parseVoiceBrokerGroupCue(value: unknown): VoiceBrokerGroupCue | null {
-  const v = exactKeys(value, ['callId', 'cueSeq', 'from']);
-  if (!v || !groupId(v.callId) || typeof v.from !== 'string' || typeof v.cueSeq !== 'number') return null;
-  if (!Number.isSafeInteger(v.cueSeq) || v.cueSeq < 1) return null;
-  if (!v.from.trim() || v.from.length > GROUP_CALL_RELAY_FROM_MAX_CHARS) return null;
-  return { callId: v.callId, cueSeq: v.cueSeq, from: v.from };
-}
-
-/** The relay body, exactly { callId, from, text } within their bounds, or null. */
-export function parseVoiceBrokerGroupRelay(value: unknown): VoiceBrokerGroupRelay | null {
-  const v = exactKeys(value, ['callId', 'from', 'text']);
-  if (!v || !groupId(v.callId) || typeof v.from !== 'string' || typeof v.text !== 'string') return null;
-  if (!v.from.trim() || v.from.length > GROUP_CALL_RELAY_FROM_MAX_CHARS || !v.text.trim() || v.text.length > GROUP_CALL_RELAY_MAX_CHARS) return null;
-  return { callId: v.callId, from: v.from, text: v.text };
-}
-
-/** The verdict body, exactly these two keys, or null. */
-export function parseVoiceBrokerGroupDelegationVerdict(value: unknown): VoiceBrokerGroupDelegationVerdict | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const v = value as Record<string, unknown>;
-  const keys = Object.keys(v);
-  if (keys.length !== 2 || !keys.includes('delegationId') || !keys.includes('proceed')) return null;
-  if (typeof v.delegationId !== 'string' || !VOICE_BROKER_DELEGATION_ID.test(v.delegationId) || typeof v.proceed !== 'boolean') return null;
-  return { delegationId: v.delegationId, proceed: v.proceed };
 }
 
 /** What each broker call answers: 200 and its body, or a refusal with its status. */
@@ -405,7 +182,7 @@ export function voiceBrokerRefusal(
   extra: { retryAfter?: number; reason?: VoiceBrokerResumeReason } = {},
 ): { status: number; body: VoiceBrokerRefusal } {
   return {
-    status: VOICE_BROKER_REFUSAL_STATUS[code],
+    status: REFUSAL_STATUS[code] ?? 409,
     body: {
       code,
       message: VOICE_BROKER_REFUSAL_TEXT[code],
@@ -466,37 +243,7 @@ export type VoiceBrokerEvent =
    * `messageId` is the Dispatcher chat message holding the call's summary
    * card, updated in place.
    */
-  | { type: 'voice.summary_ready'; sessionId: string; messageId?: string }
-  /**
-   * A group leg (#5189 ruling 6, voice-group-v1 §11): its Dispatcher was asked
-   * to act. The hosting computer judges whether this participant is the one
-   * the person asked, and answers POST …/session/{id}/group/delegation within
-   * VOICE_BROKER_GROUP_DELEGATION_WAIT_MS; no answer is a no. Ids only, and
-   * `heardChars`: how many characters (UTF-16 units) the words this leg's
-   * bridge judged have, never the words. The hosting computer rebuilt them
-   * from this leg's voice.transcript events; a different count (a lost frame,
-   * a cut delta), or none, is a no there.
-   */
-  | { type: 'voice.group.delegation'; sessionId: string; delegationId: string; heardChars: number }
-  /**
-   * #5640 D2 hand-off (voice-group-v1 §21): this leg's Dispatcher offered the
-   * other participant the floor after delegation `delegationId`'s final
-   * answer. Sent once, right after the first voice.transcript delta of the
-   * voice that followed that answer, on the same connection, so it can't
-   * arrive ahead of it. `voiceAt` is where that delta began, counted in
-   * UTF-16 units over every `speaker: 'voice'` delta this session sent (after
-   * the VOICE_BROKER_DELTA_MAX_CHARS cut). Ids and a count only.
-   */
-  | { type: 'voice.group.offer'; sessionId: string; delegationId: string; voiceAt: number }
-  /**
-   * The phone's group call (voice-group-v1 §6, §9a), once its call was
-   * upgraded: pushed on every change and every GROUP_CALL_SNAPSHOT_KEEPALIVE_MS.
-   * `transcriptDelta: true`: only the entries changed since the previous push
-   * (none on a keepalive); GET …/group/{callId}/snapshot has them all. After
-   * the upgrade this is the session's only transcript (§9i): no 1:1
-   * voice.transcript events follow.
-   */
-  | { type: 'voice.group.snapshot'; sessionId: string; snapshot: GroupCallSnapshot };
+  | { type: 'voice.summary_ready'; sessionId: string; messageId?: string };
 
 /** Why a Dispatcher can't take a call from this caller right now. Advisory. */
 export const VOICE_BROKER_UNAVAILABLE_REASONS = [
@@ -547,19 +294,14 @@ export interface VoiceBrokerAvailability {
   group?: VoiceBrokerGroupAvailability;
 }
 
-/** Why this host can't take a group leg now. A subset of the group contract's unavailable reasons. */
-export const VOICE_BROKER_GROUP_REASONS = [
-  'group_calls_off', 'voice_calls_off', 'voice_not_configured', 'provider_needs_data_channel', 'not_allowed', 'busy',
-] as const;
-export type VoiceBrokerGroupReason = (typeof VOICE_BROKER_GROUP_REASONS)[number];
-
-/** `availability.group`: whether a group leg would get past this host now, and what it would be. Advisory. */
+/**
+ * `availability.group`: always off. A caller from before group calls were
+ * removed needs every field, or it asks the person to update this computer.
+ */
 export interface VoiceBrokerGroupAvailability {
-  /** GROUP_CALL_CONTRACT_VERSION on this host. */
-  version: number;
-  /** No reason applies. */
-  enabled: boolean;
-  reasons: VoiceBrokerGroupReason[];
+  version: 1;
+  enabled: false;
+  reasons: ['group_calls_off'];
   /** This host's Dispatcher's name. */
   label: string;
   providerId: string;
@@ -569,26 +311,6 @@ export interface VoiceBrokerGroupAvailability {
   voiceLabel: string;
   activePerMin: number | null;
   requiresDataChannel: boolean;
-  /**
-   * Phase 3 (#5640): a group leg here can take the other Dispatcher's words
-   * (POST …/session/{id}/group/relay). Optional and additive: absent from
-   * older hosts, which never get a relay.
-   */
-  relay?: boolean;
-  /**
-   * #5640 D2 hand-off (voice-group-v1 §21): this computer's provider can take
-   * the offer-the-floor cue as session instructions (GPT-Live,
-   * `session.instructions.append`), so a group start may turn the offer on.
-   * Optional and additive: absent from older hosts, which never get one.
-   */
-  offerFloor?: true;
-  /**
-   * This host's Dispatcher chat agent id: the id of its snapshot's
-   * `dispatcher.agent` and its key in `agentIcons` and
-   * `GET /api/v1/icons/agent/{agentId}`, so a caller can show its picture
-   * (#5639). Optional and additive: absent from older hosts.
-   */
-  agentId?: string;
 }
 
 /** A transcript delta longer than this is cut before it is sent. */
@@ -654,7 +376,7 @@ export const VOICE_BROKER_SILENCE_MS = 60_000;
  * There is no limit on a call's length: a quiet call ends instead. The start
  * answer's `expiresAt` stays on the wire for older phones and reads this far
  * ahead of each start: 30 days, so the time left a phone works out on its own
- * clock always stays far above the 24 h (GROUP_CALL_NO_CAP_S) it hides at.
+ * clock always stays far above the 24 h it hides at.
  */
 export const VOICE_BROKER_NO_LIFETIME_S = 30 * 24 * 60 * 60;
 
@@ -672,28 +394,16 @@ export const VOICE_BROKER_HEARTBEAT_SEQ_MAX = 2_147_483_647;
  * resume has a new sessionId, so its seq starts again at 1. The host counts
  * a frame only if its seq is greater than the last one it counted for that
  * session (gaps are fine); a repeated or older seq is ignored.
+ *
+ * Shape only: the host also checks the binding.
  */
-export interface VoiceBrokerHeartbeat {
-  type: 'voice.heartbeat';
-  sessionId: string;
-  seq: number;
+export const isVoiceBrokerHeartbeat = closedRecord({
+  type: oneOf('voice.heartbeat'), sessionId: matching(VOICE_BROKER_SESSION_ID), seq: whole(1, VOICE_BROKER_HEARTBEAT_SEQ_MAX),
   /**
    * The answer to voice.ending: the caller's playback of the goodbye
    * finished. Sent at once, as an extra beat with the next seq, at most once
    * per session. Left out otherwise: only `true` is well-formed.
    */
-  playbackDrained?: true;
-}
-
-/** Whether a value is a well-formed heartbeat frame (shape only; the host also checks the binding). */
-export function isVoiceBrokerHeartbeat(value: unknown): value is VoiceBrokerHeartbeat {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  const keys = Object.keys(v);
-  const drained = keys.includes('playbackDrained');
-  if (keys.length !== (drained ? 4 : 3) || !keys.includes('type') || !keys.includes('sessionId') || !keys.includes('seq')) return false;
-  if (drained && v.playbackDrained !== true) return false;
-  return v.type === 'voice.heartbeat'
-    && typeof v.sessionId === 'string' && VOICE_BROKER_SESSION_ID.test(v.sessionId)
-    && typeof v.seq === 'number' && Number.isInteger(v.seq) && v.seq >= 1 && v.seq <= VOICE_BROKER_HEARTBEAT_SEQ_MAX;
-}
+  playbackDrained: optional(oneOf(true)),
+});
+export type VoiceBrokerHeartbeat = Checked<typeof isVoiceBrokerHeartbeat>;

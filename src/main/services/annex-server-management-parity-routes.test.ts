@@ -629,7 +629,6 @@ describe('annex-server', () => {
       const agentSettings = await import('./agent-settings-service');
       const projectLinks = await import('./project-links-store');
       const projectReset = await import('./project-reset');
-      const importOps = await import('./project-import/user-operations');
       const pathSandbox = await import('./path-sandbox');
 
       vi.mocked(projectStore.list).mockResolvedValue([
@@ -651,36 +650,6 @@ describe('annex-server', () => {
       });
       const resetSpy = vi.spyOn(projectReset, 'resetProjectDirectory').mockImplementation(async (_p, precondition) => {
         precondition?.();
-      });
-      const reviewSpy = vi.spyOn(importOps, 'reviewProjectImportRetirementForUser').mockResolvedValue({
-        ok: true,
-        value: {
-          id: 'rev-1', importId: 'imp-1', agentId: 'dispatcher', destination: '/projects/repo',
-          outcome: { phase: 'failed', failedAt: 'initializing', reason: 'history_unavailable' },
-        },
-      });
-      const retireSpy = vi.spyOn(importOps, 'retireProjectImportForUser').mockImplementation(async (reviewId, hooks) => {
-        hooks?.precondition?.();
-        hooks?.onCommitted?.();
-        return {
-          ok: true,
-          value: {
-            id: 'imp-1',
-            plan: {
-              id: 'plan-1', agentId: 'dispatcher', url: 'https://github.com/org/repo.git',
-              destination: '/projects/repo', parent: '/projects', parentIdentity: '1:2',
-              branch: 'main', defaultBranch: 'main', commit: 'a'.repeat(40), headCommit: 'a'.repeat(40),
-              createdAt: 0, expiresAt: 1000, effects: [],
-            },
-            phase: 'failed', updatedAt: 10, cloneCompleted: false,
-            agentCreated: false, agentStarted: false, recovery: 'Import claim retired.',
-            retirement: {
-              id: reviewId, importId: 'imp-1', agentId: 'dispatcher', destination: '/projects/repo',
-              outcome: { phase: 'failed', failedAt: 'initializing', reason: 'history_unavailable' },
-              reviewedAt: 10, phase: 'completed',
-            },
-          },
-        };
       });
 
       try {
@@ -752,11 +721,11 @@ describe('annex-server', () => {
           destination: '/projects/repo',
         });
         expect(reviewRes.status).toBe(200);
-        expect(JSON.parse(reviewRes.body)).toMatchObject({ ok: true, value: { id: 'rev-1' } });
+        expect(JSON.parse(reviewRes.body)).toMatchObject({ ok: false, reason: 'not_supported' });
 
         const retireRes = await request(port, 'POST', '/api/v1/projects/imports/retire', { reviewId: 'rev-1' });
         expect(retireRes.status).toBe(200);
-        expect(JSON.parse(retireRes.body)).toMatchObject({ ok: true, value: { id: 'imp-1' } });
+        expect(JSON.parse(retireRes.body)).toMatchObject({ ok: false, reason: 'not_supported' });
 
         // 3. Pre-commit revocation -> 403; post-commit revocation -> 409 { committed: true }.
         writeWrapperSpy.mockImplementationOnce(async (_p, _w, precondition) => {
@@ -784,8 +753,6 @@ describe('annex-server', () => {
         writeMcpsSpy.mockRestore();
         linksSpy.mockRestore();
         resetSpy.mockRestore();
-        reviewSpy.mockRestore();
-        retireSpy.mockRestore();
       }
     });
   });

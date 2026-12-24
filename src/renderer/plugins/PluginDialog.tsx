@@ -3,41 +3,22 @@ import { createRoot } from 'react-dom/client';
 
 import type { ApprovalDialogAction, ApprovalDialogOptions, ConfirmDialogOptions } from '../../shared/plugin-types';
 
-/** Options for how a host dialog may be answered. */
-export interface PluginDialogMountOptions {
-  /**
-   * Answer only from a trusted user event (a real click or key press). A
-   * synthetic `dispatchEvent` leaves the dialog open and unresolved. Used for
-   * isolated plugins (#4939); in-process plugins keep the default (`false`).
-   */
-  trustedOnly?: boolean;
-}
-
-/** True for a real user event; React synthetic events carry the DOM event as `nativeEvent`. */
-export function isTrustedUserEvent(event: Event | { nativeEvent?: Event } | null | undefined): boolean {
-  if (!event) return false;
-  const native = 'nativeEvent' in event && event.nativeEvent ? event.nativeEvent : (event as Event);
-  return native.isTrusted === true;
-}
-
 function ownsEnter(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest('button, a, input, select, textarea, [role="button"]') !== null;
 }
 
 interface DialogProps<T> {
   onResolve: (value: T) => void;
-  trustedOnly?: boolean;
 }
 
-/** Answers the dialog once, and only from a real event when `trustedOnly` asks for that. */
-function useAnswerOnce<T>({ onResolve, trustedOnly = false }: DialogProps<T>) {
+/** Answers the dialog once. */
+function useAnswerOnce<T>({ onResolve }: DialogProps<T>) {
   const resolved = useRef(false);
-  return useCallback((event: Event | { nativeEvent?: Event }, result: T) => {
+  return useCallback((result: T) => {
     if (resolved.current) return;
-    if (trustedOnly && !isTrustedUserEvent(event)) return;
     resolved.current = true;
     onResolve(result);
-  }, [onResolve, trustedOnly]);
+  }, [onResolve]);
 }
 
 function useDocumentKeys(handler: (e: KeyboardEvent) => void): void {
@@ -52,7 +33,7 @@ function DialogFrame({ title, titleTestId, testId = 'plugin-dialog', width = 'w-
   titleTestId?: string;
   testId?: string;
   width?: string;
-  onDismiss: (event: React.MouseEvent) => void;
+  onDismiss: () => void;
   footer: React.ReactNode;
   children: React.ReactNode;
 }) {
@@ -99,10 +80,10 @@ function InputDialog({ prompt, defaultValue, ...answer }: DialogProps<string | n
   return (
     <DialogFrame
       title={prompt}
-      onDismiss={(e) => resolveFrom(e, null)}
+      onDismiss={() => resolveFrom(null)}
       footer={<>
-        <button onClick={(e) => resolveFrom(e, null)} data-testid="plugin-dialog-cancel" className={CANCEL_CLASS}>Cancel</button>
-        <button onClick={(e) => resolveFrom(e, value)} data-testid="plugin-dialog-ok" className={`${ANSWER_CLASS} focus-ring ${ACTION_STYLE_CLASSES.primary}`}>OK</button>
+        <button onClick={() => resolveFrom(null)} data-testid="plugin-dialog-cancel" className={CANCEL_CLASS}>Cancel</button>
+        <button onClick={() => resolveFrom(value)} data-testid="plugin-dialog-ok" className={`${ANSWER_CLASS} focus-ring ${ACTION_STYLE_CLASSES.primary}`}>OK</button>
       </>}
     >
       <input
@@ -114,8 +95,8 @@ function InputDialog({ prompt, defaultValue, ...answer }: DialogProps<string | n
         className="w-full bg-ctp-base border border-surface-1 rounded-lg px-3 py-2 text-sm text-ctp-text
           placeholder:text-ctp-subtext0 focus-ring"
         onKeyDown={(e) => {
-          if (e.key === 'Enter') resolveFrom(e, value);
-          if (e.key === 'Escape') resolveFrom(e, null);
+          if (e.key === 'Enter') resolveFrom(value);
+          if (e.key === 'Escape') resolveFrom(null);
         }}
       />
     </DialogFrame>
@@ -142,24 +123,24 @@ function ConfirmDialog({ message, options, ...answer }: DialogProps<boolean> & {
   // Keyboard support. A destructive dialog confirms on Enter only from its
   // confirm button; any other dialog confirms on Enter unless a control owns it.
   useDocumentKeys(useCallback((e) => {
-    if (e.key === 'Escape') { resolveFrom(e, false); return; }
+    if (e.key === 'Escape') { resolveFrom(false); return; }
     if (e.key !== 'Enter') return;
     if (isDestructive) {
-      if (e.target === confirmRef.current) { e.preventDefault(); resolveFrom(e, true); }
+      if (e.target === confirmRef.current) { e.preventDefault(); resolveFrom(true); }
       return;
     }
-    if (!ownsEnter(e.target)) resolveFrom(e, true);
+    if (!ownsEnter(e.target)) resolveFrom(true);
   }, [resolveFrom, isDestructive]));
 
   return (
     <DialogFrame
       title="Confirm"
-      onDismiss={(e) => resolveFrom(e, false)}
+      onDismiss={() => resolveFrom(false)}
       footer={<>
-        <button ref={cancelRef} onClick={(e) => resolveFrom(e, false)} data-testid="plugin-dialog-cancel" className={CANCEL_CLASS}>Cancel</button>
+        <button ref={cancelRef} onClick={() => resolveFrom(false)} data-testid="plugin-dialog-cancel" className={CANCEL_CLASS}>Cancel</button>
         <button
           ref={confirmRef}
-          onClick={(e) => resolveFrom(e, true)}
+          onClick={() => resolveFrom(true)}
           data-testid="plugin-dialog-confirm"
           className={`${ANSWER_CLASS} focus-ring ${ACTION_STYLE_CLASSES[isDestructive ? 'danger' : 'primary']}`}
         >
@@ -178,8 +159,8 @@ function ApprovalDialog({ options, ...answer }: DialogProps<string | null> & { o
   const primaryAction = options.actions.find((a) => a.style === 'primary') ?? options.actions[0];
 
   useDocumentKeys(useCallback((e) => {
-    if (e.key === 'Escape') resolveFrom(e, null);
-    if (e.key === 'Enter' && primaryAction && !ownsEnter(e.target)) resolveFrom(e, primaryAction.value);
+    if (e.key === 'Escape') resolveFrom(null);
+    if (e.key === 'Enter' && primaryAction && !ownsEnter(e.target)) resolveFrom(primaryAction.value);
   }, [resolveFrom, primaryAction]));
 
   return (
@@ -188,11 +169,11 @@ function ApprovalDialog({ options, ...answer }: DialogProps<string | null> & { o
       titleTestId="plugin-approval-title"
       testId="plugin-approval-dialog"
       width="w-[480px]"
-      onDismiss={(e) => resolveFrom(e, null)}
+      onDismiss={() => resolveFrom(null)}
       footer={options.actions.map((action) => (
         <button
           key={action.value}
-          onClick={(e) => resolveFrom(e, action.value)}
+          onClick={() => resolveFrom(action.value)}
           data-testid={`plugin-approval-action-${action.value}`}
           className={`${ANSWER_CLASS} ${ACTION_STYLE_CLASSES[action.style ?? 'default']}`}
         >
@@ -226,20 +207,20 @@ function mountDialog<T>(kind: string, dismissed: T, render: (onResolve: (value: 
   return { promise, cleanup: () => handleResolve(dismissed) };
 }
 
-export function showInputDialog(prompt: string, defaultValue = '', mountOptions?: PluginDialogMountOptions): MountedDialog<string | null> {
+export function showInputDialog(prompt: string, defaultValue = ''): MountedDialog<string | null> {
   return mountDialog<string | null>('input', null, (onResolve) => (
-    <InputDialog prompt={prompt} defaultValue={defaultValue} onResolve={onResolve} trustedOnly={mountOptions?.trustedOnly} />
+    <InputDialog prompt={prompt} defaultValue={defaultValue} onResolve={onResolve} />
   ));
 }
 
-export function showConfirmDialog(message: string, options?: ConfirmDialogOptions, mountOptions?: PluginDialogMountOptions): MountedDialog<boolean> {
+export function showConfirmDialog(message: string, options?: ConfirmDialogOptions): MountedDialog<boolean> {
   return mountDialog('confirm', false, (onResolve) => (
-    <ConfirmDialog message={message} options={options} onResolve={onResolve} trustedOnly={mountOptions?.trustedOnly} />
+    <ConfirmDialog message={message} options={options} onResolve={onResolve} />
   ));
 }
 
-export function showApprovalDialog(options: ApprovalDialogOptions, mountOptions?: PluginDialogMountOptions): MountedDialog<string | null> {
+export function showApprovalDialog(options: ApprovalDialogOptions): MountedDialog<string | null> {
   return mountDialog<string | null>('approval', null, (onResolve) => (
-    <ApprovalDialog options={options} onResolve={onResolve} trustedOnly={mountOptions?.trustedOnly} />
+    <ApprovalDialog options={options} onResolve={onResolve} />
   ));
 }

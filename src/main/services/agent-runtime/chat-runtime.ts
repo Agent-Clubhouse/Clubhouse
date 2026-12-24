@@ -79,7 +79,7 @@ import { appendChatEvent, readChatSessionFold, readChatTranscript, readChatTrans
 import { persistDeliveryUnknown } from './delivery-unknown-ledger';
 import { noteNextStartNotice } from './stale-session';
 import { noteDispatcherProcessStopped } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
-import { emitLocalQueueTransition } from '../scribe/queue-telemetry';
+import { emitLocalQueueTransition } from '../message-queue-events';
 import { readPassiveChatTranscript } from './passive-chat-transcript';
 import { ChatDetailsRecorder } from './chat-details-evidence';
 import { currentRequestTraceparent } from '../../telemetry/facade';

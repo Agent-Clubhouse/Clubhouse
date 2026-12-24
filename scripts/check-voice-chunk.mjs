@@ -9,14 +9,11 @@ const { mainBundleFacts, bytesOfChunks, lazyChunkIds } = bundle;
 export const VOICE_LAZY_FILES = [
   'voice/voice-session-service', 'voice/voice-preview', 'voice/voice-backends',
   'voice/live-session', 'voice/azure-voice-live-backend', 'voice/dispatcher-bridge',
-  'voice/group/group-call-service', 'voice-control-settings', 'annex-voice-host',
-  'annex-voice-broker', 'annex-voice-remote',
+  'voice-control-settings', 'annex-voice-host', 'annex-voice-broker', 'annex-voice-remote',
 ];
 export const VOICE_MAIN_FILES = [
-  'ipc/voice-handlers', 'ipc/voice-group-handlers', 'ipc/voice-remote-handlers',
-  'ipc/voice-group-dispatcher-watch', 'services/annex-voice-lifecycle',
+  'ipc/voice-handlers', 'ipc/voice-remote-handlers', 'services/annex-voice-lifecycle',
   'services/voice/voice-call-log', 'services/dispatcher/dispatcher-voice-call-log',
-  'services/voice/group/group-remote-transport',
 ];
 
 /** The same module placement assertions used by the individual CLI. */

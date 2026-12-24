@@ -3,9 +3,7 @@
  * Voice Live): frames go between the channel and main's data port strictly in
  * order, bounded in size and backpressure, and anything wrong fails closed.
  *
- * Used by a call of its own (voice-call.ts) and by each leg of a group call
- * (group/group-leg-media.ts). The channel MUST be created before createOffer,
- * so the SDP negotiates it.
+ * The channel MUST be created before createOffer, so the SDP negotiates it.
  */
 import { VOICE_DATA_PORT_MAX_FRAME_BYTES } from '../../../../shared/voice';
 import type { VoiceCallDataPortDeps } from './voice-call';
@@ -28,7 +26,7 @@ export interface VoiceDataChannelOwner {
   closedByMain(): void;
 }
 
-export interface VoiceDataChannelRelay {
+interface VoiceDataChannelRelay {
   channel: RTCDataChannel;
   /** Stops listening to main. Closing the channel and the port is the owner's. */
   off(): void;

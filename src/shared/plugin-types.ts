@@ -110,7 +110,6 @@ export const PERMISSION_RISK_LEVELS: Readonly<Record<PluginPermission, Permissio
   git: 'safe',
 
   // elevated — write access, persistent storage, or system integration
-  // storage writes persistent plugin data on disk and is not yet isolated by caller identity (#1682, #4939).
   storage: 'elevated',
   files: 'elevated',
   'files.external': 'elevated',
@@ -150,26 +149,6 @@ export function permissionsNeedingApproval(wanted: readonly string[] | undefined
 /** Host storage keys: the accepted permissions per plugin, and whether that record was ever started. */
 export const ACCEPTED_PERMISSIONS_KEY = 'accepted-plugin-permissions';
 export const ACCEPTED_PERMISSIONS_STARTED_KEY = 'accepted-plugin-permissions-started';
-
-/**
- * Return the parent permission required for a given permission, or null if it is a root permission.
- */
-export function getParentPermission(permission: PluginPermission): PluginPermission | null {
-  return PERMISSION_HIERARCHY[permission] ?? null;
-}
-
-/**
- * Return all ancestor permissions required for a given permission (parent, grandparent, etc.).
- */
-export function getRequiredParentPermissions(permission: PluginPermission): PluginPermission[] {
-  const parents: PluginPermission[] = [];
-  let current: PluginPermission | null = getParentPermission(permission);
-  while (current !== null) {
-    parents.push(current);
-    current = getParentPermission(current);
-  }
-  return parents;
-}
 
 export interface PluginExternalRoot {
   settingKey: string;
@@ -318,7 +297,7 @@ export interface PluginManifest {
   permissions?: PluginPermission[];         // required for plugins (optional for packs)
   externalRoots?: PluginExternalRoot[];     // requires 'files.external' permission
   allowedCommands?: string[];              // requires 'process' permission
-  /** When true, this plugin requires MCP to be enabled and will be hidden from settings and canvas when MCP is off. */
+  /** Older manifests may set this. Nothing reads it: the Clubhouse MCP is always on. */
   requiresMcp?: boolean;
 }
 

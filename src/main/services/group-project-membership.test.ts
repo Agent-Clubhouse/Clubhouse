@@ -86,7 +86,7 @@ import {
 } from './persisted-bindings';
 import { groupProjectRegistry } from './group-project-registry';
 import { groupProjectHost } from './group-project-host';
-import { hostStatePath } from './group-project-paths';
+import { hostStatePath, membershipPath, registryPath, tombstonesPath } from './group-project-paths';
 import * as coverageService from './group-project-coverage';
 import * as annexPeers from './annex-peers';
 import { listCoverage } from './group-project-coverage';
@@ -94,7 +94,7 @@ import { initGroupProjectLifecycle, _resetLifecycleForTesting } from './group-pr
 import { roleModeOf, setGroupProjectRole } from './group-project-roles';
 import { clearPairedPeers, seedPairedPeers } from '../../../test/paired-peers-fixture';
 import {
-  _resetMembershipForTesting, _setMembershipBaselineForTesting, _whenMembershipIdleForTesting, addMember, answerAutoJoinOffer, beginAutoJoin, previewAutoJoin, describeMembership, excludeMember, membershipBindingSource,
+  _resetMembershipForTesting, _setMembershipBaselineForTesting, _whenMembershipIdleForTesting, addMember, answerAutoJoinOffer, beginAutoJoin, managedGroupProjectIds, previewAutoJoin, describeMembership, excludeMember, membershipBindingSource,
   GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, releaseCreationMembershipBindings, releaseMembershipBindings, onMembershipChanged, setAutomaticMembership, confirmUnlinkedMembers, quickMemberName, memberPolicyKey, reconcileMembership, recordMemberDisabledTools, savedMemberDisabledTools, watchGroupProjectMembership,
 } from './group-project-membership';
 
@@ -654,6 +654,25 @@ describe('migration', () => {
     await answerAutoJoinOffer('gp_old', false);
     expect(membersOf('gp_old')).toEqual([]);
     expect((await describeMembership('gp_old')).autoJoinOffer?.state).toBe('dismissed');
+  });
+});
+
+describe('listing record-held group projects for an inspection', () => {
+  it('reads the saved files and changes none, where the ordinary list migrates and finishes deletes', async () => {
+    const saved = (file: string, value: unknown) => fsp.mkdir(path.dirname(file), { recursive: true }).then(() => fsp.writeFile(file, JSON.stringify(value)));
+    await saved(registryPath(), [legacyGp('gp_record', { metadata: { pollingEnabled: true } }), legacyGp('gp_wires'), legacyGp('gp_deleted')]);
+    await saved(tombstonesPath(), [{ groupProjectId: 'gp_deleted', state: 'deleted', deletedAt: '2026-01-01T00:00:00.000Z', host: {} }]);
+    await saved(membershipPath('gp_record'), { version: 1, autoJoin: true, explicit: [], excluded: [] });
+    await saved(membershipPath('gp_deleted'), { version: 1, autoJoin: true, explicit: [], excluded: [] });
+    const files = async () => Promise.all((await fsp.readdir(fx.home, { recursive: true, withFileTypes: true })).filter((f) => f.isFile())
+      .map((f) => path.join(f.parentPath, f.name)).sort().map(async (f) => [f, await fsp.readFile(f, 'utf-8')]));
+    const before = await files(), list = vi.spyOn(groupProjectHost, 'list'), membership = vi.spyOn(groupProjectHost, 'getMembership');
+
+    expect(await managedGroupProjectIds({ inspect: true })).toEqual(new Set(['gp_record']));
+
+    expect(list).not.toHaveBeenCalled(); expect(membership).not.toHaveBeenCalled();
+    expect(groupProjectRegistry.getSync('gp_record')).toBeNull();
+    expect(await files()).toEqual(before);
   });
 });
 

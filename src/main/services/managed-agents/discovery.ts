@@ -14,7 +14,7 @@ import { MAX_LISTED_SKILLS, skillsFolderOf } from '../../../shared/skills-folder
 import { redactSecretValues } from '../../telemetry/diag-redaction';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { adoptNativeMcpServer, MAX_SKILL_BUNDLE_BYTES, MAX_SKILL_FILE_BYTES, MAX_SKILL_FILES, validatePayload } from '../asset-catalog/validation';
-import { envAsNames } from './agents';
+import { adoptedMcpContent, envAsNames } from './agents';
 import { ManagedError } from './service';
 import { isRecord } from '../../../shared/records';
 import { fillBuffer } from '../../util/fill-buffer';
@@ -242,8 +242,7 @@ export function mcpServerContent(name: string, raw: unknown): { content: Managed
   const { def, dropped } = envAsNames(raw);
   const adopted = adoptNativeMcpServer(name, def);
   if (!adopted.ok) throw new SourceError('The server contains unsupported fields, credentials or invalid configuration. Move credentials to the external environment and review its definition.');
-  const { env: _values, ...payload } = adopted.payload;
-  return { content: { kind: 'mcp', ...payload }, droppedEnvValues: dropped };
+  return { content: adoptedMcpContent(adopted.payload), droppedEnvValues: dropped };
 }
 
 /** The complete skill bundle at `base` below `root`, or a refusal of the whole bundle. Nothing is run. */

@@ -62,10 +62,6 @@ export const IPC = {
     IS_WORKING: 'managed:is-working',
     RESTART: 'managed:restart',
     SET_CLUBHOUSE_FEATURES: 'managed:set-clubhouse-features',
-    /** Blocks in an agent's setup that repeat a built-in persona (#3579), removing the copies, and Undo. */
-    PERSONA_COPIES: 'managed:persona-copies',
-    REMOVE_PERSONA_COPIES: 'managed:remove-persona-copies',
-    RESTORE_PART_REVISION: 'managed:restore-part-revision',
     /** The root-file names git ignores for the whole repository because of the project's managed agents (D97). */
     PROJECT_GIT_EXCLUDES: 'managed:project-git-excludes',
     /** Skill import: whether each dropped or picked file is executable, by its mode (D96). */
@@ -150,8 +146,6 @@ export const IPC = {
     CHANGED: 'project:changed',
     IMPORT_LIST: 'project:import-list',
     IMPORT_CANCEL: 'project:import-cancel',
-    IMPORT_RETIRE_REVIEW: 'project:import-retire-review',
-    IMPORT_RETIRE: 'project:import-retire',
     /** Main → renderer: a repository import here may read differently, a burst at a time (#5470). */
     IMPORTS_CHANGED: 'project:imports-changed',
     LINKS_HYDRATE: 'project:links-hydrate',
@@ -466,18 +460,6 @@ export const IPC = {
     LIST_ORPHANED_PLUGIN_IDS: 'plugin:list-orphaned-plugin-ids',
     /** Main to windows: a paired computer saved a plugin directory setting, which windows hold in memory. */
     SETTING_SYNCED: 'plugin:setting-synced',
-    /** Main to trusted host window: forwarded `broker-host` request with main-authenticated pluginId (#4939). */
-    BROKER_HOST_REQUEST: 'plugin:broker-host-request',
-    /** Trusted host window to main: reply to a forwarded `broker-host` request (#4939, dormant in step 3). */
-    BROKER_HOST_REPLY: 'plugin:broker-host-reply',
-    /** Trusted host window to main: prepare an isolated plugin runtime activation and mint its broker port (#4939 step 4, dormant). */
-    ISOLATED_ACTIVATE: 'plugin:isolated-activate',
-    /** Trusted host window to main: tear down an isolated plugin runtime activation and revoke its port (#4939 step 4, dormant). */
-    ISOLATED_DEACTIVATE: 'plugin:isolated-deactivate',
-    /** Main to trusted host window: watchdog retired an isolated plugin runtime (#4939 step 4, dormant). */
-    ISOLATED_RETIRED: 'plugin:isolated-retired',
-    /** Trusted host window to main: mirror a plugin's pending-approval state to PluginBroker (#4939 step 4). */
-    SET_PENDING_APPROVAL: 'plugin:set-pending-approval',
   },
   LOG: {
     GET_LOG_SETTINGS: 'log:get-settings',
@@ -647,13 +629,6 @@ export const IPC = {
     GP_GET_ROLES: 'annex-client:gp-get-roles',
     /** Give an agent lead or admin on a satellite group project (#3360). */
     GP_SET_ROLE: 'annex-client:gp-set-role',
-    /** Group-project remote parity membership and cross-host create controls (#4677). */
-    GP_ADD_MEMBER: 'annex-client:gp-add-member',
-    GP_EXCLUDE_MEMBER: 'annex-client:gp-exclude-member',
-    GP_CONFIRM_UNLINKED_MEMBERS: 'annex-client:gp-confirm-unlinked-members',
-    GP_SET_AUTOMATIC_MEMBERSHIP: 'annex-client:gp-set-automatic-membership',
-    GP_CREATE_HOSTS: 'annex-client:gp-create-hosts',
-    GP_CREATE_ON_HOST: 'annex-client:gp-create-on-host',
     HOST_AVAILABILITY: 'annex-client:host-availability',
     AGENT_HELPER_TEMPLATE: 'annex-client:agent-helper-template',
     AGENT_ICON: 'annex-client:agent-icon',
@@ -732,8 +707,6 @@ export const IPC = {
     PROJECT_WRITE_MCP_CATALOG: 'annex-client:project-write-mcp-catalog',
     PROJECT_WRITE_DEFAULT_MCPS: 'annex-client:project-write-default-mcps',
     PROJECT_RESET: 'annex-client:project-reset',
-    PROJECT_IMPORT_RETIRE_REVIEW: 'annex-client:project-import-retire-review',
-    PROJECT_IMPORT_RETIRE: 'annex-client:project-import-retire',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',
@@ -931,10 +904,8 @@ export const IPC = {
     INSPECT_MEMORY_PAGE: 'dispatcher:inspect-memory-page',
     /** Inspector: the memory access record, most recent first. */
     INSPECT_MEMORY_ACCESS: 'dispatcher:inspect-memory-access',
-    /** Inspector (#4757): controller generic helpers and scribes, read-only and debug-gated. */
+    /** Inspector (#4757): the Dispatcher's own helpers, read-only and debug-gated. */
     INSPECT_HELPERS: 'dispatcher:inspect-helpers',
-    /** Inspector (#4757): one scribe's read-only debug detail (brief, cursor, working notes, episodes, spend). */
-    INSPECT_SCRIBE_DETAIL: 'dispatcher:inspect-scribe-detail',
     /** The Dispatcher's controller helpers for the sidebar's Helpers row: name, task, state and time in it, waiting taps. Not debug-gated. */
     HELPER_SUMMARIES: 'dispatcher:helper-summaries',
     /** A voice call's stored log (`page`, under memory calls/ or archive/calls/ only), for the call card's View transcript. Read-only. */
@@ -1048,65 +1019,6 @@ export const IPC = {
     /** Main → the window that owns a call: a RemoteVoiceEventNotice. */
     EVENT: 'voice-remote:event',
   },
-  /**
-   * Experimental group voice calls (#5189), behind voiceGroupCalls. Only the
-   * window that started a call controls it and hears its snapshots. No channel
-   * takes or returns a key; only media offers come from the renderer.
-   */
-  VOICE_GROUP: {
-    /** Renderer → main: the Dispatchers that can join. Answers GroupCallCandidate[] (empty while off). */
-    CANDIDATES: 'voice-group:candidates',
-    /** Renderer → main: (hostIds). Lists every destination to confirm. Answers GroupCallResult<GroupCallConsentRequest>. */
-    PREPARE: 'voice-group:prepare',
-    /** Renderer → main: the person backed out of the confirmation. */
-    CANCEL_PREPARED: 'voice-group:cancel-prepared',
-    /**
-     * Renderer → main: (hostId), before making that host's offer (to start or rejoin). Grants this window's
-     * microphone token and, for a backend that needs one (Azure Voice Live), allocates its per-call data port.
-     * Answers GroupCallResult<GroupCallMediaPrep>.
-     */
-    PREPARE_MEDIA: 'voice-group:prepare-media',
-    /** Renderer → main: (consentId, { [hostId]: media offer }). Answers GroupCallResult<GroupCallStartedView>. */
-    START: 'voice-group:start',
-    /** Renderer → main: (legId, media offer). A fresh session for a paused leg. Answers GroupCallResult<string> (the media answer). */
-    REJOIN: 'voice-group:rejoin',
-    /** Renderer → main: (legId). That participant's playback finished. */
-    PLAYBACK_DRAINED: 'voice-group:playback-drained',
-    /** Renderer → main: stop whoever is speaking. */
-    INTERRUPT: 'voice-group:interrupt',
-    /**
-     * Renderer → main: (legId, keep?). Talk to that participant; it speaks
-     * next. With keep ("Keep asking", #5640 Q7) it answers every exchange
-     * until the person picks again or goes back to auto.
-     */
-    PICK: 'voice-group:pick',
-    /** Renderer → main: back to auto: who answers follows names and topics again (#5640 Q7). */
-    AUTO: 'voice-group:auto',
-    /** Renderer → main: (legId, muted). */
-    MUTE: 'voice-group:mute',
-    /** Renderer → main: (legId). End that participant only. */
-    END_LEG: 'voice-group:end-leg',
-    /** Renderer → main: end the call for everyone. */
-    END_ALL: 'voice-group:end-all',
-    /** Renderer → main: the current GroupCallSnapshot, or null. */
-    GET_SNAPSHOT: 'voice-group:get-snapshot',
-    /** Main → the window that started the call: a GroupCallSnapshot. */
-    SNAPSHOT: 'voice-group:snapshot',
-    /** Renderer → main: who can be added now, and who can't and why. Answers GroupCallHosts. */
-    HOSTS: 'voice-group:hosts',
-    /**
-     * Renderer → main: (hostId). Add one Dispatcher to the live 1:1 call with this computer's Dispatcher, or to the
-     * group call. Lists every destination to confirm. Answers GroupCallResult<GroupCallConsentRequest>.
-     */
-    PREPARE_ADD: 'voice-group:prepare-add',
-    /**
-     * Renderer → main: (consentId, media offer for the new leg). Answers GroupCallResult<GroupCallStartedView>.
-     * A 1:1 call is adopted in place as the `adopted` leg; on a refusal it goes on unchanged.
-     */
-    ADD: 'voice-group:add',
-    /** Renderer → main: (legId). That leg's peer connection failed: it pauses, then leaves after the grace. */
-    LEG_MEDIA_LOST: 'voice-group:leg-media-lost',
-  },
   TELEMETRY: {
     /** Renderer → main, fire-and-forget: a batch of renderer telemetry items. */
     EMIT: 'telemetry:emit',
@@ -1117,23 +1029,13 @@ export const IPC = {
     /** Main → renderer broadcast: { enabled, level } changed. */
     STATE_CHANGED: 'telemetry:state-changed',
   },
-  /** Scribe UI management on the Dispatcher (#4756). */
+  /** Settings > Dispatcher > Scribe (#4756). */
   SCRIBE: {
     GET_OVERVIEW: 'scribe:get-overview',
-    UPDATE_SETTINGS: 'scribe:update-settings',
-    PRUNE_STORAGE: 'scribe:prune-storage',
-    CLEAR_STORAGE: 'scribe:clear-storage',
-    START: 'scribe:start',
-    UPDATE: 'scribe:update',
-    EXTEND: 'scribe:extend',
+    SET_ENABLED: 'scribe:set-enabled',
     STOP: 'scribe:stop',
-    UPDATE_FINDING: 'scribe:update-finding',
-    CREATE_BRIEF: 'scribe:create-brief',
-    UPDATE_BRIEF: 'scribe:update-brief',
-    DUPLICATE_BRIEF: 'scribe:duplicate-brief',
-    DELETE_BRIEF: 'scribe:delete-brief',
-    RESET_BRIEFS: 'scribe:reset-briefs',
-    /** Main → renderer broadcast whenever Scribe state, settings, findings, or briefs change. */
+    OPEN_NOTES: 'scribe:open-notes',
+    /** Main → renderer broadcast: a Scribe started, changed or ended, or the switch moved. */
     CHANGED: 'scribe:changed',
   },
 } as const;

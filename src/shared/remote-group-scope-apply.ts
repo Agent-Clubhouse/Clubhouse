@@ -1,18 +1,19 @@
-import type { GroupProjectScope, GroupProjectScopeOptions } from './group-project-types';
-import { isGroupScopePreview, isGroupScopeTarget, isGroupScopeValue, GROUP_SCOPE_LIMITS, type GroupScopePreview, type GroupScopeTarget } from './remote-group-scope';
+import type { GroupProjectScope } from './group-project-types';
+import { answersGroupScope, groupScopePreviewFields, isGroupScopePreview, isGroupScopeTarget, isGroupScopeValue, GROUP_SCOPE_LIMITS, type GroupScopePreview, type GroupScopeTarget } from './remote-group-scope';
 import { sameGroupBoardTarget } from './remote-group-board';
 import { isHostOperationAdmission, isHostOperationReceipt, isRevision, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
-import { isRecord, onlyKeys } from './records';
+import { allDifferent, closedRecord, either, isBoolean, line, listOf, oneOf, optional, type Check, type Checked } from './shapes';
 
 export const GROUP_SCOPE_APPLY_PREFIX = 'group_scope_apply';
 export const GROUP_SCOPE_APPLY_LIMITS = { ...GROUP_SCOPE_LIMITS, responseBytes: 256 * 1024, bodyBytes: 4096 } as const;
-export interface GroupScopeApplyView extends GroupScopePreview {
-  revision: string;
-  saved: GroupProjectScope;
-  projects: Array<{ id: string; name: string }>;
-  options: GroupProjectScopeOptions;
-}
-export interface GroupScopeApplyChange { target: GroupScopeTarget; revision: string; scope: GroupProjectScope }
+const text = line(GROUP_SCOPE_APPLY_LIMITS.textChars);
+const isView = closedRecord({
+  ...groupScopePreviewFields, revision: isRevision, saved: isGroupScopeValue, projects: listOf(closedRecord({ id: text, name: text }), 500),
+  options: closedRecord({ network: closedRecord({ available: isBoolean, reason: optional(text) }) }),
+});
+export type GroupScopeApplyView = Checked<typeof isView>;
+export const isGroupScopeApplyChange = closedRecord({ target: isGroupScopeTarget, revision: isRevision, scope: isGroupScopeValue });
+export type GroupScopeApplyChange = Checked<typeof isGroupScopeApplyChange>;
 export interface LocalGroupScopeApplyView extends GroupScopeApplyView { readProof: string }
 export interface LocalGroupScopeApplyChange extends GroupScopeApplyChange { readProof: string }
 export type GroupScopeApplySummary = GroupScopePreview;
@@ -25,31 +26,23 @@ export interface GroupScopeMemberOutcome {
 export interface GroupScopeApplyResult { members: GroupScopeMemberOutcome[] }
 export type GroupScopeApplyAdmission = HostOperationAdmission<GroupScopeApplySummary>;
 export type GroupScopeApplyReceipt = HostOperationReceipt<GroupScopeTarget, GroupScopeApplyResult>;
-const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= GROUP_SCOPE_APPLY_LIMITS.textChars
-  && ![...v].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
-export const isGroupScopeApplySummary = (v: unknown, target: GroupScopeTarget, scope: GroupProjectScope): v is GroupScopeApplySummary => isGroupScopePreview(v, target, scope)
-  && new Set([...v.leaving, ...v.returning].map(m => m.address)).size === v.leaving.length + v.returning.length;
-export function isGroupScopeApplyView(v: unknown, target: GroupScopeTarget, scope: GroupProjectScope): v is GroupScopeApplyView {
-  if (!isRecord(v) || !onlyKeys(v, ['version', 'target', 'scope', 'leaving', 'returning', 'revision', 'saved', 'projects', 'options'])) return false;
-  const { revision, saved, projects, options, ...preview } = v;
-  return isGroupScopeApplySummary(preview, target, scope) && isRevision(revision) && isGroupScopeValue(saved)
-    && Array.isArray(projects) && projects.length <= 500 && projects.every(p => isRecord(p) && onlyKeys(p, ['id', 'name']) && text(p.id) && text(p.name))
-    && new Set(projects.map(p => p.id)).size === projects.length && isRecord(options) && onlyKeys(options, ['network']) && isRecord(options.network)
-    && onlyKeys(options.network, ['available', 'reason']) && typeof options.network.available === 'boolean'
-    && (options.network.reason === undefined || text(options.network.reason));
-}
-export function isGroupScopeApplyChange(v: unknown): v is GroupScopeApplyChange {
-  return isRecord(v) && onlyKeys(v, ['target', 'revision', 'scope']) && isGroupScopeTarget(v.target) && isRevision(v.revision) && isGroupScopeValue(v.scope);
-}
+const membersDiffer = (v: GroupScopePreview): boolean => allDifferent([...v.leaving, ...v.returning], (m) => m.address);
+export const isGroupScopeApplySummary = (v: unknown, target: GroupScopeTarget, scope: GroupProjectScope): v is GroupScopeApplySummary =>
+  isGroupScopePreview(v, target, scope) && membersDiffer(v);
+export const isGroupScopeApplyView = (v: unknown, target: GroupScopeTarget, scope: GroupProjectScope): v is GroupScopeApplyView =>
+  isView(v) && answersGroupScope(v, target, scope) && membersDiffer(v) && allDifferent(v.projects, (p) => p.id);
 export function isGroupScopeApplyAdmission(v: unknown, change: GroupScopeApplyChange): v is GroupScopeApplyAdmission {
   return isHostOperationAdmission(v, (s): s is GroupScopeApplySummary => isGroupScopeApplySummary(s, change.target, change.scope));
 }
+const outcome = { address: text, membership: oneOf('saved', 'unresolved') };
+const isOutcome: Check<GroupScopeMemberOutcome> = either(
+  closedRecord({ ...outcome, kind: oneOf('leaving'), binding: oneOf('observed_unbound', 'no_applicable_binding', 'unresolved') }),
+  closedRecord({ ...outcome, kind: oneOf('returning'), binding: oneOf('not_applicable') }),
+);
+const isOutcomes = closedRecord({ members: listOf(isOutcome, 1000) });
+const isResult = (r: unknown): r is GroupScopeApplyResult => isOutcomes(r) && allDifferent(r.members, (m) => m.address);
 export function isGroupScopeApplyReceipt(v: unknown, target: GroupScopeTarget, operation: string, reviewed?: GroupScopeApplySummary): v is GroupScopeApplyReceipt {
-  return isHostOperationReceipt(v, operation, GROUP_SCOPE_APPLY_PREFIX, isGroupScopeTarget, (r): r is GroupScopeApplyResult => isRecord(r) && onlyKeys(r, ['members'])
-    && Array.isArray(r.members) && r.members.length <= 1000 && r.members.every(m => isRecord(m) && onlyKeys(m, ['address', 'kind', 'membership', 'binding'])
-      && text(m.address) && (m.kind === 'leaving' || m.kind === 'returning') && (m.membership === 'saved' || m.membership === 'unresolved')
-      && (m.kind === 'returning' ? m.binding === 'not_applicable' : ['observed_unbound', 'no_applicable_binding', 'unresolved'].includes(m.binding as string)))
-    && new Set(r.members.map(m => m.address)).size === r.members.length) && sameGroupBoardTarget(v.subject, target)
+  return isHostOperationReceipt(v, operation, GROUP_SCOPE_APPLY_PREFIX, isGroupScopeTarget, isResult) && sameGroupBoardTarget(v.subject, target)
     && (!reviewed || v.state === 'pending' || v.applied === false && v.result === undefined || !!v.result
       && v.result.members.length === reviewed.leaving.length + reviewed.returning.length
       && v.result.members.every(m => (m.kind === 'leaving' ? reviewed.leaving : reviewed.returning).some(row => row.address === m.address)))

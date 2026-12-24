@@ -12,8 +12,6 @@ interface Props {
   /** The region's name for a screen reader. */
   label: string;
   name: string;
-  /** Whose avatar it shows, when that isn't `name`: a group call shows the Dispatcher's. */
-  avatarName?: string;
   agent: Agent | null;
   status: CallIndicatorStatus;
   statusText: string;
@@ -53,7 +51,7 @@ const button = 'w-8 h-8 flex-shrink-0 rounded-full grid place-items-center focus
 
 /** The floating pill of a call, on this computer's Dispatcher or a paired computer's. */
 export function CallPill({
-  id, buttonId = id, machine, label, name, avatarName = name, agent, status, statusText, timer, muted, remote, error, note,
+  id, buttonId = id, machine, label, name, agent, status, statusText, timer, muted, remote, error, note,
   hangUpLabel, expandLabel, focusPill, onFocused, onSetMuted, onHangUp, onExpand, onClose, levelDeps, reducedMotion,
 }: Props) {
   const systemReduce = usePrefersReducedMotion();
@@ -95,7 +93,7 @@ export function CallPill({
         // The pill already announces the call's status and the mute; the indicator's own region would say it twice.
         aria-hidden="true"
       >
-        <CallIndicator agent={agent} name={avatarName} status={status} speaking={speaking} muted={muted && !ended} reducedMotion={reduce} getLevel={() => level.current} />
+        <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={muted && !ended} reducedMotion={reduce} getLevel={() => level.current} />
       </div>
 
       <div className="min-w-0 flex flex-col">

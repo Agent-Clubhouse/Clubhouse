@@ -185,7 +185,7 @@ describe('group-project-delivery-ledger', () => {
     expect((await getDeliveryAttempt(reserved!.attemptId))?.state).toBe('uncertain');
   });
 
-  it('releases fence on replaced_unsent, tracks lowestUnfencedPostSeq, and supports linked retryOfAttemptId', async () => {
+  it('releases fence on replaced_unsent and tracks lowestUnfencedPostSeq', async () => {
     const first = await reserveDeliveryAttempt({
       groupProjectId: 'gp1',
       boardIncarnation: INC_A,
@@ -198,7 +198,7 @@ describe('group-project-delivery-ledger', () => {
     expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm5' })).toBe(false);
     expect(await lowestUnfencedPostSeq({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev' })).toBe(5);
 
-    // Re-reserve m5, settle uncertain, then create linked retry.
+    // Re-reserve m5 and settle uncertain: the fence holds.
     const second = await reserveDeliveryAttempt({
       groupProjectId: 'gp1',
       boardIncarnation: INC_A,
@@ -211,17 +211,6 @@ describe('group-project-delivery-ledger', () => {
     await settleDeliveryAttempt({ attemptId: second!.attemptId, expectedRuntimeGeneration: 1, outcome: 'uncertain' });
     expect(await lowestUnfencedPostSeq({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev' })).toBeUndefined();
 
-    const retry = await reserveDeliveryAttempt({
-      groupProjectId: 'gp1',
-      boardIncarnation: INC_A,
-      recipient: { machineId: MACHINE_A, agentId: 'dev', kind: 'durable' },
-      postIds: ['m5'],
-      runtimeGeneration: 2,
-      retryOfAttemptId: second!.attemptId,
-    });
-    expect(retry?.retryOfAttemptId).toBe(second!.attemptId);
-    // Original uncertain attempt stays immutable; even if retry is pre-write refused, automatic fence still holds.
-    await settleDeliveryAttempt({ attemptId: retry!.attemptId, expectedRuntimeGeneration: 2, outcome: 'replaced_unsent' });
     expect((await getDeliveryAttempt(second!.attemptId))?.state).toBe('uncertain');
     expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm5' })).toBe(true);
   });

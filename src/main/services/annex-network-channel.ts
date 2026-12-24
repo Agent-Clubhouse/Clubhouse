@@ -337,7 +337,9 @@ function handle(ch: Channel, data: RawData, isBinary: boolean): void {
       return;
     }
     ch.member = message.member;
-    if (ch.direction === 'out') answered(ch);
+    // The server says hello before reading anything of ours, so this alone proves little: the
+    // backoff starts again only if the channel then stays up a whole heartbeat.
+    if (ch.direction === 'out') ch.helloAt = Date.now();
     views.set(ch.fingerprint, { member: message.member, members: [], removals: [], at: new Date().toISOString() });
   } else if (message.type === 'hello') {
     refuse(ch, NETWORK_CLOSE_NOT_MEMBERSHIP, 'membership_only', 'second hello');
@@ -436,15 +438,6 @@ function dial(fingerprint: string, host: string, port: number, tlsOptions: tls.C
     try { ws.terminate(); } catch { /* telemetry-exempt: refused upgrade */ }
   });
   return ch;
-}
-
-/**
- * A kept channel's peer said hello. The server says it before reading anything
- * of ours, so this alone proves little: the backoff starts again only if the
- * channel then stays up a whole heartbeat.
- */
-function answered(ch: Channel): void {
-  ch.helloAt = Date.now();
 }
 
 /** A kept channel closed by itself: dial again after a backoff, unless dialing can't help. */

@@ -22,7 +22,6 @@ import {
   findAgentCanvasHits,
   findTargetCanvasHits,
   type NavigableCanvasTargetKind,
-  type AgentCanvasHit,
   type CanvasInstanceLike,
   type CanvasViewLike,
 } from '../../shared/canvas-persistence';
@@ -121,9 +120,7 @@ export async function readKvKey(kvDir: string, key: string, options: CanvasStore
   const backup = await readJsonFile(`${file}.bak`, options.strict);
   if (options.strict && backup.status === 'ok') return { status: 'unreadable', error: 'only a recovery copy is present' };
   if (backup.status === 'ok') return backup;
-  if (primary.status === 'unreadable') return primary;
-  if (backup.status === 'unreadable') return backup;
-  return { status: 'missing' };
+  return primary.status === 'unreadable' ? primary : backup;
 }
 
 function normalizeViews(raw: unknown, strict = false): CanvasViewLike[] | null {
@@ -288,12 +285,10 @@ export async function readAllCanvasStores(options: CanvasStoreReadOptions = {}):
 function toMemberships(snapshot: CanvasStoreSnapshot, agentId: string): CanvasMembership[] {
   if (!snapshot.canvases) return [];
   const { location } = snapshot;
-  return findAgentCanvasHits(snapshot.canvases, agentId).map((hit: AgentCanvasHit) => ({
+  return findAgentCanvasHits(snapshot.canvases, agentId).map((hit) => ({
     scope: location.scope,
     ...(location.scope === 'project' ? { projectId: location.projectId } : {}),
-    canvasId: hit.canvasId,
-    name: hit.name,
-    viewId: hit.viewId,
+    ...hit,
   }));
 }
 

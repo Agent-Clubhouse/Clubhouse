@@ -169,12 +169,12 @@ describe('agent.observe and facts.scribe in agent-grants-service (#4750)', () =>
     expect(row(updated, 'agent.observe', 'app')).toMatchObject({ mode: 'allow', source: 'user' });
   });
 
-  it('gives a scribe helper zero acting grants, exempts parent message from fixed grants, and refuses mutating grants', async () => {
+  it('lets a scribe helper only read and message its parent, and refuses mutating grants', async () => {
     mocks.config = { id: 'scribe-1', name: 'Scribe', parentAgentId: 'disp', scribe: true } as Partial<DurableAgentConfig>;
     const effective = await effectiveAgentGrants('/p', 'scribe-1');
-    expect(effective.every((g) => g.action === 'agent.observe' || g.action === 'agent.read')).toBe(true);
-    expect(effective.some((g) => g.action === 'agent.message')).toBe(false);
-    await expect(setAgentGrant('/p', 'scribe-1', { action: 'agent.message', target: { kind: 'parent' }, mode: 'allow' })).rejects.toThrow(/observe-only/i);
+    expect(effective.map((g) => `${g.action}@${g.target.kind}`).sort()).toEqual(['agent.message@parent', 'agent.observe@app', 'agent.observe@connected', 'agent.read@connected']);
+    await expect(setAgentGrant('/p', 'scribe-1', { action: 'agent.message', target: { kind: 'parent' }, mode: 'off' })).rejects.toThrow('This permission is always on.');
+    await expect(setAgentGrant('/p', 'scribe-1', { action: 'agent.message', target: { kind: 'connected' }, mode: 'allow' })).rejects.toThrow(/observe-only/i);
     await expect(setAgentGrant('/p', 'scribe-1', { action: 'agent.wake', target: { kind: 'any' }, mode: 'allow' })).rejects.toThrow(/observe-only/i);
     const narrowed = await setAgentGrant('/p', 'scribe-1', { action: 'agent.observe', target: { kind: 'app' }, mode: 'off' });
     expect(row(narrowed, 'agent.observe', 'app')?.mode).toBe('off');

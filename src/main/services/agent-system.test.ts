@@ -1473,8 +1473,8 @@ describe('agent-system', () => {
 
       it('skip the CLI\'s permission check for the chat alone: the internal handoff and voice-context tools, in chat and the terminal', async () => {
         await dispatcherStart('/dispatcher-chat-folder');
-        expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['start_work', 'tell_user', 'voice_call_context', 'voice_offer_floor']);
-        expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0].allowedTools).toEqual(['mcp__clubhouse__start_work', 'mcp__clubhouse__tell_user', 'mcp__clubhouse__voice_call_context', 'mcp__clubhouse__voice_offer_floor']);
+        expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['start_work', 'tell_user', 'voice_call_context']);
+        expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0].allowedTools).toEqual(['mcp__clubhouse__start_work', 'mcp__clubhouse__tell_user', 'mcp__clubhouse__voice_call_context']);
       });
 
       it('preapproves only voice_call_context for the durable Dispatcher controller in its own folder (#5929)', async () => {

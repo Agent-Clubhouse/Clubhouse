@@ -151,7 +151,7 @@ export function SettingsPage({ settingsContext, settingsSubPage, hostId, hostNam
   }
   const projectId = settingsContext !== 'app' ? settingsContext : undefined;
   if (settingsSubPage === 'orchestrators') return <OrchestratorSettingsView projectId={projectId} />;
-  if (settingsSubPage === 'notifications') return <NotificationSettingsView projectId={projectId} />;
+  if (settingsSubPage === 'notifications') return <NotificationSettingsView />;
   if (settingsSubPage === 'logging') return <LoggingSettingsView />;
   if (settingsSubPage === 'display') return <DisplaySettingsView />;
   if (settingsSubPage === 'editor') return <EditorSettingsView />;

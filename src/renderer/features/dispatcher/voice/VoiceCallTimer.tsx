@@ -41,7 +41,6 @@ export const CALL_STATUS_TEXT: Record<VoiceCallStatusWord, string> = {
 
 /** The window's call status, for the call screen and the pill. */
 export function callStatus(s: VoiceCallShellState): VoiceCallStatusWord {
-  if (s.grouped) return 'active';
   if (s.screen === 'ended' && s.call.phase === 'idle') return 'ended';
   if (s.call.phase === 'starting') return 'connecting';
   if (s.call.phase === 'live') return s.call.mode === 'standby' ? 'standby' : 'active';

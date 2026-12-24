@@ -1210,7 +1210,7 @@ export async function evaluateAutoHelperWake(request: AutoHelperWakeRequest): Pr
  * via `resolveAutoLevel`).
  */
 export interface ControllerHelperStartPlanRequest extends Omit<StartPlanRequest, 'auto' | 'projectPath'> {
-  /** Internal Clubhouse Auto level (`minimum`, `easy`, `medium`, `hard`, `maximum`) for controller helpers (e.g. scribes at `minimum`, judges at `maximum`). */
+  /** Internal Clubhouse Auto level (`minimum`, `easy`, `medium`, `hard`, `maximum`) for controller helpers (call summaries at `minimum`). */
   autoLevel?: AutoLevel;
   /** Optional registered target project path; omitted for non-project controller helpers. */
   projectPath?: string;

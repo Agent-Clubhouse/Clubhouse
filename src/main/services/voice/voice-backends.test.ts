@@ -154,7 +154,7 @@ describe('the settings state', () => {
   });
 });
 
-describe('the disclosure a group call checks (group-call-service uses disclosureContextForBackend)', () => {
+describe('disclosureContextForBackend', () => {
   it('with Spoken approvals off: the pre-change "never answers" sentence', () => {
     const bullets = disclosureContextForBackend(GPT_LIVE_DESCRIPTOR).bullets;
     expect(bullets).toContain('Voice never answers approvals or permission requests. Those wait for you in Clubhouse.');

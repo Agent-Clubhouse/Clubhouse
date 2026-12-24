@@ -35,7 +35,7 @@ export const DEFAULT_SEARCH_LIMIT = 10;
 /** Hits per source at most, whatever the caller asks for. */
 export const MAX_SEARCH_LIMIT = 50;
 /** Search terms at most; the rest of a long query is ignored. */
-export const MAX_SEARCH_TERMS = 12;
+const MAX_SEARCH_TERMS = 12;
 /** Characters of text around a match in a hit. */
 export const SNIPPET_CHARS = 280;
 /** Memory pages read at most, and the largest page read. */

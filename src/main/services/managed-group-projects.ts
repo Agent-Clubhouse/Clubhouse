@@ -8,10 +8,12 @@
 
 import { groupProjectHost } from './group-project-host';
 
-let managedGroupProjects: (() => Promise<ReadonlySet<string>>) | null = null;
+/** `inspect` asks for a read that changes nothing: no registry load, no finishing of interrupted deletes. */
+type ManagedList = (options?: { inspect?: boolean }) => Promise<ReadonlySet<string>>;
+let managedGroupProjects: ManagedList | null = null;
 
 /** Set by the membership module when its binding source is registered. */
-export function setManagedGroupProjects(list: (() => Promise<ReadonlySet<string>>) | null): void {
+export function setManagedGroupProjects(list: ManagedList | null): void {
   managedGroupProjects = list;
 }
 
@@ -35,8 +37,8 @@ export async function withinScope<T extends { targetKind: string; targetId: stri
 }
 
 /** Drop bindings to group projects whose membership record holds their members. */
-export async function withoutManagedMembers<T extends { targetKind: string; targetId: string }>(bindings: T[]): Promise<T[]> {
+export async function withoutManagedMembers<T extends { targetKind: string; targetId: string }>(bindings: T[], options?: { inspect?: boolean }): Promise<T[]> {
   if (!managedGroupProjects || !bindings.some((b) => b.targetKind === 'group-project')) return bindings;
-  const managed = await managedGroupProjects();
+  const managed = await managedGroupProjects(options);
   return bindings.filter((b) => b.targetKind !== 'group-project' || !managed.has(b.targetId));
 }

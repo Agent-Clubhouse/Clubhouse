@@ -160,18 +160,4 @@ describe('canvas feature gating', () => {
     expect(defaults.has('browser')).toBe(true);
     expect(defaults.has('git')).toBe(true);
   });
-
-  it('group-project manifest declares requiresMcp', () => {
-    const plugins = getBuiltinPlugins();
-    const groupProject = plugins.find((p) => p.manifest.id === 'group-project');
-    expect(groupProject).toBeDefined();
-    expect(groupProject!.manifest.requiresMcp).toBe(true);
-  });
-
-  it('sticky-note manifest does NOT declare requiresMcp', () => {
-    const plugins = getBuiltinPlugins();
-    const stickyNote = plugins.find((p) => p.manifest.id === 'sticky-note');
-    expect(stickyNote).toBeDefined();
-    expect(stickyNote!.manifest.requiresMcp).toBeUndefined();
-  });
 });

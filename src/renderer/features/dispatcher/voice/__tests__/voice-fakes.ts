@@ -1,10 +1,19 @@
 /** Test doubles for a voice call: microphone tracks, a stream, a peer connection and main. Tests only. */
 import { vi } from 'vitest';
+import { VOICE_BACKEND, buildVoiceDisclosureBullets, voiceNoticeInput, type VoiceDisclosurePrompt } from '../../../../../shared/voice';
 import type { VoiceMediaOffer, VoiceMicStatus, VoiceModeChanged, VoicePrepareResult, VoiceSessionEnded, VoiceSessionEnding, VoiceStartResult, VoiceTranscriptChanged } from '../../../../../shared/voice';
 import type { VoiceCallDeps } from '../voice-call';
 
 export const FAKE_OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
 export const FAKE_ANSWER = 'v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
+
+/** Main's disclosure prompt for GPT-Live. */
+export function fakeDisclosurePrompt(accepted: boolean): VoiceDisclosurePrompt {
+  return {
+    accepted, provider: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI', version: 3, noticeHash: '0'.repeat(64),
+    intendedHost: 'api.openai.com', session: 'vdc_test_session', bullets: buildVoiceDisclosureBullets(voiceNoticeInput(VOICE_BACKEND, 'api.openai.com')),
+  };
+}
 
 export class FakeTrack extends EventTarget {
   readonly kind = 'audio';

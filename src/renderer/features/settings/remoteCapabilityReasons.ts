@@ -45,7 +45,6 @@ const SURFACE_NAMES = {
   'app.group-projects': 'group projects',
   'app.notifications': 'notifications & alerts',
   'app.plugins': 'plugins',
-  'project.notifications': 'notifications & alerts',
   'project.orchestrators': 'agents & clis',
   'project.plugins': 'plugins',
 };

@@ -68,8 +68,6 @@ export interface VoiceUsageDeps extends VoicePricing {
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
   store?: VoiceUsageStore;
-  /** Minutes in standby before a call ends. */
-  standbyEndMinutes?: number;
   /**
    * For backends with no provider standby mode (e.g. Azure Voice Live):
    * Clubhouse-side quiet-minute cap reusing VOICE_STANDBY_END_MINUTES.
@@ -204,7 +202,7 @@ export class VoiceUsageMeter {
     this.setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = deps.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     this.store = deps.store ?? usageStore();
-    this.standbyEndMs = (deps.standbyEndMinutes ?? VOICE_STANDBY_END_MINUTES) * 60_000;
+    this.standbyEndMs = VOICE_STANDBY_END_MINUTES * 60_000;
     this.inactivityEndMs = typeof deps.inactivityEndMinutes === 'number' && Number.isFinite(deps.inactivityEndMinutes) && deps.inactivityEndMinutes > 0
       ? deps.inactivityEndMinutes * 60_000
       : null;

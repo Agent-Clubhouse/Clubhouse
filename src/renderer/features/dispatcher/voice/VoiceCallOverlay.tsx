@@ -18,7 +18,7 @@ import { getAgentColorHex } from '../../../../shared/name-generator';
 import { Button } from '../../../components/Button';
 import { CallControlButton } from './CallControlButton';
 import { useCallScreenFocus } from './useCallScreenFocus';
-import { MicIcon, MicOffIcon, PhoneHangUpIcon, PlusIcon } from '../../agents/chat/icons';
+import { MicIcon, MicOffIcon, PhoneHangUpIcon } from '../../agents/chat/icons';
 import { useAudioLevel, usePrefersReducedMotion, type LevelMeterDeps } from './useAudioLevel';
 import type { TranscriptLine } from './voice-transcript';
 import { TranscriptText } from './TranscriptText';
@@ -57,12 +57,6 @@ export interface VoiceCallOverlayProps {
   onToggleMute?: () => void;
   /** Why the call ended, when it didn't end by the person's own hang-up. */
   endedMessage?: string | null;
-  /** A live call's problem to say under the picture (a group call whose status stopped updating). */
-  liveAlert?: string | null;
-  /** Add another agent to this call (experimental group calls). No button without it. */
-  onAdd?: () => void;
-  /** The list and confirmation for adding one, shown in place of the picture and transcript. */
-  addPanel?: ReactNode;
   onHangUp: () => void;
   /** Back to the chat; the call goes on. */
   onHide: () => void;
@@ -74,7 +68,7 @@ export interface VoiceCallOverlayProps {
 }
 
 export function VoiceCallOverlay({
-  status, agent, name, remote, transcript, approvals, gettingReady = false, chime = true, onToggleChime, micLive = false, muted = false, onToggleMute, endedMessage, liveAlert, onAdd, addPanel, onHangUp, onHide, onClose, levelDeps, reducedMotion,
+  status, agent, name, remote, transcript, approvals, gettingReady = false, chime = true, onToggleChime, micLive = false, muted = false, onToggleMute, endedMessage, onHangUp, onHide, onClose, levelDeps, reducedMotion,
 }: VoiceCallOverlayProps) {
   const systemReduce = usePrefersReducedMotion();
   const reduce = reducedMotion ?? systemReduce;
@@ -93,7 +87,7 @@ export function VoiceCallOverlay({
   useLayoutEffect(() => {
     const el = log.current;
     if (el && following.current) el.scrollTop = el.scrollHeight;
-  }, [transcript, addPanel]);
+  }, [transcript]);
   const onLogScroll = () => {
     const el = log.current;
     if (el) following.current = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_SLACK_PX;
@@ -144,7 +138,7 @@ export function VoiceCallOverlay({
 
       <div className="flex-1 min-h-0 overflow-x-hidden overflow-y-auto flex flex-col items-center gap-4 pt-2 pb-4">
         {/* The cosmic v2 indicator stage: full pane width, transparent over the call pane, scaling cleanly with window height. */}
-        {!addPanel && <div
+        <div
           className="w-full h-[clamp(13rem,42vh,25rem)] flex-shrink-0 pointer-events-none select-none"
           data-testid="voice-call-ring"
           data-motion={reduce ? 'reduced' : 'full'}
@@ -154,9 +148,7 @@ export function VoiceCallOverlay({
           aria-hidden="true"
         >
           <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={muted && status !== 'ended'} reducedMotion={reduce} getLevel={() => level.current} />
-        </div>}
-
-        {status !== 'ended' && liveAlert && <p className="text-xs text-ctp-error text-center max-w-md px-7" role="alert" data-testid="voice-call-live-alert">{liveAlert}</p>}
+        </div>
 
         {approvals && <div className="w-full max-w-md px-7" data-testid="voice-call-approvals">{approvals}</div>}
 
@@ -164,9 +156,7 @@ export function VoiceCallOverlay({
           <p className="text-xs text-ctp-error text-center max-w-md px-7" role="alert" data-testid="voice-call-ended-message">{endedMessage}</p>
         )}
 
-        {addPanel}
-
-        {!addPanel && <section className="w-full max-w-xl px-7 flex-1 min-h-[6rem] overflow-hidden flex flex-col" aria-label="Call transcript">
+        <section className="w-full max-w-xl px-7 flex-1 min-h-[6rem] overflow-hidden flex flex-col" aria-label="Call transcript">
           {transcript.length === 0 && live && (
             <p className="text-xs text-ctp-overlay1 text-center">What you and {name} say shows here.</p>
           )}
@@ -188,7 +178,7 @@ export function VoiceCallOverlay({
               </li>
             ))}
           </ol>
-        </section>}
+        </section>
       </div>
 
       {/* Phone-style controls at the bottom, after everything above them in Tab order (the approval card comes first). */}
@@ -206,9 +196,6 @@ export function VoiceCallOverlay({
                 label={muted ? 'Unmute' : 'Mute'}
                 data-testid="voice-call-mute"
               />
-            )}
-            {live && onAdd && (
-              <CallControlButton onClick={onAdd} aria-expanded={!!addPanel} icon={<PlusIcon size={28} />} label="Add" data-testid="voice-call-add" />
             )}
             <CallControlButton
               onClick={onHangUp}

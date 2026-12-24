@@ -123,6 +123,7 @@ const GROUPS = {
   annexPeerFetch: { tool: 'fetch_annex_peer_report', message: 'Dispatcher chat reads cached peer reports only. Hand fresh report requests to start_work.' },
   agentDelivery: { tool: 'cancel_delivery', message: 'Dispatcher chat reads delivery status only. Hand delivery changes to the controller.' },
   agentMoveHandoff: { tool: 'write_move_handoff', message: 'Only durable agents can write a provider-move handoff.' },
+  scribe: { tool: 'add_scribe_note', message: 'Only a Scribe can use this tool.' },
 } satisfies Record<ToolGroup, { tool: string; message: string }>;
 const GROUP_NAMES = Object.keys(GROUPS) as ToolGroup[];
 const ORDINARY: readonly ToolGroup[] = [
@@ -137,7 +138,7 @@ const CONTROLLER: readonly ToolGroup[] = [
 type CallerName = 'regular' | 'durable-missing-row' | 'quick' | 'orchestrator'
   | 'local-orchestrator' | 'helper' | 'dispatcher' | 'dispatcher-chat'
   | 'dispatcher-off' | 'dispatcher-chat-off' | 'fixed-cli' | 'connected-agent'
-  | 'scribe' | 'scribe-judge' | 'unknown' | 'unreadable';
+  | 'scribe' | 'unknown' | 'unreadable';
 interface CallerProfile { name: CallerName; groups: readonly ToolGroup[]; closed?: true }
 const CALLERS: readonly CallerProfile[] = [
   { name: 'regular', groups: ORDINARY },
@@ -152,8 +153,7 @@ const CALLERS: readonly CallerProfile[] = [
   { name: 'dispatcher-chat-off', groups: ['agentPanel'] },
   { name: 'fixed-cli', groups: [...ORDINARY, 'fixedToolList', 'dispatcherConnected'] },
   { name: 'connected-agent', groups: [...ORDINARY, 'dispatcherConnected', 'handoffs'] },
-  { name: 'scribe', groups: [] },
-  { name: 'scribe-judge', groups: [] },
+  { name: 'scribe', groups: ['scribe'] },
   { name: 'unknown', groups: [], closed: true },
   { name: 'unreadable', groups: [], closed: true },
 ];
@@ -171,8 +171,7 @@ function setupCaller(profile: CallerProfile): void {
   else if (profile.name !== 'unknown') setMcpCaller(CALLER, PROJECT,
     profile.name === 'durable-missing-row' ? null
       : profile.name === 'helper' ? { parentAgentId: PARENT }
-        : profile.name === 'scribe' || profile.name === 'scribe-judge'
-          ? { parentAgentId: PARENT, scribe: true, scribeJudge: profile.name === 'scribe-judge' } : {});
+        : profile.name === 'scribe' ? { parentAgentId: PARENT, scribe: true } : {});
   if (profile.name === 'orchestrator' || profile.name === 'local-orchestrator') {
     setOrchestrationEnabled(CALLER, true, { crossProject: profile.name === 'orchestrator' });
   }
@@ -309,7 +308,7 @@ describe('current tool authorization parity (#5460 Part 1)', () => {
     expect(tools.find(t => t.kind === 'global' && t.name === 'add_project')?.grant).toEqual(ADD_PROJECT_GRANT);
   });
 
-  // 16 caller profiles × all 16 ToolGroups × Allow/Ask/Off = 768 rows.
+  // 15 caller profiles × all 17 ToolGroups × Allow/Ask/Off = 765 rows.
   // The type-complete GROUPS record and startup assertion make new groups fail.
   const groupRows = CALLERS.flatMap(caller => GROUP_NAMES.flatMap(group =>
     MODES.map(mode => ({ caller, group, mode, label: `${caller.name} / ${group} / ${mode}` }))));
@@ -349,7 +348,7 @@ type WireState = 'wired' | 'unwired' | 'other-owner' | 'disabled' | 'disabled-an
 const WIRE_STATES: readonly WireState[] = ['wired', 'unwired', 'other-owner', 'disabled', 'disabled-and-off'];
 
 describe('caller × real wire declaration × connection state × grant mode', () => {
-  // 16 × 8 × 5 × 3 = 1,920 rows, each asserting listing AND call admission.
+  // 15 × 8 × 5 × 3 = 1,800 rows, each asserting listing AND call admission.
   const rows = CALLERS.flatMap(caller => WIRE_TOOLS.flatMap(tool => WIRE_STATES.flatMap(state =>
     MODES.map(mode => ({ caller, tool, state, mode, label: `${caller.name} / ${tool.kind}:${tool.suffix} / ${state} / ${mode}` })))));
   it.each(rows)('$label', async ({ caller, tool, state, mode }) => {
@@ -365,7 +364,7 @@ describe('caller × real wire declaration × connection state × grant mode', ()
     }
     if (state === 'disabled' || state === 'disabled-and-off') bindingManager.setDisabledTools(CALLER, PEER, [tool.suffix]);
     setMode(tool.action, tool.target, state === 'disabled-and-off' ? 'off' : mode);
-    const scribeWrite = (caller.name === 'scribe' || caller.name === 'scribe-judge') && tool.action !== 'agent.read';
+    const scribeWrite = caller.name === 'scribe' && tool.action !== 'agent.read';
     const expected: Expected = caller.closed ? callerRefusal
       : state === 'unwired' || state === 'other-owner'
         ? { listed: false, layer: 'wire-ownership', reason: 'no_binding', message: `No connection found for target: ${key}` }
@@ -391,7 +390,7 @@ describe('connection switches, target state and stale lists', () => {
     await connectionStore.setConnectionTools({ agentId: CALLER }, { agentId: PEER }, [], wakeOn ? ['wake_agent'] : []);
     setMode('agent.wake', { kind: 'connected' }, mode);
     const controller = caller.name === 'dispatcher';
-    const scribe = caller.name === 'scribe' || caller.name === 'scribe-judge';
+    const scribe = caller.name === 'scribe';
     const expected: Expected = caller.closed ? callerRefusal : !wakeOn && !controller
       ? { listed: false, layer: 'grant-evaluator', reason: 'tool_denied',
         message: 'wake_agent isn’t turned on for this connection. The user can turn on Wake it in the Connections card.' }
@@ -780,7 +779,7 @@ describe('cross-computer listing and the real receiving host admission', () => {
     registerToolTemplate('agent', tool.suffix, DEFINITION, local, { grant: tool.grant });
     const binding = bind('agent', `${PEER}@${OTHER_MACHINE}`);
     setMode(tool.action, tool.target, mode);
-    const scribeWrite = (caller.name === 'scribe' || caller.name === 'scribe-judge') && tool.action !== 'agent.read';
+    const scribeWrite = caller.name === 'scribe' && tool.action !== 'agent.read';
     await assertParity(buildToolName(binding, tool.suffix), {}, caller.closed ? callerRefusal
       : grantExpected(scribeWrite ? 'off' : mode, tool.action, tool.where), forward, tool.action, tool.where);
     expect(local).not.toHaveBeenCalled();

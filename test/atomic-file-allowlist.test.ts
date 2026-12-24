@@ -42,7 +42,6 @@ const ALLOWLIST: Record<string, { calls: number; reason: string }> = {
   'src/main/services/marketplace-service.ts': { calls: 7, reason: 'Moves extracted plugin directories and retains/restores prior plugin directories during installation.' },
   'src/main/services/mcp-installations/vault-slot-store.ts': { calls: 1, reason: 'Security vault slot transaction verifies private directory/file witnesses and durable publication.' },
   'src/main/services/orchestrator-connections.ts': { calls: 1, reason: 'Sets unreadable connection state aside without overwriting its recovery copy.' },
-  'src/main/services/plugin-broker-data.ts': { calls: 1, reason: 'Plugin file-explorer move delegates to file-service.' },
   'src/main/services/project-import/store.ts': { calls: 1, reason: 'Witnessed import journal transaction preserves exclusive locking and publication disposition.' },
   'src/main/services/retired-dispatcher-lead.ts': { calls: 1, reason: 'Moves retired dispatcher data into retained migration storage.' },
   'src/main/services/terminal-file-drop-store.ts': { calls: 2, reason: 'Drop transaction updates staged metadata and publishes the complete verified directory.' },
