@@ -14,6 +14,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { boardCalls } from './annex-board-client';
+import { reviewedCalls } from './annex-reviewed-client';
 
 const MAIN = path.join(__dirname, '..');
 // Normalize line endings: Windows checkouts use CRLF.
@@ -99,6 +100,7 @@ describe('person authors only at person entry points (#3664)', () => {
   it('calls those routes only from the renderer annex-client IPC handlers, never from agent paths', () => {
     const writers = [
       ...Object.keys(boardCalls(vi.fn(), vi.fn())),
+      ...Object.keys(reviewedCalls({ capture: vi.fn(), send: vi.fn() })).filter((name) => /^request(?:GroupProject|Bulletin)/.test(name)),
       ...[...read('services/annex-client.ts').matchAll(/export (?:async )?function (request(?:GroupProject|Bulletin)\w+)\(/g)].map((m) => m[1]),
     ].filter((name) => !/Get$|Digest$|TopicMessages$|AllMessages$|Roles$/.test(name));
     expect(writers.sort()).toEqual([
@@ -106,7 +108,7 @@ describe('person authors only at person entry points (#3664)', () => {
       'requestGroupProjectUpdate', 'requestInjectMessage', 'requestSetTopicProtection', 'requestShoulderTap',
     ]);
     const users = productionFiles(MAIN)
-      .filter((file) => !['annex-client.ts', 'annex-board-client.ts'].includes(path.basename(file)))
+      .filter((file) => !['annex-client.ts', 'annex-board-client.ts', 'annex-reviewed-client.ts'].includes(path.basename(file)))
       .filter((file) => {
         const source = text(file);
         return writers.some((name) => new RegExp(`\\b${name}\\b`).test(source));

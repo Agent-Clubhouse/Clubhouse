@@ -1,4 +1,4 @@
-import { selectedHostRequest, selectedHostErrorCode, marketplaceErrorCode } from './annex-selected-host-request';
+import { selectedHostRequest, selectedHostErrorCode } from './annex-selected-host-request';
 import { withTransport } from './annex-parity-call';
 import { agentParityCalls } from './annex-agent-parity-client';
 import { projectParityCalls } from './annex-project-parity-client';
@@ -6,23 +6,15 @@ import { appParityCalls } from './annex-app-parity-client';
 import { telemetryParityCalls } from './annex-telemetry-parity-client';
 import { boardCalls } from './annex-board-client';
 import { gitCalls } from './annex-git-client';
+import { appRequestCalls } from './annex-app-requests-client';
+import { fileCalls } from './annex-files-client';
+import { agentCalls } from './annex-agent-call-client';
 import { answerIf, answerOfStatus, detailsAnswer, detailsParams } from './annex-details-answer';
 import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER } from './backoff-constants';
 import type { VoiceBrokerHeartbeat } from '../../shared/voice-broker';
-import { MANAGED_MCPS_PREFIX, isManagedMcpHeader, isLocalManagedMcpChange, isManagedMcpAdmission, isManagedMcpReceipt } from '../../shared/remote-managed-mcps';
-import { encodeManagedMcpDraft, parseManagedMcpDraft } from './managed-mcp-payload';
-import { finishHumanGroupRoleChange, isHumanGroupRolesView, isHumanGroupRoleChange, HUMAN_GROUP_ROLES_LIMITS, type HumanGroupRolesView, type HumanGroupRoleChange } from '../../shared/human-group-roles';
-import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES, isTemplateTarget, isTemplateView, isTemplateChange, isTemplateAdmission, isTemplateReceipt, sameTemplateTarget, type TemplateTarget } from '../../shared/remote-managed-templates';
-import { GROUP_DELETE_PREFIX as DELETE_PREFIX, GROUP_DELETE_LIMITS as DELETE_LIMITS, isGroupDeleteView, isGroupDeleteChange, isGroupDeleteAdmission, isGroupDeleteReceipt } from '../../shared/remote-group-delete';
-import { MANAGED_SKILLS_PREFIX, isManagedSkillHeader, isLocalManagedSkillChange, isManagedSkillAdmission, isManagedSkillReceipt, type ManagedSkillDraft } from '../../shared/remote-managed-payloads';
-import { parseManagedSkillDraft } from './managed-skill-payload';
-import { canonicalHash } from './asset-catalog/canonical-hash';
-import { agentSubject, createReviewedOperations, documentCurrent, type DocumentScope, type ReviewTransport } from './annex-reviewed-operations';
-import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS, isManagedPartTarget, sameManagedPartTarget, isManagedPartView, isManagedPartChange, isManagedPartAdmission, isManagedPartReceipt, type ManagedPartTarget } from '../../shared/remote-managed-parts';
-import { MANAGED_SETUP_PREFIX, MANAGED_SETUP_LIMITS, isManagedSetupTarget, sameManagedSetupTarget, isManagedSetupView, isManagedSetupChange, isManagedSetupAdmission, isManagedSetupReceipt, type ManagedSetupTarget } from '../../shared/remote-managed-setup';
-import { isAgentLaunchCatalogTarget, isAgentLaunchCatalogView, LAUNCH_CATALOG_PREFIX, LAUNCH_CATALOG_LIMITS, type AgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
+import type { DocumentScope, ReviewTransport } from './annex-reviewed-operations';
+import { reviewedCalls } from './annex-reviewed-client';
 import type { RemoteLaunchWrapperWriteResult } from '../../shared/remote-project-management';
-import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS, isCheckpointView, isCheckpointAdmission, isCheckpointReceipt, sameCheckpointTarget, type CheckpointTarget } from '../../shared/remote-checkpoint-operation';
 import { isAgentSessionResumeResult, type AgentSessionResumeResult } from '../../shared/agent-session-resume';
 import { UPDATE_RECOVERY_PATH, isUpdateRecovery, isUpdateRecoveryAction, type UpdateRecovery, type UpdateRecoveryAction } from '../../shared/annex-update-recovery';
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
@@ -31,18 +23,9 @@ import { DESKTOP_CLIENT_APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../.
 import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type AgentRuntimeSwitchResult, type RuntimeMode } from '../../shared/agent-runtime-switch';
 import { flushPeerObservations } from './annex-peer-store';
 import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
-import type { RemoteMarketplaceCatalog, RemoteMarketplaceIntent, RemoteMarketplaceOperation } from '../../shared/annex-marketplace';
-import { isRemoteNotificationSnapshot, type RemoteNotificationSnapshot } from '../../shared/remote-notification-settings';
-import { isManagedLibraryQuery, isManagedLibraryPage, MANAGED_LIBRARY_LIMITS, type ManagedLibraryQuery, type ManagedLibraryPage } from '../../shared/remote-managed-library';
-import { isAgentAppDefaultsSnapshot, AGENT_APP_DEFAULTS_LIMITS, type AgentAppDefaultsSnapshot } from '../../shared/remote-agent-app-defaults';
-import { isOtherAppPreferences, OTHER_APP_PREFERENCES_LIMITS, type OtherAppPreferences } from '../../shared/remote-other-app-preferences';
-import { parseRemoteAppSettings, type RemoteAppSettings, type RemoteAppSettingsPatch } from '../../shared/remote-app-settings';
-import { isHostAvailability, type HostAvailability, type HostAvailabilityChange, type HostAvailabilityResult } from '../../shared/host-availability';
 import { receiveRemoteReorder, retireRemoteReorders } from './remote-reorder-commands';
 import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-shell-commands';
 import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
-import type { RemoteActionsCatalog, RemoteActionHistory, RemoteActionIntent, RemoteActionReceipt, RemoteActionAdmission } from '../../shared/remote-actions';
-import type { HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt, RemoteHelperSettings } from '../../shared/remote-helper-settings';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatFile, uploadRemoteChatImage } from './annex-chat-images';
@@ -68,16 +51,14 @@ import { isRemoteDetailsQuery, type RemoteDetailsQuery } from '../../shared/remo
 import { REMOTE_DETAILS_MAX_BYTES, type RemoteAgentDetails } from '../../shared/remote-agent-details';
 import { isRemoteAgentChanges, isRemoteChangesQuery, REMOTE_CHANGES_MAX_BYTES, type RemoteAgentChanges } from '../../shared/remote-agent-changes';
 /**
- * Annex V2 Client — Service Discovery & Connection (#862)
+ * Annex V2 Client: this computer's connections to paired ones (#862)
  *
- * Bonjour browser for `_clubhouse-annex._tcp` services, filtered against the
- * peer list. Manages per-satellite state machines and mTLS WebSocket connections.
- * Stores snapshots per satellite and forwards events to the renderer via IPC.
+ * Manages per-satellite state machines and mTLS WebSocket connections. Stores
+ * snapshots per satellite and forwards events to the renderer via IPC.
  */
-import type { PermissionResolveOutcome } from '../../shared/permission-types';
 import { applyFetchedIcons, carryRemoteIcons, fetchLeftOutIcons, iconVersionOf, newRemoteIconState, type IconFetchResult, type IconKind, type RemoteIconRefs, type RemoteIconState } from './remote-icon-fetch';
 import { ANNEX_FRAME_MAX_BYTES, ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
-import { createHash, randomBytes, randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import type * as http from 'http';
 import { bracketHost, requestOnce, requestOverRoute } from './annex-request';
 import * as tls from 'tls';
@@ -139,31 +120,16 @@ import {
   recordHeartbeatRtt,
   recordReconnectScheduled,
 } from '../telemetry/annex-telemetry';
-import { ANNEX_FILE_LIMITS, type RemoteFileRequest, type RemoteFileResults } from '../../shared/annex-files';
 import { RemoteRelationshipClient } from './remote-relationships-client';
 import { HandoffPolicyClient } from './remote-handoff-policy-client';
 import type { HandoffPolicyChange, HandoffPolicyIntent } from '../../shared/remote-handoff-policy';
 import type { RelationshipAction, RelationshipAdmission, RelationshipSelection } from '../../shared/remote-relationships';
-import { AGENT_HELPER_TEMPLATE_LIMITS, isAgentHelperTemplateView, isAgentHelperTemplateAdmission, isAgentHelperTemplateReceipt, sameAgentHelperTemplateTarget, type AgentHelperTemplateTarget, type AgentHelperTemplateChange, type AgentHelperTemplateAdmission, type AgentHelperTemplateReceipt } from '../../shared/remote-agent-helper-template';
-import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
 import { HANDOFF_ARTIFACT_LIMITS, HANDOFF_ARTIFACT_ROUTES } from '../../shared/handoff-artifacts';
 import { HandoffArtifactError } from './handoff-artifact-errors';
-import { AGENT_ICON_ERROR_PREFIX, isAgentIconAdmission, isAgentIconReceipt, isAgentIconView, sameAgentIconTarget, type AgentIconAdmission, type AgentIconChange, type AgentIconTarget } from '../../shared/remote-agent-icon';
-import { FOLDER_SETTING_ERROR_PREFIX, isFolderSettingAdmission, isFolderSettingReceipt, isFolderSettingsView, FOLDER_SETTING_LIMITS, sameFolderSettingTarget, withoutGoobersFolder, type FolderSettingTarget } from '../../shared/remote-folder-setting';
 import { ANNEX_STREAM_SCOPE_FRAME, isAnnexStreamScope } from '../../shared/annex-stream-scope';
 import { TerminalDropClient, type LocalTerminalDropIntent } from './terminal-file-drop-client';
 import type { LocalTerminalDropOperation, TerminalDropManifest } from '../../shared/terminal-file-drop';
 import { RemoteFileWatchClient, readWatchResponse } from './remote-file-watch-client';
-import { GROUP_BOARD_ERROR_PREFIX, GROUP_BOARD_LIMITS, isGroupBoardAdmission, isGroupBoardChange, isGroupBoardReceipt, isGroupBoardTarget, isGroupBoardView, sameGroupBoardTarget, type GroupBoardTarget } from '../../shared/remote-group-board';
-import { GROUP_SCOPE_APPLY_PREFIX as SCOPE_APPLY_PREFIX, GROUP_SCOPE_APPLY_LIMITS as SCOPE_APPLY_LIMITS, isGroupScopeApplyView, isGroupScopeApplyChange, isGroupScopeApplyAdmission, isGroupScopeApplyReceipt, type GroupScopeApplyView, type LocalGroupScopeApplyView } from '../../shared/remote-group-scope-apply';
-import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, encodeGroupScopeQuery, isGroupScopePreview, isGroupScopeTarget, isGroupScopeValue,
-  type GroupScopePreview, type GroupScopeTarget } from '../../shared/remote-group-scope';
-import type { GroupProjectScope } from '../../shared/group-project-types';
-import { AGENT_INSTRUCTIONS, type AgentInstructionsTarget } from '../../shared/remote-agent-instructions';
-import { isAgentFileTarget } from '../../shared/remote-agent-file';
-import { AGENT_PROVIDER_MCP, type AgentProviderMcpTarget } from '../../shared/remote-agent-provider-mcp';
-import { AGENT_PERMISSIONS, type AgentPermissionsTarget } from '../../shared/remote-agent-permissions';
-import { AGENT_PROVIDER_SKILLS, isAgentProviderSkillsInventory, type AgentProviderSkillsAgent, type AgentProviderSkillsTarget } from '../../shared/remote-agent-provider-skills';
 import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
 import { pickFields } from '../../shared/records';
 import type { AnnexPeer } from '../../shared/types';
@@ -591,14 +557,14 @@ export const resizeRemoteBuffer = remoteTerminals.resize;
 /** The satellite is forgotten: drop what is kept for it. */
 function forgetKept(satelliteId: string): void {
   remoteTerminals.forget(satelliteId);
-  deliverySupport.delete(satelliteId.toLowerCase());
+  agentCallClient.forgetDeliverySupport(satelliteId);
   lastConfirmed.delete(satelliteId.toLowerCase());
 }
 
 /** `forgetKept` for every satellite. */
 function forgetAllKept(): void {
   remoteTerminals.forgetAll();
-  deliverySupport.clear();
+  agentCallClient.forgetDeliverySupport();
   lastConfirmed.clear();
 }
 
@@ -1864,98 +1830,6 @@ export function requestPtyBufferSnapshot(fingerprint: string, agentId: string): 
 }
 
 /**
- * Whether a shell on a satellite is running a command (#4669). Anything short of
- * the host saying it isn't, an older host included, counts as running one.
- */
-export async function requestShellBusy(fingerprint: string, sessionId: string): Promise<boolean> {
-  try {
-    const response = await requestSatelliteRaw(fingerprint, {
-      method: 'GET', path: `/api/v1/agents/${encodeURIComponent(sessionId)}/shell-busy`, timeoutMs: 10_000, maxResponseBytes: 1024,
-    });
-    return response.status !== 200 || (JSON.parse(response.body.toString('utf8')) as { busy?: unknown } | null)?.busy !== false;
-  } catch {
-    // telemetry-exempt: unreachable or unreadable keeps the shell, as an unknown foreground process does.
-    return true;
-  }
-}
-
-/**
- * Fetch a file tree from a satellite project via HTTPS REST.
- */
-export async function requestFileOperation<K extends RemoteFileRequest['op']>(fingerprint: string, projectId: string, request: RemoteFileRequest & { op: K }): Promise<RemoteFileResults[K]> {
-  const response = await requestSatelliteRaw(fingerprint, {
-    method: 'POST', path: `/api/v1/projects/${encodeURIComponent(projectId)}/files/operation`,
-    body: JSON.stringify(request), headers: { 'content-type': 'application/json' },
-    timeoutMs: 30_000, maxResponseBytes: 4 * 1024 * 1024,
-  });
-  if (response.status !== 200) {
-    let code = 'file_operation_failed';
-    try { code = JSON.parse(response.body.toString('utf8')).error ?? code; } catch { /* legacy refusal */ }
-    throw new Error(response.status === 404 && code !== 'ENOENT' ? 'not_supported' : code);
-  }
-  return JSON.parse(response.body.toString('utf8')) as RemoteFileResults[K];
-}
-
-async function requestHumanActions<T>(fingerprint: string, route: string, intent?: RemoteActionIntent): Promise<T> {
-  return selectedHostRequest<T>(requestSatelliteRaw, fingerprint, `/api/v1/actions/${route}`, intent, !!intent, { timeoutMs: 30000, maxResponseBytes: 3 * 1024 * 1024, okStatuses: [200], notFoundCode: 'actions_not_supported_or_outcome_unknown', refusedCode: 'actions_request_refused', errorCode: selectedHostErrorCode(/^[a-z_]{1,100}$/) });
-}
-
-async function marketplaceRequest<T>(fingerprint: string, route: string, body?: RemoteMarketplaceIntent): Promise<T> {
-  return selectedHostRequest<T>(requestSatelliteRaw, fingerprint, `/api/v1/marketplace/${route}`, body, !!body, { timeoutMs: 30000, maxResponseBytes: 4 * 1024 * 1024, okStatuses: [200, 202], notFoundCode: 'marketplace_not_supported_or_outcome_unknown', refusedCode: 'marketplace_request_refused', errorCode: marketplaceErrorCode });
-}
-export const requestActionsCatalog = (host: string) => requestHumanActions<RemoteActionsCatalog>(host, 'catalog');
-export const requestActionsAdmission = (host: string) => requestHumanActions<RemoteActionAdmission>(host, 'admission');
-export const requestActionsHistory = (host: string, id: string) => requestHumanActions<RemoteActionHistory>(host, `history/${encodeURIComponent(id)}`);
-export const submitActionsIntent = (host: string, intent: RemoteActionIntent) => requestHumanActions<RemoteActionReceipt>(host, 'operations', intent);
-export const requestActionsOutcome = (host: string, operation: string) => requestHumanActions<RemoteActionReceipt>(host, `operations/${encodeURIComponent(operation)}`);
-export const requestMarketplaceCatalog = (fingerprint: string) => marketplaceRequest<RemoteMarketplaceCatalog>(fingerprint, 'catalog');
-export const requestMarketplaceSubmit = (fingerprint: string, intent: RemoteMarketplaceIntent) => marketplaceRequest<RemoteMarketplaceOperation>(fingerprint, 'operations', intent);
-export const requestMarketplaceStatus = (fingerprint: string, operation: string) => marketplaceRequest<RemoteMarketplaceOperation>(fingerprint, `operations/${encodeURIComponent(operation)}`);
-
-async function requestHelperSettingsRaw<T>(host: string, suffix = '', intent?: HelperSettingsIntent): Promise<T> {
-  return selectedHostRequest<T>(requestSatelliteRaw, host, `/api/v1/helper-settings${suffix}`, intent, !!intent, { timeoutMs: 30000, maxResponseBytes: 256 * 1024, okStatuses: [200], notFoundCode: 'helper_settings_not_supported_or_outcome_unknown', refusedCode: 'helper_settings_request_refused', errorCode: selectedHostErrorCode(/^[a-z_]{1,100}$/) });
-}
-export const requestHelperSettings = (host: string) => requestHelperSettingsRaw<RemoteHelperSettings>(host);
-export const requestHelperSettingsAdmission = (host: string) => requestHelperSettingsRaw<HelperSettingsAdmission>(host, '/admission');
-export const submitHelperSettingsIntent = (host: string, intent: HelperSettingsIntent) => requestHelperSettingsRaw<HelperSettingsReceipt>(host, '/operations', intent);
-export const requestHelperSettingsOutcome = (host: string, operation: string) => requestHelperSettingsRaw<HelperSettingsReceipt>(host, `/operations/${encodeURIComponent(operation)}`);
-
-export function requestFileTree(fingerprint: string, projectId: string, options?: { path?: string; depth?: number; includeHidden?: boolean }): Promise<unknown[]> {
-  const params = new URLSearchParams();
-  if (options?.path) params.set('path', options.path);
-  if (options?.depth !== undefined) params.set('depth', String(options.depth));
-  if (options?.includeHidden) params.set('includeHidden', 'true');
-  const qs = params.toString() ? `?${params.toString()}` : '';
-  return requestSatelliteRaw(fingerprint, { method: 'GET', path: `/api/v1/projects/${encodeURIComponent(projectId)}/files/tree${qs}`, timeoutMs: 10_000, maxResponseBytes: 4 * 1024 * 1024 }).then(response => {
-    if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
-    const value: unknown = JSON.parse(response.body.toString('utf8'));
-    if (!Array.isArray(value)) throw new Error('invalid_tree');
-    return value;
-  });
-}
-
-/**
- * The existing whole-text read contract, including peers without file operations.
- * Editors that need chunk/version/root binding use requestFileOperation instead.
- */
-export function requestFileRead(fingerprint: string, projectId: string, path: string): Promise<string> {
-  return requestSatelliteRaw(fingerprint, {
-    method: 'GET', path: `/api/v1/projects/${encodeURIComponent(projectId)}/files/read?path=${encodeURIComponent(path)}`,
-    timeoutMs: 10_000, maxResponseBytes: ANNEX_FILE_LIMITS.reviewBytes,
-  }).then((response) => {
-    if (response.status !== 200) {
-      let code = `HTTP ${response.status}`;
-      try {
-        const error: unknown = JSON.parse(response.body.toString('utf8'));
-        if (error && typeof error === 'object' && 'error' in error && typeof error.error === 'string') code = error.error;
-      } catch { /* A legacy refusal need not be JSON; preserve the HTTP failure. */ }
-      throw new Error(code);
-    }
-    return response.body.toString('utf8');
-  });
-}
-
-/**
  * A JSON array read from a satellite, on whichever route it has (#4406): through
  * requestSatelliteRaw, so it settles, has a deadline and ends with the connection.
  * Anything but a 200 with JSON is an empty list, as these reads always gave.
@@ -1979,51 +1853,6 @@ export const {
   requestSetTopicProtection, requestGroupProjectGet, requestGroupProjectUpdate, requestGroupProjectSetPolling, requestShoulderTap, requestInjectMessage,
 } = boardCalls(satelliteHttpsRequest, requestSatelliteArray);
 
-/** Only a human main window's original selected-host role view can authorize its click. */
-const groupRoleViews = new Map<string, { transport: SatelliteRequestLease; expires: number }>();
-const roleViewKey = (window: GroupBoardWindowScope, host: string, id: string, revision: string) => JSON.stringify([window.nonce, host.toLowerCase(), id, revision]);
-function groupRoleCurrent(window: GroupBoardWindowScope, transport: SatelliteRequestLease) {
-  window.current();
-  if (window.signal.aborted || !satelliteRequestCurrent(transport)) throw new Error('group_roles_authorization_revoked');
-}
-export async function requestGroupProjectRoles(fingerprint: string, groupProjectId: string, window: GroupBoardWindowScope): Promise<HumanGroupRolesView> {
-  const transport = currentTransport(fingerprint, 'group_board_transport_retired'); groupRoleCurrent(window, transport);
-  const result = await hostOperationRequest(fingerprint, 'group_roles', `group-projects/${encodeURIComponent(groupProjectId)}/roles`, HUMAN_GROUP_ROLES_LIMITS.responseBytes, undefined, window);
-  groupRoleCurrent(window, transport);
-  if (!isHumanGroupRolesView(result, groupProjectId)) throw new Error('group_roles_host_unsupported');
-  for (const [key, value] of groupRoleViews) if (value.expires <= Date.now() || !satelliteRequestCurrent(value.transport)) groupRoleViews.delete(key);
-  if (groupRoleViews.size >= 64 && !groupRoleViews.has(roleViewKey(window, fingerprint, groupProjectId, result.revision))) throw new Error('group_roles_busy');
-  groupRoleViews.set(roleViewKey(window, fingerprint, groupProjectId, result.revision), { transport, expires: Date.now() + 300_000 });
-  return result;
-}
-export async function requestGroupProjectSetRole(fingerprint: string, groupProjectId: string, agentId: string, role: 'lead' | 'admin', mode: 'allow' | 'ask' | 'off', revision: string, window: GroupBoardWindowScope): Promise<HumanGroupRolesView> {
-  const change: HumanGroupRoleChange = { version: 1, operation: randomUUID(), groupProjectId, agentId, role, mode, revision };
-  if (!isHumanGroupRoleChange(change)) throw new Error('group_roles_invalid');
-  const key = roleViewKey(window, fingerprint, groupProjectId, revision), original = groupRoleViews.get(key);
-  if (!original || original.expires <= Date.now()) throw new Error('group_roles_stale');
-  groupRoleCurrent(window, original.transport); groupRoleViews.delete(key);
-  const path = `group-projects/${encodeURIComponent(groupProjectId)}/roles`;
-  const request = async (route: string, body?: unknown) => {
-    groupRoleCurrent(window, original.transport);
-    const result = await hostOperationRequest(fingerprint, 'group_roles', route, HUMAN_GROUP_ROLES_LIMITS.responseBytes, body, window);
-    groupRoleCurrent(window, original.transport); return result;
-  };
-  const result = await finishHumanGroupRoleChange(change, () => request(path, change), () => request(`${path}/operations/${change.operation}`), () => request(path));
-  groupRoleCurrent(window, original.transport);
-  groupRoleViews.set(roleViewKey(window, fingerprint, groupProjectId, result.revision), original);
-  return result;
-}
-
-// ---------------------------------------------------------------------------
-// Reviewed host operations (HOST-15): agent icons and folder settings. Each review is bound to the
-// original authenticated transport lease; a submit uses it once; a lost reply is recovered by GET only.
-// ---------------------------------------------------------------------------
-async function hostOperationRequest(host: string, prefix: string, route: string, maxResponseBytes: number, body?: unknown, document?: InstructionDocumentScope,
-  notFoundCode = `${prefix}_not_supported_or_outcome_unknown`): Promise<unknown> {
-  return selectedHostRequest(requestSatelliteRaw, host, `/api/v1/${route}`, body, body !== undefined, { timeoutMs: 60_000, maxResponseBytes, okStatuses: [200, 202], notFoundCode, refusedCode: `${prefix}_request_refused`, errorCode: (value, fallback) => { const code = selectedHostErrorCode(/^[a-z_]{1,100}$/)(value, fallback); return code.startsWith(`${prefix}_`) ? code : fallback; }, fatalUtf8: true, invalidResponseCode: `${prefix}_invalid_response` }, document && { signal: document.signal, beforeRequest: () => document.current(), afterRequest: () => document.current() });
-}
-/** Main-only physical document witness. The nonce is never accepted from a renderer or sent to a host. */
-export type InstructionDocumentScope = DocumentScope;
 // Object identity is private too: replacing a same-id satellite must not revive an old view.
 const satelliteIdentities = new WeakMap<SatelliteConnectionInternal, string>();
 function satelliteIdentity(satellite: SatelliteConnectionInternal): string {
@@ -2038,68 +1867,48 @@ function captureTransport(host: string): SatelliteRequestLease | undefined {
   return via && { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
     connectionEpoch: satellite ? remoteTerminals.connection(satellite.id) : 0, linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
 }
-function currentTransport(host: string, retired: string): SatelliteRequestLease {
-  const lease = captureTransport(host);
-  if (!lease || !satelliteRequestCurrent(lease)) throw new Error(retired);
-  return lease;
-}
 function captureForReview(host: string): ReviewTransport | undefined {
   const lease = captureTransport(host);
   return lease && { host: lease.fingerprint, current: () => satelliteRequestCurrent(lease),
     identity: () => [lease.fingerprint, lease.via, lease.trust, lease.satellite && satelliteIdentity(lease.satellite), lease.connectionEpoch, lease.via === 'reverse' ? lease.linkEpoch : 0] };
 }
-const reviewedOperations = createReviewedOperations({ capture: captureForReview, request: hostOperationRequest });
-const agentRoute = (target: { projectId: string; agentId: string }) => `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}`;
-const partRoute = (target: ManagedPartTarget) => target.partId ? `parts/${encodeURIComponent(target.partId)}` : 'new';
+/** Main-only physical document witness. The nonce is never accepted from a renderer or sent to a host. */
+export type InstructionDocumentScope = DocumentScope;
+export type GroupBoardWindowScope = DocumentScope;
 
-// ---------------------------------------------------------------------------
-// Reviewed group board trim and clear (#3999). A human window reads the host's board view, the host
-// previews exactly what would go, one submit applies it, and a lost reply is recovered by GET only.
-// Each step is bound to the original window and the original authenticated transport.
-// ---------------------------------------------------------------------------
-/** Main-only physical window witness. The nonce is never accepted from a renderer or sent to a host. */
-export type GroupBoardWindowScope = InstructionDocumentScope;
-const groupSubject = (target: GroupBoardTarget): unknown[] => [target.groupProjectId];
-const groupRoute = (target: GroupBoardTarget) => `group-projects/${encodeURIComponent(target.groupProjectId)}`;
-export const { read: requestGroupBoard, review: reviewGroupBoard, submit: submitGroupBoard, outcome: requestGroupBoardOutcome } = reviewedOperations.forDocument({
-  prefix: GROUP_BOARD_ERROR_PREFIX, route: (target: GroupBoardTarget) => `${groupRoute(target)}/board-retention`, operations: 'group-board/operations', unsupported: ['read', 'review'],
-  bytes: GROUP_BOARD_LIMITS.responseBytes, receiptBytes: GROUP_BOARD_LIMITS.responseBytes, proofSubject: groupSubject,
-  isTarget: isGroupBoardTarget, sameTarget: sameGroupBoardTarget, isView: isGroupBoardView, isChange: isGroupBoardChange, isAdmission: isGroupBoardAdmission, isReceipt: isGroupBoardReceipt,
-});
+// Its files, its app, and the calls agents make to agents there.
+const agentCallClient = agentCalls({ send: requestSatelliteRaw, sendJson: satelliteJson, connectionOf: deliveryConnection });
+export const {
+  requestDirectCallReceipt, requestAgentProjectCatalog, requestAgentActionsCatalog, requestDispatcherRead, requestHeldMessageCheck,
+  supportsDurableDelivery, supportsGroupAgentCalls, supportsAgentWakeGrants, supportsHeldAgentMessages, postToMachine, agentArtifactsProxy,
+  respondPermission,
+} = agentCallClient;
+export const {
+  requestFileOperation, requestFileTree, requestFileRead, requestShellBusy,
+} = fileCalls(requestSatelliteRaw);
+export const {
+  requestActionsCatalog, requestActionsAdmission, requestActionsHistory, submitActionsIntent, requestActionsOutcome, requestMarketplaceCatalog,
+  requestMarketplaceSubmit, requestMarketplaceStatus, requestHelperSettings, requestHelperSettingsAdmission, submitHelperSettingsIntent,
+  requestHelperSettingsOutcome, requestAppSettings, requestHostAvailability, patchHostAvailability,
+} = appRequestCalls(requestSatelliteRaw);
 
-/**
- * Read-only scope preview of a group project on the paired computer that holds it (#3999). A GET from the
- * original human window over the original transport; the host runs its own preview and changes nothing.
- */
-export async function requestGroupScopePreview(host: string, target: GroupScopeTarget, scope: GroupProjectScope, window: GroupBoardWindowScope): Promise<GroupScopePreview> {
-  if (!isGroupScopeTarget(target) || !isGroupScopeValue(scope)) throw new Error('group_scope_invalid');
-  // The host refuses a longer query; say so here without sending it.
-  const query = encodeGroupScopeQuery(scope);
-  if (query.length > GROUP_SCOPE_LIMITS.queryChars) throw new Error('group_scope_invalid');
-  const lease = currentTransport(host, 'group_board_transport_retired'); window.current();
-  // A host that predates this route answers 404: a read changed nothing there, so say it needs an update.
-  const result = await hostOperationRequest(host, GROUP_SCOPE_ERROR_PREFIX, `${groupRoute(target)}/scope-preview?${query}`, GROUP_SCOPE_LIMITS.responseBytes, undefined, window, 'group_scope_host_unsupported');
-  if (!satelliteRequestCurrent(lease) || !documentCurrent(window)) throw new Error('group_scope_transport_retired');
-  if (!isGroupScopePreview(result, target, scope)) throw new Error('group_scope_invalid_response');
-  return result;
-}
-
-const groupScopeApply = reviewedOperations.forQueriedDocument({
-  prefix: SCOPE_APPLY_PREFIX, route: (target: GroupScopeTarget) => `${groupRoute(target)}/scope-change`, operations: 'group-scope/operations', unsupported: ['read'], keepSummary: true,
-  bytes: SCOPE_APPLY_LIMITS.responseBytes, receiptBytes: SCOPE_APPLY_LIMITS.responseBytes, proofSubject: groupSubject,
-  isTarget: isGroupScopeTarget, sameTarget: sameGroupBoardTarget, isChange: isGroupScopeApplyChange, isAdmission: isGroupScopeApplyAdmission, isReceipt: isGroupScopeApplyReceipt,
-});
-export const { review: reviewGroupScopeApply, submit: submitGroupScopeApply, outcome: requestGroupScopeApplyOutcome } = groupScopeApply;
-export async function requestGroupScopeApply(host: string, target: GroupScopeTarget, scope: GroupProjectScope, window: GroupBoardWindowScope): Promise<LocalGroupScopeApplyView> {
-  const query = isGroupScopeValue(scope) ? encodeGroupScopeQuery(scope) : undefined;
-  if (query === undefined || query.length > SCOPE_APPLY_LIMITS.queryChars) throw new Error(`${SCOPE_APPLY_PREFIX}_invalid`);
-  return groupScopeApply.read(host, target, `?${query}`, (value, of): value is GroupScopeApplyView => isGroupScopeApplyView(value, of, scope), window);
-}
-export const { read: requestGroupDelete, review: reviewGroupDelete, submit: submitGroupDelete, outcome: requestGroupDeleteOutcome } = reviewedOperations.forDocument({
-  prefix: DELETE_PREFIX, route: (target: GroupScopeTarget) => `${groupRoute(target)}/delete-impact`, operations: 'group-delete/operations', unsupported: ['read'], keepSummary: true,
-  bytes: DELETE_LIMITS.responseBytes, receiptBytes: DELETE_LIMITS.responseBytes, proofSubject: groupSubject,
-  isTarget: isGroupScopeTarget, sameTarget: sameGroupBoardTarget, isView: isGroupDeleteView, isChange: isGroupDeleteChange, isAdmission: isGroupDeleteAdmission, isReceipt: isGroupDeleteReceipt,
-});
+// What a person reviews before it changes on another computer. It changes only over the connection it was reviewed on.
+const reviewed = reviewedCalls({ capture: captureForReview, send: requestSatelliteRaw });
+export const {
+  requestGroupProjectRoles, requestGroupProjectSetRole, requestGroupBoard, reviewGroupBoard, submitGroupBoard, requestGroupBoardOutcome,
+  requestGroupScopePreview, reviewGroupScopeApply, submitGroupScopeApply, requestGroupScopeApplyOutcome, requestGroupScopeApply, requestGroupDelete,
+  reviewGroupDelete, submitGroupDelete, requestGroupDeleteOutcome, requestAgentHelperTemplate, admitAgentHelperTemplate, submitAgentHelperTemplate,
+  requestAgentHelperTemplateOutcome, requestNotificationSettings, requestManagedLibrary, requestAgentAppDefaults, requestOtherAppPreferences,
+  requestAgentInstructions, reviewAgentInstructions, submitAgentInstructions, requestAgentInstructionsOutcome, requestManagedTemplates,
+  reviewManagedTemplates, submitManagedTemplates, requestManagedTemplatesOutcome, requestManagedSetup, reviewManagedSetup, submitManagedSetup,
+  requestManagedSetupOutcome, requestManagedParts, reviewManagedParts, submitManagedParts, requestManagedPartsOutcome, requestManagedSkills,
+  reviewManagedSkills, submitManagedSkills, requestManagedSkillsOutcome, requestManagedMcps, reviewManagedMcps, submitManagedMcps,
+  requestManagedMcpsOutcome, requestAgentProviderSkillsInventory, requestAgentProviderSkills, reviewAgentProviderSkills, submitAgentProviderSkills,
+  requestAgentProviderSkillsOutcome, requestAgentProviderMcp, reviewAgentProviderMcp, submitAgentProviderMcp, requestAgentProviderMcpOutcome,
+  requestAgentPermissions, reviewAgentPermissions, submitAgentPermissions, requestAgentPermissionsOutcome, requestCheckpoint, reviewCheckpoint,
+  submitCheckpoint, requestCheckpointOutcome, requestAgentIcon, reviewAgentIcon, submitAgentIcon, requestAgentIconOutcome, requestFolderSettings,
+  reviewFolderSetting, submitFolderSetting, requestFolderSettingOutcome, requestAgentLaunchCatalog,
+} = reviewed;
 
 export function getDiscoveredServices(): DiscoveredService[] {
   return discovery.list();
@@ -2245,47 +2054,6 @@ export async function requestAnnexPeerStatus(machine: string, debug = false): Pr
   return JSON.parse(response.body.toString('utf8'));
 }
 
-export async function requestDirectCallReceipt(machine: string, query: import('./annex-agent-calls').DirectCallReceiptQuery): Promise<unknown> {
-  const response = await satelliteJson(machine, 'GET', `/api/v1/network/agent-call-receipt?${new URLSearchParams(receiptParams(query))}`, undefined, { maxResponseBytes: 4096 });
-  if (response.status === 503 && (response.body as { error?: string } | null)?.error === 'delivery_store_unavailable') {
-    const { DirectCallReceiptStoreError } = await import('./annex-agent-calls');
-    throw new DirectCallReceiptStoreError('delivery_store_unavailable');
-  }
-  return response.status === 200 ? response.body : undefined;
-}
-
-/** A pinned, cancellable GET between agents: reverse control never retains its body by ID, and it never uses the human catalog. */
-async function networkRead(machine: string, name: string, params: Record<string, string>, options: { signal?: AbortSignal; maxResponseBytes: number }): Promise<{ status: number; body: unknown }> {
-  const response = await requestSatelliteRaw(machine, { method: 'GET', path: `/api/v1/network/${name}?${new URLSearchParams(params)}`, timeoutMs: 10_000,
-    signal: options.signal, maxResponseBytes: Math.min(options.maxResponseBytes, 512 * 1024) });
-  return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
-}
-
-const catalogRead = (name: string) => (machine: string, { callerId, epoch, followUp }: import('./annex-agent-calls').ProjectCatalogQuery, options: { signal: AbortSignal; maxResponseBytes: number }) => (
-  networkRead(machine, name, { callerId, sender: epoch.sender, receiver: epoch.receiver, ...(followUp && { operationId: followUp.operationId, requestId: followUp.requestId }) }, options)
-);
-export const requestAgentProjectCatalog = catalogRead('agent-project-catalog');
-export const requestAgentActionsCatalog = catalogRead('agent-actions-catalog');
-
-/** A controller's read on the other computer's Dispatcher (#4011). */
-export const requestDispatcherRead = (machine: string, { callerId, targetId, tool, args, epoch }: import('./annex-agent-calls').DispatcherReadQuery, options: { signal: AbortSignal; maxResponseBytes: number }) => (
-  networkRead(machine, 'dispatcher-read', { callerId, targetId, tool, args: JSON.stringify(args), sender: epoch.sender, receiver: epoch.receiver }, options)
-);
-
-const receiptParams = ({ callId, callerId, targetId, epoch, payloadHash }: import('./annex-agent-calls').DirectCallReceiptQuery) => (
-  { callId, callerId, targetId, sender: epoch.sender, receiver: epoch.receiver, payloadHash }
-);
-
-/** Rechecks only a retained source admission; no approval or execution is requested. */
-export const requestHeldMessageCheck = (machine: string, query: import('./annex-agent-calls').DirectCallReceiptQuery) => (
-  networkRead(machine, 'held-message-check', receiptParams(query), { maxResponseBytes: 4096 })
-);
-
-/** What one computer's delivery capability answer says it takes. */
-interface AgentDeliverySupport { durable: boolean; groupCalls: boolean; wakeGrants: boolean; heldMessages: boolean }
-/** One answer, or the request for it, per computer; good only on the connection it was asked on (#5526). */
-const deliverySupport = new Map<string, { connection: string; answer: Promise<AgentDeliverySupport> }>();
-
 /** The pinned connection a request to `machine` would use now, by the same route order as requestSatelliteRaw. */
 function deliveryConnection(machine: string): string {
   const sat = satelliteFor(machine);
@@ -2294,82 +2062,6 @@ function deliveryConnection(machine: string): string {
     controllerReadTrust(key) ?? null, sat ? remoteTerminals.connection(sat.id) : 0,
     directSatelliteReady(key) ? 'direct' : annexControl.getAcceptedLinkEpoch(key),
   ]);
-}
-
-async function askDeliverySupport(machine: string): Promise<AgentDeliverySupport> {
-  const response = await postToMachine(machine, '/api/v1/network/agent-delivery-capabilities', {}, { maxResponseBytes: 4096 });
-  if (response.status !== 404 && response.status !== 200) throw new Error(`Durable delivery negotiation failed (${response.status}).`);
-  const body = response.status === 200 ? response.body as Record<string, unknown> | null : null;
-  const durable = !!body && body.deliveryVersion === 1 && body.receiptBoundary === 'runtime-accepted';
-  return {
-    durable, groupCalls: durable && body.groupCallVersion === 1,
-    wakeGrants: durable && body.wakeGrantVersion === 1, heldMessages: durable && body.heldMessageVersion === 1,
-  };
-}
-
-/**
- * Asks a computer once per connection which delivery contracts it takes; callers
- * at the same time share the request. Only a 200 or a 404 is kept. Any other
- * answer or failure throws and the next caller asks again: a computer whose
- * delivery store can't be read yet answers 503, which is why this stays a request
- * and not a control feature. Once it has answered 200 its store is loaded and its
- * receivers are registered for as long as it runs, so the answer holds until the
- * connection ends.
- */
-function negotiateAgentDelivery(machine: string): Promise<AgentDeliverySupport> {
-  const key = machine.toLowerCase(), connection = deliveryConnection(machine);
-  const known = deliverySupport.get(key);
-  if (known?.connection === connection) return known.answer;
-  const answer = askDeliverySupport(machine);
-  const entry = { connection, answer };
-  deliverySupport.set(key, entry);
-  // telemetry-exempt: every caller gets this rejection from `answer`; this only stops it being kept.
-  void answer.catch(() => { if (deliverySupport.get(key) === entry) deliverySupport.delete(key); });
-  return answer;
-}
-
-const supports = (feature: keyof AgentDeliverySupport) => async (machine: string): Promise<boolean> => (await negotiateAgentDelivery(machine))[feature];
-
-/** The atomic claim/receipt protocol, version 1. */
-export const supportsDurableDelivery = supports('durable');
-
-/** Negotiate the distinct group-intent contract on this pinned selected machine. */
-export const supportsGroupAgentCalls = supports('groupCalls');
-
-/** Ordinary wakes require the recipient's grant/Ask contract, not just input receipts. */
-export const supportsAgentWakeGrants = supports('wakeGrants');
-
-export const supportsHeldAgentMessages = supports('heldMessages');
-
-export function postToMachine(machine: string, urlPath: string, body: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown }> {
-  return satelliteJson(machine, 'POST', urlPath, body, options);
-}
-
-/** Fixed artifact routes only; requestSatelliteRaw owns direct/reverse connection cancellation.
- * The caller also supplies the viewing document/link generation fence. Writes are never retried. */
-export async function agentArtifactsProxy(machine: string, agentId: string, artifactId: string, current: () => void) {
-  const { AgentArtifactAnnexProxy } = await import('./agent-artifact/annex');
-  current();
-  const prefix = `/api/v1/agents/${encodeURIComponent(agentId)}/agent-artifacts/${encodeURIComponent(artifactId)}/`;
-  const proxy = new AgentArtifactAnnexProxy(agentId, artifactId, (route, body) => {
-    current();
-    if (!route.startsWith(prefix) || !['capabilities', 'manifest', 'chunk', 'data', 'subscribe'].includes(route.slice(prefix.length))) throw new Error('agent-artifact:route');
-    return postToMachine(machine, route, body, { maxResponseBytes: 512 * 1024 });
-  }, current);
-  await proxy.negotiate(); return proxy;
-}
-
-/** A person's terminal approval, over the host's existing pinned permission endpoint. */
-export async function respondPermission(satelliteId: string, agentId: string, requestId: string, decision: 'allow' | 'deny', reviewedDigest?: string): Promise<PermissionResolveOutcome> {
-  const res = await postToMachine(satelliteId, `/api/v1/agents/${encodeURIComponent(agentId)}/permission-response`, { requestId, decision, ...(reviewedDigest && { reviewedDigest }) });
-  const body = res.body && typeof res.body === 'object' ? res.body : {};
-  if (res.status === 200 && 'ok' in body && body.ok === true) return { status: 'resolved' };
-  const error = 'error' in body ? body.error : undefined;
-  if (error === 'request_not_found') return { status: 'rejected', reason: 'not_found' };
-  if (error === 'agent_mismatch') return { status: 'rejected', reason: 'agent_mismatch' };
-  throw new Error(error === 'incomplete_representation'
-    ? 'This request is only a preview. Review and answer the complete request on its host computer.'
-    : `That computer refused the decision${typeof error === 'string' ? ` (${error})` : ''}.`);
 }
 
 interface JsonAnswer { status: number; body: unknown; retryAfterMs?: number }
@@ -2996,26 +2688,6 @@ export function requestOperationReceipt(fingerprint: string, id: string): Promis
 
 export const { requestGitOperation } = gitCalls(satelliteHttpsRequest, (machine, path, body) => operationClient.send(machine, path, body));
 
-/** A dedicated human settings path; no command epoch retry or mutation resubmission. */
-export async function requestAppSettings(fingerprint: string, patch?: RemoteAppSettingsPatch, signal?: AbortSignal): Promise<RemoteAppSettings> {
-  const response = await requestSatelliteRaw(fingerprint, {
-    method: patch ? 'PATCH' : 'GET', path: '/api/v1/app/settings', timeoutMs: 15_000, maxResponseBytes: 16 * 1024, signal,
-    ...(patch && { body: JSON.stringify(patch), headers: { 'content-type': 'application/json' } }),
-  });
-  if (response.status !== 200) {
-    if (response.status === 409) {
-      let code: unknown;
-      try { code = JSON.parse(response.body.toString('utf8'))?.error; }
-      catch { /* telemetry-exempt: a malformed error body is an unconfirmed settings result. */ }
-      throw new Error(code === 'settings_committed_connection_changed' ? 'app_settings_committed_connection_changed' : 'app_settings_changed');
-    }
-    throw new Error(response.status === 404 ? 'app_settings_not_supported' : 'app_settings_unconfirmed');
-  }
-  const body = parseRemoteAppSettings(JSON.parse(response.body.toString('utf8')));
-  if (!body) throw new Error('app_settings_unconfirmed');
-  return body;
-}
-
 // ---------------------------------------------------------------------------
 // Session remote proxy (REST)
 // ---------------------------------------------------------------------------
@@ -3212,7 +2884,7 @@ export function startClient(): void {
 export function stopClient(): void {
   controllerReadsRunning = false;
   // Instructions admissions belong to an original live document/transport, never a restarted client.
-  reviewedOperations.retireDocuments();
+  reviewed.retireDocuments();
   abortSatelliteRequests();
   for (const sat of satellites.values()) retireSatelliteStream(sat);
   abortControllerReads();
@@ -3259,26 +2931,6 @@ export function _receiveSatelliteDisconnectForTesting(fingerprint: string): void
   if (sat) setState(sat, 'disconnected');
 }
 
-/** Dedicated selected-host OS availability requests; a PATCH is never retried. */
-export async function requestHostAvailability(fingerprint: string, signal?: AbortSignal): Promise<HostAvailability> {
-  return requestAvailability(fingerprint, undefined, signal) as Promise<HostAvailability>;
-}
-export async function patchHostAvailability(fingerprint: string, change: HostAvailabilityChange, signal?: AbortSignal): Promise<HostAvailabilityResult> {
-  return requestAvailability(fingerprint, change, signal) as Promise<HostAvailabilityResult>;
-}
-async function requestAvailability(fingerprint: string, change?: HostAvailabilityChange, signal?: AbortSignal): Promise<HostAvailability | HostAvailabilityResult> {
-  const response = await requestSatelliteRaw(fingerprint, { method: change ? 'PATCH' : 'GET', path: '/api/v1/app/availability',
-    timeoutMs: 15_000, maxResponseBytes: 16 * 1024, signal,
-    ...(change && { body: JSON.stringify(change), headers: { 'content-type': 'application/json' } }),
-  });
-  if (response.status !== 200) throw new Error(response.status === 404 ? 'availability_not_supported' : response.status === 409 ? 'availability_changed' : 'availability_unconfirmed');
-  const value = JSON.parse(response.body.toString('utf8'));
-  if (change ? !value || !['applied', 'unchanged', 'unconfirmed'].includes(value.outcome) || !isHostAvailability(value.availability)
-    || value.reason !== undefined && !['os-approval-required', 'os-state-unconfirmed', 'os-change-unconfirmed'].includes(value.reason) : !isHostAvailability(value)) {
-    throw new Error('availability_unconfirmed');
-  }
-  return value;
-}
 /** Dedicated human relationship requests share the existing pinned direct/reverse transport. */
 function relationshipClientFor(fingerprint: string) {
   const sat = satelliteFor(fingerprint);
@@ -3294,23 +2946,6 @@ export const requestRelationshipView = (host: string, selection: RelationshipSel
 export const requestRelationshipAdmit = (host: string, selection: RelationshipSelection, readToken: string, action: RelationshipAction) => relationshipClientFor(host).admit(selection, readToken, action);
 export const requestRelationshipSubmit = (host: string, admission: RelationshipAdmission) => relationshipClientFor(host).submit(admission);
 export const requestRelationshipStatus = (host: string, admission: RelationshipAdmission) => relationshipClientFor(host).status(admission);
-
-async function agentHelperTemplateRequest(host: string, route: string, body?: unknown): Promise<unknown> {
-  return selectedHostRequest(requestSatelliteRaw, host, `/api/v1/${route}`, body, body !== undefined, { timeoutMs: 30_000, maxResponseBytes: AGENT_HELPER_TEMPLATE_LIMITS.responseBytes, okStatuses: [200, 202], notFoundCode: 'agent_helper_template_not_supported_or_outcome_unknown', refusedCode: 'agent_helper_template_request_refused', errorCode: selectedHostErrorCode(/^agent_helper_template_[a-z_]{1,80}$/), fatalUtf8: true, invalidResponseCode: 'agent_helper_template_invalid_response' });
-}
-const helperTemplateRoute = (target: AgentHelperTemplateTarget) => `${agentRoute(target)}/helper-template`;
-export async function requestAgentHelperTemplate(host: string, target: AgentHelperTemplateTarget) {
-  const result = await agentHelperTemplateRequest(host, helperTemplateRoute(target));
-  if (!isAgentHelperTemplateView(result, target)) throw new Error('agent_helper_template_invalid_response'); return result;
-}
-// Its requests have limits of their own, and so do its admissions.
-export const { review: admitAgentHelperTemplate, submit: submitAgentHelperTemplate, outcome: requestAgentHelperTemplateOutcome } = createReviewedOperations({
-  capture: captureForReview, maxLeases: AGENT_HELPER_TEMPLATE_LIMITS.records,
-  request: (host, _prefix, route, _maxResponseBytes, body) => agentHelperTemplateRequest(host, route, body),
-}).forPairing<AgentHelperTemplateTarget, AgentHelperTemplateChange, AgentHelperTemplateAdmission, AgentHelperTemplateReceipt>({
-  prefix: 'agent_helper_template', route: helperTemplateRoute, operations: 'agent-helper-template/operations', bytes: AGENT_HELPER_TEMPLATE_LIMITS.responseBytes,
-  sameTarget: sameAgentHelperTemplateTarget, isAdmission: isAgentHelperTemplateAdmission, isReceipt: isAgentHelperTemplateReceipt,
-});
 
 /** Explicit human request only. A lost reply is uncertain; never retry a POST. */
 export async function requestPairingRecovery(fingerprint: string, request: import('../../shared/annex-pairing-recovery').PairingRecoveryRequest,
@@ -3351,123 +2986,6 @@ export const requestHandoffPolicy = (host: string, projectId: string, current: (
 export const submitHandoffPolicy = (host: string, intent: HandoffPolicyIntent, change: HandoffPolicyChange, current: () => void) => handoffPolicyClientFor(host, current).submit(intent, change);
 export const requestHandoffPolicyOutcome = (host: string, intent: HandoffPolicyIntent, current: () => void) => handoffPolicyClientFor(host, current).status(intent);
 
-/** Read-only, original window/pair/transport-bound; never grants review or submit authority. */
-async function readForDocument<View>(host: string, document: InstructionDocumentScope, prefix: string, route: string, maxResponseBytes: number,
-  isView: (result: unknown) => result is View): Promise<View> {
-  const lease = currentTransport(host, 'agent_instructions_transport_retired'); document.current();
-  const result: unknown = await hostOperationRequest(host, prefix, route, maxResponseBytes, undefined, document);
-  document.current();
-  if (!satelliteRequestCurrent(lease)) throw new Error(`${prefix}_transport_retired`);
-  if (!isView(result)) throw new Error(`${prefix}_invalid_response`);
-  return result;
-}
-export async function requestNotificationSettings(host: string, document: InstructionDocumentScope): Promise<RemoteNotificationSnapshot> {
-  return readForDocument(host, document, 'notification_settings', 'app/notification-settings', 8192, isRemoteNotificationSnapshot);
-}
-export async function requestManagedLibrary(host: string, query: ManagedLibraryQuery, document: InstructionDocumentScope): Promise<ManagedLibraryPage> {
-  if (!isManagedLibraryQuery(query)) throw new Error('managed_library_invalid');
-  const params = new URLSearchParams({ kind: query.kind });
-  if (query.offset !== undefined) params.set('offset', String(query.offset));
-  if (query.selection !== undefined) params.set('selection', query.selection);
-  return readForDocument(host, document, 'managed_library', `app/managed-library?${params}`, MANAGED_LIBRARY_LIMITS.responseBytes,
-    (result): result is ManagedLibraryPage => isManagedLibraryPage(result) && !(result.state === 'recorded' && (result.kind !== query.kind || result.offset !== (query.offset ?? 0) || query.selection !== undefined && result.selection !== query.selection)));
-}
-export async function requestAgentAppDefaults(host: string, document: InstructionDocumentScope): Promise<AgentAppDefaultsSnapshot> {
-  return readForDocument(host, document, 'agent_app_defaults', 'app/agent-defaults', AGENT_APP_DEFAULTS_LIMITS.responseBytes, isAgentAppDefaultsSnapshot);
-}
-export async function requestOtherAppPreferences(host: string, document: InstructionDocumentScope): Promise<OtherAppPreferences> {
-  return readForDocument(host, document, 'other_app_preferences', 'app/other-preferences', OTHER_APP_PREFERENCES_LIMITS.responseBytes, isOtherAppPreferences);
-}
-export const { read: requestAgentInstructions, review: reviewAgentInstructions, submit: submitAgentInstructions, outcome: requestAgentInstructionsOutcome } = reviewedOperations.forDocument({
-  ...AGENT_INSTRUCTIONS, route: (target: AgentInstructionsTarget) => `${agentRoute(target)}/instructions`, operations: 'agent-instructions/operations', proofSubject: target => agentSubject(target),
-});
-export const { read: requestManagedTemplates, review: reviewManagedTemplates, submit: submitManagedTemplates, outcome: requestManagedTemplatesOutcome } = reviewedOperations.forDocument({
-  prefix: MANAGED_TEMPLATES_PREFIX, route: (target: TemplateTarget) => `app/managed-templates/${target.templateId ? `templates/${encodeURIComponent(target.templateId)}` : 'new'}`, operations: 'managed-templates/operations',
-  bytes: MANAGED_TEMPLATES_BYTES, receiptBytes: MANAGED_TEMPLATES_BYTES, proofSubject: target => [target.templateId ?? null],
-  isTarget: isTemplateTarget, sameTarget: sameTemplateTarget, isView: isTemplateView, isChange: isTemplateChange, isAdmission: isTemplateAdmission, isReceipt: isTemplateReceipt,
-});
-export const { read: requestManagedSetup, review: reviewManagedSetup, submit: submitManagedSetup, outcome: requestManagedSetupOutcome } = reviewedOperations.forDocument({
-  prefix: MANAGED_SETUP_PREFIX, route: (target: ManagedSetupTarget) => `${agentRoute(target)}/managed-setup`, operations: 'managed-setup/operations',
-  bytes: MANAGED_SETUP_LIMITS.encodedBytes, proofSubject: target => agentSubject(target),
-  isTarget: isManagedSetupTarget, sameTarget: sameManagedSetupTarget, isView: isManagedSetupView, isChange: isManagedSetupChange, isAdmission: isManagedSetupAdmission, isReceipt: isManagedSetupReceipt,
-});
-export const { read: requestManagedParts, review: reviewManagedParts, submit: submitManagedParts, outcome: requestManagedPartsOutcome } = reviewedOperations.forDocument({
-  prefix: MANAGED_PARTS_PREFIX, route: (target: ManagedPartTarget) => `${agentRoute(target)}/managed-blocks/${partRoute(target)}`, operations: 'managed-parts/operations',
-  bytes: MANAGED_PARTS_LIMITS.encodedBytes, proofSubject: target => agentSubject(target, target.partId),
-  isTarget: isManagedPartTarget, sameTarget: sameManagedPartTarget, isView: isManagedPartView, isChange: isManagedPartChange, isAdmission: isManagedPartAdmission, isReceipt: isManagedPartReceipt,
-});
-export const { read: requestManagedSkills, review: reviewManagedSkills, submit: submitManagedSkills, outcome: requestManagedSkillsOutcome } = reviewedOperations.forStagedPart({
-  prefix: MANAGED_SKILLS_PREFIX, route: target => `${agentRoute(target)}/managed-skills/${partRoute(target)}`, operations: 'managed-skills/operations',
-  isHeader: isManagedSkillHeader, isLocalChange: isLocalManagedSkillChange, isAdmission: isManagedSkillAdmission, isReceipt: isManagedSkillReceipt,
-  encode: (draft: ManagedSkillDraft) => Buffer.from(JSON.stringify(draft)), parse: parseManagedSkillDraft,
-  describes({ summary }, { name, description, content }) {
-    const bytes = content.files.reduce((n, f) => n + (f.encoding === 'base64' ? Buffer.from(f.content, 'base64').length : Buffer.byteLength(f.content)), 0);
-    return summary.name === name && summary.description === description && summary.skillName === content.skillName && summary.files === content.files.length
-      && summary.bytes === bytes && summary.payloadHash === canonicalHash(content);
-  },
-});
-export const { read: requestManagedMcps, review: reviewManagedMcps, submit: submitManagedMcps, outcome: requestManagedMcpsOutcome } = reviewedOperations.forStagedPart({
-  prefix: MANAGED_MCPS_PREFIX, route: target => `${agentRoute(target)}/managed-mcps/${partRoute(target)}`, operations: 'managed-mcps/operations',
-  isHeader: isManagedMcpHeader, isLocalChange: isLocalManagedMcpChange, isAdmission: isManagedMcpAdmission, isReceipt: isManagedMcpReceipt,
-  encode: encodeManagedMcpDraft, parse: parseManagedMcpDraft,
-  describes: ({ summary }, { name, description, content }) => summary.name === name && summary.description === description && summary.serverKey === content.serverKey
-    && summary.transport === content.transport && summary.payloadHash === canonicalHash(content),
-});
-
-export async function requestAgentProviderSkillsInventory(host: string, target: AgentProviderSkillsAgent, document: InstructionDocumentScope) {
-  if (!isAgentFileTarget(target)) throw new Error('agent_provider_skills_invalid');
-  const lease = currentTransport(host, 'agent_instructions_transport_retired'); document.current();
-  const result = await hostOperationRequest(host, AGENT_PROVIDER_SKILLS.prefix, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/skills`, AGENT_PROVIDER_SKILLS.bytes, undefined, document);
-  if (!satelliteRequestCurrent(lease) || !isAgentProviderSkillsInventory(result, target)) throw new Error('agent_provider_skills_invalid_response');
-  return result;
-}
-
-export const { read: requestAgentProviderSkills, review: reviewAgentProviderSkills, submit: submitAgentProviderSkills, outcome: requestAgentProviderSkillsOutcome } = reviewedOperations.forDocument({
-  ...AGENT_PROVIDER_SKILLS, route: (target: AgentProviderSkillsTarget) => `${agentRoute(target)}/skills/${encodeURIComponent(target.name)}`, operations: 'agent-provider-skills/operations', proofSubject: target => agentSubject(target, target.name),
-});
-export const { read: requestAgentProviderMcp, review: reviewAgentProviderMcp, submit: submitAgentProviderMcp, outcome: requestAgentProviderMcpOutcome } = reviewedOperations.forDocument({
-  ...AGENT_PROVIDER_MCP, route: (target: AgentProviderMcpTarget) => `${agentRoute(target)}/mcp-config`, operations: 'agent-provider-mcp/operations', proofSubject: target => agentSubject(target),
-});
-export const { read: requestAgentPermissions, review: reviewAgentPermissions, submit: submitAgentPermissions, outcome: requestAgentPermissionsOutcome } = reviewedOperations.forDocument({
-  ...AGENT_PERMISSIONS, route: (target: AgentPermissionsTarget) => `${agentRoute(target)}/permission-rules`, operations: 'agent-permissions/operations', proofSubject: target => agentSubject(target),
-});
-
-export async function requestCheckpoint(host: string, target: CheckpointTarget) {
-  const result = await hostOperationRequest(host, CHECKPOINT_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/checkpoints`, CHECKPOINT_LIMITS.responseBytes);
-  if (!isCheckpointView(result, target)) throw new Error(`${CHECKPOINT_ERROR_PREFIX}_invalid_response`);
-  return result;
-}
-export const { review: reviewCheckpoint, submit: submitCheckpoint, outcome: requestCheckpointOutcome } = reviewedOperations.forPairing({
-  prefix: CHECKPOINT_ERROR_PREFIX, route: (target: CheckpointTarget) => `${agentRoute(target)}/checkpoints`, operations: 'checkpoint/operations',
-  bytes: CHECKPOINT_LIMITS.responseBytes, sameTarget: sameCheckpointTarget, isAdmission: isCheckpointAdmission, isReceipt: isCheckpointReceipt,
-});
-
-export async function requestAgentIcon(host: string, target: AgentIconTarget) {
-  const result = await hostOperationRequest(host, AGENT_ICON_ERROR_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/icon`, HOST_OPERATION_LIMITS.responseBytes);
-  if (!isAgentIconView(result, target)) throw new Error(`${AGENT_ICON_ERROR_PREFIX}_invalid_response`);
-  return result;
-}
-/** The host must describe the bytes this controller sent, not another image. */
-function describesIcon(value: unknown, change: AgentIconChange): value is AgentIconAdmission {
-  if (!isAgentIconAdmission(value, change)) return false;
-  if (change.action !== 'set') return true;
-  const bytes = Buffer.from(change.image.slice(change.image.indexOf(',') + 1), 'base64');
-  return value.summary.bytes === bytes.length && value.summary.digest === createHash('sha256').update(bytes).digest('hex');
-}
-export const { review: reviewAgentIcon, submit: submitAgentIcon, outcome: requestAgentIconOutcome } = reviewedOperations.forPairing({
-  prefix: AGENT_ICON_ERROR_PREFIX, route: (target: AgentIconTarget) => `${agentRoute(target)}/icon`, operations: 'agent-icon/operations',
-  bytes: HOST_OPERATION_LIMITS.responseBytes, sameTarget: sameAgentIconTarget, isAdmission: describesIcon, isReceipt: isAgentIconReceipt,
-});
-
-export async function requestFolderSettings(host: string) {
-  const result = withoutGoobersFolder(await hostOperationRequest(host, FOLDER_SETTING_ERROR_PREFIX, 'folder-settings', FOLDER_SETTING_LIMITS.responseBytes));
-  if (!isFolderSettingsView(result)) throw new Error(`${FOLDER_SETTING_ERROR_PREFIX}_invalid_response`);
-  return result;
-}
-export const { review: reviewFolderSetting, submit: submitFolderSetting, outcome: requestFolderSettingOutcome } = reviewedOperations.forPairing({
-  prefix: FOLDER_SETTING_ERROR_PREFIX, route: (_target: FolderSettingTarget) => 'folder-settings', operations: 'folder-settings/operations', reviewBody: change => change,
-  bytes: HOST_OPERATION_LIMITS.responseBytes, sameTarget: sameFolderSettingTarget, isAdmission: isFolderSettingAdmission, isReceipt: isFolderSettingReceipt,
-});
 /** Main-owned capability for fixed scoped operations. Never expose its token through IPC or snapshots. */
 export function captureAnnexStreamScope(host: string): { token: string; via: 'direct' | 'reverse'; current(): boolean; onRetired(listener: () => void): () => void } {
   const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint), stream = satellite?.stream;
@@ -3557,15 +3075,4 @@ export function captureHandoffArtifactTransport(host: string, humanCurrent: () =
       throw failure; // bounded code only; native TLS errors and peer reply content never become UI/log text
     }
   } };
-}
-
-
-/** Strict passive metadata on the selected host; no review or mutation contract. */
-export async function requestAgentLaunchCatalog(host: string, target: AgentLaunchCatalogTarget, document: InstructionDocumentScope) {
-  if (!isAgentLaunchCatalogTarget(target)) throw new Error('agent_launch_catalog_invalid');
-  const lease = currentTransport(host, 'agent_instructions_transport_retired'); document.current();
-  const result = await hostOperationRequest(host, LAUNCH_CATALOG_PREFIX, `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/launch-catalog`, LAUNCH_CATALOG_LIMITS.encodedBytes, undefined, document);
-  document.current();
-  if (!satelliteRequestCurrent(lease) || !isAgentLaunchCatalogView(result, target)) throw new Error('agent_launch_catalog_invalid_response');
-  return result;
 }
