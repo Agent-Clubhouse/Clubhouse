@@ -28,336 +28,55 @@ import { ANNEX_STREAM_SCOPE_FEATURE } from '../../shared/annex-stream-scope';
  */
 import type { IncomingMessage } from 'http';
 import type { Duplex } from 'stream';
-import { createHash, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import * as net from 'net';
 import * as tls from 'tls';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import {
-  ANNEX_CONTRACT_RANGE,
-  CONTROL_CHANNEL_PATH,
-  CONTROL_CLOSE_BACKLOG,
-  CONTROL_CLOSE_PROTOCOL,
-  CONTROL_CLOSE_REVOKED,
-  CONTROL_CLOSE_VERSION,
-  CONTROL_EVENT_FRAME_MAX_BYTES,
-  CONTROL_FEATURES,
-  CONTROL_FRAME_MAX_BYTES,
-  CONTROL_PROTOCOL_VERSION,
-  CONTROL_WS_CLIENT_TYPES,
-  decodeControlBody,
-  encodeControlBody,
-  isReadOnlyMethod,
-  negotiateAnnexContractVersion,
-  parseControlMessage,
-  type AnnexContractRange,
-  type ControlEndCode,
-  type ControlErrorCode,
-  type ControlFeature,
-  type ControlHttpRequest,
-  type ControlHttpResponse,
-  type ControlMessage,
-  type ControlMethod,
+  ANNEX_CONTRACT_RANGE, CONTROL_CHANNEL_PATH, CONTROL_CLOSE_PROTOCOL, CONTROL_CLOSE_REVOKED, CONTROL_CLOSE_VERSION, CONTROL_EVENT_FRAME_MAX_BYTES,
+  CONTROL_FEATURES, CONTROL_FRAME_MAX_BYTES, CONTROL_PROTOCOL_VERSION, CONTROL_WS_CLIENT_TYPES, decodeControlBody, encodeControlBody,
+  isReadOnlyMethod, negotiateAnnexContractVersion, parseControlMessage, type AnnexContractRange, type ControlEndCode, type ControlErrorCode,
+  type ControlFeature, type ControlHttpRequest, type ControlMessage,
 } from '../../shared/annex-control-protocol';
-import { isRefusal, type AnnexAuthResult, type AnnexCaller, type AnnexPrincipal } from './annex-authorizer';
+import { isRefusal, type AnnexPrincipal } from './annex-authorizer';
 import * as annexTls from './annex-tls';
 import { refusedUpgradeCode, refuseUpgrade, WS_DEFLATE_OPTIONS } from './annex-wire';
 import { appLog } from './log-service';
 import { backoff, socketLiveness } from './timing';
-import { CLIPBOARD_IMAGE_MAX_BASE64, MOBILE_CONTENT_MAX_BASE64 } from '../../shared/annex-binary-limits';
+import { CLIPBOARD_IMAGE_MAX_BASE64 } from '../../shared/annex-binary-limits';
 import { ControlBulkLane, BULK_CHUNK_BYTES, type BulkKind } from './annex-control-bulk';
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES } from '../../shared/chat';
-import { FULL_EVENT_MAX_BYTES } from './annex-full-events';
-import { HANDOFF_TRANSFER_BODY_BYTES } from '../../shared/handoff-transfer';
-import { ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
 import { routeAllowed, type AnnexRoute } from './annex-routes';
 import { classifyConnectionError } from '../../shared/annex-problems';
 import { devicesChanged } from './annex-device-signal';
 import { annexStatusChanged } from './annex-status-signal';
 import { annexLinkHealth, annexLinkId, annexTransport, type AnnexLiveLink } from './annex-link-status';
+import {
+  binaryPath, HEARTBEAT_MS, HELLO_TIMEOUT_MS, isAttachmentUploadPath, MAX_IN_FLIGHT, MAX_PENDING, REQUEST_TIMEOUT_MS, requestBodyLimit,
+  responseBodyLimit, TARGET_TIMEOUT_MS,
+} from './annex-control-limits';
+import {
+  type ControlConnectionPlan, type ControlConnectionSource, ControlRequestError, type ControlRequestInput, type ControlRequestOptions,
+  type ControlResult, type ControlSubscription, type ControlTarget, type DispatchContext, type DispatchResult, type InboundAuthority,
+  type SubscriptionHandlers, type SubscriptionSink,
+} from './annex-control-types';
+import { requestDigest, seen, SEEN_RETAIN_MAX_BYTES, SeenCache, type Stored } from './annex-control-seen';
+import {
+  closeLink, frameFits, inboundAuthority, inboundStillAllowed, jsonResponse, type Link, linkFor, links, notify, pruneCancelledRequests, rawSend,
+  rawSendText, refuseLink, rememberCancelledRequest, requestReady, resumeServedReading, sendError, type ServedSubscription, stopServing, target,
+  toWire, useInboundAuthority, useTarget,
+} from './annex-control-link';
 
-// ---------------------------------------------------------------------------
-// Limits
-// ---------------------------------------------------------------------------
+export { CANCELLED_REQUEST_MAX_PER_LINK, CANCELLED_REQUEST_TTL_MS, CONTROL_SEND_BUFFER_MAX_BYTES, HEARTBEAT_MS, HELLO_TIMEOUT_MS, MAX_IN_FLIGHT, MAX_PENDING, REQUEST_TIMEOUT_MS, TARGET_TIMEOUT_MS, responseBodyLimit } from './annex-control-limits';
+export { ControlRequestError } from './annex-control-types';
+export type { ControlConnectionPlan, ControlConnectionSource, ControlRequestInput, ControlRequestOptions, ControlResult, ControlSubscription, ControlTarget, DispatchContext, DispatchResult, InboundAuthority, InboundDecision, SubscriptionHandle, SubscriptionHandlers, SubscriptionSink } from './annex-control-types';
+export { SEEN_MAX_PER_PEER, SEEN_RETAIN_MAX_BYTES, SEEN_TTL_MS, SeenCache } from './annex-control-seen';
 
-/** How long a connection may stay silent before its hello, before it's closed. */
-export const HELLO_TIMEOUT_MS = 10_000;
-/** A ping this often; no pong by the next one and the connection is dead. */
-export const HEARTBEAT_MS = 30_000;
 /** Reconnect backoff has a hard final cap, including jitter. */
 export { RECONNECT_MAX_MS } from './backoff-constants';
+
 const reconnectBackoff = backoff(RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER);
 /** An old server may reset an unknown upgrade path without an HTTP refusal. */
 const UNKNOWN_PEER_RESET_LIMIT = 6;
-/** Request timeout, refreshed by progress on its bulk body as with a direct REST call. */
-export const REQUEST_TIMEOUT_MS = 30_000;
-/**
- * Longest a target lets one request run (the same bound as a direct request on
- * the main port). At this point the requester is told `timeout` and the
- * handler's response is cut off.
- */
-export const TARGET_TIMEOUT_MS = 60_000;
-/**
- * Requests a target runs at once for one requester, across its connections,
- * counting runs whose requester has stopped waiting but whose handler hasn't
- * finished. A slot frees only when the handler's run settles. Also the most
- * answers one connection may have outstanding (not yet written). More are
- * answered `busy`.
- */
-export const MAX_IN_FLIGHT = 16;
-/**
- * Most bytes a connection may have queued to send but not yet written: the
- * other side isn't reading. Over this the connection closes (4429) rather than
- * buffer without bound or drop a frame. Two full frames.
- */
-export const CONTROL_SEND_BUFFER_MAX_BYTES = 16 * 1024 * 1024;
-/** Requests a requester has waiting on one connection. */
-export const MAX_PENDING = 64;
-/** A request given up on locally (cancelled or timed out) tolerates one delayed bulk offer, only on that connection. */
-export const CANCELLED_REQUEST_TTL_MS = 30_000;
-export const CANCELLED_REQUEST_MAX_PER_LINK = MAX_PENDING;
-/** How long a target remembers a finished non-read request, so a retry with its id gets the same answer. */
-export const SEEN_TTL_MS = 10 * 60_000;
-/**
- * Remembered requests per requester, running ones included. The oldest
- * finished one goes first; a running one is never dropped, so at the bound a
- * new non-read request is answered `busy`.
- */
-export const SEEN_MAX_PER_PEER = 512;
-/** Largest answer kept for a retry. A bigger one is remembered as finished, and a retry gets `replay_unavailable`. */
-export const SEEN_RETAIN_MAX_BYTES = 1024 * 1024;
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-/** A response as a requester gets it. */
-export interface ControlResult {
-  status: number;
-  headers: Record<string, string>;
-  body: Buffer;
-}
-
-/** A request with no response. `indeterminate`: it may have run on the target; it is never retried automatically. */
-export class ControlRequestError extends Error {
-  constructor(readonly code: ControlErrorCode, readonly indeterminate: boolean, readonly requestId: string) {
-    super(indeterminate ? `${code}: the request may have been carried out` : code);
-    this.name = 'ControlRequestError';
-  }
-}
-
-export interface ControlRequestInput {
-  method: ControlMethod;
-  path: string;
-  headers?: ControlHttpRequest['headers'];
-  body?: Buffer | string;
-}
-
-export interface ControlRequestOptions {
-  signal?: AbortSignal;
-  timeoutMs?: number;
-  /** Local receive limit, never sent to the target. */
-  maxResponseBytes?: number;
-  /** Reuse an earlier request's id to retry it: the target answers with the original outcome instead of running it again. */
-  requestId?: string;
-}
-
-/** The server's answer to whether a peer may hold a control connection with this machine. */
-export type InboundDecision = { ok: true; fingerprint: string; pin: string } | { ok: false; status: 401 | 403; error: string; message: string };
-
-/** What the accepting side needs from the server. */
-export interface InboundAuthority {
-  /** May the peer on this TLS socket open a control connection here (a pinned, active desktop member). */
-  accept(socket: unknown): InboundDecision;
-  /** The same decision now, for the identity and certificate the connection was accepted with. */
-  stillAllowed(fingerprint: string, pin: string): boolean;
-}
-
-/** What a target needs to run one request. */
-export interface DispatchContext {
-  remoteAddress: string | undefined;
-  /** The requester stopped waiting (cancelled, or the connection went). The handler sees its request close; its answer is still kept if it finishes. */
-  signal: AbortSignal;
-  /** The run's time is up, or a cancelled read: the response is cut off and won't complete. */
-  deadline: AbortSignal;
-  /** The connection the request came over is still open. */
-  linkOpen: () => boolean;
-  /** Response envelope budget; files/read retains its existing uncapped body with bulk. */
-  responseLimit?: number;
-}
-
-/** What the target side needs from the server: the authorizer and the route table. */
-export interface ControlTarget {
-  /** Router-owned classification for the one secret-bearing recovery POST. */
-  isPairingRecoveryRequest?(request: ControlHttpRequest): boolean;
-  /** Router-owned write whose private ledger, not this transport, owns outcome reconciliation. */
-  isGuardedGroupWriteRequest?(request: ControlHttpRequest): boolean;
-  /** Router-owned watch disposal rechecks its private lease on every request, including a repeated id. */
-  isWatchDisposal?(request: ControlHttpRequest): boolean;
-  /** Router-owned private view/review whose body may reach only the original authorized requester. */
-  isGuardedPrivateReadRequest?(request: ControlHttpRequest): boolean;
-  /** Router-owned bounded group-intent protection; never an authorization assertion from the caller. */
-  isGuardedGroupCallRequest?(request: ControlHttpRequest): boolean;
-  /** Optional informational exchange; absent hooks preserve older/test peers. */
-  clientInfo?(): AnnexClientInfo;
-  observeClientInfo?(fingerprint: string, pin: string, info: AnnexClientInfo | null): void;
-  /** The P1 authorizer, for a caller that is always `via: 'reverse'`. */
-  authorize(caller: AnnexCaller): AnnexAuthResult;
-  /** Whether that principal is still authorized now. */
-  stillAuthorized(principal: AnnexPrincipal): boolean;
-  /** Runs a request already authorized as `principal` through the route table. */
-  dispatch(principal: AnnexPrincipal, request: ControlHttpRequest, ctx: DispatchContext): Promise<DispatchResult>;
-  /**
-   * Starts a subscription for `principal` (P4): the server serves it the /ws
-   * stream through `sink`, fresh snapshot first. Null if it can't now.
-   * Absent on a target that serves none.
-   */
-  subscribe?(principal: AnnexPrincipal, sink: SubscriptionSink, snapshotVersions?: SnapshotVersions, features?: readonly string[]): SubscriptionHandle | null;
-}
-
-/** Where a target's subscription writes. The server's virtual /ws client calls it. */
-export interface SubscriptionSink {
-  /**
-   * One /ws frame, already serialized. Checked against the subscriber's access
-   * before it goes. False if it wasn't sent: the subscription is over, and the
-   * caller closes its side.
-   */
-  send(frame: string): boolean;
-  /** The server ended it (closed, revoked, stopping). */
-  end(code: ControlEndCode): void;
-  /**
-   * Stop and resume reading this connection while the subscription's terminal
-   * input is paced (#3681). Only this peer's connection waits; reading resumes
-   * when the subscription ends.
-   */
-  pauseReading?(): void;
-  resumeReading?(): void;
-}
-
-/** The server's side of a subscription. */
-export interface SubscriptionHandle {
-  /** The subscriber left, or the connection went: stop serving it. */
-  close(): void;
-  /**
-   * One /ws client frame from the subscriber (P5), already allowed and
-   * authorized here: the server runs it through its /ws handler for the
-   * subscription's virtual client, which checks it again.
-   */
-  receive?(frame: string): void;
-}
-
-/** What a subscriber hears. */
-export interface SubscriptionHandlers {
-  /** One /ws frame, exactly as a /ws socket to that computer would receive it. */
-  onFrame(frame: Record<string, unknown>): void;
-  /** It's over: ended there, refused, or the connection went. Called once; never after `close()`. */
-  onEnd(code: ControlEndCode | ControlErrorCode): void;
-}
-
-/** A subscription this machine holds to another computer's stream. */
-export interface ControlSubscription {
-  readonly id: string;
-  /** Stop receiving. `onEnd` isn't called. */
-  close(): void;
-  /**
-   * Sends one /ws control frame (`pty:*`, `agent:*`, `canvas:mutation`,
-   * `clipboard:image`) as a /ws socket to that computer would. Its answers
-   * arrive as frames. False if it can't go: the other side didn't agree to
-   * `ws-control`, the type isn't one of those, or the subscription is over.
-   */
-  send(frame: { type: string; payload?: Record<string, unknown>; tc?: string }): boolean;
-}
-
-/** Target: the subscription a connection is being served. */
-interface ServedSubscription {
-  id: string;
-  handle: SubscriptionHandle | null;
-  ended: boolean;
-  principal: AnnexPrincipal;
-  sink: SubscriptionSink;
-  /** Reading of the connection is stopped for this subscription's paced input. */
-  readingPaused?: boolean;
-}
-
-/** A handler's response. `complete`: it ended its response; anything else is never sent or remembered as an answer. */
-export interface DispatchResult extends ControlResult {
-  /** Main-only original recovery authority, checked at publication, never retained. */
-  assertRecoveryCurrent?: () => void;
-  complete: boolean;
-  /**
-   * Settles when the route's own work does, which can be after its response
-   * (one cut off at the deadline while its operation still runs). The
-   * requester's slot is held until then.
-   */
-  operations?: Promise<void>;
-}
-
-interface Pending {
-  id: string;
-  method: ControlMethod;
-  path: string;
-  maxResponseBytes?: number;
-  resolve: (result: ControlResult) => void;
-  reject: (err: ControlRequestError) => void;
-  cleanup: () => void;
-  progress: () => void;
-}
-
-interface CancelledRequest {
-  method: ControlMethod;
-  path: string;
-  at: number;
-}
-
-interface Link {
-  connectedAt: string;
-  remotePort?: number;
-  bulk: ControlBulkLane;
-  ws: WebSocket;
-  /** The other side's identity. */
-  fingerprint: string;
-  /** The certificate it presented on this connection. */
-  pin: string;
-  /** `out`: opened here, this machine is the target. `in`: accepted here, this machine requests. */
-  direction: 'in' | 'out';
-  remoteAddress: string | undefined;
-  /** Agreed features; null until the hellos are exchanged. */
-  features: Set<ControlFeature> | null;
-  localContractRange: AnnexContractRange;
-  remoteContractRange?: AnnexContractRange;
-  negotiatedContractVersion: number | null;
-  announcedReady: boolean;
-  requestEpoch: number;
-  /** What the opener offered in its hello (`out` only). */
-  offered: Set<string> | null;
-  closed: boolean;
-  helloTimer: ReturnType<typeof setTimeout> | null;
-  heartbeat: ReturnType<typeof socketLiveness> | null;
-  pending: Map<string, Pending>;
-  /** Requester: requests given up on locally (cancelled or timed out) whose late bulk response is refused once, not treated as a protocol fault. */
-  cancelled: Map<string, CancelledRequest>;
-  /** Requester: subscriptions this machine holds over this connection (at most one). */
-  subscriptions: Map<string, SubscriptionHandlers>;
-  /** Target: the subscription this connection is being served, if any. */
-  subscription: ServedSubscription | null;
-  /** Target: requests this connection is owed an answer for, until it is written. Aborted on cancel or close. */
-  replying: Map<string, AbortController>;
-  onReady?: () => void;
-}
-
-export interface ControlConnectionPlan {
-  fingerprint: string;
-  pin: string;
-  /** Opaque identity/pin/pairing snapshot, not route freshness or a wire field. */
-  trust: string;
-  localFingerprint: string;
-  routes: readonly AnnexRoute[];
-  tlsOptions(): tls.ConnectionOptions;
-}
-
-export interface ControlConnectionSource {
-  plans(): readonly ControlConnectionPlan[];
-  autoReconnect(): boolean;
-}
 
 interface KeptConnection {
   plan: ControlConnectionPlan;
@@ -377,14 +96,7 @@ interface KeptConnection {
   everReady: boolean;
 }
 
-// ---------------------------------------------------------------------------
-// State
-// ---------------------------------------------------------------------------
-
-const links = new Set<Link>();
 let nextLinkEpoch = 0;
-let inboundAuthority: InboundAuthority | null = null;
-let target: ControlTarget | null = null;
 let wss: WebSocketServer | null = null;
 let connectionSource: ControlConnectionSource | null = null;
 const keptConnections = new Map<string, KeptConnection>();
@@ -403,7 +115,7 @@ let targetTimeoutMs = TARGET_TIMEOUT_MS;
 
 /** The server sets this while it runs; without it nothing is accepted. */
 export function setInboundAuthority(authority: InboundAuthority | null): void {
-  inboundAuthority = authority;
+  useInboundAuthority(authority);
   if (!authority) closeAll('in');
 }
 
@@ -413,7 +125,7 @@ export function setInboundAuthority(authority: InboundAuthority | null): void {
  * request: a retry after the server restarts is answered afresh.
  */
 export function setControlTarget(next: ControlTarget | null): void {
-  target = next;
+  useTarget(next);
   if (!next) {
     closeAll('out');
     seen.clear();
@@ -422,139 +134,6 @@ export function setControlTarget(next: ControlTarget | null): void {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Seen-cache (target)
-// ---------------------------------------------------------------------------
-
-/**
- * A finished request as the target remembers it. `not_retained`: it ran, or may
- * have, but there's no answer to replay: too large to keep, or its handler
- * never completed a response (timed out, cut off, failed). A retry gets
- * `replay_unavailable`, never a made-up answer and never a second run.
- */
-type Stored = { kind: 'response'; response: ControlResult; assertRecoveryCurrent?: () => void } | { kind: 'not_retained' } | { kind: 'error'; code: ControlErrorCode };
-
-interface SeenEntry {
-  peer: string;
-  digest: string;
-  at: number;
-  done: Stored | null;
-  settled: Promise<Stored>;
-}
-
-/**
- * What a target remembers about non-read requests it ran, by requester (identity
- * and certificate) and request id. A retry with the same id and the same request
- * gets the original answer, waiting for it if it's still running. The same id
- * with a different request is a conflict. A new pin starts over.
- */
-export class SeenCache {
-  private readonly entries = new Map<string, SeenEntry>();
-
-  constructor(private readonly now: () => number = Date.now) {}
-
-  static key(principal: { fingerprint: string; pin: string }, id: string): string {
-    return `${principal.fingerprint}\n${principal.pin}\n${id}`;
-  }
-
-  private prune(): void {
-    const cutoff = this.now() - SEEN_TTL_MS;
-    for (const [key, entry] of this.entries) if (entry.done && entry.at < cutoff) this.entries.delete(key);
-  }
-
-  /** Without changing anything: `same` (wait for or replay it), `conflict` (another request under that id) or `absent`. */
-  peek(key: string, digest: string): { kind: 'same'; settled: Promise<Stored> } | { kind: 'conflict' } | { kind: 'absent' } {
-    this.prune();
-    const existing = this.entries.get(key);
-    if (!existing) return { kind: 'absent' };
-    return existing.digest === digest ? { kind: 'same', settled: existing.settled } : { kind: 'conflict' };
-  }
-
-  /**
-   * `new`: run it and call `finish`. `same` / `conflict` as `peek`. `full`: the
-   * requester already has the most remembered requests and none has finished.
-   */
-  begin(key: string, peer: string, digest: string): { kind: 'new'; finish: (stored: Stored) => void } | { kind: 'same'; settled: Promise<Stored> } | { kind: 'conflict' } | { kind: 'full' } {
-    const known = this.peek(key, digest);
-    if (known.kind !== 'absent') return known;
-    if (!this.makeRoom(peer)) return { kind: 'full' };
-    let finish!: (stored: Stored) => void;
-    const settled = new Promise<Stored>((resolve) => { finish = resolve; });
-    const entry: SeenEntry = { peer, digest, at: this.now(), done: null, settled };
-    this.entries.set(key, entry);
-    return {
-      kind: 'new',
-      finish: (stored) => {
-        if (entry.done) return;
-        entry.done = stored;
-        entry.at = this.now();
-        finish(stored);
-      },
-    };
-  }
-
-  /** Room for one more of `peer`'s: drops its oldest finished entry if it must. Never a running one. */
-  private makeRoom(peer: string): boolean {
-    const mine = [...this.entries].filter(([, e]) => e.peer === peer);
-    if (mine.length < SEEN_MAX_PER_PEER) return true;
-    const oldest = mine.filter(([, e]) => e.done).sort(([, a], [, b]) => a.at - b.at)[0];
-    if (!oldest) return false;
-    this.entries.delete(oldest[0]);
-    return true;
-  }
-
-  forgetPeer(fingerprint: string): void {
-    for (const [key, entry] of this.entries) if (entry.peer === fingerprint) this.entries.delete(key);
-  }
-
-  get size(): number { return this.entries.size; }
-
-  clear(): void { this.entries.clear(); }
-}
-
-const seen = new SeenCache();
-
-function requestDigest(request: ControlHttpRequest): string {
-  const hash = createHash('sha256');
-  hash.update(JSON.stringify([request.method, request.path, request.headers?.['content-type'] ?? '']));
-  hash.update('\n');
-  hash.update(decodeControlBody(request.body, request.encoding));
-  return hash.digest('hex');
-}
-
-/** Routes whose existing bodies belong on the bulk lane even when small. */
-function binaryPath(path: string): boolean {
-  return /\/(?:attachments|file-attachments|content|files\/read|handoffs\/transfer|icons\/|chat\/events\/)/.test(path);
-}
-function isAttachmentUploadPath(path: string): boolean {
-  return /\/attachments$/.test(path) || /\/file-attachments(?:\?.*)?$/.test(path);
-}
-function requestBodyLimit(path: string): number {
-  if (/^\/api\/v1\/mobile\/agents\/[^/?]+\/attachments$/.test(path)) return CHAT_IMAGE_MAX_BYTES;
-  if (/^\/api\/v1\/mobile\/agents\/[^/?]+\/file-attachments(?:\?.*)?$/.test(path)) return CHAT_FILE_MAX_BYTES;
-  return CONTROL_FRAME_MAX_BYTES;
-}
-const GIT_DIFF_RESPONSE_MAX_BYTES = 32 * 1024 * 1024;
-/** Whole bulletin boards and native transcript pages: the same finite envelope as Git diffs (#3613). */
-const LARGE_READ_RESPONSE_MAX_BYTES = 32 * 1024 * 1024;
-const LARGE_READ_PATHS = [
-  /^\/api\/v1\/group-projects\/[^/?#]+\/bulletin\/messages(?:\?[^#]*)?$/,
-  /^\/api\/v1\/group-projects\/[^/?#]+\/bulletin\/topics\/[^/?#]+(?:\?[^#]*)?$/,
-  /^\/api\/v1\/agents\/[^/?#]+\/sessions\/[^/?#]+\/transcript(?:\?[^#]*)?$/,
-];
-/** Envelope limits only; route handlers retain their exact existing content limits. */
-export function responseBodyLimit(path: string, method?: ControlMethod): number {
-  if (method === 'GET' && /^\/api\/v1\/projects\/[^/?#]+\/git\/diff(?:\?[^#]*)?$/.test(path)) return GIT_DIFF_RESPONSE_MAX_BYTES;
-  if (method === 'GET' && LARGE_READ_PATHS.some((pattern) => pattern.test(path))) return LARGE_READ_RESPONSE_MAX_BYTES;
-  if (/^\/api\/v1\/projects\/[^/]+\/files\/read(?:\?|$)/.test(path)) return Infinity;
-  if (method === 'GET' && /^\/api\/v1\/agents\/[^/?]+\/permissions\/[^/?]+$/.test(path)) return FULL_EVENT_MAX_BYTES;
-  if (/\/chat\/events\/\d+(?:\?|$)/.test(path)) return FULL_EVENT_MAX_BYTES;
-  if (/\/icons\//.test(path)) return ICON_SERVED_MAX_BYTES;
-  if (/\/handoffs\/transfer$/.test(path)) return HANDOFF_TRANSFER_BODY_BYTES;
-  // The content route caps raw bytes at 8 MiB, then base64 encodes them.
-  if (/\/content(?:\?|$)/.test(path) || /^\/api\/v1\/mobile\/agents\/[^/?#]+\/attachments\/[^/?#]+(?:\?[^#]*)?$/.test(path)) return MOBILE_CONTENT_MAX_BASE64 + 64 * 1024;
-  return CONTROL_FRAME_MAX_BYTES + 64 * 1024;
-}
 function bulkAllowed(link: Link): boolean {
   if (link.closed || !link.features?.has('bulk')) return false;
   if (link.ws.readyState !== WebSocket.OPEN) { closeLink(link, 1000, 'closed'); return false; }
@@ -572,21 +151,6 @@ let bulkTokenLimitForTests: number | undefined;
 /** Test-only: what the accepting side supports, to stand in for an older desktop. */
 let acceptedFeaturesForTests: readonly string[] | undefined;
 let contractRangeForTests: AnnexContractRange | undefined;
-
-function pruneCancelledRequests(link: Link): void {
-  const cutoff = Date.now() - CANCELLED_REQUEST_TTL_MS;
-  for (const [id, request] of link.cancelled) if (request.at <= cutoff) link.cancelled.delete(id);
-}
-
-function rememberCancelledRequest(link: Link, request: Pending): void {
-  pruneCancelledRequests(link);
-  link.cancelled.delete(request.id);
-  if (link.cancelled.size >= CANCELLED_REQUEST_MAX_PER_LINK) {
-    const oldest = link.cancelled.keys().next().value;
-    if (oldest !== undefined) link.cancelled.delete(oldest);
-  }
-  link.cancelled.set(request.id, { method: request.method, path: request.path, at: Date.now() });
-}
 function makeBulkLane(link: Link): ControlBulkLane {
   return new ControlBulkLane({
     allowed: () => bulkAllowed(link),
@@ -661,95 +225,6 @@ function makeBulkLane(link: Link): ControlBulkLane {
     progress: (id) => link.pending.get(id)?.progress(),
     fail: () => refuseLink(link, CONTROL_CLOSE_PROTOCOL, 'protocol', 'invalid bulk transfer'),
   }, bulkTokenLimitForTests);
-}
-
-// ---------------------------------------------------------------------------
-// One connection
-// ---------------------------------------------------------------------------
-
-function frameFits(message: ControlMessage): string | null {
-  const text = JSON.stringify(message);
-  return Buffer.byteLength(text) <= CONTROL_FRAME_MAX_BYTES ? text : null;
-}
-
-/**
- * Sends one frame. `onWritten` runs once it has been written out, or at once if
- * it can't be sent. A connection whose unwritten bytes would pass
- * CONTROL_SEND_BUFFER_MAX_BYTES is closed instead: the other side isn't reading.
- */
-function rawSend(link: Link, message: ControlMessage, onWritten?: () => void, beforeSend?: () => boolean): boolean {
-  const text = frameFits(message);
-  if (text === null) { onWritten?.(); return false; }
-  return rawSendText(link, text, onWritten, beforeSend);
-}
-
-/** `rawSend` for a frame already serialized (a subscription's event, up to CONTROL_EVENT_FRAME_MAX_BYTES). */
-function rawSendText(link: Link, text: string, onWritten?: () => void, beforeSend?: () => boolean): boolean {
-  let called = false;
-  const written = () => { if (!called) { called = true; onWritten?.(); } };
-  if (link.closed || link.ws.readyState !== WebSocket.OPEN) { written(); return false; }
-  if ((link.ws.bufferedAmount ?? 0) + Buffer.byteLength(text) > CONTROL_SEND_BUFFER_MAX_BYTES) {
-    refuseLink(link, CONTROL_CLOSE_BACKLOG, 'backlog', 'the other side is not reading');
-    written();
-    return false;
-  }
-  try {
-    if (beforeSend && !beforeSend()) { written(); return false; }
-    link.ws.send(text, () => written());
-    return true;
-  } catch { // telemetry-exempt: a closing socket; its close handler cleans up
-    written();
-    return false;
-  }
-}
-
-function closeLink(link: Link, code: number, reason: string, failWith: ControlErrorCode = 'transport_unavailable'): void {
-  if (link.closed) return;
-  link.closed = true;
-  link.bulk.close();
-  links.delete(link);
-  annexStatusChanged();
-  if (link.announcedReady) {
-    link.announcedReady = false;
-    devicesChanged();
-  }
-  if (link.helloTimer) clearTimeout(link.helloTimer);
-  link.heartbeat?.stop();
-  link.helloTimer = null;
-  link.heartbeat = null;
-  for (const pending of [...link.pending.values()]) {
-    pending.cleanup();
-    pending.reject(new ControlRequestError(failWith, !isReadOnlyMethod(pending.method), pending.id));
-  }
-  link.pending.clear();
-  link.cancelled.clear();
-  // Requesters stop waiting; their runs go on to settle (or be cut off) on their own clocks.
-  for (const reply of link.replying.values()) reply.abort('closed');
-  link.replying.clear();
-  // A subscription lives only as long as its connection, on both sides.
-  stopServing(link);
-  for (const [, handlers] of [...link.subscriptions]) notify(() => handlers.onEnd(failWith));
-  link.subscriptions.clear();
-  try { link.ws.close(code, reason); } catch { /* telemetry-exempt: already closing */ }
-  const ws = link.ws;
-  const timer = setTimeout(() => { try { ws.terminate(); } catch { /* telemetry-exempt: already gone */ } }, 250);
-  timer.unref?.();
-}
-
-function refuseLink(link: Link, code: number, reason: string, _detail: string): void {
-  if (reason !== 'no_hello') annexLinkHealth.record(link.fingerprint, 'control', link.direction, 'error', reason === 'version' ? 'incompatible' : reason);
-  appLog('core:annex', 'warn', 'Annex control connection closed', {
-    meta: { code },
-  });
-  closeLink(link, code, reason, code === CONTROL_CLOSE_REVOKED ? 'authorization_revoked' : 'transport_unavailable');
-}
-
-/** The accepting side checks, on every frame, that the other side is still allowed; a removal or new pin ends it at once. */
-function inboundStillAllowed(link: Link): boolean {
-  if (link.direction !== 'in') return true;
-  if (inboundAuthority?.stillAllowed(link.fingerprint, link.pin)) return true;
-  refuseLink(link, CONTROL_CLOSE_REVOKED, 'authorization_revoked', 'no longer allowed');
-  return false;
 }
 
 function attach(ws: WebSocket, fingerprint: string, pin: string, direction: 'in' | 'out', remoteAddress: string | undefined, remotePort?: number): Link {
@@ -893,22 +368,6 @@ function onHello(link: Link, message: ControlMessage): void {
     link.announcedReady = true;
     devicesChanged();
   }
-}
-
-// ---------------------------------------------------------------------------
-// Target: running a request
-// ---------------------------------------------------------------------------
-
-function sendError(link: Link, id: string, code: ControlErrorCode): void {
-  rawSend(link, { v: 1, type: 'error', id, code });
-}
-
-function jsonResponse(status: number, body: unknown): ControlResult {
-  return { status, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(body)) };
-}
-
-function toWire(result: ControlResult): ControlHttpResponse {
-  return { status: result.status, headers: result.headers, ...encodeControlBody(result.body) };
 }
 
 const guardedReplies = new WeakSet<AbortController>();
@@ -1227,32 +686,6 @@ function onClientFrame(link: Link, message: Extract<ControlMessage, { type: 'cli
   served.handle.receive?.(JSON.stringify(message.frame));
 }
 
-/** Stops serving the connection's subscription, if any, without telling the subscriber (it left, or the connection went). */
-/** Reading resumes when a subscription's input no longer needs it stopped, or the subscription ends. */
-function resumeServedReading(link: Link, served: ServedSubscription): void {
-  if (!served.readingPaused) return;
-  served.readingPaused = false;
-  if (!link.closed) link.ws.resume();
-}
-
-function stopServing(link: Link): void {
-  const served = link.subscription;
-  if (!served) return;
-  link.subscription = null;
-  served.ended = true;
-  annexStatusChanged();
-  resumeServedReading(link, served);
-  link.bulk.cancel(served.id);
-  served.handle?.close();
-}
-
-/** A subscriber's callback must never break the connection. */
-function notify(fn: () => void): void {
-  try { fn(); } catch (err) { // telemetry-exempt: logged; a subscriber's own failure
-    appLog('core:annex', 'error', 'An Annex subscription handler failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
-  }
-}
-
 /** Requester: a frame for a subscription this machine holds. */
 function onSubscriptionFrame(link: Link, message: Extract<ControlMessage, { type: 'event' | 'ended' | 'error' }>): void {
   const handlers = link.subscriptions.get(message.id);
@@ -1339,18 +772,6 @@ function onAnswer(link: Link, message: Extract<ControlMessage, { type: 'response
     return;
   }
   pending.resolve({ status: message.status, headers: message.headers, body: decodeControlBody(message.body, message.encoding) });
-}
-
-function linkFor(fingerprint: string, direction: 'in' | 'out'): Link | undefined {
-  let found: Link | undefined;
-  for (const link of links) if (link.fingerprint === fingerprint && link.direction === direction && !link.closed) found = link;
-  return found;
-}
-
-function requestReady(link: Link | undefined): boolean {
-  if (!link || link.closed || link.ws.readyState !== WebSocket.OPEN || !link.features?.has('request')) return false;
-  if (link.direction === 'in') return !!inboundAuthority?.stillAllowed(link.fingerprint, link.pin);
-  return !!target?.authorize({ fingerprint: link.fingerprint, pin: link.pin, via: 'reverse' }).ok;
 }
 
 /** Fresh projection of live physical control sockets; never reconciles or dials. */
@@ -1903,8 +1324,8 @@ export function resetControlForTests(): void {
   bulkTokenLimitForTests = undefined;
   acceptedFeaturesForTests = undefined;
   contractRangeForTests = undefined;
-  inboundAuthority = null;
-  target = null;
+  useInboundAuthority(null);
+  useTarget(null);
   nextLinkEpoch = 0;
 }
 
