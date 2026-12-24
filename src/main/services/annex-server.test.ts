@@ -6722,6 +6722,13 @@ describe('annex-server', () => {
       return { ws, ask, send, cancel };
     }
 
+    it('answers a paired computer that reads agent states, directly or over its control connection', async () => {
+      const { port } = await startAndPair(); const link = targetLink();
+      const route = '/api/v1/mobile/agents/state';
+      expect((await request(port, 'GET', route)).status).toBe(200);
+      expect(await link.ask('GET', route)).toMatchObject({ status: 200, body: { version: 1, agents: expect.any(Array) } });
+    });
+
     describe('notification private publication through the actual reverse dispatcher', () => {
       const route = '/api/v1/app/notification-settings';
       it('uses fresh private GETs with no bulk or completed-response replay', async () => {

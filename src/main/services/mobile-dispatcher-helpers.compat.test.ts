@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-// Register the server's isolated leaves first. No server is started in this suite.
+// Register the server's isolated leaves first. Only the agent state reads start the server.
 import './__fixtures__/annex-server-mocks';
 import type * as http from 'http';
 import type { AnnexPeer } from '../../shared/types';
@@ -19,10 +19,15 @@ vi.mock('./agent-config', async original => ({
   agentConfigGeneration: vi.fn(() => 0),
 }));
 
-import { _testing, resolveAnnexHttpRoute } from './annex-server';
+import * as annexServer from './annex-server';
 import * as agentConfig from './agent-config';
 import * as agentSystem from './agent-system';
 import * as authorizer from './annex-authorizer';
+import * as annexIdentity from './annex-identity';
+import { annexNetworkProfile } from './annex-network-profile';
+import * as annexPeers from './annex-peers';
+import * as annexSettings from './annex-settings';
+import * as annexTls from './annex-tls';
 import * as projectStore from './project-store';
 import * as ptyManager from './pty-manager';
 import * as helpers from './mobile-dispatcher-helpers';
@@ -30,6 +35,10 @@ import * as dispatcher from './mobile-dispatcher';
 import * as permissionQueue from './annex-permission-queue';
 import { OUTER_TOOL_INPUT_MAX_BYTES } from './annex-chat-bounds';
 import { forgetReviewedBy, fullEventDigest, queuedPermissionReview, rememberReviewed, wasReviewed } from './annex-full-events';
+import { TEST_CONTROLLER, createAnnexServerTestHarness } from './__fixtures__/annex-server-harness';
+
+const { _testing, resolveAnnexHttpRoute } = annexServer;
+const { suiteCredentials, startAndPair } = createAnnexServerTestHarness({ annexServer, annexSettings, annexTls });
 
 type Context = Parameters<NonNullable<ReturnType<typeof resolveAnnexHttpRoute>>['handler']>[0];
 type Refusal = Extract<ReturnType<Context['reauthorize']>, { ok: false }>;
@@ -125,6 +134,26 @@ async function callRoute(method: string, url: string, body?: unknown, authorized
 
 const HELPER = fixture.row.agentId;
 const STATE_PATH = fixture.agentState.path;
+/** The phone `callRoute` asks as, while it is paired. */
+let pairedPhone: AnnexPeer | undefined;
+
+/** Reads every agent's state as a paired phone does: from a running server. */
+async function readState() {
+  pairedPhone = { ...TEST_CONTROLLER, fingerprint: 'fixture-phone', tlsCertificateFingerprint: 'fixture-pin' };
+  vi.mocked(annexPeers.getPeer).mockImplementation(fingerprint => fingerprint === 'fixture-phone' ? pairedPhone : undefined);
+  vi.mocked(annexNetworkProfile).mockReturnValue({ host: '127.0.0.1', advertise: false });
+  vi.mocked(annexSettings.getSettings).mockReturnValue({
+    enableServer: false, enableClient: false, deviceName: 'Test Machine', alias: 'Test Machine', icon: 'computer', color: 'indigo', autoReconnect: false,
+  });
+  vi.mocked(annexSettings.getLastPorts).mockReturnValue({ mainPort: 0, pairingPort: 0 });
+  vi.mocked(annexSettings.saveLastPorts).mockResolvedValue(undefined);
+  vi.mocked(annexIdentity.getOrCreateIdentity).mockReturnValue({
+    publicKey: 'fake-public-key', privateKey: 'fake-private-key', fingerprint: 'AA:BB:CC:DD', createdAt: '2025-01-01T00:00:00.000Z',
+  });
+  vi.mocked(annexTls.createTlsServerOptions).mockReturnValue({ ...suiteCredentials(), requestCert: true, rejectUnauthorized: false });
+  await startAndPair();
+  return callRoute('GET', STATE_PATH);
+}
 const post = (body: unknown, path = fixture.responsePath, authorized = true) => callRoute('POST', path, body, authorized);
 const queued = (toolInput = { command: 'npm test' } as Record<string, unknown>) =>
   permissionQueue.createPermission(HELPER, 'Bash', toolInput, 'Scout Riley: Run the tests');
@@ -138,6 +167,7 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
     vi.spyOn(Date, 'now').mockReturnValue(fixture.row.pendingPermissionEvent.ts);
   });
   afterEach(() => {
+    if (_testing.tlsServer) annexServer.stop();
     for (const release of heldReads) release();
     heldReads.clear();
     for (const pending of permissionQueue.listPending()) permissionQueue.resolvePermission(pending.requestId, 'deny');
@@ -160,7 +190,7 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
     });
 
     it('omits idle requests and never requires an older reader to add helper agents', async () => {
-      const answer = await callRoute('GET', STATE_PATH);
+      const answer = await readState();
       expect(answer.status).toBe(200);
       const state = answer.body as State;
       expect(state.agents).toHaveLength(1);
@@ -170,6 +200,15 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
       // CompanionLiveService.swift:2205,2215-2227. An unknown helper is left alone.
       const cachedAgentIDs = ['ordinary_fixture'];
       expect(state.agents.filter(row => cachedAgentIDs.includes(row.agentId))).toEqual([]);
+    });
+
+    it('refuses the read when the pairing ends while it runs', async () => {
+      vi.mocked(helpers.runningDispatcherHelpers).mockImplementationOnce(async () => {
+        pairedPhone = undefined;
+        return [{ id: HELPER, name: 'Scout Riley' }];
+      });
+      expect(await readState()).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+      expect(helpers.runningDispatcherHelpers).toHaveBeenCalledTimes(1);
     });
 
     it.each(['buffer', 'shell-busy'])('refuses the helper %s read even for an older client', async suffix => {
@@ -378,7 +417,7 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
       const first = queued();
       vi.mocked(Date.now).mockReturnValue(fixture.row.pendingPermissionEvent.ts + 1);
       queued({ command: 'npm run lint' });
-      const answer = await callRoute('GET', STATE_PATH);
+      const answer = await readState();
       expect(answer.status).toBe(200);
       const state = answer.body as State;
       const expected = structuredClone(fixture.row);
@@ -394,7 +433,7 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
     it('puts the deny-only marker inside rawInput and keeps the bounded display fields', async () => {
       const input = { command: 'npm test', content: 'x'.repeat(OUTER_TOOL_INPUT_MAX_BYTES + 1) };
       const pending = queued(input);
-      const answer = await callRoute('GET', STATE_PATH);
+      const answer = await readState();
       expect(answer.status).toBe(200);
       const state = answer.body as State;
       expect(state.agents[0].pendingPermissionEvent.data.rawInput).toEqual({

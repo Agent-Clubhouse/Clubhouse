@@ -1582,6 +1582,21 @@ describe('annex-server', () => {
         expect(await call('GET', route, phone)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
         expect(reading).toBeGreaterThan(0);
       });
+
+      it.each([
+        ['paired for this session only', { pairingMode: 'session' }, undefined],
+        ['that joined the network', { pairingMode: 'persistent', network: 1, icon: 'iphone' }, { role: 'member', kind: 'phone' }],
+      ] as const)('answers each of them for a phone %s', async (_name, how, saved) => {
+        await startServer();
+        const phone = device();
+        expect((await pair(phone, how)).status).toBe(200);
+        if (saved) expect(peers.get(phone.fingerprint)).toMatchObject(saved);
+        else expect(peers.has(phone.fingerprint)).toBe(false);
+        for (const [name, route, hold] of reads) {
+          hold((value) => async () => value);
+          expect((await call('GET', route, phone)).status, name).toBe(200);
+        }
+      });
     });
 
     it('the harness switch keeps one PIN usable for many devices', async () => {
