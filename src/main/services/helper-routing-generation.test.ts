@@ -360,6 +360,7 @@ describe('Auto with real settings persistence', () => {
       const original = `{
   "globalHelperCap" : 20,
   "autoHelpers": true,
+  "helperPresets": { "copilot-cli": { "hard": { "model": "gpt-6.1-sol", "effort": "xhigh" } } },
   "futureOption" : { "large": 9007199254740993, "kept" : [ 1,  2 ] }${cellIds ? `,\n  "helperPresetCellGenerations" : ${cellIds}` : ''}
 }
 `;
