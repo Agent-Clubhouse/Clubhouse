@@ -7754,255 +7754,213 @@ export async function startVerified(): Promise<void> {
   }
 }
 
-function startServer(strict = false): Promise<void> {
-  reclaimTerminalDropStorage();
-  if (tlsServer || httpServer) {
-    appLog('core:annex', 'debug', 'Annex server start() called but already running');
-    if (strict) throw new Error('Annex is already starting or running; secure readiness for this change cannot be confirmed.');
-    return Promise.resolve();
-  }
-  serverGeneration++;
-
-  appLog('core:annex', 'info', 'Annex server starting...');
-  const serverStartMs = Date.now();
-  const networkProfile = annexNetworkProfile(process.env, annexSettings.getSettings().loopbackOnly);
-  boundHost = networkProfile.host;
-
-  // Generate identity on first enable (lazy creation)
-  const identity = annexIdentity.getOrCreateIdentity();
-  appLog('core:annex', 'info', 'Annex identity ready', {
-    meta: { fingerprint: identity.fingerprint },
+/** The main port's server: TLS that asks each peer for its certificate. */
+function createSecureServer(identity: annexIdentity.AnnexIdentity): https.Server {
+  // HTTP/1.1 on purpose. http2.createSecureServer({ allowHTTP1: true }) does pass upgrades and client
+  // certificates through, but its responses have no `destroyed`, which the checks before a write rely
+  // on, and requestTimeout and keepAliveTimeout don't bound an HTTP/2 stream or session.
+  const server = https.createServer(annexTls.createTlsServerOptions(identity), (req, res) => {
+    if (!isCurrentServer(server)) {
+      req.socket.destroy();
+      return;
+    }
+    return handleRequest(req, res);
   });
+  // Bound how long a request may take to arrive, so none can be held open indefinitely.
+  server.keepAliveTimeout = ANNEX_KEEP_ALIVE_TIMEOUT_MS;
+  server.headersTimeout = ANNEX_HEADERS_TIMEOUT_MS;
+  server.requestTimeout = ANNEX_REQUEST_TIMEOUT_MS;
+  return server;
+}
 
-  rotatePin('start', false);
-
-  // --- Pairing server (plain HTTP): identity hint only; pairing itself is on the TLS port ---
-  pairingServer = http.createServer(handlePairingRequest);
-  trackServer(pairingServer);
-
-  // --- Main server (TLS with mTLS) ---
-  let tlsOptions: tls.TlsOptions;
-  try {
-    tlsOptions = annexTls.createTlsServerOptions(identity);
-    // HTTP/1.1 on purpose. http2.createSecureServer({ allowHTTP1: true }) does pass upgrades and client
-    // certificates through, but its responses have no `destroyed`, which the checks before a write rely
-    // on, and requestTimeout and keepAliveTimeout don't bound an HTTP/2 stream or session.
-    const createdTlsServer = https.createServer(tlsOptions, (req, res) => {
-      if (!isCurrentServer(createdTlsServer)) {
-        req.socket.destroy();
-        return;
-      }
-      return handleRequest(req, res);
-    });
-    tlsServer = createdTlsServer;
-    // Bound how long a request may take to arrive, so none can be held open indefinitely.
-    tlsServer.keepAliveTimeout = ANNEX_KEEP_ALIVE_TIMEOUT_MS;
-    tlsServer.headersTimeout = ANNEX_HEADERS_TIMEOUT_MS;
-    tlsServer.requestTimeout = ANNEX_REQUEST_TIMEOUT_MS;
-  } catch (err) {
-    logFailure('core:annex', 'TLS server creation failed; Annex will not serve anything until it can start securely', err, {}, 'error');
-    tlsServer = null;
-    if (strict) throw err;
-    recordTlsFallback();
+/** Decides who a WebSocket upgrade is from and what it is for, and refuses it here or hands the socket on. */
+function handleUpgrade(mainServer: http.Server | https.Server, websocketServer: WebSocketServer, req: http.IncomingMessage, socket: import('stream').Duplex, head: Buffer): void {
+  if (!isCurrentServer(mainServer)) {
+    socket.destroy();
+    return;
   }
-
-  // Without TLS the main port only says so: no authenticated route or WebSocket is served over plain HTTP.
-  const mainServer = tlsServer || http.createServer(handleTlsUnavailable);
   if (!tlsServer) {
-    httpServer = mainServer as http.Server;
+    refuseUpgrade(socket, 503, TLS_UNAVAILABLE);
+    return;
   }
-  trackServer(mainServer);
+  const urlObj = new URL(req.url || '/', `http://${req.headers.host}`);
 
-  const websocketServer = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD, perMessageDeflate: WS_DEFLATE_OPTIONS });
-  wss = websocketServer;
+  const forNetwork = networkChannel.isNetworkUpgrade(urlObj.pathname);
+  const forControl = annexControl.isControlUpgrade(urlObj.pathname);
+  if (urlObj.pathname !== '/ws' && !forNetwork && !forControl) {
+    socket.destroy();
+    return;
+  }
 
-  // WebSocket upgrade handler for the main server
-  mainServer.on('upgrade', (req, socket, head) => {
-    if (!isCurrentServer(mainServer)) {
-      socket.destroy();
-      return;
-    }
-    if (!tlsServer) {
-      refuseUpgrade(socket, 503, TLS_UNAVAILABLE);
-      return;
-    }
-    const urlObj = new URL(req.url || '/', `http://${req.headers.host}`);
-
-    const forNetwork = networkChannel.isNetworkUpgrade(urlObj.pathname);
-    const forControl = annexControl.isControlUpgrade(urlObj.pathname);
-    if (urlObj.pathname !== '/ws' && !forNetwork && !forControl) {
-      socket.destroy();
-      return;
-    }
-
-    // Defense-in-depth: reject WebSocket upgrades from unexpected origins
-    // (DNS rebinding mitigation — complements mTLS + token auth)
-    const origin = req.headers.origin || '';
-    if (origin && !/^(file:\/\/|https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/.test(origin)) {
-      appLog('core:annex', 'warn', 'WebSocket upgrade rejected — invalid origin', {
-        meta: { origin, remoteAddress: req.socket.remoteAddress },
-      });
-      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-
-    // The Annex Network channel (#3060): membership only, from a pinned peer of either role.
-    if (forNetwork) {
-      // A pairing that connects here first counts as connected, like one on /ws.
-      networkChannel.handleNetworkUpgrade(req, socket, head, (fp) => { awaitingFirstConnection.delete(fp); });
-      return;
-    }
-
-    // The desktop control connection (#3613 P3): only an active desktop member, pinned.
-    if (forControl) {
-      annexControl.handleControlUpgrade(req, socket, head);
-      return;
-    }
-
-    // Same check as REST: a paired controller's pinned certificate, nothing else.
-    const auth = authenticatePeer(socket);
-    if (isRefusal(auth)) {
-      logRefusedPeer('ws', auth, req.socket.remoteAddress);
-      refuseUpgrade(socket, auth.status, { error: auth.error, message: auth.message });
-      return;
-    }
-    const authType: WsAuthType = 'mtls';
-    const peerFingerprintForWs = auth.fingerprint;
-    rememberClientHeader(req, peerFingerprintForWs, auth.principal.pin);
-    annexPeers.updateLastSeen(auth.fingerprint);
-
-    appLog('core:annex', 'info', 'WebSocket upgrade accepted', {
-      meta: { authType, peerFingerprint: peerFingerprintForWs, remoteAddress: req.socket.remoteAddress },
+  // Defense-in-depth: reject WebSocket upgrades from unexpected origins
+  // (DNS rebinding mitigation — complements mTLS + token auth)
+  const origin = req.headers.origin || '';
+  if (origin && !/^(file:\/\/|https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/.test(origin)) {
+    appLog('core:annex', 'warn', 'WebSocket upgrade rejected — invalid origin', {
+      meta: { origin, remoteAddress: req.socket.remoteAddress },
     });
+    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+    socket.destroy();
+    return;
+  }
 
-    const snapshotOffer = snapshotVersionsFromQuery(urlObj.searchParams);
-    const selected = negotiateSnapshotVersion(snapshotOffer);
-    websocketServer.handleUpgrade(req, socket, head, (ws) => {
-      // The owner's one error listener, before any early close: a receive or close fault is
-      // logged here by class, and the 'close' handlers do the cleanup.
-      ws.on('error', (err) => {
-        appLog('core:annex', 'debug', 'Annex WebSocket error', { meta: { code: classifyConnectionError(err) } });
-      });
-      if (selected === null) {
-        ws.send(JSON.stringify({ type: 'snapshot:incompatible', payload: SNAPSHOT_VERSIONS }));
-        ws.close(1002, 'incompatible_snapshot_version');
-        return;
-      }
-      if (urlObj.searchParams.get('streamScope') === '1') streamScopeRequested.add(ws);
-      wsSnapshotVersions.set(ws, selected);
-      wsApprovalFeatures.set(ws, approvalFeatures(urlObj.searchParams.get('approvalFeatures')));
-      wsAuthTypes.set(ws, authType);
-      if (urlObj.searchParams.get('iconRefs') === '1') wsIconRefs.add(ws);
-      const clientKind = urlObj.searchParams.get('client');
-      if (clientKind === 'mobile' || clientKind === 'desktop') wsClientKinds.set(ws, clientKind);
-      wsPeerFingerprints.set(ws, peerFingerprintForWs);
-      wsPeerPins.set(ws, auth.principal.pin);
-      wsPeerIncarnations.set(ws, pairingIncarnationNow(peerFingerprintForWs));
-      statusConnections.set(ws, { epoch: ++nextStatusConnection, connectedAt: new Date().toISOString(), transport: annexTransport(req.socket.remoteAddress), host: req.socket.remoteAddress, port: req.socket.remotePort });
-      observeInboundEventSocket(ws, peerFingerprintForWs);
-      configureMobileResume(ws, urlObj.searchParams);
-      websocketServer.emit('connection', ws, req);
-    });
+  // The Annex Network channel (#3060): membership only, from a pinned peer of either role.
+  if (forNetwork) {
+    // A pairing that connects here first counts as connected, like one on /ws.
+    networkChannel.handleNetworkUpgrade(req, socket, head, (fp) => { awaitingFirstConnection.delete(fp); });
+    return;
+  }
+
+  // The desktop control connection (#3613 P3): only an active desktop member, pinned.
+  if (forControl) {
+    annexControl.handleControlUpgrade(req, socket, head);
+    return;
+  }
+
+  // Same check as REST: a paired controller's pinned certificate, nothing else.
+  const auth = authenticatePeer(socket);
+  if (isRefusal(auth)) {
+    logRefusedPeer('ws', auth, req.socket.remoteAddress);
+    refuseUpgrade(socket, auth.status, { error: auth.error, message: auth.message });
+    return;
+  }
+  const authType: WsAuthType = 'mtls';
+  const peerFingerprintForWs = auth.fingerprint;
+  rememberClientHeader(req, peerFingerprintForWs, auth.principal.pin);
+  annexPeers.updateLastSeen(auth.fingerprint);
+
+  appLog('core:annex', 'info', 'WebSocket upgrade accepted', {
+    meta: { authType, peerFingerprint: peerFingerprintForWs, remoteAddress: req.socket.remoteAddress },
   });
 
-  wss.on('headers', (headers) => { headers.push(`X-Clubhouse-Server: ${serializeAnnexClientHeader(localAnnexClientInfo())}`); });
+  const snapshotOffer = snapshotVersionsFromQuery(urlObj.searchParams);
+  const selected = negotiateSnapshotVersion(snapshotOffer);
+  websocketServer.handleUpgrade(req, socket, head, (ws) => {
+    // The owner's one error listener, before any early close: a receive or close fault is
+    // logged here by class, and the 'close' handlers do the cleanup.
+    ws.on('error', (err) => {
+      appLog('core:annex', 'debug', 'Annex WebSocket error', { meta: { code: classifyConnectionError(err) } });
+    });
+    if (selected === null) {
+      ws.send(JSON.stringify({ type: 'snapshot:incompatible', payload: SNAPSHOT_VERSIONS }));
+      ws.close(1002, 'incompatible_snapshot_version');
+      return;
+    }
+    if (urlObj.searchParams.get('streamScope') === '1') streamScopeRequested.add(ws);
+    wsSnapshotVersions.set(ws, selected);
+    wsApprovalFeatures.set(ws, approvalFeatures(urlObj.searchParams.get('approvalFeatures')));
+    wsAuthTypes.set(ws, authType);
+    if (urlObj.searchParams.get('iconRefs') === '1') wsIconRefs.add(ws);
+    const clientKind = urlObj.searchParams.get('client');
+    if (clientKind === 'mobile' || clientKind === 'desktop') wsClientKinds.set(ws, clientKind);
+    wsPeerFingerprints.set(ws, peerFingerprintForWs);
+    wsPeerPins.set(ws, auth.principal.pin);
+    wsPeerIncarnations.set(ws, pairingIncarnationNow(peerFingerprintForWs));
+    statusConnections.set(ws, { epoch: ++nextStatusConnection, connectedAt: new Date().toISOString(), transport: annexTransport(req.socket.remoteAddress), host: req.socket.remoteAddress, port: req.socket.remotePort });
+    observeInboundEventSocket(ws, peerFingerprintForWs);
+    configureMobileResume(ws, urlObj.searchParams);
+    websocketServer.emit('connection', ws, req);
+  });
+}
 
-  wss.on('connection', (ws) => {
-    // Each client owns its ping deadline, including reverse subscriptions.
-    const heartbeat = socketLiveness({
-      intervalMs: SERVER_HEARTBEAT_INTERVAL_MS,
-      pongTimeoutMs: SERVER_HEARTBEAT_INTERVAL_MS,
-      unref: false,
-      ping: () => {
-        try { ws.ping(); } catch { // telemetry-exempt: the failed socket is terminated
-          heartbeat.stop();
-          ws.terminate();
-        }
-      },
-      onDead: () => {
-        appLog('core:annex', 'info', 'Heartbeat: terminating unresponsive WebSocket client');
+/** Serves one /ws client from connection to close, whether over its own socket or a reverse subscription. */
+function serveSocket(ws: WebSocket): void {
+  // Each client owns its ping deadline, including reverse subscriptions.
+  const heartbeat = socketLiveness({
+    intervalMs: SERVER_HEARTBEAT_INTERVAL_MS,
+    pongTimeoutMs: SERVER_HEARTBEAT_INTERVAL_MS,
+    unref: false,
+    ping: () => {
+      try { ws.ping(); } catch { // telemetry-exempt: the failed socket is terminated
+        heartbeat.stop();
         ws.terminate();
-      },
+      }
+    },
+    onDead: () => {
+      appLog('core:annex', 'info', 'Heartbeat: terminating unresponsive WebSocket client');
+      ws.terminate();
+    },
+  });
+  wsLiveness.set(ws, heartbeat);
+  ws.on('pong', () => { heartbeat.markAlive(); });
+  heartbeat.start();
+
+  // Nothing reaches this socket until its snapshot has. Events from here on come after it,
+  // so its cursor is this seq: the build reads state later, and an event it already
+  // reflects arriving again is safe, where one lost between the read and the cursor isn't.
+  // Taken fresh for every connection, whichever build serves it: that's also how a phone gets
+  // past a frame it can't receive, so it must never come from an earlier connection or build.
+  holdFirstFrames(ws);
+
+  // wsAuthTypes is set synchronously in handleUpgrade before 'connection' fires — safe to read here.
+  const authType = wsAuthTypes.get(ws);
+  reportClientCounts();
+
+  // Broadcast lock state immediately when mTLS controller connects — before the async
+  // buildSnapshot() so the satellite UI locks without waiting for snapshot I/O to complete.
+  // A fellow Annex Network member doesn't lock this screen (#3061): members connect to
+  // each other all the time, and each is used as one machine.
+  const lockPeer = authType === 'mtls' ? findPairedPeer(wsPeerFingerprints.get(ws) ?? '') : undefined;
+  // A phone that's a member is still a phone in someone's hand: it locks, as before (#3062).
+  if (authType === 'mtls' && (lockPeer?.role !== 'member' || lockPeer.kind === 'phone')) lockingSockets.add(ws);
+  const reattachedLease = reattachBackgroundLease(ws);
+  if (lockingSockets.has(ws) && !reattachedLease) {
+    const fingerprint = wsPeerFingerprints.get(ws);
+    const peer = lockPeer;
+    // Track the latest connecting controller as lock owner.
+    sessionPauseOwner = fingerprint || null;
+    broadcastToAllWindows(IPC.ANNEX.LOCK_STATE_CHANGED, {
+      locked: true,
+      // The same rule as at pairing, for a pairing saved before it or after this machine was renamed (#2442).
+      controllerAlias: peer?.alias
+        ? pairedDeviceAlias(peer.alias, annexSettings.getSettings(), peer.kind === 'phone' || /phone|pad|tablet|mobile/i.test(peer.icon ?? ''), fingerprint, false)
+        : 'Remote Controller',
+      controllerIcon: peer?.icon || '',
+      controllerColor: peer?.color || 'indigo',
+      controllerFingerprint: fingerprint || '',
+      remainingMs: 0,
     });
-    wsLiveness.set(ws, heartbeat);
-    ws.on('pong', () => { heartbeat.markAlive(); });
-    heartbeat.start();
+  }
 
-    // Nothing reaches this socket until its snapshot has. Events from here on come after it,
-    // so its cursor is this seq: the build reads state later, and an event it already
-    // reflects arriving again is safe, where one lost between the read and the cursor isn't.
-    // Taken fresh for every connection, whichever build serves it: that's also how a phone gets
-    // past a frame it can't receive, so it must never come from an earlier connection or build.
-    holdFirstFrames(ws);
-
-    // wsAuthTypes is set synchronously in handleUpgrade before 'connection' fires — safe to read here.
-    const authType = wsAuthTypes.get(ws);
+  // Register close handler before any await so a disconnect during buildSnapshot
+  // is handled correctly and never leaves the satellite stuck in locked state.
+  ws.on('close', (code) => {
+    heartbeat.stop();
+    wsLiveness.delete(ws);
+    closePtyInputPacer(ws);
+    heldFrames.delete(ws);
+    firstSnapshotWaiters.delete(ws);
+    tier2Waiters.delete(ws);
+    const receipt = tier2Receipts.get(ws);
+    if (receipt) receipt.closed = true;
+    appLog('core:annex', 'info', 'WebSocket client disconnected', {
+      meta: { code },
+    });
     reportClientCounts();
-
-    // Broadcast lock state immediately when mTLS controller connects — before the async
-    // buildSnapshot() so the satellite UI locks without waiting for snapshot I/O to complete.
-    // A fellow Annex Network member doesn't lock this screen (#3061): members connect to
-    // each other all the time, and each is used as one machine.
-    const lockPeer = authType === 'mtls' ? findPairedPeer(wsPeerFingerprints.get(ws) ?? '') : undefined;
-    // A phone that's a member is still a phone in someone's hand: it locks, as before (#3062).
-    if (authType === 'mtls' && (lockPeer?.role !== 'member' || lockPeer.kind === 'phone')) lockingSockets.add(ws);
-    const reattachedLease = reattachBackgroundLease(ws);
-    if (lockingSockets.has(ws) && !reattachedLease) {
-      const fingerprint = wsPeerFingerprints.get(ws);
-      const peer = lockPeer;
-      // Track the latest connecting controller as lock owner.
-      sessionPauseOwner = fingerprint || null;
-      broadcastToAllWindows(IPC.ANNEX.LOCK_STATE_CHANGED, {
-        locked: true,
-        // The same rule as at pairing, for a pairing saved before it or after this machine was renamed (#2442).
-        controllerAlias: peer?.alias
-          ? pairedDeviceAlias(peer.alias, annexSettings.getSettings(), peer.kind === 'phone' || /phone|pad|tablet|mobile/i.test(peer.icon ?? ''), fingerprint, false)
-          : 'Remote Controller',
-        controllerIcon: peer?.icon || '',
-        controllerColor: peer?.color || 'indigo',
-        controllerFingerprint: fingerprint || '',
-        remainingMs: 0,
-      });
-    }
-
-    // Register close handler before any await so a disconnect during buildSnapshot
-    // is handled correctly and never leaves the satellite stuck in locked state.
-    ws.on('close', (code) => {
-      heartbeat.stop();
-      wsLiveness.delete(ws);
-      closePtyInputPacer(ws);
-      heldFrames.delete(ws);
-      firstSnapshotWaiters.delete(ws);
-      tier2Waiters.delete(ws);
-      const receipt = tier2Receipts.get(ws);
-      if (receipt) receipt.closed = true;
-      appLog('core:annex', 'info', 'WebSocket client disconnected', {
-        meta: { code },
-      });
-      reportClientCounts();
-      shells.disconnected(ws, code === PEER_REVOKED_CLOSE_CODE);
-      if (!parkedSockets.has(ws)) releaseSocketLock(ws);
-    });
-
-    // Listen for client messages (replay requests). A reverse subscription only receives (#3613 P4):
-    // its virtual client gets no path into the /ws handlers at all.
-    if (!reverseSockets.has(ws)) {
-      ws.on('message', (data) => {
-        // Any frame proves the client is there, though its pong is stuck behind a slow link's traffic.
-        heartbeat.markAlive();
-        runWsFrame(ws, data.toString());
-      });
-    }
-
-    const offer = wsResumeOffers.get(ws);
-    if (offer) resumeMobileSocket(ws, offer.epoch, offer.since, { offer, reattachedLease: !!reattachedLease, needsSnapshot: reattachedLease?.needsSnapshot || owesTier2(ws, offer.since), snapshot: reattachedLease?.snapshot });
-    else {
-      firstSnapshotWaiters.add(ws);
-      sendFirstSnapshot(ws);
-    }
+    shells.disconnected(ws, code === PEER_REVOKED_CLOSE_CODE);
+    if (!parkedSockets.has(ws)) releaseSocketLock(ws);
   });
 
+  // Listen for client messages (replay requests). A reverse subscription only receives (#3613 P4):
+  // its virtual client gets no path into the /ws handlers at all.
+  if (!reverseSockets.has(ws)) {
+    ws.on('message', (data) => {
+      // Any frame proves the client is there, though its pong is stuck behind a slow link's traffic.
+      heartbeat.markAlive();
+      runWsFrame(ws, data.toString());
+    });
+  }
+
+  const offer = wsResumeOffers.get(ws);
+  if (offer) resumeMobileSocket(ws, offer.epoch, offer.since, { offer, reattachedLease: !!reattachedLease, needsSnapshot: reattachedLease?.needsSnapshot || owesTier2(ws, offer.since), snapshot: reattachedLease?.snapshot });
+  else {
+    firstSnapshotWaiters.add(ws);
+    sendFirstSnapshot(ws);
+  }
+}
+
+/** Passes on what happens in the app to the clients, until the server stops. */
+function forwardAppEvents(): void {
   // Subscribe to event bus (clean up any stale listeners first)
   unsubscribeEventBus();
   annexEventBus.setActive(true);
@@ -8202,7 +8160,10 @@ function startServer(strict = false): Promise<void> {
   eventSubscriptions.push(onAppEvent((event) => {
     if (event.type === 'actions.changed') noteSnapshotChange();
   }));
+}
 
+/** Once a minute: new TLS ticket keys when they are due, and everything whose time is up. */
+function startEvictionSweep(): void {
   let ticketKeysSetAt = Date.now();
   staleEvictionInterval = setInterval(() => {
     if (tlsServer && Date.now() - ticketKeysSetAt >= TLS_TICKET_KEY_ROTATION_MS) {
@@ -8214,6 +8175,113 @@ function startServer(strict = false): Promise<void> {
     prunePins();
     dropUnconnectedPeers();
   }, 60_000);
+}
+
+/** Advertises this machine over mDNS, in place of whatever was advertised before. */
+function advertise(fingerprint: string): void {
+  try {
+    appLog('core:annex', 'info', 'Creating Bonjour instance for mDNS advertisement...');
+    unpublishBonjour();
+    // Socket errors are logged, never thrown (#1921). One that can't start is replaced after a pause.
+    bonjour = createBonjour('advertise', ({ fatal }) => {
+      if (fatal && republishBonjour) republishLater.start(MDNS_RESTART_DELAY_MS);
+    });
+    const settings = annexSettings.getSettings();
+    const serviceConfig = {
+      name: settings.deviceName,
+      type: 'clubhouse-annex',
+      port: serverPort,
+      txt: {
+        v: '2',
+        pairingPort: String(pairingPort),
+        fingerprint,
+      },
+    };
+    appLog('core:annex', 'info', 'Publishing mDNS service', {
+      meta: { name: serviceConfig.name, type: serviceConfig.type, port: serviceConfig.port, pairingPort },
+    });
+    bonjourService = bonjour.publish(serviceConfig);
+
+    if (bonjourService) {
+      bonjourService.on('error', (err: Error) => {
+        appLog('core:annex', 'error', 'Bonjour service error after publish', {
+          meta: { error: err.message, stack: err.stack },
+        });
+      });
+      bonjourService.on('up', () => {
+        markMdnsUp('advertise');
+        appLog('core:annex', 'info', 'Bonjour service confirmed UP by mDNS stack');
+      });
+    }
+
+    appLog('core:annex', 'info', 'mDNS service published (v2)', {
+      meta: { name: settings.deviceName, mainPort: serverPort, pairingPort, fingerprint },
+    });
+
+    // Broadcast updated status to renderer so UI reflects "Advertising" instead of "Starting..."
+    broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
+  } catch (err) {
+    appLog('core:annex', 'error', 'Failed to publish mDNS', {
+      meta: { error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined },
+    });
+    annexStatusChanged();
+  }
+}
+
+function startServer(strict = false): Promise<void> {
+  reclaimTerminalDropStorage();
+  if (tlsServer || httpServer) {
+    appLog('core:annex', 'debug', 'Annex server start() called but already running');
+    if (strict) throw new Error('Annex is already starting or running; secure readiness for this change cannot be confirmed.');
+    return Promise.resolve();
+  }
+  serverGeneration++;
+
+  appLog('core:annex', 'info', 'Annex server starting...');
+  const serverStartMs = Date.now();
+  const networkProfile = annexNetworkProfile(process.env, annexSettings.getSettings().loopbackOnly);
+  boundHost = networkProfile.host;
+
+  // Generate identity on first enable (lazy creation)
+  const identity = annexIdentity.getOrCreateIdentity();
+  appLog('core:annex', 'info', 'Annex identity ready', {
+    meta: { fingerprint: identity.fingerprint },
+  });
+
+  rotatePin('start', false);
+
+  // --- Pairing server (plain HTTP): identity hint only; pairing itself is on the TLS port ---
+  pairingServer = http.createServer(handlePairingRequest);
+  trackServer(pairingServer);
+
+  // --- Main server (TLS with mTLS) ---
+  try {
+    tlsServer = createSecureServer(identity);
+  } catch (err) {
+    logFailure('core:annex', 'TLS server creation failed; Annex will not serve anything until it can start securely', err, {}, 'error');
+    tlsServer = null;
+    if (strict) throw err;
+    recordTlsFallback();
+  }
+
+  // Without TLS the main port only says so: no authenticated route or WebSocket is served over plain HTTP.
+  const mainServer = tlsServer || http.createServer(handleTlsUnavailable);
+  if (!tlsServer) {
+    httpServer = mainServer as http.Server;
+  }
+  trackServer(mainServer);
+
+  const websocketServer = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD, perMessageDeflate: WS_DEFLATE_OPTIONS });
+  wss = websocketServer;
+
+  mainServer.on('upgrade', (req, socket, head) => handleUpgrade(mainServer, websocketServer, req, socket, head));
+
+  wss.on('headers', (headers) => { headers.push(`X-Clubhouse-Server: ${serializeAnnexClientHeader(localAnnexClientInfo())}`); });
+
+  wss.on('connection', serveSocket);
+
+  forwardAppEvents();
+  startEvictionSweep();
 
   // Shell authorization is swept independently of each client's liveness.
   heartbeatSweep.start();
@@ -8221,62 +8289,12 @@ function startServer(strict = false): Promise<void> {
   // Start both servers
   const listening = new Set<'main' | 'pairing'>();
 
-  function publishBonjour() {
+  const publishBonjour = () => {
     if (listening.size < 2) return;
     rememberBoundPorts();
-    if (!networkProfile.advertise) {
-      broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
-      return;
-    }
-    try {
-      appLog('core:annex', 'info', 'Creating Bonjour instance for mDNS advertisement...');
-      unpublishBonjour();
-      // Socket errors are logged, never thrown (#1921). One that can't start is replaced after a pause.
-      bonjour = createBonjour('advertise', ({ fatal }) => {
-        if (fatal && republishBonjour) republishLater.start(MDNS_RESTART_DELAY_MS);
-      });
-      const settings = annexSettings.getSettings();
-      const serviceConfig = {
-        name: settings.deviceName,
-        type: 'clubhouse-annex',
-        port: serverPort,
-        txt: {
-          v: '2',
-          pairingPort: String(pairingPort),
-          fingerprint: identity.fingerprint,
-        },
-      };
-      appLog('core:annex', 'info', 'Publishing mDNS service', {
-        meta: { name: serviceConfig.name, type: serviceConfig.type, port: serviceConfig.port, pairingPort },
-      });
-      bonjourService = bonjour.publish(serviceConfig);
-
-      if (bonjourService) {
-        bonjourService.on('error', (err: Error) => {
-          appLog('core:annex', 'error', 'Bonjour service error after publish', {
-            meta: { error: err.message, stack: err.stack },
-          });
-        });
-        bonjourService.on('up', () => {
-          markMdnsUp('advertise');
-          appLog('core:annex', 'info', 'Bonjour service confirmed UP by mDNS stack');
-        });
-      }
-
-      appLog('core:annex', 'info', 'mDNS service published (v2)', {
-        meta: { name: settings.deviceName, mainPort: serverPort, pairingPort, fingerprint: identity.fingerprint },
-      });
-
-      // Broadcast updated status to renderer so UI reflects "Advertising" instead of "Starting..."
-      broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
-    } catch (err) {
-      appLog('core:annex', 'error', 'Failed to publish mDNS', {
-        meta: { error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined },
-      });
-      annexStatusChanged();
-    }
-  }
-
+    if (networkProfile.advertise) advertise(identity.fingerprint);
+    else broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
+  };
   republishBonjour = publishBonjour;
   unsubMembership?.();
   unsubMembership = membership.onMembershipChanged(pushNetworkToPhones);
