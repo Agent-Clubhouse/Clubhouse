@@ -5926,26 +5926,109 @@ function localizeCommandAgent<T extends MobileCommand>(command: T): T {
   return address.agentId === command.agentId ? command : { ...command, agentId: address.agentId } as T;
 }
 
+/** Starts the Dispatcher's chat afresh. */
+async function restartDispatcherFromPhone(command: Extract<MobileCommand, { type: 'dispatcher.restart' }>, assertAuthorized: () => void): Promise<unknown> {
+  const { startDispatcherFresh } = await import('./dispatcher/dispatcher-clear-chat');
+  assertAuthorized();
+  try { return await startDispatcherFresh(command.scope, { assertAuthorized }); }
+  catch (error) { throw new MobileControlError('restart_failed', 409, 'failed', error instanceof Error ? error.message : 'Dispatcher restart failed.'); }
+}
+
+/** Restarts a managed agent, now or when its turn ends. */
+async function restartAgentFromPhone(command: Extract<MobileCommand, { type: 'agent.restart' }>, assertAuthorized: () => void): Promise<unknown> {
+  const info = await findMobileAgent(command.agentId);
+  if (!info || isDisposedAgent(info.config)) throw new MobileControlError('agent_not_found', 404);
+  assertAuthorized();
+  const { restartManagedAgent } = await import('./managed-agents');
+  try { return await restartManagedAgent(info.project.path, command.agentId, {
+    fresh: command.fresh, whenTurnEnds: command.whenTurnEnds,
+    authorize: async () => { assertAuthorized(); return assertAuthorized; },
+  }); } catch (error) { throw new MobileControlError('restart_failed', 409, 'failed', error instanceof Error ? error.message : 'Managed restart failed.'); }
+}
+
+/** Pins a project or marks it inactive, by the desktop's rules. */
+async function changeProjectStateFromPhone(command: Extract<MobileCommand, { type: 'project.setPinned' | 'project.setInactive' }>, assertAuthorized: () => void): Promise<unknown> {
+  const project = await findProjectById(command.projectId);
+  if (!project) throw new MobileControlError('project_not_found', 404);
+  // Until a desktop window has moved its saved pins into main, a change here would replace them.
+  if (!isProjectStateReady()) throw new MobileControlError('project_state_unavailable');
+  assertAuthorized();
+  // The desktop's rules: a pinned project can't be marked inactive (unpin first); marking active is activity now.
+  if (command.type === 'project.setInactive' && command.inactive && getProjectState().pinnedProjectIds.includes(project.id)) {
+    throw new MobileControlError('project_pinned');
+  }
+  const changed = applyProjectStateChange(command.type === 'project.setPinned'
+    ? { type: 'setPinned', projectId: project.id, pinned: command.pinned }
+    : { type: 'setInactive', projectId: project.id, inactive: command.inactive, at: Date.now() });
+  // A change refreshes the snapshot through onProjectStateChange; a no-op still confirms the state.
+  if (!changed) broadcastSnapshotRefresh();
+  const durables = (await agentConfig.listDurable(project.path)).filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
+  const running = durables.some((d) => isAgentRunning(d.id))
+    || [...trackedQuickAgents.values()].some((qa) => qa.projectId === project.id && qa.status === 'running');
+  return { projectId: project.id, ...projectStateEntry(project.id, running ? new Set([project.id]) : new Set()) };
+}
+
+/** Takes one finished quick agent, or all of them, off a project's list. */
+async function dismissQuickAgentsFromPhone(command: Extract<MobileCommand, { type: 'quick.dismiss' | 'quick.clear' }>, assertAuthorized: () => void): Promise<unknown> {
+  const project = await findProjectById(command.projectId);
+  if (!project) throw new MobileControlError('project_not_found', 404);
+  // Until a desktop window has moved its saved list into main, a change here would replace it.
+  if (!isFinishedQuickAgentsReady()) throw new MobileControlError('finished_quick_agents_unavailable');
+  assertAuthorized();
+  const changed = applyFinishedQuickAgentChange(command.type === 'quick.dismiss'
+    ? { type: 'dismiss', projectId: project.id, agentId: command.agentId }
+    : { type: 'clear', projectId: project.id });
+  // A change refreshes the snapshot through onFinishedQuickAgentsChange; a no-op still confirms the list.
+  if (!changed) broadcastSnapshotRefresh();
+  return { projectId: project.id, finishedQuickAgents: finishedQuickAgentList(project.id) };
+}
+
+/** Moves an agent to another CLI, or says what that would change. */
+async function changeProviderFromPhone(command: Extract<MobileCommand, { type: 'agent.providerPreview' | 'agent.providerChange' }>, principal: string, assertAuthorized: () => void): Promise<unknown> {
+  const durable = await findMobileAgent(command.agentId);
+  if (!durable || isDisposedAgent(durable.config)) throw new MobileControlError('agent_not_found', 404);
+  const actor = { key: command.contractVersion === 2 ? `phone:provider-control-v2:${command.epoch}:${principal}` : `phone:${principal}`, assertAuthorized, assertCommitAuthorized: assertAuthorized };
+  const selection = { contractVersion: command.contractVersion, model: command.model, effort: command.effort };
+  const result = command.type === 'agent.providerPreview'
+    ? await previewAgentProvider(durable.project.path, command.agentId, command.provider, actor, undefined, selection)
+    : await changeAgentProvider(durable.project.path, command.agentId, command.provider, command.expectedState, actor, selection);
+  if (command.type === 'agent.providerChange') {
+    broadcastToAllWindows(IPC.WINDOW.REQUEST_DURABLE_RELOAD, durable.project.id);
+    broadcastAgentChange(durable.project.id, command.agentId);
+  }
+  return result;
+}
+
+/** Saves the settings a phone changed for an agent or the Dispatcher. */
+async function updateAgentFromPhone(command: Extract<MobileCommand, { type: 'agent.update' }>, principal: string, assertAuthorized: () => void): Promise<unknown> {
+  const durable = await findMobileAgent(command.agentId);
+  if (!durable || isDisposedAgent(durable.config)) throw new MobileControlError('agent_not_found', 404);
+  assertAuthorized();
+  // Settings > Dispatcher's rules for the Dispatcher, the Settings card's for every other agent.
+  const updateAgent = durable.project.id === DISPATCHER_PROJECT_ID ? updateMobileDispatcher : updateMobileAgent;
+  const policy = namesExecutionPolicy(command) ? mobileExecutionPolicies.take(command.expectedState, durable.project, durable.config, executionPolicyOwner(principal, command.epoch)) : undefined;
+  let updated: Awaited<ReturnType<typeof updateMobileAgent>>;
+  try {
+    updated = await updateAgent({ id: durable.project.id, path: durable.project.path }, durable.config, command,
+      { live: mobileLiveState(command.agentId), assertAuthorized, ...(policy && { policy, liveState: () => mobileLiveState(command.agentId) }) });
+  } finally { await policy?.release(); }
+  if (policy) { assertAuthorized(); policy.assertAuthorized(); }
+  // The desktop's agent list reads names and colours once; tell it what the phone changed.
+  const { settings } = updated;
+  const update: AnnexAgentUpdate = { agentId: updated.agentId, name: settings.name.value, color: settings.color.value, emoji: settings.emoji.value,
+    model: settings.model.value === 'default' ? null : settings.model.value, orchestrator: settings.orchestrator.value,
+    freeAgentMode: settings.freeAgentMode.value, access: settings.access.value };
+  broadcastToAllWindows(IPC.ANNEX.AGENT_UPDATED, update);
+  broadcastAgentChange(durable.project.id, updated.agentId);
+  return updated;
+}
+
 async function runMobileCommand(input: MobileCommand, assertAuthorized: () => void, principal: string, features: readonly string[] = [], stillAllowed?: () => void): Promise<unknown> {
   assertAuthorized();
   if (input.type === 'group.create') return runMobileGroupCreate({ name: input.name, scope: input.scope, ...(input.membership && { membership: input.membership }) }, assertAuthorized);
   const command = localizeCommandAgent(input);
-  if (command.type === 'dispatcher.restart') {
-    const { startDispatcherFresh } = await import('./dispatcher/dispatcher-clear-chat');
-    assertAuthorized();
-    try { return await startDispatcherFresh(command.scope, { assertAuthorized }); }
-    catch (error) { throw new MobileControlError('restart_failed', 409, 'failed', error instanceof Error ? error.message : 'Dispatcher restart failed.'); }
-  }
-  if (command.type === 'agent.restart') {
-    const info = await findMobileAgent(command.agentId);
-    if (!info || isDisposedAgent(info.config)) throw new MobileControlError('agent_not_found', 404);
-    assertAuthorized();
-    const { restartManagedAgent } = await import('./managed-agents');
-    try { return await restartManagedAgent(info.project.path, command.agentId, {
-      fresh: command.fresh, whenTurnEnds: command.whenTurnEnds,
-      authorize: async () => { assertAuthorized(); return assertAuthorized; },
-    }); } catch (error) { throw new MobileControlError('restart_failed', 409, 'failed', error instanceof Error ? error.message : 'Managed restart failed.'); }
-  }
+  if (command.type === 'dispatcher.restart') return restartDispatcherFromPhone(command, assertAuthorized);
+  if (command.type === 'agent.restart') return restartAgentFromPhone(command, assertAuthorized);
   if (command.type === 'app.update.check') return checkAppUpdate();
   if (command.type === 'app.update.request') return requestAppUpdate(assertAuthorized);
   if (command.type === 'app.update.cancel') return cancelAppUpdate(command.requestId);
@@ -5978,39 +6061,8 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
     (request, quoted) => wasReviewed(principal, mobileCommands.epoch, request, quoted), stillAllowed,
     () => isDispatcherChatLockedByVoice(command.agentId));
   }
-  if (command.type === 'project.setPinned' || command.type === 'project.setInactive') {
-    const project = await findProjectById(command.projectId);
-    if (!project) throw new MobileControlError('project_not_found', 404);
-    // Until a desktop window has moved its saved pins into main, a change here would replace them.
-    if (!isProjectStateReady()) throw new MobileControlError('project_state_unavailable');
-    assertAuthorized();
-    // The desktop's rules: a pinned project can't be marked inactive (unpin first); marking active is activity now.
-    if (command.type === 'project.setInactive' && command.inactive && getProjectState().pinnedProjectIds.includes(project.id)) {
-      throw new MobileControlError('project_pinned');
-    }
-    const changed = applyProjectStateChange(command.type === 'project.setPinned'
-      ? { type: 'setPinned', projectId: project.id, pinned: command.pinned }
-      : { type: 'setInactive', projectId: project.id, inactive: command.inactive, at: Date.now() });
-    // A change refreshes the snapshot through onProjectStateChange; a no-op still confirms the state.
-    if (!changed) broadcastSnapshotRefresh();
-    const durables = (await agentConfig.listDurable(project.path)).filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
-    const running = durables.some((d) => isAgentRunning(d.id))
-      || [...trackedQuickAgents.values()].some((qa) => qa.projectId === project.id && qa.status === 'running');
-    return { projectId: project.id, ...projectStateEntry(project.id, running ? new Set([project.id]) : new Set()) };
-  }
-  if (command.type === 'quick.dismiss' || command.type === 'quick.clear') {
-    const project = await findProjectById(command.projectId);
-    if (!project) throw new MobileControlError('project_not_found', 404);
-    // Until a desktop window has moved its saved list into main, a change here would replace it.
-    if (!isFinishedQuickAgentsReady()) throw new MobileControlError('finished_quick_agents_unavailable');
-    assertAuthorized();
-    const changed = applyFinishedQuickAgentChange(command.type === 'quick.dismiss'
-      ? { type: 'dismiss', projectId: project.id, agentId: command.agentId }
-      : { type: 'clear', projectId: project.id });
-    // A change refreshes the snapshot through onFinishedQuickAgentsChange; a no-op still confirms the list.
-    if (!changed) broadcastSnapshotRefresh();
-    return { projectId: project.id, finishedQuickAgents: finishedQuickAgentList(project.id) };
-  }
+  if (command.type === 'project.setPinned' || command.type === 'project.setInactive') return changeProjectStateFromPhone(command, assertAuthorized);
+  if (command.type === 'quick.dismiss' || command.type === 'quick.clear') return dismissQuickAgentsFromPhone(command, assertAuthorized);
   if (command.type === 'agent.spawn') return mobileStarts.quick(command, principal, assertAuthorized);
   if (command.type === 'agent.create') {
     const project = await findProjectById(command.projectId);
@@ -6020,42 +6072,8 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
     broadcastAgentChange(project.id, created.agentId);
     return created;
   }
-  if (command.type === 'agent.providerPreview' || command.type === 'agent.providerChange') {
-    const durable = await findMobileAgent(command.agentId);
-    if (!durable || isDisposedAgent(durable.config)) throw new MobileControlError('agent_not_found', 404);
-    const actor = { key: command.contractVersion === 2 ? `phone:provider-control-v2:${command.epoch}:${principal}` : `phone:${principal}`, assertAuthorized, assertCommitAuthorized: assertAuthorized };
-    const selection = { contractVersion: command.contractVersion, model: command.model, effort: command.effort };
-    const result = command.type === 'agent.providerPreview'
-      ? await previewAgentProvider(durable.project.path, command.agentId, command.provider, actor, undefined, selection)
-      : await changeAgentProvider(durable.project.path, command.agentId, command.provider, command.expectedState, actor, selection);
-    if (command.type === 'agent.providerChange') {
-      broadcastToAllWindows(IPC.WINDOW.REQUEST_DURABLE_RELOAD, durable.project.id);
-      broadcastAgentChange(durable.project.id, command.agentId);
-    }
-    return result;
-  }
-  if (command.type === 'agent.update') {
-    const durable = await findMobileAgent(command.agentId);
-    if (!durable || isDisposedAgent(durable.config)) throw new MobileControlError('agent_not_found', 404);
-    assertAuthorized();
-    // Settings > Dispatcher's rules for the Dispatcher, the Settings card's for every other agent.
-    const updateAgent = durable.project.id === DISPATCHER_PROJECT_ID ? updateMobileDispatcher : updateMobileAgent;
-    const policy = namesExecutionPolicy(command) ? mobileExecutionPolicies.take(command.expectedState, durable.project, durable.config, executionPolicyOwner(principal, command.epoch)) : undefined;
-    let updated: Awaited<ReturnType<typeof updateMobileAgent>>;
-    try {
-      updated = await updateAgent({ id: durable.project.id, path: durable.project.path }, durable.config, command,
-        { live: mobileLiveState(command.agentId), assertAuthorized, ...(policy && { policy, liveState: () => mobileLiveState(command.agentId) }) });
-    } finally { await policy?.release(); }
-    if (policy) { assertAuthorized(); policy.assertAuthorized(); }
-    // The desktop's agent list reads names and colours once; tell it what the phone changed.
-    const { settings } = updated;
-    const update: AnnexAgentUpdate = { agentId: updated.agentId, name: settings.name.value, color: settings.color.value, emoji: settings.emoji.value,
-      model: settings.model.value === 'default' ? null : settings.model.value, orchestrator: settings.orchestrator.value,
-      freeAgentMode: settings.freeAgentMode.value, access: settings.access.value };
-    broadcastToAllWindows(IPC.ANNEX.AGENT_UPDATED, update);
-    broadcastAgentChange(durable.project.id, updated.agentId);
-    return updated;
-  }
+  if (command.type === 'agent.providerPreview' || command.type === 'agent.providerChange') return changeProviderFromPhone(command, principal, assertAuthorized);
+  if (command.type === 'agent.update') return updateAgentFromPhone(command, principal, assertAuthorized);
   if (command.type === 'grant.answer') {
     // The request's events and a fresh snapshot follow from the store.
     return runGrantCommand(command, grantRequestPlaces(await projectStore.list()), { assertAuthorized, viewer: principal, features });
