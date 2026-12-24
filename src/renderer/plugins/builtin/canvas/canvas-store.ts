@@ -1,10 +1,9 @@
+/** The canvas store: loading canvases and their connections, and saving them without ever losing what is on disk. */
 import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { create, StoreApi, UseBoundStore } from 'zustand';
 import type { ScopedStorage } from '../../../../shared/plugin-types';
-import { generateCanvasName } from '../../../../shared/name-generator';
 import { rendererLog } from '../../renderer-logger';
-import type { CanvasView, CanvasViewType, CanvasInstance, CanvasInstanceData, ZoneCanvasView, Position, Size, Viewport } from './canvas-types';
-import type { CanvasWidgetMetadata, CanvasWidgetFilter, CanvasWidgetHandle } from '../../../../shared/plugin-types';
+import type { CanvasView, CanvasInstance, CanvasInstanceData, ZoneCanvasView } from './canvas-types';
 import { useMcpBindingStore, type McpBindingEntry } from '../../../stores/mcpBindingStore';
 import { MCP_UNBIND_CANVAS_CLEANUP } from '../../../../shared/mcp-unbind';
 import { connectionKey, connectionKeysForViews, findBindingsForView, isShellTerminalView, wireEndId, wireRecord } from './canvas-bindings';
@@ -13,35 +12,24 @@ import { withCanvasPersistenceTimeout } from './canvas-persistence-timeout';
 import { persist } from '../../../telemetry/persist';
 import { ATTR, tel } from '../../../telemetry';
 import { countBucket } from '../../../../shared/telemetry/attributes';
-import type { Classification } from '../../../telemetry/facade';
-import type { CanvasNavigationSnapshot } from '../../../../shared/canvas-index-types';
-
-type CanvasLoadResult = Parameters<typeof ATTR.canvasLoadResult>[0];
-
-/** Unreadable and failed loads leave the canvas unloaded with saves blocked: errors. */
-export function canvasLoadOutcome(result: CanvasLoadResult): Classification {
-  if (result === 'unreadable') return { error: 'canvas_unreadable' };
-  if (result === 'failed') return { error: 'canvas_load_failed' };
-  return 'ok';
-}
 import {
-  createView as createViewOp,
-  createPluginView as createPluginViewOp,
-  removeView as removeViewOp,
-  findAgentCard,
-  updateViewPosition as updateViewPosOp,
-  updateViewSize as updateViewSizeOp,
-  bringToFront as bringToFrontOp,
-  clampViewport,
-  clampPosition,
-  queryViews as queryViewsOp,
-  generateCanvasId,
-  recomputeZones,
+  createView as createViewOp, createPluginView as createPluginViewOp, removeView as removeViewOp, findAgentCard,
+  updateViewPosition as updateViewPosOp, updateViewSize as updateViewSizeOp, bringToFront as bringToFrontOp, clampViewport, clampPosition,
+  queryViews as queryViewsOp, recomputeZones,
 } from './canvas-operations';
 import { bindWireDefinition } from './wire-binding';
-import { reconcilePersistedWires, REMOVED_CANVAS_VIEW_TYPES } from '../../../../shared/canvas-persistence';
+import { reconcilePersistedWires } from '../../../../shared/canvas-persistence';
 import { removeGroupProjectCanvasReferences } from '../../../../shared/group-project-canvas-cascade';
 import { errorText } from '../../../../shared/error-text';
+import { type CanvasState, createCanvasInstance, normalizeCanvasInstance, syncDerivedState, updateActiveCanvas } from './canvas-store-state';
+import {
+  canvasLoadOutcome, type CanvasLoadResult, DISK_CONTENT_KEYS, diskFingerprint, type InstancesCopy, readInstancesCopy, readWithRetry,
+  STORAGE_KEY_ACTIVE, STORAGE_KEY_INSTANCES, STORAGE_KEY_INSTANCES_BACKUP, STORAGE_KEY_INSTANCES_RECOVERY_PREFIX, STORAGE_KEY_UNSAVED_COPY_PREFIX,
+  STORAGE_KEY_WIRES, STORAGE_KEY_ZONE_WIRES,
+} from './canvas-store-storage';
+
+export type { CanvasSaveToken, CanvasState, DeletedCanvas } from './canvas-store-state';
+export { canvasLoadOutcome } from './canvas-store-storage';
 
 // Only explicit permanent deletion owns session cleanup. Switching canvases,
 // reparenting, snapshot replacement and component unmount must retain shells.
@@ -62,311 +50,6 @@ function closeRemovedTerminal(view: CanvasView, projectId?: string): void {
     rendererLog('canvas', 'error', 'Failed to close removed terminal session');
   });
 }
-
-// ── Store state ──────────────────────────────────────────────────────
-
-/** A timeout cancels only the save that owns this token. */
-export interface CanvasSaveToken {
-  cancelled: boolean;
-}
-
-export interface CanvasState {
-  canvases: CanvasInstance[];
-  activeCanvasId: string;
-  loaded: boolean;
-  /** In-memory provenance: Home can project a satellite's data into this store. */
-  dataOrigin: 'local' | 'remote' | null;
-  /** The exact host snapshot applied after CanvasView's protected save/hydration boundary. */
-  remoteSource: { hostId: string; snapshot: unknown } | null;
-  /** True once wireDefinitions have been restored from storage.  The auto-save
-   *  effect must not fire until this is set, otherwise a debounced save can
-   *  overwrite persisted wires with the initial empty array. */
-  wiresLoaded: boolean;
-  /** Set when loadCanvas could not read the persisted canvas (storage
-   *  unreadable even after retries). The canvas stays unloaded and every save
-   *  is refused, so an empty placeholder is never written over the real data. */
-  loadError: string | null;
-  /** Unsaved edits stay in memory across panel remounts until a save succeeds. */
-  autosaveFailed: boolean;
-  /** A conflict copy was saved separately before newer local data was loaded. */
-  unsavedRecoveryCopy: boolean;
-  /**
-   * Bumped whenever the store's canvases are replaced wholesale (a load, or a
-   * satellite's state). Zone expansion treats the next pass as a hydration, so
-   * it never adds a group project member (#3357).
-   */
-  hydrationSeq: number;
-
-  // Lifecycle
-  loadCanvas: (storage: ScopedStorage, preferredCopy?: 'backup') => Promise<void>;
-  hydrateForNavigation: (snapshot: CanvasNavigationSnapshot, canvasId: string) => void;
-  saveCanvas: (storage: ScopedStorage, token?: CanvasSaveToken) => Promise<void>;
-  /** Restore this store's failed local edits after viewing a satellite. */
-  markSaveTimedOut: (token?: CanvasSaveToken) => void;
-  restoreFailedLocalState: (storage: ScopedStorage) => Promise<boolean>;
-  hydrateFromRemote: (canvasData: unknown[], activeCanvasId: string, wireDefinitions?: unknown[], zoneWireDefinitions?: unknown[], source?: { hostId: string; snapshot: unknown }) => void;
-
-  // Wire persistence — wireDefinitions is the canvas-owned source of truth for
-  // wires, independent of the MCP binding runtime.  Wires survive agent sleep
-  // because definitions are not removed when the main process cleans up bindings.
-  wireDefinitions: McpBindingEntry[];
-  loadWires: (storage: ScopedStorage) => Promise<void>;
-  saveWires: (storage: ScopedStorage, token?: CanvasSaveToken) => Promise<void>;
-  addWireDefinition: (entry: McpBindingEntry) => void;
-  removeWireDefinition: (agentId: string, targetId: string) => void;
-  updateWireDefinition: (agentId: string, targetId: string, updates: Partial<McpBindingEntry>) => void;
-
-  // Zone wire persistence — zone wires are conceptual wires from a zone to a
-  // target that expand into per-agent bindings. Persisted + synced alongside
-  // wireDefinitions so they survive reload and the annex round-trip.
-  zoneWireDefinitions: ZoneWireDefinition[];
-  addZoneWireDefinition: (wire: Omit<ZoneWireDefinition, 'id'>) => ZoneWireDefinition;
-  removeZoneWireDefinition: (wireId: string) => void;
-
-  // Canvas tab management
-  addCanvas: () => string;
-  removeCanvas: (canvasId: string) => void;
-  /**
-   * Delete a canvas with everything on it: unbind the live connections of its
-   * cards, remove their saved connection definitions, close its terminals and
-   * drop it. Both the local tab bar and a forwarded removeCanvas mutation use
-   * this, so the two paths can't differ. Returns what Undo needs to put it back.
-   */
-  removeCanvasAndConnections: (canvasId: string) => DeletedCanvas | undefined;
-  /** What removeCanvasAndConnections would take away, without changing anything: the copy saved before a deletion. */
-  snapshotDeletedCanvas: (canvasId: string) => DeletedCanvas | undefined;
-  /** Put a deleted canvas back with its id, views, viewport and connection definitions. */
-  restoreDeletedCanvas: (deleted: DeletedCanvas) => boolean;
-  renameCanvas: (canvasId: string, name: string) => void;
-  setActiveCanvas: (canvasId: string) => void;
-  removeDeletedGroupProject: (id: string) => void;
-
-  // View operations (on active canvas)
-  addView: (type: CanvasViewType, position: Position) => string;
-  addPluginView: (
-    pluginId: string,
-    pluginWidgetType: string,
-    label: string,
-    position: Position,
-    metadata?: CanvasWidgetMetadata,
-    defaultSize?: { width: number; height: number },
-  ) => string;
-  removeView: (viewId: string) => void;
-  moveView: (viewId: string, position: Position) => void;
-  resizeView: (viewId: string, size: Size) => void;
-  focusView: (viewId: string) => void;
-  updateView: (viewId: string, updates: Partial<CanvasView>) => void;
-  queryViews: (filter?: CanvasWidgetFilter) => CanvasWidgetHandle[];
-
-  // Zone operations
-  removeZone: (zoneId: string, removeContents: boolean) => void;
-  updateZoneTheme: (zoneId: string, themeId: string) => void;
-
-  // Viewport
-  setViewport: (viewport: Viewport) => void;
-
-  // Zoom (temporary full-screen for a single view)
-  zoomView: (viewId: string | null) => void;
-
-  // Selection (which view receives keyboard/scroll events)
-  selectView: (viewId: string | null) => void;
-
-  // Multi-selection (group operations: lasso, Cmd+click)
-  selectedViewIds: string[];
-  toggleSelectView: (viewId: string) => void;
-  setSelectedViewIds: (ids: string[]) => void;
-  clearSelection: () => void;
-  moveViews: (positions: Map<string, Position>) => void;
-
-  // Minimap auto-hide (per canvas, persisted)
-  minimapAutoHide: boolean;
-  setMinimapAutoHide: (value: boolean) => void;
-
-  // ELK layout preferences (per canvas, persisted)
-  elkAlgorithm: 'layered' | 'radial' | 'force' | 'mrtree';
-  elkDirection: 'RIGHT' | 'DOWN' | 'LEFT' | 'UP';
-  layoutCenterId: string | null;
-  setElkAlgorithm: (value: 'layered' | 'radial' | 'force' | 'mrtree') => void;
-  setElkDirection: (value: 'RIGHT' | 'DOWN' | 'LEFT' | 'UP') => void;
-  setLayoutCenterId: (value: string | null) => void;
-
-  // Convenience selectors
-  activeCanvas: () => CanvasInstance;
-  views: CanvasView[];
-  viewport: Viewport;
-  zoomedViewId: string | null;
-  selectedViewId: string | null;
-}
-
-/** A deleted canvas as Undo restores it. Terminal sessions are not part of it. */
-export interface DeletedCanvas {
-  canvas: CanvasInstance;
-  /** Its position in the tab strip when it was deleted. */
-  index: number;
-  wireDefinitions: McpBindingEntry[];
-}
-
-// ── Storage keys ─────────────────────────────────────────────────────
-
-const STORAGE_KEY_INSTANCES = 'canvas-instances';
-// Last-good backup of the instances written alongside the primary (see
-// saveCanvas / loadCanvas). Guards against the primary file being torn by a
-// crash mid-write, which otherwise loads as an empty canvas and gets
-// overwritten on the next autosave — silently destroying all cards.
-const STORAGE_KEY_INSTANCES_BACKUP = 'canvas-instances-backup';
-// When hydration has to drop malformed records, the raw on-disk value is
-// copied to `canvas-instances-recovery-<epoch ms>` before the first save
-// replaces the primary and backup with the cleaned data.
-const STORAGE_KEY_INSTANCES_RECOVERY_PREFIX = 'canvas-instances-recovery-';
-const STORAGE_KEY_ACTIVE = 'canvas-active-id';
-const STORAGE_KEY_WIRES = 'canvas-wires';
-const STORAGE_KEY_ZONE_WIRES = 'canvas-zone-wires';
-const STORAGE_KEY_UNSAVED_COPY_PREFIX = 'canvas-unsaved-copy-';
-const DISK_CONTENT_KEYS = [STORAGE_KEY_INSTANCES, STORAGE_KEY_INSTANCES_BACKUP, STORAGE_KEY_WIRES, STORAGE_KEY_ZONE_WIRES];
-const diskFingerprint = (value: unknown): string => JSON.stringify(value ?? null);
-
-// ── Helpers ──────────────────────────────────────────────────────────
-
-// Backoff between storage read attempts during hydration. A transiently
-// unavailable storage directory (observed lasting ~18ms) must not be mistaken
-// for "no data"; a short retry rides it out.
-const LOAD_RETRY_DELAYS_MS = [25, 100, 400];
-
-async function readWithRetry(storage: ScopedStorage, key: string): Promise<unknown> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await storage.read(key);
-    } catch (err) {
-      if (attempt >= LOAD_RETRY_DELAYS_MS.length) throw err;
-      await new Promise((resolve) => setTimeout(resolve, LOAD_RETRY_DELAYS_MS[attempt]));
-    }
-  }
-}
-
-/** Outcome of reading one persisted copy (primary or backup) of the instances. */
-type InstancesCopy =
-  | { status: 'missing' }
-  | { status: 'unreadable'; error: unknown }
-  | { status: 'invalid'; raw: unknown }
-  | { status: 'ok' | 'degraded'; raw: unknown; canvases: CanvasInstance[]; issues: string[] };
-
-async function readInstancesCopy(storage: ScopedStorage, key: string): Promise<InstancesCopy> {
-  let raw: unknown;
-  try {
-    raw = await readWithRetry(storage, key);
-  } catch (error) {
-    return { status: 'unreadable', error };
-  }
-  if (raw === null || raw === undefined) return { status: 'missing' };
-  // A saved canvas is always a non-empty array (>=1 instance).
-  if (!Array.isArray(raw) || raw.length === 0) return { status: 'invalid', raw };
-  const issues: string[] = [];
-  const canvases = raw.map((s) => normalizeCanvasInstance(s, { source: 'disk', issues }));
-  return { status: issues.length > 0 ? 'degraded' : 'ok', raw, canvases, issues };
-}
-
-const REMOVED_TYPES = REMOVED_CANVAS_VIEW_TYPES;
-
-function createCanvasInstance(): CanvasInstance {
-  return {
-    id: generateCanvasId(),
-    name: generateCanvasName(),
-    views: [],
-    viewport: { panX: 0, panY: 0, zoom: 1 },
-    nextZIndex: 0,
-    zoomedViewId: null,
-    selectedViewId: null,
-    minimapAutoHide: true,
-    elkAlgorithm: 'layered',
-    elkDirection: 'RIGHT',
-    layoutCenterId: null,
-  };
-}
-
-function updateActiveCanvas(state: CanvasState, updater: (canvas: CanvasInstance) => Partial<CanvasInstance>): Partial<CanvasState> {
-  const canvases = state.canvases.map((c) => {
-    if (c.id !== state.activeCanvasId) return c;
-    return { ...c, ...updater(c) };
-  });
-  return { canvases, ...syncDerivedState(canvases, state.activeCanvasId) };
-}
-
-function syncDerivedState(canvases: CanvasInstance[], activeCanvasId: string): Pick<CanvasState, 'views' | 'viewport' | 'zoomedViewId' | 'selectedViewId' | 'minimapAutoHide' | 'elkAlgorithm' | 'elkDirection' | 'layoutCenterId'> {
-  const active = canvases.find((c) => c.id === activeCanvasId) ?? canvases[0];
-  return {
-    views: active.views,
-    viewport: active.viewport,
-    zoomedViewId: active.zoomedViewId,
-    selectedViewId: active.selectedViewId,
-    minimapAutoHide: active.minimapAutoHide,
-    elkAlgorithm: active.elkAlgorithm,
-    elkDirection: active.elkDirection,
-    layoutCenterId: active.layoutCenterId,
-  };
-}
-
-function normalizeCanvasInstance(
-  raw: unknown,
-  /** `issues` collects a note for every record dropped or reset while
-   *  normalizing, so disk hydration can tell clean data from degraded data. */
-  options: { source: 'disk' | 'remote'; existing?: CanvasInstance; issues?: string[] },
-): CanvasInstance {
-  const s = raw as Partial<CanvasInstanceData> | null;
-  try {
-    if (!s || typeof s !== 'object') throw new Error('Canvas instance is not an object');
-
-    if (!Array.isArray(s.views)) options.issues?.push(`canvas ${s.id}: views is not an array`);
-    const restoredViews = (Array.isArray(s.views) ? s.views : [])
-      .filter((v: any, index: number) => {
-        // Drop just the malformed record (e.g. a null view) rather than
-        // letting it throw and reset the whole canvas to empty.
-        if (!v || typeof v !== 'object') {
-          options.issues?.push(`canvas ${s.id}: dropped malformed view at index ${index}`);
-          return false;
-        }
-        return !REMOVED_TYPES.has(v.type);
-      })
-      .map((v: any) => ({
-        ...v,
-        metadata: v.metadata ?? {},
-        displayName: v.displayName ?? v.title ?? v.type ?? '',
-        ...(v.type === 'zone' ? { containedViewIds: v.containedViewIds ?? [] } : {}),
-      })) as CanvasView[];
-    const rawViewport: Partial<Viewport> = (s.viewport && typeof s.viewport === 'object') ? s.viewport : {};
-    const viewport = options.source === 'remote' && options.existing
-      ? options.existing.viewport
-      : clampViewport({
-        panX: rawViewport.panX ?? 0,
-        panY: rawViewport.panY ?? 0,
-        zoom: rawViewport.zoom ?? 1,
-      });
-
-    return {
-      id: s.id ?? generateCanvasId(),
-      name: s.name ?? generateCanvasName(),
-      views: restoredViews,
-      viewport,
-      nextZIndex: s.nextZIndex ?? restoredViews.length,
-      zoomedViewId: s.zoomedViewId ?? null,
-      selectedViewId: options.source === 'remote'
-        ? (s as Partial<CanvasInstance>).selectedViewId ?? options.existing?.selectedViewId ?? null
-        : null,
-      minimapAutoHide: options.existing?.minimapAutoHide ?? s.minimapAutoHide ?? true,
-      elkAlgorithm: options.existing?.elkAlgorithm ?? s.elkAlgorithm ?? 'layered',
-      elkDirection: options.existing?.elkDirection ?? s.elkDirection ?? 'RIGHT',
-      layoutCenterId: options.existing?.layoutCenterId ?? s.layoutCenterId ?? null,
-    };
-  } catch (err) {
-    options.issues?.push(`canvas ${s?.id}: ${errorText(err)}`);
-    rendererLog('canvas', 'error', `Skipped malformed canvas instance on ${options.source}`, {
-      meta: { id: s?.id, error: err instanceof Error ? err.message : String(err) },
-    });
-    const empty = createCanvasInstance();
-    return { ...empty, id: s?.id ?? empty.id, name: s?.name ?? empty.name };
-  }
-}
-
-// ── Store factory ────────────────────────────────────────────────────
 
 export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<CanvasState>> {
   const initialCanvas = createCanvasInstance();

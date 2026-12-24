@@ -53,6 +53,7 @@ const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/canvas/wire-binding.ts',
   'src/renderer/plugins/builtin/canvas/canvas-bindings.ts',
   'src/renderer/plugins/builtin/canvas/canvas-deleted-copies.ts',
+  'src/renderer/plugins/builtin/canvas/canvas-store-state.ts',
   'src/renderer/plugins/builtin/canvas/wire-reconcile.ts',
   'src/renderer/plugins/builtin/canvas/wire-render-contract.ts',
   'src/renderer/plugins/builtin/files/FileViewerCanvasWidget.tsx',
