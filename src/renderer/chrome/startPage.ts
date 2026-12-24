@@ -2,10 +2,12 @@ import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 import { useAgentStore } from '../stores/agentStore';
+import { useToastStore } from '../stores/toastStore';
 import { useChromeStore, type NewAgentOptions } from './chromeStore';
 import { useQuickPromptStore } from './quickPromptStore';
 import { parseNamespacedId } from '../stores/remoteProjectStore';
 import { returnToThisMachine, switchHost } from './hosts';
+import { reportChromeActionFailed } from './telemetry';
 
 /**
  * Open a project's start page: the project header selected with the Agents tab
@@ -60,26 +62,38 @@ export function openNewAgentPage(kind: 'durable' | 'quick', projectId?: string, 
   return true;
 }
 
-/** The New agent page, or the Quick Agent dialog where the page can't open. For the app's own entry points. */
-export function openNewAgentOrDialog(kind: 'durable' | 'quick', projectId?: string): void {
-  if (!openNewAgentPage(kind, projectId)) useUIStore.getState().openQuickAgentDialog();
+function sayAddProjectFirst(): void {
+  useToastStore.getState().addToast('Add a project first', 'info', {
+    label: 'Add project',
+    onClick: () => {
+      useProjectStore.getState().pickAndAddProject().catch((err) => reportChromeActionFailed('add_project', err));
+    },
+  });
+}
+
+/**
+ * The New agent page, for the app's own entry points. When `projectId` has just
+ * been removed the page opens as New does, and with no projects a message says to add one.
+ */
+export function openNewAgent(kind: 'durable' | 'quick', projectId?: string): void {
+  if (!openNewAgentPage(kind, projectId) && !openNewAgentPage(kind)) sayAddProjectFirst();
 }
 
 /** ⌘⇧N: the New agent page with Durable chosen, like the sidebar's New button (#2031). */
 export function openNewAgentFromShortcut(): void {
-  openNewAgentOrDialog('durable');
+  openNewAgent('durable');
 }
 
 /**
  * ⌘N (#2812): the one-line quick agent prompt over the current view, where the
  * New agent page could open. A remote host uses the remote New agent page.
- * Local hosts without projects use the Quick Agent dialog.
+ * Without a local project, a message says to add one.
  */
 export function openQuickPrompt(): void {
   if (useUIStore.getState().activeHostId) {
     openNewAgentPage('quick');
     return;
   }
-  if (!canOpenNewAgentPage()) { useUIStore.getState().openQuickAgentDialog(); return; }
+  if (!canOpenNewAgentPage()) { sayAddProjectFirst(); return; }
   useQuickPromptStore.getState().openPrompt();
 }

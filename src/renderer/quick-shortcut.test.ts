@@ -7,6 +7,7 @@ import { pushModal, removeModal } from './components/layers';
 import { useProjectStore } from './stores/projectStore';
 import { useUIStore } from './stores/uiStore';
 import { useCommandPaletteStore } from './stores/commandPaletteStore';
+import { useToastStore } from './stores/toastStore';
 
 const originalShortcuts = useKeyboardShortcutsStore.getState().shortcuts;
 const originalPlatform = window.clubhouse.platform;
@@ -20,10 +21,11 @@ beforeEach(() => {
   (window.clubhouse as { platform: string }).platform = 'darwin';
   useKeyboardShortcutsStore.setState({ shortcuts: buildShortcuts(CHROME_SHORTCUTS, {}), editingId: null });
   useProjectStore.setState({ projects: [{ id: 'p1', name: 'Project', path: '/p' }] as never, activeProjectId: 'p1' });
-  useUIStore.setState({ activeHostId: null, quickAgentDialogOpen: false });
+  useUIStore.setState({ activeHostId: null });
   useCommandPaletteStore.setState({ isOpen: false });
   useChromeStore.setState({ newAgent: null, newAgentBusy: false });
   useQuickPromptStore.setState({ open: false });
+  useToastStore.setState({ toasts: [] });
   window.addEventListener('keydown', handleShortcutKeydown);
 });
 afterEach(() => {
@@ -62,11 +64,11 @@ describe('new agent shortcuts', () => {
     expect(useChromeStore.getState().newAgent?.kind).toBe('durable');
     expect(useKeyboardShortcutsStore.getState().shortcuts['open-quick-agent'].currentBinding).toBe('');
   });
-  it('opens the Quick Agent dialog instead where the prompt has no local project', () => {
+  it('says to add a project first where the prompt has no local project', () => {
     useProjectStore.setState({ projects: [], activeProjectId: null });
     expect(press('n')).toBe(true);
     expect(useQuickPromptStore.getState().open).toBe(false);
-    expect(useUIStore.getState().quickAgentDialogOpen).toBe(true);
+    expect(useToastStore.getState().toasts).toMatchObject([{ message: 'Add a project first' }]);
   });
   it('runs no shortcut while the prompt is open, and Cmd+N opens nothing over a dialog', () => {
     expect(press('n')).toBe(true);

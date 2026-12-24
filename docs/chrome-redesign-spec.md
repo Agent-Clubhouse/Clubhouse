@@ -112,7 +112,6 @@ Status as of 2026-10-16:
 | `src/renderer/features/popout/` | Bare title bar with platform padding. |
 | `src/main/index.ts`, `src/main/ipc/window-handlers.ts` | Linux: `titleBarStyle: 'hidden'` + `titleBarOverlay`, as on Windows. |
 | `src/renderer/index.css` | Overlay padding on Linux as well as Windows. Theme tokens for any new surfaces. |
-| `src/renderer/features/agents/QuickAgentDialog.tsx` | ⌘⇧N opens the start page composer for the selected project. The dialog remains in the legacy shell. |
 
 ### 4.4 Removed when the legacy shell is removed (§10, last stage)
 

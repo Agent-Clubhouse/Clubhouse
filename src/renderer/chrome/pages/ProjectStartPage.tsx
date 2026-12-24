@@ -6,7 +6,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useModelOptions } from '../../hooks/useModelOptions';
 import { useChromeStore } from '../chromeStore';
-import { openNewAgentOrDialog } from '../startPage';
+import { openNewAgent } from '../startPage';
 import { reportChromeActionFailed, reportChromeFeature } from '../telemetry';
 import type { Agent, CompletedQuickAgent, Project } from '../../../shared/types';
 import { openGroupProjectsForProject } from '../../features/group-projects/groupProjectsNav';
@@ -221,7 +221,7 @@ export function ProjectStartPage({ project }: { project: Project }) {
           </div>
           <Composer project={project} />
           <div className="flex gap-4">
-            <button type="button" onClick={() => { openNewAgentOrDialog('durable', project.id); reportChromeFeature('new_agent_open'); }} className={linkClass}>
+            <button type="button" onClick={() => { openNewAgent('durable', project.id); reportChromeFeature('new_agent_open'); }} className={linkClass}>
               New durable agent…
             </button>
             <button type="button" data-testid="start-page-settings" onClick={() => openProjectSettings(project.id)} className={linkClass}>

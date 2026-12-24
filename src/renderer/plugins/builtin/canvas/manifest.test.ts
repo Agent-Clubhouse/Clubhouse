@@ -57,12 +57,10 @@ describe('canvas manifest', () => {
     expect(manifest.contributes!.railItem!.position).toBe('top');
   });
 
-  it('contributes commands including reset-viewport with defaultBinding', () => {
-    const cmds = manifest.contributes!.commands!;
-    expect(cmds).toHaveLength(5);
-    const resetCmd = cmds.find((c) => c.id === 'reset-viewport');
-    expect(resetCmd).toBeDefined();
-    expect(resetCmd!.defaultBinding).toBe('Meta+Shift+0');
+  it('contributes only the reset-viewport command, with a defaultBinding', () => {
+    expect(manifest.contributes!.commands).toEqual([
+      { id: 'reset-viewport', title: 'Reset Canvas Viewport', defaultBinding: 'Meta+Shift+0' },
+    ]);
   });
 
   it('contributes project-local storage scope', () => {

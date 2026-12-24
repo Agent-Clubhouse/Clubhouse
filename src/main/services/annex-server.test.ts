@@ -29,7 +29,7 @@ import {
   setupArtifactPreviewFixture,
   setupHostPickFixture,
 } from './__fixtures__/annex-server-host-setup';
-import { ANNEX_CONTRACT_RANGE } from '../../shared/annex-operations-contract';
+import { ANNEX_CONTRACT_RANGE } from '../../shared/annex-control-protocol';
 import { MINIMAL_CHAT_CAPABILITIES, type ChatEvent, type AgentRuntime } from '../../shared/chat';
 import { removeTestTempDir } from '../../../test/temp-dir';
 const gitHold = vi.hoisted(() => ({ show: null as null | (() => Promise<void>) }));

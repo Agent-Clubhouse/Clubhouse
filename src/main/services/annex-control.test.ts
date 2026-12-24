@@ -19,7 +19,7 @@ vi.mock('./annex-tls', () => ({ extractPeerFingerprint: vi.fn(), extractPeerCert
 vi.mock('./annex-device-signal', () => ({ devicesChanged: vi.fn() }));
 
 import * as control from './annex-control';
-import { ANNEX_CONTRACT_RANGE } from '../../shared/annex-operations-contract';
+import { ANNEX_CONTRACT_RANGE } from '../../shared/annex-control-protocol';
 import { annexLinkHealth } from './annex-link-status';
 import { devicesChanged } from './annex-device-signal';
 import { appLog } from './log-service';

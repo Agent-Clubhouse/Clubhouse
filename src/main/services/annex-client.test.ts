@@ -1117,9 +1117,20 @@ describe('annex-client', () => {
       vi.mocked(annexControl.request).mockRejectedValueOnce(error);
       const input = { version: 1 as const, expectedRevision: view.revision, key: 'keepAwake' as const, value: true };
       await expect(annexClient.patchHostAvailability(fingerprint, input)).rejects.toBe(error);
-      expect(vi.mocked(annexControl.request).mock.calls.filter(c => c[1].method === 'PATCH')).toHaveLength(1);
+      const changes = vi.mocked(annexControl.request).mock.calls.filter(c => c[1].method === 'PATCH');
+      expect(changes).toHaveLength(1);
+      expect(changes[0][1]).toMatchObject({ path: '/api/v1/app/availability', body: JSON.stringify(input), headers: { 'content-type': 'application/json' } });
       expect(https.request).not.toHaveBeenCalled();
     });
+
+    it.each([[404, 'availability_not_supported'], [409, 'availability_changed'], [500, 'availability_unconfirmed'], [202, 'availability_unconfirmed']])(
+      'says why host availability answered %i', async (status, message) => {
+        const input = { version: 1 as const, expectedRevision: 'a'.repeat(64), key: 'keepAwake' as const, value: true };
+        const answer = { status, headers: {}, body: Buffer.from('{"error":"from the host"}') };
+        vi.mocked(annexControl.request).mockResolvedValueOnce(answer).mockResolvedValueOnce(answer);
+        await expect(annexClient.requestHostAvailability(fingerprint)).rejects.toThrow(message);
+        await expect(annexClient.patchHostAvailability(fingerprint, input)).rejects.toThrow(message);
+      });
 
     it('rejects malformed file tree JSON without reporting an empty tree', async () => {
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from('invalid json') });

@@ -1,4 +1,4 @@
-import { deriveOperationPreload, type HostAvailabilityPreload } from '../shared/annex-operation-binding';
+import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, HostAvailabilityTarget } from '../shared/host-availability';
 import type { HumanGroupRolesView } from '../shared/human-group-roles';
 import type { RemoteFileWatchIntent, RemoteFileWatchUpdate } from '../shared/remote-file-watch';
 import type { CheckpointTarget, CheckpointView, CheckpointChange, CheckpointAdmission, CheckpointReceipt } from '../shared/remote-checkpoint-operation';
@@ -265,8 +265,8 @@ export const annexClient = {
   onSatellitesChanged: subscription<[satellites: unknown[]]>(IPC.ANNEX_CLIENT.SATELLITES_CHANGED),
   onDiscoveredChanged: subscription<[services: unknown[]]>(IPC.ANNEX_CLIENT.DISCOVERED_CHANGED),
   onSatelliteEvent: subscription<[event: { satelliteId: string; type: string; payload: unknown }]>(IPC.ANNEX_CLIENT.SATELLITE_EVENT),
-  ...deriveOperationPreload<HostAvailabilityPreload>('host-availability',
-    (channel, ...args) => ipcRenderer.invoke(channel, ...args), IPC.ANNEX_CLIENT.HOST_AVAILABILITY),
+  hostAvailability: (target: HostAvailabilityTarget): Promise<HostAvailability> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target),
+  changeHostAvailability: (target: HostAvailabilityTarget, change: HostAvailabilityChange): Promise<HostAvailabilityResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target, change),
 
   startupStatus: (fingerprint: string): Promise<import('../shared/startup-status').StartupStatus> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.STARTUP_STATUS, fingerprint),
