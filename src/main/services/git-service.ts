@@ -1,200 +1,37 @@
 import { execFile as nodeExecFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { GitInfo, GitStatusFile, GitLogEntry, GitOpResult, GitWorktreeEntry, GitCommitDetail, GitCommitFileEntry, GitNumstatEntry } from '../../shared/types';
+import { GitInfo, GitStatusFile, GitLogEntry, GitOpResult, GitCommitDetail, GitCommitFileEntry, GitNumstatEntry } from '../../shared/types';
 import type { ChangedFile } from '../../shared/chat-checkpoints';
 import type { BranchChanges, BranchFilePatch, BranchFileStatus, PullRequestInfo } from '../../shared/git-branch';
 import { getShellEnvironment } from '../util/shell';
-import { appLog } from './log-service';
-import { onAppEvent } from './app-event-bus';
-import { onWatchedFileChange } from './file-watch-service';
 import { isTelemetryActive, replaySpan, tel } from '../telemetry/facade';
 import { classifyGitFailure, type GitFailure } from '../telemetry/workspace';
-import { ATTR, countBucket, type GitOp, type SpanName } from '../../shared/telemetry/attributes';
+import { ATTR, countBucket, type GitOp } from '../../shared/telemetry/attributes';
 import { readOnlyTextDiff } from '../../shared/read-only-diff';
 import {
-  MAX_SESSION_CONFIG_BYTES,
-  SESSION_CONFIG_EXCLUDE_SPECS,
-  SessionConfigRefusalError,
-  filterSessionConfigSide,
-  filterSessionConfigSideOrThrow,
-  isEmptySessionConfigSkeleton,
-  isSessionConfigPath,
-  normalizeSessionConfigPath,
-  reconcileSessionConfigDiffOrThrow,
+  MAX_SESSION_CONFIG_BYTES, SESSION_CONFIG_EXCLUDE_SPECS, SessionConfigRefusalError, filterSessionConfigSide, filterSessionConfigSideOrThrow,
+  isEmptySessionConfigSkeleton, isSessionConfigPath, reconcileSessionConfigDiffOrThrow,
 } from './clubhouse-session-config';
 import {
-  CONFLICT_CODES,
-  indexMarkOptions,
-  isGoneFromWorktree,
-  parseStatusZ,
-  parseTreeEntry,
-  readIndexEntries as readGitIndexEntries,
-  readSessionConfigDiskFile,
-  readSessionConfigIndexEntries,
-  readSessionConfigTreeBlob,
-  withinPath,
-  type IndexEntry,
-  type SessionConfigGit,
-  type StatusZEntry,
+  CONFLICT_CODES, indexMarkOptions, isGoneFromWorktree, parseStatusZ, parseTreeEntry, readSessionConfigDiskFile, readSessionConfigIndexEntries,
+  readSessionConfigTreeBlob, withinPath, type StatusZEntry,
 } from './session-config-git';
+import {
+  matchesPathPrefix, normalizeGitRelPath, pathScopeArgs, validateBaseRef, validateBranchName, validateCommitHash, validateFilePath,
+  validateRemoteName,
+} from './git-arguments';
+import {
+  type Attempt, branchInFlight, extractGitError, gitExec, gitOp, invalidateGitQueryCache, NUMSTAT_MAX_BUFFER, opRun, readBlobBytes, refused, run,
+  runResultDetailed, tryGitExec,
+} from './git-exec';
+import { probeGitRepo, resolveRepoTopRoot, sessionGit } from './git-repo';
 
-/** Reject branch names that could be misinterpreted as git flags or contain dangerous chars. */
-function validateBranchName(name: string): void {
-  if (name.startsWith('-')) {
-    throw new Error(`Invalid branch name: must not start with '-'`);
-  }
-  if (name.includes('\0')) {
-    throw new Error('Invalid branch name: must not contain null bytes');
-  }
-}
-
-/** Remote names come from the repo's own config; one starting with '-' would be read as an option. */
-function validateRemoteName(name: string): void {
-  if (!name || name.startsWith('-') || name.includes('\0') || /\s/.test(name)) {
-    throw new Error('Invalid remote name');
-  }
-}
-
-/** The pathspec arguments for an optional POSIX subfolder prefix (e.g. 'sub' or 'a/b'), refusing an unsafe one. */
-function pathScopeArgs(pathPrefix: string | undefined): string[] {
-  if (!pathPrefix) return [];
-  if (pathPrefix.includes('\0') || pathPrefix.includes('\\') || pathPrefix.startsWith('/') || pathPrefix.endsWith('/')) {
-    throw new Error('Invalid path prefix');
-  }
-  const segments = pathPrefix.split('/');
-  if (segments.some((s) => !s || s === '.' || s === '..' || s.toLowerCase() === '.git')) {
-    throw new Error('Invalid path prefix');
-  }
-  return ['--', pathPrefix];
-}
-
-/** Whether a repo-relative git output path lies strictly inside `pathPrefix/`; every path does without one. */
-function matchesPathPrefix(filePath: string, pathPrefix: string | undefined): boolean {
-  if (!pathPrefix) return true;
-  const unquoted = filePath.startsWith('"') ? filePath.slice(1) : filePath;
-  return unquoted.startsWith(`${pathPrefix}/`);
-}
-
-/** Reject file paths with traversal sequences or null bytes. */
-function validateFilePath(filePath: string): void {
-  if (path.isAbsolute(filePath) || /^[a-zA-Z]:/.test(filePath)) {
-    throw new Error('Invalid file path: must be relative');
-  }
-  const normalized = path.normalize(filePath);
-  const posixNormalized = path.posix.normalize(filePath.replace(/\\/g, '/'));
-  if (normalized.startsWith('..') || posixNormalized === '..' || posixNormalized.startsWith('../')) {
-    throw new Error('Invalid file path: must not traverse above repository root');
-  }
-  if (filePath.includes('\0')) {
-    throw new Error('Invalid file path: must not contain null bytes');
-  }
-}
-
-/** Normalize a repo-relative file path to POSIX separators without leading `./`. */
-function normalizeGitRelPath(filePath: string): string {
-  return normalizeSessionConfigPath(filePath);
-}
-
-// Local read handlers opt in to one running query plus one shared follow-up.
-// A later caller never takes a snapshot started before it arrived. Settled
-// output is never retained; parsing (including porcelain/CRLF) stays unchanged.
-interface GitQueryEntry {
-  promise: Promise<string>;
-  queued?: Promise<string>;
-}
-const gitQueries = new Map<string, GitQueryEntry>();
-const branchInFlight = new Map<string, Promise<BranchChanges>>();
-let gitMutations = 0;
-
-/** Fence running/queued lookups so later calls cannot join pre-change work. */
-export function invalidateGitQueryCache(): void {
-  gitQueries.clear();
-  branchInFlight.clear();
-}
-
-onWatchedFileChange(invalidateGitQueryCache);
-onAppEvent(event => {
-  if (event.type === 'git.commit' || event.type === 'git.branch_switched' || event.type === 'git.remote_updated') {
-    // Shared refs can affect other worktrees and cwd aliases as well.
-    invalidateGitQueryCache();
-  }
-});
-
-function isReadOnlyGitQuery(args: string[]): boolean {
-  switch (args[0]) {
-    case 'rev-parse': case 'status': case 'log': case 'show': case 'diff': case 'diff-tree':
-    case 'rev-list': case 'merge-base': case 'ls-files': case 'ls-tree': case 'cat-file':
-      return true;
-    case 'branch': return args.length === 2 && args[1] === '--no-color';
-    case 'remote': return args.length === 1 || args[1] === 'get-url';
-    case 'config': return args[1] === '--get';
-    case 'symbolic-ref': return args[1] === '--quiet' && args[2] === '--short' && args.length === 4;
-    case 'stash': return args.length === 2 && args[1] === 'list';
-    case 'worktree': return args[1] === 'list';
-    default: return false;
-  }
-}
-
-function coalesceGitRead(
-  args: string[], cwd: string, options: unknown[], coalesceReads: boolean, execute: () => Promise<string>,
-): Promise<string> {
-  if (!isReadOnlyGitQuery(args)) {
-    invalidateGitQueryCache();
-    gitMutations++;
-    return execute().finally(() => {
-      gitMutations--;
-      invalidateGitQueryCache();
-    });
-  }
-  // Remote/fence and effect preparation reads remain independent. A global
-  // write guard also covers shared refs and cwd aliases without extra probes.
-  if (!coalesceReads || gitMutations) return execute();
-  const key = JSON.stringify([cwd, args, options]);
-  const start = (): Promise<string> => {
-    const entry: GitQueryEntry = { promise: Promise.resolve('') };
-    entry.promise = execute().finally(() => {
-      if (gitQueries.get(key) === entry && !entry.queued) gitQueries.delete(key);
-    });
-    gitQueries.set(key, entry);
-    return entry.promise;
-  };
-  const running = gitQueries.get(key);
-  if (!running) return start();
-  if (!running.queued) {
-    const followUp = () => gitQueries.get(key) === running && !gitMutations ? start() : execute();
-    // Retry after errors too: the queued callers requested a fresh observation.
-    running.queued = running.promise.then(followUp, followUp);
-  }
-  return running.queued;
-}
-
-/** A blob's raw bytes, up to just over the session config size limit. */
-function readBlobBytes(cwd: string, oid: string): Promise<Buffer> {
-  const startMs = Date.now();
-  return new Promise<Buffer>((resolve, reject) => {
-    const opts = { cwd, encoding: 'buffer' as const, timeout: 10000, maxBuffer: MAX_SESSION_CONFIG_BYTES + 1024 };
-    nodeExecFile('git', ['cat-file', 'blob', oid], opts, (error, stdout) => {
-      if (isTelemetryActive()) tel.count('clubhouse.git.subprocess.duration', (Date.now() - startMs) / 1000, [ATTR.gitOp('diff')]);
-      if (error) reject(error);
-      else resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
-    });
-  });
-}
+export { invalidateGitQueryCache } from './git-exec';
+export { findGitCommonDir, getCheckedOutBranch, getCurrentBranch, getDefaultBranch, getHeadSha, getOriginUrl, isInsideGitRepo, listWorktrees, probeRepoTopLevel, readBlobRaw, readIndexEntries, readTreeEntry, readWorkTreeBranch, resolveCommitSha, resolveTreeCommit, stripUrlCredentials } from './git-repo';
 
 const touchesSessionConfig = (filePath: string, origPath?: string): boolean =>
   isSessionConfigPath(filePath) || (origPath !== undefined && isSessionConfigPath(origPath));
-
-const sessionGit = (cwd: string): SessionConfigGit => ({
-  text: (args) => gitExec(args, cwd, undefined, 'diff', undefined, true),
-  blob: (oid) => readBlobBytes(cwd, oid),
-  hasCommit: async (ref) => (await resolveTreeCommit(cwd, ref)) !== null,
-});
-
-async function resolveRepoTopRoot(dirPath: string, op: GitOp): Promise<string> {
-  const top = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, op);
-  return top && path.isAbsolute(top) ? top : dirPath;
-}
 
 /**
  * A config file in a commit, the index or the worktree. A link there holds no
@@ -356,219 +193,9 @@ async function classifyStatusSessionConfigRow(
   return staged || edited || (origRel !== undefined && typeof head?.link === 'string');
 }
 
-function gitExec(
-  args: string[],
-  cwd: string,
-  timeout = 10000,
-  op: GitOp = 'other',
-  maxBuffer?: number,
-  literalPathspecs = false,
-  coalesceReads = false,
-): Promise<string> {
-  const startMs = Date.now();
-  return coalesceGitRead(args, cwd, [timeout, maxBuffer, literalPathspecs, 'utf-8'], coalesceReads, () => new Promise<string>((resolve, reject) => {
-    const opts = {
-      cwd,
-      encoding: 'utf-8' as const,
-      timeout,
-      ...(maxBuffer ? { maxBuffer } : {}),
-      ...(literalPathspecs ? { env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' } } : {}),
-    };
-    nodeExecFile('git', args, opts, (error, stdout, stderr) => {
-      if (isTelemetryActive()) tel.count('clubhouse.git.subprocess.duration', (Date.now() - startMs) / 1000, [ATTR.gitOp(op)]);
-      if (error) {
-        (error as NodeJS.ErrnoException & { stderr?: Buffer | string }).stderr = stderr;
-        reject(error);
-      } else {
-        resolve(stdout as string);
-      }
-    });
-  }));
-}
-
-/** Extract a human-readable error message from a git command failure. */
-function extractGitError(err: unknown): string {
-  const e = err as any;
-  return (e?.stderr?.toString?.() || e?.message || 'Unknown error').trim();
-}
-
-/** Format the command prefix used in log messages (e.g. "git rev-parse --abbrev-ref"). */
-function formatCmd(args: string[]): string {
-  return `git ${args.slice(0, 2).join(' ')}`;
-}
-
-/** A git result plus, on failure, its local classification for telemetry. */
-interface Attempt<T> {
-  value: T;
-  failure?: GitFailure;
-}
-
-async function runResultDetailed(
-  args: string[],
-  cwd: string,
-  timeout = 30000,
-  op: GitOp = 'other',
-  preserveWhitespace = false,
-  maxBuffer?: number,
-  literalPathspecs = false,
-  coalesceReads = false,
-): Promise<Attempt<GitOpResult>> {
-  try {
-    const output = await gitExec(args, cwd, timeout, op, maxBuffer, literalPathspecs, coalesceReads);
-    return { value: { ok: true, message: preserveWhitespace ? output : output.trim() } };
-  } catch (err: unknown) {
-    const msg = extractGitError(err);
-    appLog('core:git', 'warn', 'Git operation failed', {
-      meta: { cmd: formatCmd(args), cwd, error: msg },
-    });
-    return { value: { ok: false, message: msg }, failure: classifyGitFailure(err) };
-  }
-}
-
-async function run(args: string[], cwd: string, op: GitOp = 'other', literalPathspecs = false, coalesceReads = false): Promise<string> {
-  const { value } = await runResultDetailed(args, cwd, undefined, op, false, undefined, literalPathspecs, coalesceReads);
-  return value.ok ? value.message : '';
-}
-
-/**
- * A user-initiated git operation as a `clubhouse.git.<op>` span (spec §4.8).
- * Failures returned as values are classified from the attempt; thrown errors
- * (validation, spawn failures) are classified, recorded and rethrown
- * unchanged, so callers see exactly what they saw before.
- */
-async function gitOp<T>(op: GitOp, fn: () => Promise<Attempt<T>>): Promise<T> {
-  let failure: GitFailure | undefined;
-  let threw = false;
-  let thrown: unknown;
-  const value = await tel.flow(`clubhouse.git.${op}` as SpanName, { attrs: [ATTR.gitOp(op)] }, async (span) => {
-    try {
-      const attempt = await fn();
-      failure = attempt.failure;
-      return attempt.value;
-    } catch (err) {
-      threw = true;
-      thrown = err;
-      failure = err instanceof Error && /^Invalid (branch name|file path|commit hash)/.test(err.message)
-        ? { errorType: 'validation', timedOut: false }
-        : classifyGitFailure(err);
-      return undefined as T;
-    } finally {
-      if (failure) {
-        span.set(ATTR.gitTimedOut(failure.timedOut));
-        if (failure.exitCode !== undefined) span.set(ATTR.exitCode(failure.exitCode));
-      }
-    }
-  }, { classify: () => (failure ? { error: failure.errorType } : 'ok') });
-  if (threw) throw thrown;
-  return value;
-}
-
-function opRun(op: GitOp, args: string[], cwd: string): Promise<GitOpResult> {
-  return gitOp(op, () => runResultDetailed(args, cwd, undefined, op));
-}
-
-/** An operation that failed without a git command failing. */
-const refused = (message: string, errorType: GitFailure['errorType'] = 'validation'): Attempt<GitOpResult> => ({
-  value: { ok: false, message },
-  failure: { errorType, timedOut: false },
-});
 const noRemote = () => refused('No remote configured', 'no_remote');
 const unknownBranch = () => refused('Could not determine the current branch. Refresh git status and try again.');
 const detachedHead = (verb: string) => refused(`HEAD is detached. Check out a branch to ${verb} it.`);
-
-/**
- * Check whether a directory is inside a git work tree.
- * Uses `git rev-parse --is-inside-work-tree` which naturally walks up parent
- * directories, so a project that is a subfolder of a repo is correctly detected.
- */
-export async function isInsideGitRepo(dirPath: string): Promise<boolean> {
-  return (await tryGitExec(['rev-parse', '--is-inside-work-tree'], dirPath, 'other')) === 'true';
-}
-
-/** Status reads must distinguish a missing repository from an unavailable probe. */
-async function probeGitRepo(dirPath: string, coalesceReads = false): Promise<{ inside: boolean } | { error: GitFailure }> {
-  try {
-    const out = await gitExec(['rev-parse', '--is-inside-work-tree'], dirPath, undefined, 'other', undefined, false, coalesceReads);
-    return { inside: out.trim() === 'true' };
-  } catch (error) {
-    const failure = classifyGitFailure(error);
-    return failure.errorType === 'not_a_repo' ? { inside: false } : { error: failure };
-  }
-}
-
-/**
- * The repository work tree root (`git rev-parse --show-toplevel`) for `dirPath`.
- * Distinguishes a folder outside a repository from other git failures.
- */
-export async function probeRepoTopLevel(dirPath: string): Promise<{ top: string } | { notRepo: true } | { error: GitFailure }> {
-  try {
-    const out = (await gitExec(['rev-parse', '--show-toplevel'], dirPath, undefined, 'status')).trim();
-    return out ? { top: out } : { notRepo: true };
-  } catch (error) {
-    const failure = classifyGitFailure(error);
-    return failure.errorType === 'not_a_repo' ? { notRepo: true } : { error: failure };
-  }
-}
-
-/**
- * The repository's shared git directory (`git rev-parse --git-common-dir`),
- * absolute and with symlinks resolved, or null when `dirPath` is not in a git
- * work tree. Every worktree of one repository gives the same answer, so two
- * projects with the same common dir are the same repository (#2511).
- */
-export async function findGitCommonDir(dirPath: string): Promise<string | null> {
-  const out = await tryGitExec(['rev-parse', '--git-common-dir'], dirPath, 'other');
-  if (!out) return null;
-  const resolved = path.resolve(dirPath, out);
-  try {
-    return await fs.promises.realpath(resolved);
-  } catch {
-    // telemetry-exempt: git named it, so it exists; a failed realpath keeps the plain path.
-    return resolved;
-  }
-}
-
-/**
- * A repository's default branch: origin's (origin/HEAD) when known, else the
- * branch checked out in `dirPath`. Null when neither is there (not a
- * repository, or a detached HEAD with no origin/HEAD).
- */
-export async function getDefaultBranch(dirPath: string): Promise<string | null> {
-  const originHead = await tryGitExec(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], dirPath, 'other');
-  if (originHead) return originHead.replace(/^origin\//, '');
-  return (await tryGitExec(['symbolic-ref', '--quiet', '--short', 'HEAD'], dirPath, 'other')) || null;
-}
-
-/**
- * The repository's origin URL, with any user name or token taken out, or null
- * when there is no origin (or no repository).
- */
-export async function getOriginUrl(dirPath: string): Promise<string | null> {
-  const url = await tryGitExec(['config', '--get', 'remote.origin.url'], dirPath, 'other');
-  return url ? stripUrlCredentials(url) : null;
-}
-
-/**
- * A remote URL without the secrets some carry: a URL's password, query and
- * fragment (where tokens go), and its user name except over ssh, where the
- * user (usually `git`) is no secret. An scp-style `user@host:path` or a local
- * path has none of these and is kept as it is.
- */
-export function stripUrlCredentials(url: string): string {
-  const trimmed = url.trim();
-  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed);
-  if (!scheme) return trimmed;
-  const keepsUser = /(^|\+)ssh(\+|$)/i.test(scheme[1]);
-  // Everything before the last @ of the authority is user info, even with an unencoded @ in a token.
-  const rest = trimmed.slice(scheme[0].length);
-  const authorityEnd = rest.search(/[/?#]/);
-  const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
-  const pathPart = (authorityEnd === -1 ? '' : rest.slice(authorityEnd)).replace(/[?#].*$/s, '');
-  const at = authority.lastIndexOf('@');
-  const host = at === -1 ? authority : authority.slice(at + 1);
-  const user = at === -1 ? '' : authority.slice(0, at).split(':')[0];
-  return `${scheme[0]}${keepsUser && user ? `${user}@` : ''}${host}${pathPart}`;
-}
 
 /**
  * Polled every few seconds per git widget. Never a span (spec §4.8): a
@@ -1166,13 +793,6 @@ export async function discardFile(dirPath: string, filePath: string, isUntracked
   });
 }
 
-/** Validate that a string looks like a hex commit hash (short or full). */
-function validateCommitHash(hash: string): void {
-  if (!/^[0-9a-f]{4,64}$/i.test(hash)) {
-    throw new Error(`Invalid commit hash: must be 4-64 hex characters`);
-  }
-}
-
 /**
  * Get paginated git log with optional offset.
  * Returns an array of GitLogEntry objects.
@@ -1296,124 +916,7 @@ async function readCommitFileDiff(dirPath: string, hash: string, filePath: strin
   return { original, modified };
 }
 
-/**
- * List git worktrees for a repository.
- * Returns the main worktree plus any linked worktrees.
- */
-export async function listWorktrees(dirPath: string): Promise<GitWorktreeEntry[]> {
-  return gitOp('worktree_list', async () => ({ value: await readWorktrees(dirPath) }));
-}
-
-async function readWorktrees(dirPath: string): Promise<GitWorktreeEntry[]> {
-  const output = await gitExec(['worktree', 'list', '--porcelain'], dirPath, undefined, 'worktree_list');
-  const entries: GitWorktreeEntry[] = [];
-  let current: Partial<GitWorktreeEntry> = {};
-
-  for (const line of output.split('\n')) {
-    if (line.startsWith('worktree ')) {
-      current.path = line.slice('worktree '.length);
-    } else if (line === 'bare') {
-      current.isBare = true;
-    } else if (line.startsWith('branch ')) {
-      // branch refs/heads/main → main
-      const ref = line.slice('branch '.length);
-      current.branch = ref.replace('refs/heads/', '');
-    } else if (line === '') {
-      // Empty line terminates a worktree block
-      const { path: wtPath, branch = '', isBare = false } = current;
-      if (wtPath) entries.push({ path: wtPath, label: wtPath.replace(/\/+$/, '').split('/').pop() || wtPath, branch, isBare });
-      current = {};
-    }
-  }
-
-  return entries;
-}
-
 // ── Run diff stats (headless run monitor, #2033) ───────────────────────────
-
-/** The checked-out branch, or null when there is none (not a repository, or a detached HEAD). */
-export async function getCurrentBranch(dirPath: string): Promise<string | null> {
-  const head = await tryGitExec(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, 'status');
-  return head && head !== 'HEAD' ? head : null;
-}
-
-/**
- * The branch HEAD is on, by its full ref, so it names the branch as the git watcher reports it
- * (#5627): `rev-parse --abbrev-ref` answers `heads/x` when a tag `x` also exists. Linked worktrees
- * read their own HEAD. Null when detached, not a repository, or git can't say.
- */
-export async function getCheckedOutBranch(dirPath: string): Promise<string | null> {
-  const ref = await tryGitExec(['symbolic-ref', '-q', 'HEAD'], dirPath, 'status');
-  if (!ref?.startsWith('refs/heads/')) return null;
-  const branch = ref.slice('refs/heads/'.length);
-  // Reftable's placeholder HEAD, as the watcher's parseHead.
-  return branch && branch !== '.invalid' ? branch : null;
-}
-
-/**
- * A folder's branch as getGitInfo reports it, in one git process: 'HEAD' when
- * detached, null outside a work tree. Throws when git can't say, which includes
- * a repository with no commits.
- */
-export async function readWorkTreeBranch(dirPath: string): Promise<string | null> {
-  try {
-    const out = await gitExec(['rev-parse', '--is-inside-work-tree', '--abbrev-ref', 'HEAD'], dirPath, undefined, 'status');
-    const [inside, branch = ''] = out.split('\n').map((line) => line.trim());
-    return inside === 'true' ? branch : null;
-  } catch (error) {
-    if (classifyGitFailure(error).errorType === 'not_a_repo') return null;
-    throw error;
-  }
-}
-
-/**
- * HEAD commit sha of the repository containing `dirPath`, or null when it is
- * not a repository or has no commits yet.
- */
-export async function getHeadSha(dirPath: string): Promise<string | null> {
-  const sha = await tryGitExec(['rev-parse', '--verify', 'HEAD'], dirPath, 'head_sha');
-  return sha && /^[0-9a-f]{7,64}$/i.test(sha) ? sha : null;
-}
-
-/** Resolve a ref expression (such as `HEAD` or `<sha>^`) to a commit sha, or null when absent. */
-export async function resolveTreeCommit(dirPath: string, ref: string): Promise<string | null> {
-  if (!ref || ref.startsWith('-') || ref.includes(':') || ref.includes('\0')) return null;
-  const sha = await tryGitExec(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], dirPath, 'diff');
-  return sha && /^[0-9a-f]{40,64}$/i.test(sha) ? sha : null;
-}
-
-/** Read one exact tree entry (`mode` and `oid`) at `commitSha` using a literal pathspec. */
-export async function readTreeEntry(dirPath: string, commitSha: string, repoRel: string): Promise<{ mode: string; oid: string } | null> {
-  if (!/^[0-9a-f]{40,64}$/i.test(commitSha)) throw new Error('Invalid commit sha');
-  const raw = await gitExec(['ls-tree', '-z', commitSha, '--', repoRel], dirPath, undefined, 'diff', undefined, true);
-  for (const item of raw.split('\0').filter(Boolean)) {
-    const match = /^(\d+) (blob|tree|commit) ([0-9a-f]{40,64})\t([\s\S]+)$/.exec(item);
-    if (match && match[4] === repoRel) return { mode: match[1], oid: match[3] };
-  }
-  return null;
-}
-
-/** Read index stage entries for `repoRel` using a literal pathspec. */
-export function readIndexEntries(dirPath: string, repoRel: string): Promise<IndexEntry[]> {
-  return readGitIndexEntries(sessionGit(dirPath), repoRel);
-}
-
-/** Read the exact raw blob content for `oid` without trimming whitespace. */
-export async function readBlobRaw(dirPath: string, oid: string): Promise<string> {
-  if (!/^[0-9a-f]{40,64}$/i.test(oid)) throw new Error('Invalid blob oid');
-  return gitExec(['cat-file', 'blob', oid], dirPath, undefined, 'diff');
-}
-
-/**
- * The full sha of the commit that `sha` (a full or short hex object name) names
- * in the repository at `dirPath`, or null. Revision expressions are refused, and
- * so is a ref spelled like a sha: the commit it names doesn't start with it.
- */
-export async function resolveCommitSha(dirPath: string, sha: string): Promise<string | null> {
-  if (!/^[0-9a-f]{4,64}$/i.test(sha)) return null;
-  const full = await tryGitExec(['rev-parse', '--verify', '--quiet', `${sha}^{commit}`], dirPath, 'head_sha');
-  return full && full.toLowerCase().startsWith(sha.toLowerCase()) ? full : null;
-}
 
 /**
  * Parse `git diff --numstat -z` output.
@@ -1456,8 +959,6 @@ const UNTRACKED_MAX_BYTES = 1024 * 1024;
 const UNTRACKED_MAX_FILES = 1000;
 /** Upper bound on untracked files actually read per call (the monitor polls every 2s); the rest list without counts. */
 const UNTRACKED_MAX_READS = 200;
-/** numstat and ls-files output in a big repo can pass execFile's 1 MB default. */
-const NUMSTAT_MAX_BUFFER = 16 * 1024 * 1024;
 /** Line counts of untracked files by path, reused while size and mtime are unchanged. */
 const untrackedCache = new Map<string, { size: number; mtimeMs: number; added: number; binary: boolean }>();
 const UNTRACKED_CACHE_MAX = 4000;
@@ -1575,22 +1076,6 @@ export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?
 }
 
 // ── An agent's branch against main (Agent details, #2032) ──────────────────
-
-/** A base the caller may pass: a ref name, never an option or a path spec. */
-function validateBaseRef(ref: string): void {
-  if (!ref || ref.startsWith('-') || ref.includes('\0') || ref.includes(':') || ref.includes('..')) {
-    throw new Error(`Invalid base: ${ref}`);
-  }
-}
-
-async function tryGitExec(args: string[], cwd: string, op: GitOp, literalPathspecs = false, coalesceReads = false): Promise<string | null> {
-  try {
-    return (await gitExec(args, cwd, undefined, op, undefined, literalPathspecs, coalesceReads)).trim();
-  } catch {
-    // telemetry-exempt: a probe (a ref, a merge base); failing just means it isn't there.
-    return null;
-  }
-}
 
 /**
  * The commit an agent's branch left the project's main line at, and that
