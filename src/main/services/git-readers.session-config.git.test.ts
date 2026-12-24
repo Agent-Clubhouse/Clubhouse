@@ -527,6 +527,20 @@ describe('generic and Annex git readers filter Clubhouse-generated session confi
     expect(fs.existsSync(join(repo, '.codex', 'config.toml'))).toBe(true);
   });
 
+  it.skipIf(process.platform === 'win32')('shows a config file as deleted once a link took its folder’s place, here and from a paired computer', async () => {
+    await writeRepoFile('.codex/config.toml', 'model = "o3"\n');
+    git(repo, 'add', '-A'); git(repo, 'commit', '-m', 'config');
+    await rm(join(repo, '.codex'), { recursive: true });
+    await writeRepoFile('shared/config.toml', 'model = "o4"\n');
+    await symlink('shared', join(repo, '.codex'), 'dir');
+
+    const deleted = { original: 'model = "o3"\n', modified: '' };
+    expect(await gitService.getFileDiff(repo, '.codex/config.toml', false)).toEqual(deleted);
+    expect(await gitRead.readDiff(repo, '.codex/config.toml', false)).toEqual({ status: 200, body: deleted });
+    // The file has its own name behind the link.
+    expect((await gitRead.readDiff(repo, 'shared/config.toml', false)).body).toMatchObject({ modified: 'model = "o4"\n' });
+  });
+
   it('handles non-ASCII directory paths and root commits in showCommit and readShowCommit without C-quoting bypass', async () => {
     // Non-ASCII folder path that git C-quotes when -z is omitted
     const nonAsciiPath = 'café/.mcp.json';

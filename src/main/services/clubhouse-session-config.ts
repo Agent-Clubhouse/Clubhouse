@@ -96,20 +96,29 @@ const SESSION_CONFIG_REFUSAL_INSTRUCTIONS: Readonly<Record<string, string>> = {
   session_config_unsupported_mode: 'Replace this session config path with a regular file or remove it before retrying.',
   session_config_unsupported_type: 'Replace this session config path with a regular file or remove it before retrying.',
   session_config_outside_worktree: 'Move or replace the session config file so it resides inside the worktree.',
-  session_config_conflicted: 'Resolve the merge conflict in the session config file before retrying.',
+  session_config_conflicted: 'Resolve its merge conflict: keep a side that isn’t only Clubhouse’s entries with `git checkout --ours -- <file>` (or `--theirs`) in the worktree’s top folder, or delete the file, then use Stage on that file.',
   session_config_renamed: 'Remove generated Clubhouse entries from the renamed config file before saving.',
   session_config_in_unpushed_commit: 'Amend or drop the unpushed commit containing generated Clubhouse session config before pushing.',
+  session_config_skip_worktree_edit: 'It has edits git leaves out because the file is marked skip-worktree. To save them, run `git update-index --no-skip-worktree -- <file>` in the worktree’s top folder, or copy them somewhere else and undo them, then retry.',
+  session_config_assume_unchanged_edit: 'It has edits git leaves out because the file is marked assume-unchanged. To save them, run `git update-index --no-assume-unchanged -- <file>` in the worktree’s top folder, or copy them somewhere else and undo them, then retry.',
   session_config_diff_too_large: 'Reduce the size of changes in the session config file before retrying.',
   session_config_unreadable: 'Check permissions for the session config file and retry.',
   session_config_git_read_failed: 'Check the git repository state for the session config file and retry.',
 };
 
+/** `relPath` as one argument of a command, in double quotes where they work because Windows shells take those too. */
+function quoteCommandPath(relPath: string): string {
+  if (/^[\w./-]+$/.test(relPath)) return relPath;
+  return /["$`\\!]/.test(relPath) ? `'${relPath.replace(/'/g, "'\\''")}'` : `"${relPath}"`;
+}
+
 /** Plain-English guidance for a session config refusal reason (never leaks content or raw codes). */
 export function sessionConfigRefusalMessage(reason: string, relPath?: string): string {
   const instruction = SESSION_CONFIG_REFUSAL_INSTRUCTIONS[reason]
     ?? 'Inspect, fix, or remove the session config file before retrying.';
-  const target = relPath ? ` "${normalizeSessionConfigPath(relPath)}"` : '';
-  return `Cannot process session config${target}. ${instruction}`;
+  if (!relPath) return `Cannot process session config. ${instruction}`;
+  const target = normalizeSessionConfigPath(relPath);
+  return `Cannot process session config "${target}". ${instruction.replace('<file>', () => quoteCommandPath(target))}`;
 }
 
 /**

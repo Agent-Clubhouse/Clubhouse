@@ -14,22 +14,29 @@ import { ATTR, countBucket, type GitOp, type SpanName } from '../../shared/telem
 import { readOnlyTextDiff } from '../../shared/read-only-diff';
 import {
   MAX_SESSION_CONFIG_BYTES,
+  SESSION_CONFIG_EXCLUDE_SPECS,
   SessionConfigRefusalError,
+  filterSessionConfigSide,
   filterSessionConfigSideOrThrow,
+  isEmptySessionConfigSkeleton,
   isSessionConfigPath,
   normalizeSessionConfigPath,
   reconcileSessionConfigDiffOrThrow,
 } from './clubhouse-session-config';
 import {
   CONFLICT_CODES,
+  indexMarkOptions,
+  isGoneFromWorktree,
   parseStatusZ,
+  parseTreeEntry,
   readIndexEntries as readGitIndexEntries,
   readSessionConfigDiskFile,
   readSessionConfigIndexEntries,
-  readSessionConfigTreeBlob as readTreeBlob,
+  readSessionConfigTreeBlob,
   withinPath,
   type IndexEntry,
   type SessionConfigGit,
+  type StatusZEntry,
 } from './session-config-git';
 
 /** Reject branch names that could be misinterpreted as git flags or contain dangerous chars. */
@@ -189,8 +196,64 @@ async function resolveRepoTopRoot(dirPath: string, op: GitOp): Promise<string> {
   return top && path.isAbsolute(top) ? top : dirPath;
 }
 
-async function readSessionConfigTreeBlob(gitCwd: string, ref: string, repoRel: string): Promise<Buffer | null> {
-  return (await readTreeBlob(sessionGit(gitCwd), ref, repoRel))?.raw ?? null;
+/**
+ * A config file in a commit, the index or the worktree. A link there holds no
+ * config of its own: `link` is the path it leads to, and `raw` is null.
+ */
+interface SessionConfigSide {
+  link: string | null;
+  raw: Buffer | string | null;
+}
+
+/**
+ * What a link's text holds as the config file `configPath`. Where links are
+ * checked out as text files, git stores a whole config file as a link. Text
+ * that no path would have is read as that file, and refused like one; the
+ * error names `rel`.
+ */
+function linkTextSide(configPath: string, text: string, rel: string): SessionConfigSide {
+  const side = filterSessionConfigSide(configPath, text);
+  const isFile = side.kind === 'omit' || side.kind === 'replace' || /^\s*\{|[\r\n]/.test(text);
+  if (isFile && side.kind === 'refuse') throw new SessionConfigRefusalError(side.reason, rel);
+  return isFile ? { link: null, raw: text } : { link: text, raw: null };
+}
+
+/** The text of the link whose target is the blob `oid`. */
+async function readLinkBlob(gitCwd: string, oid: string, repoRel: string): Promise<string> {
+  try {
+    return (await readBlobBytes(gitCwd, oid)).toString('utf8');
+  } catch {
+    throw new SessionConfigRefusalError('session_config_git_read_failed', repoRel);
+  }
+}
+
+/** The config file at `ref:repoRel`, or null when it isn't there. */
+async function readSessionConfigTreeSide(gitCwd: string, ref: string, repoRel: string): Promise<(SessionConfigSide & { mode: string; oid: string }) | null> {
+  const git = sessionGit(gitCwd);
+  try {
+    const entry = await readSessionConfigTreeBlob(git, ref, repoRel);
+    return entry && { ...entry, link: null };
+  } catch (err) {
+    if (!(err instanceof SessionConfigRefusalError) || err.reason !== 'session_config_unsupported_mode') throw err;
+    const entry = parseTreeEntry((await git.text(['ls-tree', '-z', '-l', ref, '--', repoRel])).split('\0')[0]);
+    if (entry?.mode !== '120000') throw err;
+    return { mode: entry.mode, oid: entry.oid, ...linkTextSide(repoRel, await readLinkBlob(gitCwd, entry.oid, repoRel), repoRel) };
+  }
+}
+
+/** `reconcileSessionConfigDiffOrThrow` for sides that can be links, which compare by where they lead. */
+function reconcileSessionConfigSides(
+  repoRel: string,
+  before: SessionConfigSide | null,
+  after: SessionConfigSide | null,
+): { original: string; modified: string; changed: boolean; afterPresent: boolean } {
+  const diff = reconcileSessionConfigDiffOrThrow(repoRel, before?.raw ?? null, after?.raw ?? null);
+  const from = before?.link ?? null;
+  const to = after?.link ?? null;
+  if (from === null && to === null) return diff;
+  const original = from ?? diff.original;
+  const modified = to ?? diff.modified;
+  return { original, modified, changed: original !== modified, afterPresent: to !== null || diff.afterPresent };
 }
 
 /**
@@ -226,6 +289,35 @@ async function readSessionConfigWorkingBlob(workRoot: string, repoRel: string): 
   return (await readSessionConfigDiskFile(workRoot, repoRel))?.raw ?? null;
 }
 
+/** The config file at `rel` in the index or the worktree. `configPath` is the name it had before a rename. */
+async function readSessionConfigSide(topRoot: string, rel: string, from: 'index' | 'worktree', configPath = rel): Promise<SessionConfigSide> {
+  if (from === 'index') {
+    const [entry] = await readSessionConfigIndexEntries(sessionGit(topRoot), rel);
+    if (entry?.stage === '0' && entry.mode === '120000') return linkTextSide(configPath, await readLinkBlob(topRoot, entry.oid, rel), rel);
+    return { link: null, raw: await readSessionConfigIndexBlob(topRoot, rel) };
+  }
+  try {
+    return { link: null, raw: await readSessionConfigWorkingBlob(topRoot, rel) };
+  } catch (err) {
+    if (!(err instanceof SessionConfigRefusalError) || err.reason !== 'session_config_symlink') throw err;
+    try {
+      return { link: await fs.promises.readlink(path.join(topRoot, ...rel.split('/'))), raw: null };
+    } catch {
+      throw new SessionConfigRefusalError('session_config_unreadable', rel);
+    }
+  }
+}
+
+/** Whether a link has taken the place of one of the file's folders. Git then counts the file as gone. */
+async function isBehindFolderLink(topRoot: string, rel: string): Promise<boolean> {
+  const folders = rel.split('/').slice(0, -1);
+  for (let i = 1; i <= folders.length; i++) {
+    const stat = await fs.promises.lstat(path.join(topRoot, ...folders.slice(0, i))).catch((): null => null);
+    if (stat?.isSymbolicLink()) return true;
+  }
+  return false;
+}
+
 /**
  * Classify whether a porcelain status row for a session config path represents a
  * real user change (`true`) or only Clubhouse-generated session config (`false`).
@@ -245,20 +337,23 @@ async function classifyStatusSessionConfigRow(
   if (origRel && isSessionConfigPath(origRel) && !isSessionConfigPath(rel)) {
     // Renamed out of a session config path: verify the destination carries no unclassifiable/session config.
     if (x !== ' ' && x !== '?') {
-      filterSessionConfigSideOrThrow(origRel, await readSessionConfigIndexBlob(topRoot, rel), rel);
+      filterSessionConfigSideOrThrow(origRel, (await readSessionConfigSide(topRoot, rel, 'index', origRel)).raw, rel);
     }
     if (y !== ' ') {
-      filterSessionConfigSideOrThrow(origRel, await readSessionConfigWorkingBlob(topRoot, rel), rel);
+      const work = isGoneFromWorktree(x, y) ? null : await readSessionConfigSide(topRoot, rel, 'worktree');
+      filterSessionConfigSideOrThrow(origRel, work?.raw ?? null, rel);
     }
     return true;
   }
 
-  const headRaw = await readSessionConfigTreeBlob(topRoot, 'HEAD', origRel ?? rel);
-  const differs = (raw: Buffer | null) => reconcileSessionConfigDiffOrThrow(rel, headRaw, raw).changed;
+  // What HEAD has and the index doesn't gets a deleted row of its own, so an untracked file counts by itself.
+  const head = x === '?' ? null : await readSessionConfigTreeSide(topRoot, 'HEAD', origRel ?? rel);
+  const differs = (side: SessionConfigSide | null) => reconcileSessionConfigSides(rel, head, side).changed;
   // Both sides are read even when the first differs: either may refuse.
-  const staged = x !== ' ' && x !== '?' && differs(await readSessionConfigIndexBlob(topRoot, rel));
-  const edited = y !== ' ' && differs(await readSessionConfigWorkingBlob(topRoot, rel));
-  return staged || edited;
+  const staged = x !== ' ' && x !== '?' && differs(await readSessionConfigSide(topRoot, rel, 'index'));
+  const edited = y !== ' ' && differs(isGoneFromWorktree(x, y) ? null : await readSessionConfigSide(topRoot, rel, 'worktree'));
+  // A link that moved leads to the same path, so only its name tells.
+  return staged || edited || (origRel !== undefined && typeof head?.link === 'string');
 }
 
 function gitExec(
@@ -596,13 +691,259 @@ export async function checkout(dirPath: string, branchName: string): Promise<Git
   });
 }
 
+/** One index change that stages a session config file's own content without what Clubhouse generated in it. */
+type SessionConfigStageStep =
+  | { kind: 'add'; path: string }
+  | { kind: 'remove'; path: string }
+  | { kind: 'head'; path: string; mode: string; oid: string }
+  | { kind: 'content'; path: string; mode: string; content: string };
+
+/** Whether `git add` passes over `rel` because it is outside the sparse checkout. A dry run is the only answer every git version gives. */
+async function isOutsideSparseCheckout(topRoot: string, rel: string, op: GitOp): Promise<boolean> {
+  try {
+    await gitExec(['add', '--dry-run', '--', rel], topRoot, undefined, op, undefined, true);
+    return false;
+  } catch (err) {
+    // telemetry-exempt: exit 1 is the answer; any other failure comes back when the file is staged.
+    return (err as { code?: unknown } | null)?.code === 1;
+  }
+}
+
+/** What `planSessionConfigStaging` found: index changes to make, and files only git can answer for, by refusing them. */
+interface SessionConfigStagePlan {
+  steps: SessionConfigStageStep[];
+  refused: string[];
+}
+
+/**
+ * What to stage for the session config files among `rows`, read before anything
+ * changes. Throws `SessionConfigRefusalError` for one that has something left to
+ * stage and can't be classified.
+ *
+ * Git's status decides what is left to stage, never the disk alone: a file can be
+ * missing because a sparse checkout or skip-worktree left it out. Where git has
+ * nothing to stage from the worktree, only what the index already holds is
+ * checked, so generated entries staged earlier still come out.
+ */
+async function planSessionConfigStaging(topRoot: string, rows: StatusZEntry[], sparse: boolean, named: boolean, op: GitOp): Promise<SessionConfigStagePlan> {
+  const steps: SessionConfigStageStep[] = [];
+  const refused: string[] = [];
+  const outside = async (rel: string) => sparse && await isOutsideSparseCheckout(topRoot, rel, op);
+  for (const { x, y, path: rel, origPath } of rows) {
+    const passedOver = y !== ' ' && await outside(rel);
+    const fromIndex = y === ' ' || passedOver;
+    if (origPath && isSessionConfigPath(origPath)) {
+      if (!isSessionConfigPath(rel) && (fromIndex || !isGoneFromWorktree(x, y))) {
+        // Under another name the status shows the file as it is, so its generated entries must go first.
+        const moved = await readOwnSessionConfig(topRoot, origPath, rel, fromIndex);
+        if (moved?.kind === 'omit' || moved?.kind === 'replace') throw new SessionConfigRefusalError('session_config_renamed', rel);
+      }
+      if (y === 'R' && !await outside(origPath)) steps.push({ kind: 'remove', path: origPath });
+    }
+    if (!isSessionConfigPath(rel)) continue;
+    if (x === '?') {
+      if (passedOver) {
+        // Git names an untracked file it won't stage. One the status hides is not worth naming.
+        const side = await readSessionConfigSide(topRoot, rel, 'worktree');
+        const own = filterSessionConfigSide(rel, side.raw);
+        if (side.link !== null || (own.kind !== 'omit' && own.kind !== 'absent')) refused.push(rel);
+        continue;
+      }
+    } else if (passedOver && named) {
+      refused.push(rel);
+      continue;
+    }
+    // Already out of the index. A file still there is either ignored, or has an untracked row of its own.
+    if (x === 'D' && y === ' ') continue;
+    if (!fromIndex && isGoneFromWorktree(x, y)) {
+      steps.push({ kind: 'remove', path: rel });
+      continue;
+    }
+
+    const own = await readOwnSessionConfig(topRoot, rel, rel, fromIndex);
+    if (!own) continue;
+    if (own.kind === 'absent') {
+      // Missing during a merge conflict resolves it as a deletion. Any other status means the file went after git looked.
+      if (CONFLICT_CODES.has(`${x}${y}`)) steps.push({ kind: 'remove', path: rel });
+      continue;
+    }
+    // The file Clubhouse leaves when it takes its entries out of one it wrote over has no entries at all.
+    const emptied = !fromIndex && isEmptiedSessionConfig(rel, own);
+    if (own.kind === 'unchanged' && !emptied) {
+      if (!fromIndex) steps.push({ kind: 'add', path: rel });
+      continue;
+    }
+    const head = await readSessionConfigTreeSide(topRoot, 'HEAD', rel);
+    let diff = reconcileSessionConfigSides(rel, head, { link: null, raw: own.raw });
+    // Naming a file whose entries in HEAD are gone from it asks for that change, unless something else is staged for it.
+    const asked = named && x === ' ' && head?.link === null && diff.changed && (emptied || !diff.afterPresent);
+    if (!fromIndex && (emptied || own.kind === 'omit')) {
+      // Clubhouse can write its file over the user's, so one without entries of theirs doesn't say they were removed. What they staged does.
+      if (CONFLICT_CODES.has(`${x}${y}`)) {
+        // Naming a file without entries resolves its conflict that way. One with only generated entries has no answer of the user's in it.
+        if (!named || !emptied) throw new SessionConfigRefusalError('session_config_conflicted', rel);
+        steps.push({ kind: 'add', path: rel });
+        continue;
+      }
+      // `git add --intent-to-add` stages a name without content.
+      const nameOnly = y === 'A' && head === null;
+      let keep = !asked && !nameOnly;
+      if (keep) {
+        const kept = await readOwnSessionConfig(topRoot, rel, rel, true);
+        if (!kept) continue;
+        const staged = reconcileSessionConfigSides(rel, head, { link: null, raw: kept.raw });
+        // An empty file is only passed over for entries or a link of the user's.
+        if (emptied) keep = kept.kind === 'omit' ? staged.changed : kept.kind !== 'absent' && !isEmptiedSessionConfig(rel, kept);
+        if (keep && (kept.kind === 'absent' || kept.kind === 'unchanged')) continue;
+        if (keep) diff = staged;
+      }
+      if (emptied && !keep) {
+        steps.push({ kind: 'add', path: rel });
+        continue;
+      }
+    }
+    if (diff.changed && diff.afterPresent) steps.push({ kind: 'content', path: rel, mode: head?.mode === '100755' ? head.mode : '100644', content: diff.modified });
+    else if (head && !asked) {
+      if (x !== ' ') steps.push({ kind: 'head', path: rel, mode: head.mode, oid: head.oid });
+    } else if (x !== '?') steps.push({ kind: 'remove', path: rel });
+  }
+  return { steps, refused };
+}
+
+/** Whether a file that `readOwnSessionConfig` read is a config file without any entries. */
+function isEmptiedSessionConfig(rel: string, own: { kind: string; raw: SessionConfigSide['raw'] }): boolean {
+  return own.kind === 'unchanged' && own.raw !== null && isEmptySessionConfigSkeleton(rel, String(own.raw));
+}
+
+/**
+ * Reads `rel` from the index or the worktree and classifies it as `configPath`.
+ * One that can't be classified throws from the worktree, and is null from the
+ * index, where there is nothing left to stage.
+ */
+async function readOwnSessionConfig(
+  topRoot: string,
+  configPath: string,
+  rel: string,
+  fromIndex: boolean,
+): Promise<{ kind: 'absent' | 'unchanged' | 'omit' | 'replace'; raw: SessionConfigSide['raw'] } | null> {
+  try {
+    const { link, raw } = await readSessionConfigSide(topRoot, rel, fromIndex ? 'index' : 'worktree', configPath);
+    // A link is staged as it is, like a file of the user's own.
+    if (link !== null) return { kind: 'unchanged', raw };
+    return { kind: filterSessionConfigSideOrThrow(configPath, raw, rel).kind, raw };
+  } catch (err) {
+    if (fromIndex && err instanceof SessionConfigRefusalError && err.reason !== 'session_config_git_read_failed') return null;
+    throw err;
+  }
+}
+
+/** Writes `content` as the blob `git add` would make for `rel`, with its line-ending and other filters applied. */
+function writeBlobFor(topRoot: string, rel: string, content: string, op: GitOp): Promise<string> {
+  const startMs = Date.now();
+  return new Promise((resolve, reject) => {
+    const child = nodeExecFile('git', ['hash-object', '-w', '--stdin', '--path', rel], { cwd: topRoot, encoding: 'utf-8', timeout: 30000 }, (error, stdout, stderr) => {
+      if (isTelemetryActive()) tel.count('clubhouse.git.subprocess.duration', (Date.now() - startMs) / 1000, [ATTR.gitOp(op)]);
+      if (error) reject(Object.assign(error, { stderr }));
+      else resolve(stdout.trim());
+    });
+    child.stdin?.on('error', () => {
+      // telemetry-exempt: git's exit status is reported by the callback above.
+    });
+    child.stdin?.end(content);
+  });
+}
+
+/**
+ * Stages everything, or only `filePath`, without the session config Clubhouse
+ * generated, which the status leaves out too. A file that also has the user's
+ * own entries is staged with just those. All of them are read, and any blob
+ * written, before the index changes, so a refusal leaves it as it was.
+ */
+async function stageOwnChanges(op: GitOp, dirPath: string, filePath?: string): Promise<Attempt<GitOpResult>> {
+  const top = await runResultDetailed(['rev-parse', '--show-toplevel'], dirPath, undefined, op);
+  if (!top.value.ok) return top;
+  const topRoot = path.isAbsolute(top.value.message) ? top.value.message : dirPath;
+  const oneConfig = filePath !== undefined && isSessionConfigPath(filePath);
+  const cwd = filePath === undefined ? topRoot : dirPath;
+  const scope = filePath === undefined ? '.' : `:(literal)${filePath}`;
+
+  const status = await runResultDetailed(['status', '--porcelain=v1', '-z', '-uall', '--', scope], cwd, undefined, op, true, NUMSTAT_MAX_BUFFER);
+  if (!status.value.ok) return status;
+  const rows = parseStatusZ(status.value.message)
+    .filter((row) => touchesSessionConfig(row.path, row.origPath));
+  // Unchanged, ignored or missing: git's own answer is the right one.
+  if (oneConfig && rows.length === 0) return runResultDetailed(['add', '--', filePath], dirPath, undefined, op, false, undefined, true);
+
+  const sparse = rows.length > 0 && await tryGitExec(['config', '--type=bool', '--get', 'core.sparseCheckout'], topRoot, op) === 'true';
+  const commands: string[][] = [];
+  try {
+    const { steps, refused } = await planSessionConfigStaging(topRoot, rows, sparse, oneConfig, op);
+    // Git won't stage a file outside the sparse checkout, and its error says how to.
+    if (oneConfig && refused.length > 0) return runResultDetailed(['add', '--', ...refused], topRoot, undefined, op, false, undefined, true);
+    if (oneConfig && steps.length === 0) {
+      if (rows.every((row) => row.y === ' ')) return { value: { ok: true, message: '' } };
+      return {
+        value: { ok: false, message: `Nothing left to stage in "${filePath}": what isn't staged is session config that Clubhouse generated.` },
+        failure: { errorType: 'validation', timedOut: false },
+      };
+    }
+    for (const step of steps) {
+      if (step.kind === 'add') commands.push(['add', '--', step.path]);
+      else if (step.kind === 'remove') commands.push(['update-index', '--force-remove', '--', step.path]);
+      else {
+        const oid = step.kind === 'content' ? await writeBlobFor(topRoot, step.path, step.content, op) : step.oid;
+        // A new entry loses its marks, and a file left out of the worktree would then look deleted.
+        const marks = indexMarkOptions(await gitExec(['ls-files', '-v', '-z', '--', step.path], topRoot, undefined, op, undefined, true));
+        commands.push(['update-index', '--add', '--cacheinfo', `${step.mode},${oid},${step.path}`], ...marks.map((mark) => ['update-index', mark, '--', step.path]));
+      }
+    }
+    if (refused.length > 0) commands.push(['add', '--', ...refused]);
+  } catch (err) {
+    const refused = err instanceof SessionConfigRefusalError;
+    return {
+      value: { ok: false, message: `${extractGitError(err)} Nothing was staged.` },
+      failure: refused ? { errorType: 'validation', timedOut: false } : classifyGitFailure(err),
+    };
+  }
+
+  let result: Attempt<GitOpResult> = { value: { ok: true, message: '' } };
+  let passedOver: Attempt<GitOpResult> | undefined;
+  if (!oneConfig) result = await runResultDetailed(['add', '-A', '--', scope, ...SESSION_CONFIG_EXCLUDE_SPECS], cwd, undefined, op);
+  if (sparse && result.failure?.exitCode === 1) {
+    // Git staged the rest and named the untracked files outside the sparse checkout, so carry on and report them last.
+    passedOver = result;
+    result = { value: { ok: true, message: '' } };
+  }
+  for (const args of commands) {
+    if (!result.value.ok) break;
+    result = await runResultDetailed(args, topRoot, undefined, op, false, undefined, true);
+  }
+  if (!passedOver) return result;
+  return result.value.ok ? passedOver : { ...result, value: { ok: false, message: `${passedOver.value.message}\n${result.value.message}` } };
+}
+
+async function isDirectory(dirPath: string, filePath: string): Promise<boolean> {
+  try {
+    return (await fs.promises.lstat(path.join(dirPath, filePath)))?.isDirectory() ?? false;
+  } catch {
+    // telemetry-exempt: a missing file can still be staged, as a deletion.
+    return false;
+  }
+}
+
 // Stage, unstage and discard take a file's name as a literal pathspec: a name
 // with `*`, `?`, `[` or a leading `:` means that one file, never a pattern or magic.
 const fileOp = (op: GitOp, ...command: string[]) => (dirPath: string, filePath: string): Promise<GitOpResult> => gitOp(op, () => {
   validateFilePath(filePath);
   return runResultDetailed([...command, '--', filePath], dirPath, undefined, op, false, undefined, true);
 });
-export const stage = fileOp('stage', 'add');
+export async function stage(dirPath: string, filePath: string): Promise<GitOpResult> {
+  return gitOp('stage', async () => {
+    validateFilePath(filePath);
+    if (isSessionConfigPath(filePath) || await isDirectory(dirPath, filePath)) return stageOwnChanges('stage', dirPath, filePath);
+    return runResultDetailed(['add', '--', filePath], dirPath, undefined, 'stage', false, undefined, true);
+  });
+}
 export const unstage = fileOp('unstage', 'reset', 'HEAD');
 
 export async function commit(dirPath: string, message: string): Promise<GitOpResult> {
@@ -736,11 +1077,11 @@ async function readFileDiff(
     : await resolveLocalDiffTarget(dirPath, filePath, pathScope ?? (base ? 'cwd' : 'repo'));
 
   if (isSessionConfigPath(target.repoRel)) {
-    const originalRaw = await readSessionConfigTreeBlob(target.gitCwd, ref, target.repoRel);
-    const modifiedRaw = staged ? await readSessionConfigIndexBlob(target.gitCwd, target.repoRel)
-      : readWorking ? await readWorking()
-        : await readSessionConfigWorkingBlob(target.workRoot, target.repoRel);
-    const { original, modified } = reconcileSessionConfigDiffOrThrow(target.repoRel, originalRaw, modifiedRaw);
+    const before = await readSessionConfigTreeSide(target.gitCwd, ref, target.repoRel);
+    const after = staged ? await readSessionConfigSide(target.gitCwd, target.repoRel, 'index')
+      : await isBehindFolderLink(target.workRoot, target.repoRel) ? null
+        : { link: null, raw: readWorking ? await readWorking() : await readSessionConfigWorkingBlob(target.workRoot, target.repoRel) };
+    const { original, modified } = reconcileSessionConfigSides(target.repoRel, before, after);
     return { original, modified };
   }
 
@@ -796,8 +1137,11 @@ async function readFileDiff(
   return { original, modified };
 }
 
+export async function stageAll(dirPath: string): Promise<GitOpResult> {
+  return gitOp('stage_all', () => stageOwnChanges('stage_all', dirPath));
+}
+
 const plainOp = (op: GitOp, ...args: string[]) => (dirPath: string): Promise<GitOpResult> => opRun(op, args, dirPath);
-export const stageAll = plainOp('stage_all', 'add', '-A');
 export const unstageAll = plainOp('unstage_all', 'reset', 'HEAD');
 export const stash = plainOp('stash', 'stash');
 export const stashPop = plainOp('stash_pop', 'stash', 'pop');
@@ -909,15 +1253,17 @@ async function readCommit(dirPath: string, hash: string, pathPrefix?: string): P
       continue;
     }
     const beforeTarget = entry.origPath ?? entry.path;
-    const beforeRaw = await readSessionConfigTreeBlob(topRoot, `${hash}^`, beforeTarget);
-    const afterRaw = await readSessionConfigTreeBlob(topRoot, hash, entry.path);
+    const before = await readSessionConfigTreeSide(topRoot, `${hash}^`, beforeTarget);
+    const after = await readSessionConfigTreeSide(topRoot, hash, entry.path);
     if (pathIsSession && (!entry.origPath || origIsSession)) {
-      if (!reconcileSessionConfigDiffOrThrow(entry.path, beforeRaw, afterRaw).changed) continue;
+      // A link that moved leads to the same path, so only its name tells.
+      const movedLink = entry.origPath !== undefined && typeof before?.link === 'string';
+      if (!reconcileSessionConfigSides(entry.path, before, after).changed && !movedLink) continue;
     } else {
       // Renamed between a session config path and a non-session-config path.
       const sessionPath = origIsSession ? entry.origPath! : entry.path;
-      filterSessionConfigSideOrThrow(sessionPath, beforeRaw, beforeTarget);
-      filterSessionConfigSideOrThrow(sessionPath, afterRaw, entry.path);
+      filterSessionConfigSideOrThrow(sessionPath, before?.raw ?? null, beforeTarget);
+      filterSessionConfigSideOrThrow(sessionPath, after?.raw ?? null, entry.path);
     }
     files.push(entry);
   }
@@ -939,9 +1285,9 @@ async function readCommitFileDiff(dirPath: string, hash: string, filePath: strin
 
   if (isSessionConfigPath(repoRel)) {
     const topRoot = await resolveRepoTopRoot(dirPath, 'diff');
-    const originalRaw = await readSessionConfigTreeBlob(topRoot, `${hash}^`, repoRel);
-    const modifiedRaw = await readSessionConfigTreeBlob(topRoot, hash, repoRel);
-    const { original, modified } = reconcileSessionConfigDiffOrThrow(repoRel, originalRaw, modifiedRaw);
+    const before = await readSessionConfigTreeSide(topRoot, `${hash}^`, repoRel);
+    const after = await readSessionConfigTreeSide(topRoot, hash, repoRel);
+    const { original, modified } = reconcileSessionConfigSides(repoRel, before, after);
     return { original, modified };
   }
 
@@ -1189,9 +1535,9 @@ export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?
         entries.push(entry);
         continue;
       }
-      const beforeRaw = await readSessionConfigTreeBlob(root, ref, entry.path);
-      const afterRaw = await readSessionConfigWorkingBlob(root, entry.path);
-      const reconciled = reconcileSessionConfigDiffOrThrow(entry.path, beforeRaw, afterRaw);
+      const before = await readSessionConfigTreeSide(root, ref, entry.path);
+      const after = await isBehindFolderLink(root, entry.path) ? null : await readSessionConfigSide(root, entry.path, 'worktree');
+      const reconciled = reconcileSessionConfigSides(entry.path, before, after);
       if (!reconciled.changed) continue;
       const diff = readOnlyTextDiff(reconciled.original, reconciled.modified, entry.path);
       if (!diff) throw new SessionConfigRefusalError('session_config_diff_too_large', entry.path);
@@ -1207,8 +1553,12 @@ export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?
     // Sequential so the read budget is honoured; cached files cost one stat each.
     for (const p of untracked) {
       if (isSessionConfigPath(p)) {
-        const afterRaw = await readSessionConfigWorkingBlob(root, p);
-        const reconciled = reconcileSessionConfigDiffOrThrow(p, null, afterRaw);
+        const { link, raw } = await readSessionConfigSide(root, p, 'worktree');
+        if (link !== null) {
+          entries.push({ path: p, added: 0, removed: 0, binary: false });
+          continue;
+        }
+        const reconciled = reconcileSessionConfigDiffOrThrow(p, null, raw);
         if (!reconciled.changed) continue;
         const { added } = countUntrackedLines(Buffer.from(reconciled.modified, 'utf8'));
         entries.push({ path: p, added, removed: 0, binary: false });
@@ -1543,9 +1893,9 @@ export async function getBranchFilePatch(
   }
   const from = options?.resolvedFrom ?? (await resolveMergeBase(root, base))?.sha ?? 'HEAD';
   if (isSessionConfigPath(repoRel)) {
-    const fromRaw = await readSessionConfigTreeBlob(root, from, repoRel);
-    const workingRaw = await readSessionConfigWorkingBlob(root, repoRel);
-    const reconciled = reconcileSessionConfigDiffOrThrow(repoRel, fromRaw, workingRaw);
+    const before = await readSessionConfigTreeSide(root, from, repoRel);
+    const workingRaw = await isBehindFolderLink(root, repoRel) ? null : await readSessionConfigWorkingBlob(root, repoRel);
+    const reconciled = reconcileSessionConfigSides(repoRel, before, { link: null, raw: workingRaw });
     if (!reconciled.changed) return { patch: '' };
     const diff = readOnlyTextDiff(reconciled.original, reconciled.modified, repoRel, 2_000_000, BRANCH_PATCH_MAX_BYTES);
     if (!diff) return { tooLarge: true };

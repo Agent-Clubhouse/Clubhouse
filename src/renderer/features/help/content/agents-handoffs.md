@@ -40,6 +40,8 @@ Managed agents get the skill. A plain agent keeps its own skills folder, so it d
 
 Files that look like they hold a secret block the handoff until they're left out. Only you can allow a specific file, under **Handoff secret exceptions** in that project's settings, and the receiving computer checks again with its own exceptions. Size limits are yours too, under **Handoff transfer limits** in that project's settings. By default a handoff can hold 1 GiB in total, 256 MiB per file and 10,000 files.
 
+Clubhouse leaves the session config it writes into a worktree, such as its own entry in `.mcp.json`, out of the files it sends. If a commit that isn't on `origin` yet holds some, the handoff is refused until that commit is amended or dropped.
+
 ## Starting one
 
 There's no handoff button. Turn on **Offer handoffs** for the agent, then ask it in plain words to hand its work off, to another agent or to another computer. The agent follows the prepare-handoff skill and tells you the offer's id. Updates about the offer, such as accepted, declined or applied, arrive in each agent's session as Clubhouse messages.
