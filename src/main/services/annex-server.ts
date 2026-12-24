@@ -85,7 +85,7 @@ import { isProjectIdle } from '../../shared/project-state';
 import { applyFinishedQuickAgentChange, getFinishedQuickAgents, isFinishedQuickAgentsReady, onFinishedQuickAgentsChange } from './finished-quick-agents-store';
 import type { CanvasMutation, CompletedQuickAgent, HelperDeleteChoice, Project } from '../../shared/types';
 import { HelperSettingsError } from './annex-helper-settings';
-import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
+import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
 import { onAppEvent } from './app-event-bus';
 import { REMOTE_AGENT_OBSERVATION_VERSION, parseRemoteAgentState, type RemoteAgentState } from './remote-agent-event-feed';
 import { summarizePendingQuestions, summarizePendingPermissions } from './agent-runtime/pending-interaction-summary';
@@ -259,13 +259,11 @@ import {
   recordPairServed,
   recordReplay,
   recordServerStarted,
-  recordSnapshot,
   recordSnapshotBuild,
   recordSnapshotFailure,
   recordTlsFallback,
   restTraceparent,
   setAnnexRoutes,
-  type SnapshotResult,
   type SnapshotTrigger,
   wsTraceparent,
 } from '../telemetry/annex-telemetry';
@@ -327,6 +325,17 @@ import { agentCallRoutePattern, CONNECTION_DIRECTIONS_ROUTE, createNetworkRoutes
 import { PEER_REVOKED_CLOSE_CODE, reverseIncomingMessage, reverseLinkLiveness, reverseRequestLive, ReverseResponse, ReverseSubscriber } from './annex-reverse-io';
 import { createChatContentRoutes, receivedArtifactPreviewsEnabled } from './annex-chat-content-routes';
 import { createGitOperationRoutes, operationOwner, sendOperationRefusal } from './annex-git-operation-routes';
+import {
+  enforceFrameLimit,
+  fitSnapshotFrame,
+  noteFrameSize,
+  readBoundedPtyBuffer,
+  reportFrameOverLimit,
+  reportSnapshot,
+  resetFrameLogs,
+  type SnapshotForm,
+  type SnapshotIconStats,
+} from './annex-frame-limits';
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -1553,12 +1562,6 @@ function mapDurableAgent(d: DurableConfigs[number], projectId: string, policies?
 // Snapshot (Issues 1, 3, 6, 8)
 // ---------------------------------------------------------------------------
 
-interface SnapshotIconStats {
-  iconCount: number;
-  iconBytes: number;
-  iconsLeftOut: number;
-}
-
 /** An icon as a phone that fetches them sees it: what to ask for and what will come. */
 type IconRef = Pick<IconImage, 'version' | 'type' | 'bytes' | 'width' | 'height'>;
 
@@ -2037,159 +2040,18 @@ function isPhoneSocket(ws: WebSocket): boolean {
   return !!peer && (peer.kind === 'phone' || (said === 'unknown' && controllerSurface(peer) === 'mobile'));
 }
 
-/** A frame this size is worth knowing about: a phone can't take one over MOBILE_WS_FRAME_MAX_BYTES. */
-const LARGE_FRAME_LOG_BYTES = 4 * 1024 * 1024;
 /** Writes to the project list come in bursts, as saving an image takes more than one. */
 const PROJECTS_CHANGED_DEBOUNCE_MS = 150;
-const LARGE_FRAME_LOG_INTERVAL_MS = 60_000;
-const lastLargeFrameLog = new Map<string, number>();
 
-/** Logs a large frame's type and size, never its contents, at most once a minute for each type. */
-function noteFrameSize(data: string, type?: string): void {
-  // A character is at most three UTF-8 bytes, so most frames skip the count.
-  if (data.length * 3 < LARGE_FRAME_LOG_BYTES) return;
-  const bytes = Buffer.byteLength(data);
-  if (bytes < LARGE_FRAME_LOG_BYTES) return;
-  const frameType = type ?? data.match(/^\{"type":"([^"]+)"/)?.[1] ?? 'other';
-  const now = Date.now();
-  if (now - (lastLargeFrameLog.get(frameType) ?? -Infinity) < LARGE_FRAME_LOG_INTERVAL_MS) return;
-  lastLargeFrameLog.set(frameType, now);
-  appLog('core:annex', bytes > MOBILE_WS_FRAME_MAX_BYTES ? 'error' : 'warn', 'Sending a large WebSocket frame', {
-    meta: { type: frameType, bytes, mobileLimitBytes: MOBILE_WS_FRAME_MAX_BYTES },
-  });
-}
-
-/**
- * What a frame of each type becomes when it's over the limit, keeping what it means.
- * Types not here go as they are and are counted: each either has its own bound before this
- * or holds facts that can't be left out. A snapshot isn't here because it has its own
- * limits, in snapshotFrame.
- */
-const FRAME_FALLBACKS: Readonly<Record<string, (message: { payload: Record<string, unknown> }) => object>> = {
-  // Replay and anything else sending one that didn't start in broadcastAndBuffer.
-  'chat:event': (message) => {
-    const { event } = message.payload as { event: ChatEvent };
-    return { ...message, payload: { ...message.payload, event: boundChatEvent(event, Buffer.byteLength(JSON.stringify(event))) } };
-  },
-  // A marker naming what changed, with no state. Its reader fetches it through the route a truncated snapshot uses.
-  'canvas:state': (message) => {
-    const { projectId, scope, state } = message.payload as { projectId?: string | null; scope?: string; state?: unknown };
-    return { type: 'canvas:state', payload: { projectId: projectId ?? null, ...(scope && { scope }), stateOmitted: { version: 1, reason: 'frame_limit', bytes: Buffer.byteLength(JSON.stringify(state) ?? '') } } };
-  },
-  // readBoundedPtyBuffer stops this first. An empty ack would read as a real, blank terminal.
-  'pty:attach:ack': (message) => ({ type: 'error', payload: { message: TERMINAL_UNAVAILABLE, op: 'pty:attach', agentId: message.payload.agentId } }),
-};
-
-const lastFrameLimitLog = new Map<string, number>();
-
-/**
- * The one check every outgoing frame passes, direct, broadcast or replayed: over
- * ANNEX_FRAME_MAX_BYTES of encoded bytes, it takes its type's fallback. Logs the
- * type and sizes, never the contents.
- */
-function enforceFrameLimit(data: string, type?: string): string {
-  // A character is at most three UTF-8 bytes, so most frames skip the count.
-  if (data.length * 3 < ANNEX_FRAME_MAX_BYTES) return data;
-  const bytes = Buffer.byteLength(data);
-  if (bytes <= ANNEX_FRAME_MAX_BYTES) return data;
-  const frameType = type ?? data.match(/^\{"type":"([^"]+)"/)?.[1] ?? 'other';
-  if (frameType === 'snapshot') return data;
-  const fallback = FRAME_FALLBACKS[frameType];
-  const bounded = fallback ? JSON.stringify(fallback(JSON.parse(data))) : data;
-  const boundedBytes = Buffer.byteLength(bounded);
-  // A fallback can leave what it can't shorten, and that's still a frame over the limit.
-  reportFrameOverLimit(frameType, boundedBytes <= ANNEX_FRAME_MAX_BYTES ? 'fallback' : 'sent_over_limit', bytes, boundedBytes);
-  return bounded;
-}
-
-function reportFrameOverLimit(type: string, action: 'fallback' | 'sent_over_limit', bytes: number, boundedBytes: number): void {
-  recordFrameOverLimit(type, action);
-  const now = Date.now();
-  if (now - (lastFrameLimitLog.get(type) ?? -Infinity) < LARGE_FRAME_LOG_INTERVAL_MS) return;
-  lastFrameLimitLog.set(type, now);
-  appLog('core:annex', 'warn', 'A frame was over its limit', {
-    meta: { type, action, bytes, boundedBytes, limitBytes: ANNEX_FRAME_MAX_BYTES },
-  });
-}
-
-/** A terminal's buffer in a frame, leaving room for the rest of it. */
-const PTY_BUFFER_MAX_ENCODED_BYTES = ANNEX_FRAME_MAX_BYTES - 1024;
-
-/**
- * A terminal's buffer for a phone, for the attach ack and the buffer route alike. The
- * mirror and raw output both fit themselves by leaving out scrollback, down to the
- * screen alone. This is the final check, for when that's still over. Null means
- * there's no faithful terminal to send, and the caller says so rather than sending an
- * empty one: Clubhouse Go showed 147 draws that as a blank screen with the wrong cursor.
- */
-async function readBoundedPtyBuffer(agentId: string, frameType: string) {
-  const snapshot = await ptyManager.getSerializedBufferSnapshot(agentId, { maxEncodedBytes: PTY_BUFFER_MAX_ENCODED_BYTES });
-  // JSON at most sextuples a character, so most buffers skip the encoding.
-  if (snapshot.data.length * 6 + 2 <= PTY_BUFFER_MAX_ENCODED_BYTES) return snapshot;
-  const bytes = Buffer.byteLength(JSON.stringify(snapshot.data));
-  if (bytes <= PTY_BUFFER_MAX_ENCODED_BYTES) return snapshot;
-  reportFrameOverLimit(frameType, 'fallback', bytes, 0);
-  return null;
-}
-
-/** How a socket gets icons: `refs` if it opted in with `?iconRefs=1` at connect, else inline thumbnails. */
-type SnapshotForm = 'inline' | 'refs';
 const wsIconRefs = new WeakSet<WebSocket>();
 const wsSnapshotVersions = new WeakMap<WebSocket, number>();
 const wsApprovalFeatures = new WeakMap<WebSocket, readonly string[]>();
 const snapshotFormOf = (ws: WebSocket): SnapshotForm => (wsIconRefs.has(ws) ? 'refs' : 'inline');
 
-const SNAPSHOT_LOG_INTERVAL_MS = 60_000;
-let lastSnapshotLog: { result: string; atMs: number } | null = null;
-
-/** Sizes and counts of a snapshot being sent, never its contents. At most once a minute unless the result changes. */
-function reportSnapshot(result: SnapshotResult, trigger: SnapshotTrigger, bytes: number, items: number, icons: SnapshotIconStats): void {
-  recordSnapshot(result, trigger, { bytes, items, ...icons });
-  const now = Date.now();
-  if (lastSnapshotLog?.result === result && now - lastSnapshotLog.atMs < SNAPSHOT_LOG_INTERVAL_MS) return;
-  lastSnapshotLog = { result, atMs: now };
-  appLog('core:annex', result === 'ok' ? 'info' : 'warn', 'Sending a snapshot', {
-    meta: { result, trigger, bytes, items, ...icons },
-  });
-}
-
-/**
- * What a snapshot can do without, in the order it's given up. Canvases go first: they
- * have a route of their own, and phones don't draw them from here. Absent rather than
- * empty, because a client reads an empty field as nothing being there. The icon maps
- * are the exception: a phone keeps old icons only when both are absent, so both are
- * sent empty, and its routes still serve them.
- */
-const SNAPSHOT_TRUNCATION_STEPS: ReadonlyArray<{ result: SnapshotResult; omitted: string[]; apply: (payload: Record<string, unknown>) => void }> = [
-  {
-    result: 'canvas_omitted',
-    omitted: ['canvasState', 'appCanvasState'],
-    apply: (payload) => { delete payload.canvasState; delete payload.appCanvasState; },
-  },
-  {
-    result: 'icons_dropped',
-    omitted: ['agentIcons', 'projectIcons'],
-    apply: (payload) => { payload.agentIcons = {}; payload.projectIcons = {}; },
-  },
-];
-
-/**
- * The same for a socket that fetches its images. Refs go absent, not empty: absent
- * means unknown, so a phone keeps what it has, where `{}` would mean every image was removed.
- */
-const SNAPSHOT_REFS_TRUNCATION_STEPS: typeof SNAPSHOT_TRUNCATION_STEPS = [
-  SNAPSHOT_TRUNCATION_STEPS[0],
-  { result: 'icons_dropped', omitted: ['iconRefs'], apply: (payload) => { delete payload.iconRefs; } },
-];
-
 /** What only a desktop draws. A phone gets a canvas from its own route, and has no terminal theme. */
 const DESKTOP_ONLY_SNAPSHOT_FIELDS = ['canvasState', 'appCanvasState', 'terminalColors'] as const;
 
-/**
- * A snapshot as one frame, at most SNAPSHOT_FRAME_MAX_BYTES if what can be given up
- * gets it there. `snapshotTruncated` says what was, and that the absence doesn't
- * mean it's gone. The fields left can't be given up, so past that it's reported.
- */
+/** A snapshot as one frame for one socket: its form, its approvals and what it may observe, fitted to the limit. */
 function snapshotFrame({ payload: built, icons, iconRefs, observations }: BuiltSnapshot, trigger: SnapshotTrigger, form: SnapshotForm = 'inline', viewer?: string, version = ANNEX_PROTOCOL_VERSION, features: readonly string[] = [], socket?: WebSocket): string {
   // Identity encoder for the only implemented shape. A future bump needs an explicit
   // down-converter before it can advertise a floor of 2; never just relabel it.
@@ -2207,37 +2069,7 @@ function snapshotFrame({ payload: built, icons, iconRefs, observations }: BuiltS
   if (socket && canObserveAgentState(socket) && observation?.current()) formPayload.agentObservation = { version: REMOTE_AGENT_OBSERVATION_VERSION, lastSeq: eventReplay.getLastSeq(), states: observation.states };
   const refCount = iconRefs ? Object.keys(iconRefs.agents).length + Object.keys(iconRefs.projects).length : 0;
   const sentIcons = form === 'refs' ? { iconCount: refCount, iconBytes: 0, iconsLeftOut: 0 } : icons;
-  let frame = JSON.stringify({ type: 'snapshot', payload: formPayload });
-  let bytes = Buffer.byteLength(frame);
-  // Completeness is optional. It must never make a legacy catalog unsendable.
-  if (bytes > SNAPSHOT_FRAME_MAX_BYTES && formPayload.agentObservation) {
-    delete formPayload.agentObservation;
-    frame = JSON.stringify({ type: 'snapshot', payload: formPayload });
-    bytes = Buffer.byteLength(frame);
-  }
-  if (bytes <= SNAPSHOT_FRAME_MAX_BYTES) {
-    reportSnapshot(sentIcons.iconsLeftOut > 0 ? 'icons_left_out' : 'ok', trigger, bytes, items, sentIcons);
-    return frame;
-  }
-  const fullBytes = bytes;
-  const reduced: Record<string, unknown> = { ...formPayload };
-  const omitted: string[] = [];
-  let result: SnapshotResult = 'ok';
-  for (const step of form === 'refs' ? SNAPSHOT_REFS_TRUNCATION_STEPS : SNAPSHOT_TRUNCATION_STEPS) {
-    // Canvases are already out of a phone's snapshot, so there's nothing to give up here.
-    if (phone && step.result === 'canvas_omitted') continue;
-    step.apply(reduced);
-    omitted.push(...step.omitted);
-    result = step.result;
-    frame = JSON.stringify({ type: 'snapshot', payload: { ...reduced, snapshotTruncated: { version: 1, reason: 'frame_limit', omitted, bytes: fullBytes } } });
-    bytes = Buffer.byteLength(frame);
-    if (bytes <= SNAPSHOT_FRAME_MAX_BYTES) break;
-  }
-  const iconsGone = omitted.includes('agentIcons') || omitted.includes('iconRefs');
-  reportSnapshot(bytes > MOBILE_WS_FRAME_MAX_BYTES ? 'over_mobile_limit' : result, trigger, bytes, items, iconsGone
-    ? { iconCount: 0, iconBytes: 0, iconsLeftOut: sentIcons.iconCount + sentIcons.iconsLeftOut }
-    : sentIcons);
-  return frame;
+  return fitSnapshotFrame(formPayload, { form, phone, trigger, items, icons: sentIcons });
 }
 
 /** The approvals this viewer may see and answer, for a snapshot of either form. */
@@ -6124,26 +5956,109 @@ function localizeCommandAgent<T extends MobileCommand>(command: T): T {
   return address.agentId === command.agentId ? command : { ...command, agentId: address.agentId } as T;
 }
 
+/** Starts the Dispatcher's chat afresh. */
+async function restartDispatcherFromPhone(command: Extract<MobileCommand, { type: 'dispatcher.restart' }>, assertAuthorized: () => void): Promise<unknown> {
+  const { startDispatcherFresh } = await import('./dispatcher/dispatcher-clear-chat');
+  assertAuthorized();
+  try { return await startDispatcherFresh(command.scope, { assertAuthorized }); }
+  catch (error) { throw new MobileControlError('restart_failed', 409, 'failed', error instanceof Error ? error.message : 'Dispatcher restart failed.'); }
+}
+
+/** Restarts a managed agent, now or when its turn ends. */
+async function restartAgentFromPhone(command: Extract<MobileCommand, { type: 'agent.restart' }>, assertAuthorized: () => void): Promise<unknown> {
+  const info = await findMobileAgent(command.agentId);
+  if (!info || isDisposedAgent(info.config)) throw new MobileControlError('agent_not_found', 404);
+  assertAuthorized();
+  const { restartManagedAgent } = await import('./managed-agents');
+  try { return await restartManagedAgent(info.project.path, command.agentId, {
+    fresh: command.fresh, whenTurnEnds: command.whenTurnEnds,
+    authorize: async () => { assertAuthorized(); return assertAuthorized; },
+  }); } catch (error) { throw new MobileControlError('restart_failed', 409, 'failed', error instanceof Error ? error.message : 'Managed restart failed.'); }
+}
+
+/** Pins a project or marks it inactive, by the desktop's rules. */
+async function changeProjectStateFromPhone(command: Extract<MobileCommand, { type: 'project.setPinned' | 'project.setInactive' }>, assertAuthorized: () => void): Promise<unknown> {
+  const project = await findProjectById(command.projectId);
+  if (!project) throw new MobileControlError('project_not_found', 404);
+  // Until a desktop window has moved its saved pins into main, a change here would replace them.
+  if (!isProjectStateReady()) throw new MobileControlError('project_state_unavailable');
+  assertAuthorized();
+  // The desktop's rules: a pinned project can't be marked inactive (unpin first); marking active is activity now.
+  if (command.type === 'project.setInactive' && command.inactive && getProjectState().pinnedProjectIds.includes(project.id)) {
+    throw new MobileControlError('project_pinned');
+  }
+  const changed = applyProjectStateChange(command.type === 'project.setPinned'
+    ? { type: 'setPinned', projectId: project.id, pinned: command.pinned }
+    : { type: 'setInactive', projectId: project.id, inactive: command.inactive, at: Date.now() });
+  // A change refreshes the snapshot through onProjectStateChange; a no-op still confirms the state.
+  if (!changed) broadcastSnapshotRefresh();
+  const durables = (await agentConfig.listDurable(project.path)).filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
+  const running = durables.some((d) => isAgentRunning(d.id))
+    || [...trackedQuickAgents.values()].some((qa) => qa.projectId === project.id && qa.status === 'running');
+  return { projectId: project.id, ...projectStateEntry(project.id, running ? new Set([project.id]) : new Set()) };
+}
+
+/** Takes one finished quick agent, or all of them, off a project's list. */
+async function dismissQuickAgentsFromPhone(command: Extract<MobileCommand, { type: 'quick.dismiss' | 'quick.clear' }>, assertAuthorized: () => void): Promise<unknown> {
+  const project = await findProjectById(command.projectId);
+  if (!project) throw new MobileControlError('project_not_found', 404);
+  // Until a desktop window has moved its saved list into main, a change here would replace it.
+  if (!isFinishedQuickAgentsReady()) throw new MobileControlError('finished_quick_agents_unavailable');
+  assertAuthorized();
+  const changed = applyFinishedQuickAgentChange(command.type === 'quick.dismiss'
+    ? { type: 'dismiss', projectId: project.id, agentId: command.agentId }
+    : { type: 'clear', projectId: project.id });
+  // A change refreshes the snapshot through onFinishedQuickAgentsChange; a no-op still confirms the list.
+  if (!changed) broadcastSnapshotRefresh();
+  return { projectId: project.id, finishedQuickAgents: finishedQuickAgentList(project.id) };
+}
+
+/** Moves an agent to another CLI, or says what that would change. */
+async function changeProviderFromPhone(command: Extract<MobileCommand, { type: 'agent.providerPreview' | 'agent.providerChange' }>, principal: string, assertAuthorized: () => void): Promise<unknown> {
+  const durable = await findMobileAgent(command.agentId);
+  if (!durable || isDisposedAgent(durable.config)) throw new MobileControlError('agent_not_found', 404);
+  const actor = { key: command.contractVersion === 2 ? `phone:provider-control-v2:${command.epoch}:${principal}` : `phone:${principal}`, assertAuthorized, assertCommitAuthorized: assertAuthorized };
+  const selection = { contractVersion: command.contractVersion, model: command.model, effort: command.effort };
+  const result = command.type === 'agent.providerPreview'
+    ? await previewAgentProvider(durable.project.path, command.agentId, command.provider, actor, undefined, selection)
+    : await changeAgentProvider(durable.project.path, command.agentId, command.provider, command.expectedState, actor, selection);
+  if (command.type === 'agent.providerChange') {
+    broadcastToAllWindows(IPC.WINDOW.REQUEST_DURABLE_RELOAD, durable.project.id);
+    broadcastAgentChange(durable.project.id, command.agentId);
+  }
+  return result;
+}
+
+/** Saves the settings a phone changed for an agent or the Dispatcher. */
+async function updateAgentFromPhone(command: Extract<MobileCommand, { type: 'agent.update' }>, principal: string, assertAuthorized: () => void): Promise<unknown> {
+  const durable = await findMobileAgent(command.agentId);
+  if (!durable || isDisposedAgent(durable.config)) throw new MobileControlError('agent_not_found', 404);
+  assertAuthorized();
+  // Settings > Dispatcher's rules for the Dispatcher, the Settings card's for every other agent.
+  const updateAgent = durable.project.id === DISPATCHER_PROJECT_ID ? updateMobileDispatcher : updateMobileAgent;
+  const policy = namesExecutionPolicy(command) ? mobileExecutionPolicies.take(command.expectedState, durable.project, durable.config, executionPolicyOwner(principal, command.epoch)) : undefined;
+  let updated: Awaited<ReturnType<typeof updateMobileAgent>>;
+  try {
+    updated = await updateAgent({ id: durable.project.id, path: durable.project.path }, durable.config, command,
+      { live: mobileLiveState(command.agentId), assertAuthorized, ...(policy && { policy, liveState: () => mobileLiveState(command.agentId) }) });
+  } finally { await policy?.release(); }
+  if (policy) { assertAuthorized(); policy.assertAuthorized(); }
+  // The desktop's agent list reads names and colours once; tell it what the phone changed.
+  const { settings } = updated;
+  const update: AnnexAgentUpdate = { agentId: updated.agentId, name: settings.name.value, color: settings.color.value, emoji: settings.emoji.value,
+    model: settings.model.value === 'default' ? null : settings.model.value, orchestrator: settings.orchestrator.value,
+    freeAgentMode: settings.freeAgentMode.value, access: settings.access.value };
+  broadcastToAllWindows(IPC.ANNEX.AGENT_UPDATED, update);
+  broadcastAgentChange(durable.project.id, updated.agentId);
+  return updated;
+}
+
 async function runMobileCommand(input: MobileCommand, assertAuthorized: () => void, principal: string, features: readonly string[] = [], stillAllowed?: () => void): Promise<unknown> {
   assertAuthorized();
   if (input.type === 'group.create') return runMobileGroupCreate({ name: input.name, scope: input.scope, ...(input.membership && { membership: input.membership }) }, assertAuthorized);
   const command = localizeCommandAgent(input);
-  if (command.type === 'dispatcher.restart') {
-    const { startDispatcherFresh } = await import('./dispatcher/dispatcher-clear-chat');
-    assertAuthorized();
-    try { return await startDispatcherFresh(command.scope, { assertAuthorized }); }
-    catch (error) { throw new MobileControlError('restart_failed', 409, 'failed', error instanceof Error ? error.message : 'Dispatcher restart failed.'); }
-  }
-  if (command.type === 'agent.restart') {
-    const info = await findMobileAgent(command.agentId);
-    if (!info || isDisposedAgent(info.config)) throw new MobileControlError('agent_not_found', 404);
-    assertAuthorized();
-    const { restartManagedAgent } = await import('./managed-agents');
-    try { return await restartManagedAgent(info.project.path, command.agentId, {
-      fresh: command.fresh, whenTurnEnds: command.whenTurnEnds,
-      authorize: async () => { assertAuthorized(); return assertAuthorized; },
-    }); } catch (error) { throw new MobileControlError('restart_failed', 409, 'failed', error instanceof Error ? error.message : 'Managed restart failed.'); }
-  }
+  if (command.type === 'dispatcher.restart') return restartDispatcherFromPhone(command, assertAuthorized);
+  if (command.type === 'agent.restart') return restartAgentFromPhone(command, assertAuthorized);
   if (command.type === 'app.update.check') return checkAppUpdate();
   if (command.type === 'app.update.request') return requestAppUpdate(assertAuthorized);
   if (command.type === 'app.update.cancel') return cancelAppUpdate(command.requestId);
@@ -6176,39 +6091,8 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
     (request, quoted) => wasReviewed(principal, mobileCommands.epoch, request, quoted), stillAllowed,
     () => isDispatcherChatLockedByVoice(command.agentId));
   }
-  if (command.type === 'project.setPinned' || command.type === 'project.setInactive') {
-    const project = await findProjectById(command.projectId);
-    if (!project) throw new MobileControlError('project_not_found', 404);
-    // Until a desktop window has moved its saved pins into main, a change here would replace them.
-    if (!isProjectStateReady()) throw new MobileControlError('project_state_unavailable');
-    assertAuthorized();
-    // The desktop's rules: a pinned project can't be marked inactive (unpin first); marking active is activity now.
-    if (command.type === 'project.setInactive' && command.inactive && getProjectState().pinnedProjectIds.includes(project.id)) {
-      throw new MobileControlError('project_pinned');
-    }
-    const changed = applyProjectStateChange(command.type === 'project.setPinned'
-      ? { type: 'setPinned', projectId: project.id, pinned: command.pinned }
-      : { type: 'setInactive', projectId: project.id, inactive: command.inactive, at: Date.now() });
-    // A change refreshes the snapshot through onProjectStateChange; a no-op still confirms the state.
-    if (!changed) broadcastSnapshotRefresh();
-    const durables = (await agentConfig.listDurable(project.path)).filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
-    const running = durables.some((d) => isAgentRunning(d.id))
-      || [...trackedQuickAgents.values()].some((qa) => qa.projectId === project.id && qa.status === 'running');
-    return { projectId: project.id, ...projectStateEntry(project.id, running ? new Set([project.id]) : new Set()) };
-  }
-  if (command.type === 'quick.dismiss' || command.type === 'quick.clear') {
-    const project = await findProjectById(command.projectId);
-    if (!project) throw new MobileControlError('project_not_found', 404);
-    // Until a desktop window has moved its saved list into main, a change here would replace it.
-    if (!isFinishedQuickAgentsReady()) throw new MobileControlError('finished_quick_agents_unavailable');
-    assertAuthorized();
-    const changed = applyFinishedQuickAgentChange(command.type === 'quick.dismiss'
-      ? { type: 'dismiss', projectId: project.id, agentId: command.agentId }
-      : { type: 'clear', projectId: project.id });
-    // A change refreshes the snapshot through onFinishedQuickAgentsChange; a no-op still confirms the list.
-    if (!changed) broadcastSnapshotRefresh();
-    return { projectId: project.id, finishedQuickAgents: finishedQuickAgentList(project.id) };
-  }
+  if (command.type === 'project.setPinned' || command.type === 'project.setInactive') return changeProjectStateFromPhone(command, assertAuthorized);
+  if (command.type === 'quick.dismiss' || command.type === 'quick.clear') return dismissQuickAgentsFromPhone(command, assertAuthorized);
   if (command.type === 'agent.spawn') return mobileStarts.quick(command, principal, assertAuthorized);
   if (command.type === 'agent.create') {
     const project = await findProjectById(command.projectId);
@@ -6218,42 +6102,8 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
     broadcastAgentChange(project.id, created.agentId);
     return created;
   }
-  if (command.type === 'agent.providerPreview' || command.type === 'agent.providerChange') {
-    const durable = await findMobileAgent(command.agentId);
-    if (!durable || isDisposedAgent(durable.config)) throw new MobileControlError('agent_not_found', 404);
-    const actor = { key: command.contractVersion === 2 ? `phone:provider-control-v2:${command.epoch}:${principal}` : `phone:${principal}`, assertAuthorized, assertCommitAuthorized: assertAuthorized };
-    const selection = { contractVersion: command.contractVersion, model: command.model, effort: command.effort };
-    const result = command.type === 'agent.providerPreview'
-      ? await previewAgentProvider(durable.project.path, command.agentId, command.provider, actor, undefined, selection)
-      : await changeAgentProvider(durable.project.path, command.agentId, command.provider, command.expectedState, actor, selection);
-    if (command.type === 'agent.providerChange') {
-      broadcastToAllWindows(IPC.WINDOW.REQUEST_DURABLE_RELOAD, durable.project.id);
-      broadcastAgentChange(durable.project.id, command.agentId);
-    }
-    return result;
-  }
-  if (command.type === 'agent.update') {
-    const durable = await findMobileAgent(command.agentId);
-    if (!durable || isDisposedAgent(durable.config)) throw new MobileControlError('agent_not_found', 404);
-    assertAuthorized();
-    // Settings > Dispatcher's rules for the Dispatcher, the Settings card's for every other agent.
-    const updateAgent = durable.project.id === DISPATCHER_PROJECT_ID ? updateMobileDispatcher : updateMobileAgent;
-    const policy = namesExecutionPolicy(command) ? mobileExecutionPolicies.take(command.expectedState, durable.project, durable.config, executionPolicyOwner(principal, command.epoch)) : undefined;
-    let updated: Awaited<ReturnType<typeof updateMobileAgent>>;
-    try {
-      updated = await updateAgent({ id: durable.project.id, path: durable.project.path }, durable.config, command,
-        { live: mobileLiveState(command.agentId), assertAuthorized, ...(policy && { policy, liveState: () => mobileLiveState(command.agentId) }) });
-    } finally { await policy?.release(); }
-    if (policy) { assertAuthorized(); policy.assertAuthorized(); }
-    // The desktop's agent list reads names and colours once; tell it what the phone changed.
-    const { settings } = updated;
-    const update: AnnexAgentUpdate = { agentId: updated.agentId, name: settings.name.value, color: settings.color.value, emoji: settings.emoji.value,
-      model: settings.model.value === 'default' ? null : settings.model.value, orchestrator: settings.orchestrator.value,
-      freeAgentMode: settings.freeAgentMode.value, access: settings.access.value };
-    broadcastToAllWindows(IPC.ANNEX.AGENT_UPDATED, update);
-    broadcastAgentChange(durable.project.id, updated.agentId);
-    return updated;
-  }
+  if (command.type === 'agent.providerPreview' || command.type === 'agent.providerChange') return changeProviderFromPhone(command, principal, assertAuthorized);
+  if (command.type === 'agent.update') return updateAgentFromPhone(command, principal, assertAuthorized);
   if (command.type === 'grant.answer') {
     // The request's events and a fresh snapshot follow from the store.
     return runGrantCommand(command, grantRequestPlaces(await projectStore.list()), { assertAuthorized, viewer: principal, features });
@@ -7952,255 +7802,213 @@ export async function startVerified(): Promise<void> {
   }
 }
 
-function startServer(strict = false): Promise<void> {
-  reclaimTerminalDropStorage();
-  if (tlsServer || httpServer) {
-    appLog('core:annex', 'debug', 'Annex server start() called but already running');
-    if (strict) throw new Error('Annex is already starting or running; secure readiness for this change cannot be confirmed.');
-    return Promise.resolve();
-  }
-  serverGeneration++;
-
-  appLog('core:annex', 'info', 'Annex server starting...');
-  const serverStartMs = Date.now();
-  const networkProfile = annexNetworkProfile(process.env, annexSettings.getSettings().loopbackOnly);
-  boundHost = networkProfile.host;
-
-  // Generate identity on first enable (lazy creation)
-  const identity = annexIdentity.getOrCreateIdentity();
-  appLog('core:annex', 'info', 'Annex identity ready', {
-    meta: { fingerprint: identity.fingerprint },
+/** The main port's server: TLS that asks each peer for its certificate. */
+function createSecureServer(identity: annexIdentity.AnnexIdentity): https.Server {
+  // HTTP/1.1 on purpose. http2.createSecureServer({ allowHTTP1: true }) does pass upgrades and client
+  // certificates through, but its responses have no `destroyed`, which the checks before a write rely
+  // on, and requestTimeout and keepAliveTimeout don't bound an HTTP/2 stream or session.
+  const server = https.createServer(annexTls.createTlsServerOptions(identity), (req, res) => {
+    if (!isCurrentServer(server)) {
+      req.socket.destroy();
+      return;
+    }
+    return handleRequest(req, res);
   });
+  // Bound how long a request may take to arrive, so none can be held open indefinitely.
+  server.keepAliveTimeout = ANNEX_KEEP_ALIVE_TIMEOUT_MS;
+  server.headersTimeout = ANNEX_HEADERS_TIMEOUT_MS;
+  server.requestTimeout = ANNEX_REQUEST_TIMEOUT_MS;
+  return server;
+}
 
-  rotatePin('start', false);
-
-  // --- Pairing server (plain HTTP): identity hint only; pairing itself is on the TLS port ---
-  pairingServer = http.createServer(handlePairingRequest);
-  trackServer(pairingServer);
-
-  // --- Main server (TLS with mTLS) ---
-  let tlsOptions: tls.TlsOptions;
-  try {
-    tlsOptions = annexTls.createTlsServerOptions(identity);
-    // HTTP/1.1 on purpose. http2.createSecureServer({ allowHTTP1: true }) does pass upgrades and client
-    // certificates through, but its responses have no `destroyed`, which the checks before a write rely
-    // on, and requestTimeout and keepAliveTimeout don't bound an HTTP/2 stream or session.
-    const createdTlsServer = https.createServer(tlsOptions, (req, res) => {
-      if (!isCurrentServer(createdTlsServer)) {
-        req.socket.destroy();
-        return;
-      }
-      return handleRequest(req, res);
-    });
-    tlsServer = createdTlsServer;
-    // Bound how long a request may take to arrive, so none can be held open indefinitely.
-    tlsServer.keepAliveTimeout = ANNEX_KEEP_ALIVE_TIMEOUT_MS;
-    tlsServer.headersTimeout = ANNEX_HEADERS_TIMEOUT_MS;
-    tlsServer.requestTimeout = ANNEX_REQUEST_TIMEOUT_MS;
-  } catch (err) {
-    logFailure('core:annex', 'TLS server creation failed; Annex will not serve anything until it can start securely', err, {}, 'error');
-    tlsServer = null;
-    if (strict) throw err;
-    recordTlsFallback();
+/** Decides who a WebSocket upgrade is from and what it is for, and refuses it here or hands the socket on. */
+function handleUpgrade(mainServer: http.Server | https.Server, websocketServer: WebSocketServer, req: http.IncomingMessage, socket: import('stream').Duplex, head: Buffer): void {
+  if (!isCurrentServer(mainServer)) {
+    socket.destroy();
+    return;
   }
-
-  // Without TLS the main port only says so: no authenticated route or WebSocket is served over plain HTTP.
-  const mainServer = tlsServer || http.createServer(handleTlsUnavailable);
   if (!tlsServer) {
-    httpServer = mainServer as http.Server;
+    refuseUpgrade(socket, 503, TLS_UNAVAILABLE);
+    return;
   }
-  trackServer(mainServer);
+  const urlObj = new URL(req.url || '/', `http://${req.headers.host}`);
 
-  const websocketServer = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD, perMessageDeflate: WS_DEFLATE_OPTIONS });
-  wss = websocketServer;
+  const forNetwork = networkChannel.isNetworkUpgrade(urlObj.pathname);
+  const forControl = annexControl.isControlUpgrade(urlObj.pathname);
+  if (urlObj.pathname !== '/ws' && !forNetwork && !forControl) {
+    socket.destroy();
+    return;
+  }
 
-  // WebSocket upgrade handler for the main server
-  mainServer.on('upgrade', (req, socket, head) => {
-    if (!isCurrentServer(mainServer)) {
-      socket.destroy();
-      return;
-    }
-    if (!tlsServer) {
-      refuseUpgrade(socket, 503, TLS_UNAVAILABLE);
-      return;
-    }
-    const urlObj = new URL(req.url || '/', `http://${req.headers.host}`);
-
-    const forNetwork = networkChannel.isNetworkUpgrade(urlObj.pathname);
-    const forControl = annexControl.isControlUpgrade(urlObj.pathname);
-    if (urlObj.pathname !== '/ws' && !forNetwork && !forControl) {
-      socket.destroy();
-      return;
-    }
-
-    // Defense-in-depth: reject WebSocket upgrades from unexpected origins
-    // (DNS rebinding mitigation — complements mTLS + token auth)
-    const origin = req.headers.origin || '';
-    if (origin && !/^(file:\/\/|https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/.test(origin)) {
-      appLog('core:annex', 'warn', 'WebSocket upgrade rejected — invalid origin', {
-        meta: { origin, remoteAddress: req.socket.remoteAddress },
-      });
-      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-
-    // The Annex Network channel (#3060): membership only, from a pinned peer of either role.
-    if (forNetwork) {
-      // A pairing that connects here first counts as connected, like one on /ws.
-      networkChannel.handleNetworkUpgrade(req, socket, head, (fp) => { awaitingFirstConnection.delete(fp); });
-      return;
-    }
-
-    // The desktop control connection (#3613 P3): only an active desktop member, pinned.
-    if (forControl) {
-      annexControl.handleControlUpgrade(req, socket, head);
-      return;
-    }
-
-    // Same check as REST: a paired controller's pinned certificate, nothing else.
-    const auth = authenticatePeer(socket);
-    if (isRefusal(auth)) {
-      logRefusedPeer('ws', auth, req.socket.remoteAddress);
-      refuseUpgrade(socket, auth.status, { error: auth.error, message: auth.message });
-      return;
-    }
-    const authType: WsAuthType = 'mtls';
-    const peerFingerprintForWs = auth.fingerprint;
-    rememberClientHeader(req, peerFingerprintForWs, auth.principal.pin);
-    annexPeers.updateLastSeen(auth.fingerprint);
-
-    appLog('core:annex', 'info', 'WebSocket upgrade accepted', {
-      meta: { authType, peerFingerprint: peerFingerprintForWs, remoteAddress: req.socket.remoteAddress },
+  // Defense-in-depth: reject WebSocket upgrades from unexpected origins
+  // (DNS rebinding mitigation — complements mTLS + token auth)
+  const origin = req.headers.origin || '';
+  if (origin && !/^(file:\/\/|https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/.test(origin)) {
+    appLog('core:annex', 'warn', 'WebSocket upgrade rejected — invalid origin', {
+      meta: { origin, remoteAddress: req.socket.remoteAddress },
     });
+    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+    socket.destroy();
+    return;
+  }
 
-    const snapshotOffer = snapshotVersionsFromQuery(urlObj.searchParams);
-    const selected = negotiateSnapshotVersion(snapshotOffer);
-    websocketServer.handleUpgrade(req, socket, head, (ws) => {
-      // The owner's one error listener, before any early close: a receive or close fault is
-      // logged here by class, and the 'close' handlers do the cleanup.
-      ws.on('error', (err) => {
-        appLog('core:annex', 'debug', 'Annex WebSocket error', { meta: { code: classifyConnectionError(err) } });
-      });
-      if (selected === null) {
-        ws.send(JSON.stringify({ type: 'snapshot:incompatible', payload: SNAPSHOT_VERSIONS }));
-        ws.close(1002, 'incompatible_snapshot_version');
-        return;
-      }
-      if (urlObj.searchParams.get('streamScope') === '1') streamScopeRequested.add(ws);
-      wsSnapshotVersions.set(ws, selected);
-      wsApprovalFeatures.set(ws, approvalFeatures(urlObj.searchParams.get('approvalFeatures')));
-      wsAuthTypes.set(ws, authType);
-      if (urlObj.searchParams.get('iconRefs') === '1') wsIconRefs.add(ws);
-      const clientKind = urlObj.searchParams.get('client');
-      if (clientKind === 'mobile' || clientKind === 'desktop') wsClientKinds.set(ws, clientKind);
-      wsPeerFingerprints.set(ws, peerFingerprintForWs);
-      wsPeerPins.set(ws, auth.principal.pin);
-      wsPeerIncarnations.set(ws, pairingIncarnationNow(peerFingerprintForWs));
-      statusConnections.set(ws, { epoch: ++nextStatusConnection, connectedAt: new Date().toISOString(), transport: annexTransport(req.socket.remoteAddress), host: req.socket.remoteAddress, port: req.socket.remotePort });
-      observeInboundEventSocket(ws, peerFingerprintForWs);
-      configureMobileResume(ws, urlObj.searchParams);
-      websocketServer.emit('connection', ws, req);
-    });
+  // The Annex Network channel (#3060): membership only, from a pinned peer of either role.
+  if (forNetwork) {
+    // A pairing that connects here first counts as connected, like one on /ws.
+    networkChannel.handleNetworkUpgrade(req, socket, head, (fp) => { awaitingFirstConnection.delete(fp); });
+    return;
+  }
+
+  // The desktop control connection (#3613 P3): only an active desktop member, pinned.
+  if (forControl) {
+    annexControl.handleControlUpgrade(req, socket, head);
+    return;
+  }
+
+  // Same check as REST: a paired controller's pinned certificate, nothing else.
+  const auth = authenticatePeer(socket);
+  if (isRefusal(auth)) {
+    logRefusedPeer('ws', auth, req.socket.remoteAddress);
+    refuseUpgrade(socket, auth.status, { error: auth.error, message: auth.message });
+    return;
+  }
+  const authType: WsAuthType = 'mtls';
+  const peerFingerprintForWs = auth.fingerprint;
+  rememberClientHeader(req, peerFingerprintForWs, auth.principal.pin);
+  annexPeers.updateLastSeen(auth.fingerprint);
+
+  appLog('core:annex', 'info', 'WebSocket upgrade accepted', {
+    meta: { authType, peerFingerprint: peerFingerprintForWs, remoteAddress: req.socket.remoteAddress },
   });
 
-  wss.on('headers', (headers) => { headers.push(`X-Clubhouse-Server: ${serializeAnnexClientHeader(localAnnexClientInfo())}`); });
+  const snapshotOffer = snapshotVersionsFromQuery(urlObj.searchParams);
+  const selected = negotiateSnapshotVersion(snapshotOffer);
+  websocketServer.handleUpgrade(req, socket, head, (ws) => {
+    // The owner's one error listener, before any early close: a receive or close fault is
+    // logged here by class, and the 'close' handlers do the cleanup.
+    ws.on('error', (err) => {
+      appLog('core:annex', 'debug', 'Annex WebSocket error', { meta: { code: classifyConnectionError(err) } });
+    });
+    if (selected === null) {
+      ws.send(JSON.stringify({ type: 'snapshot:incompatible', payload: SNAPSHOT_VERSIONS }));
+      ws.close(1002, 'incompatible_snapshot_version');
+      return;
+    }
+    if (urlObj.searchParams.get('streamScope') === '1') streamScopeRequested.add(ws);
+    wsSnapshotVersions.set(ws, selected);
+    wsApprovalFeatures.set(ws, approvalFeatures(urlObj.searchParams.get('approvalFeatures')));
+    wsAuthTypes.set(ws, authType);
+    if (urlObj.searchParams.get('iconRefs') === '1') wsIconRefs.add(ws);
+    const clientKind = urlObj.searchParams.get('client');
+    if (clientKind === 'mobile' || clientKind === 'desktop') wsClientKinds.set(ws, clientKind);
+    wsPeerFingerprints.set(ws, peerFingerprintForWs);
+    wsPeerPins.set(ws, auth.principal.pin);
+    wsPeerIncarnations.set(ws, pairingIncarnationNow(peerFingerprintForWs));
+    statusConnections.set(ws, { epoch: ++nextStatusConnection, connectedAt: new Date().toISOString(), transport: annexTransport(req.socket.remoteAddress), host: req.socket.remoteAddress, port: req.socket.remotePort });
+    observeInboundEventSocket(ws, peerFingerprintForWs);
+    configureMobileResume(ws, urlObj.searchParams);
+    websocketServer.emit('connection', ws, req);
+  });
+}
 
-  wss.on('connection', (ws) => {
-    // Each client owns its ping deadline, including reverse subscriptions.
-    const heartbeat = socketLiveness({
-      intervalMs: SERVER_HEARTBEAT_INTERVAL_MS,
-      pongTimeoutMs: SERVER_HEARTBEAT_INTERVAL_MS,
-      unref: false,
-      ping: () => {
-        try { ws.ping(); } catch { // telemetry-exempt: the failed socket is terminated
-          heartbeat.stop();
-          ws.terminate();
-        }
-      },
-      onDead: () => {
-        appLog('core:annex', 'info', 'Heartbeat: terminating unresponsive WebSocket client');
+/** Serves one /ws client from connection to close, whether over its own socket or a reverse subscription. */
+function serveSocket(ws: WebSocket): void {
+  // Each client owns its ping deadline, including reverse subscriptions.
+  const heartbeat = socketLiveness({
+    intervalMs: SERVER_HEARTBEAT_INTERVAL_MS,
+    pongTimeoutMs: SERVER_HEARTBEAT_INTERVAL_MS,
+    unref: false,
+    ping: () => {
+      try { ws.ping(); } catch { // telemetry-exempt: the failed socket is terminated
+        heartbeat.stop();
         ws.terminate();
-      },
+      }
+    },
+    onDead: () => {
+      appLog('core:annex', 'info', 'Heartbeat: terminating unresponsive WebSocket client');
+      ws.terminate();
+    },
+  });
+  wsLiveness.set(ws, heartbeat);
+  ws.on('pong', () => { heartbeat.markAlive(); });
+  heartbeat.start();
+
+  // Nothing reaches this socket until its snapshot has. Events from here on come after it,
+  // so its cursor is this seq: the build reads state later, and an event it already
+  // reflects arriving again is safe, where one lost between the read and the cursor isn't.
+  // Taken fresh for every connection, whichever build serves it: that's also how a phone gets
+  // past a frame it can't receive, so it must never come from an earlier connection or build.
+  holdFirstFrames(ws);
+
+  // wsAuthTypes is set synchronously in handleUpgrade before 'connection' fires — safe to read here.
+  const authType = wsAuthTypes.get(ws);
+  reportClientCounts();
+
+  // Broadcast lock state immediately when mTLS controller connects — before the async
+  // buildSnapshot() so the satellite UI locks without waiting for snapshot I/O to complete.
+  // A fellow Annex Network member doesn't lock this screen (#3061): members connect to
+  // each other all the time, and each is used as one machine.
+  const lockPeer = authType === 'mtls' ? findPairedPeer(wsPeerFingerprints.get(ws) ?? '') : undefined;
+  // A phone that's a member is still a phone in someone's hand: it locks, as before (#3062).
+  if (authType === 'mtls' && (lockPeer?.role !== 'member' || lockPeer.kind === 'phone')) lockingSockets.add(ws);
+  const reattachedLease = reattachBackgroundLease(ws);
+  if (lockingSockets.has(ws) && !reattachedLease) {
+    const fingerprint = wsPeerFingerprints.get(ws);
+    const peer = lockPeer;
+    // Track the latest connecting controller as lock owner.
+    sessionPauseOwner = fingerprint || null;
+    broadcastToAllWindows(IPC.ANNEX.LOCK_STATE_CHANGED, {
+      locked: true,
+      // The same rule as at pairing, for a pairing saved before it or after this machine was renamed (#2442).
+      controllerAlias: peer?.alias
+        ? pairedDeviceAlias(peer.alias, annexSettings.getSettings(), peer.kind === 'phone' || /phone|pad|tablet|mobile/i.test(peer.icon ?? ''), fingerprint, false)
+        : 'Remote Controller',
+      controllerIcon: peer?.icon || '',
+      controllerColor: peer?.color || 'indigo',
+      controllerFingerprint: fingerprint || '',
+      remainingMs: 0,
     });
-    wsLiveness.set(ws, heartbeat);
-    ws.on('pong', () => { heartbeat.markAlive(); });
-    heartbeat.start();
+  }
 
-    // Nothing reaches this socket until its snapshot has. Events from here on come after it,
-    // so its cursor is this seq: the build reads state later, and an event it already
-    // reflects arriving again is safe, where one lost between the read and the cursor isn't.
-    // Taken fresh for every connection, whichever build serves it: that's also how a phone gets
-    // past a frame it can't receive, so it must never come from an earlier connection or build.
-    holdFirstFrames(ws);
-
-    // wsAuthTypes is set synchronously in handleUpgrade before 'connection' fires — safe to read here.
-    const authType = wsAuthTypes.get(ws);
+  // Register close handler before any await so a disconnect during buildSnapshot
+  // is handled correctly and never leaves the satellite stuck in locked state.
+  ws.on('close', (code) => {
+    heartbeat.stop();
+    wsLiveness.delete(ws);
+    closePtyInputPacer(ws);
+    heldFrames.delete(ws);
+    firstSnapshotWaiters.delete(ws);
+    tier2Waiters.delete(ws);
+    const receipt = tier2Receipts.get(ws);
+    if (receipt) receipt.closed = true;
+    appLog('core:annex', 'info', 'WebSocket client disconnected', {
+      meta: { code },
+    });
     reportClientCounts();
-
-    // Broadcast lock state immediately when mTLS controller connects — before the async
-    // buildSnapshot() so the satellite UI locks without waiting for snapshot I/O to complete.
-    // A fellow Annex Network member doesn't lock this screen (#3061): members connect to
-    // each other all the time, and each is used as one machine.
-    const lockPeer = authType === 'mtls' ? findPairedPeer(wsPeerFingerprints.get(ws) ?? '') : undefined;
-    // A phone that's a member is still a phone in someone's hand: it locks, as before (#3062).
-    if (authType === 'mtls' && (lockPeer?.role !== 'member' || lockPeer.kind === 'phone')) lockingSockets.add(ws);
-    const reattachedLease = reattachBackgroundLease(ws);
-    if (lockingSockets.has(ws) && !reattachedLease) {
-      const fingerprint = wsPeerFingerprints.get(ws);
-      const peer = lockPeer;
-      // Track the latest connecting controller as lock owner.
-      sessionPauseOwner = fingerprint || null;
-      broadcastToAllWindows(IPC.ANNEX.LOCK_STATE_CHANGED, {
-        locked: true,
-        // The same rule as at pairing, for a pairing saved before it or after this machine was renamed (#2442).
-        controllerAlias: peer?.alias
-          ? pairedDeviceAlias(peer.alias, annexSettings.getSettings(), peer.kind === 'phone' || /phone|pad|tablet|mobile/i.test(peer.icon ?? ''), fingerprint, false)
-          : 'Remote Controller',
-        controllerIcon: peer?.icon || '',
-        controllerColor: peer?.color || 'indigo',
-        controllerFingerprint: fingerprint || '',
-        remainingMs: 0,
-      });
-    }
-
-    // Register close handler before any await so a disconnect during buildSnapshot
-    // is handled correctly and never leaves the satellite stuck in locked state.
-    ws.on('close', (code) => {
-      heartbeat.stop();
-      wsLiveness.delete(ws);
-      closePtyInputPacer(ws);
-      heldFrames.delete(ws);
-      firstSnapshotWaiters.delete(ws);
-      tier2Waiters.delete(ws);
-      const receipt = tier2Receipts.get(ws);
-      if (receipt) receipt.closed = true;
-      appLog('core:annex', 'info', 'WebSocket client disconnected', {
-        meta: { code },
-      });
-      reportClientCounts();
-      shells.disconnected(ws, code === PEER_REVOKED_CLOSE_CODE);
-      if (!parkedSockets.has(ws)) releaseSocketLock(ws);
-    });
-
-    // Listen for client messages (replay requests). A reverse subscription only receives (#3613 P4):
-    // its virtual client gets no path into the /ws handlers at all.
-    if (!reverseSockets.has(ws)) {
-      ws.on('message', (data) => {
-        // Any frame proves the client is there, though its pong is stuck behind a slow link's traffic.
-        heartbeat.markAlive();
-        runWsFrame(ws, data.toString());
-      });
-    }
-
-    const offer = wsResumeOffers.get(ws);
-    if (offer) resumeMobileSocket(ws, offer.epoch, offer.since, { offer, reattachedLease: !!reattachedLease, needsSnapshot: reattachedLease?.needsSnapshot || owesTier2(ws, offer.since), snapshot: reattachedLease?.snapshot });
-    else {
-      firstSnapshotWaiters.add(ws);
-      sendFirstSnapshot(ws);
-    }
+    shells.disconnected(ws, code === PEER_REVOKED_CLOSE_CODE);
+    if (!parkedSockets.has(ws)) releaseSocketLock(ws);
   });
 
+  // Listen for client messages (replay requests). A reverse subscription only receives (#3613 P4):
+  // its virtual client gets no path into the /ws handlers at all.
+  if (!reverseSockets.has(ws)) {
+    ws.on('message', (data) => {
+      // Any frame proves the client is there, though its pong is stuck behind a slow link's traffic.
+      heartbeat.markAlive();
+      runWsFrame(ws, data.toString());
+    });
+  }
+
+  const offer = wsResumeOffers.get(ws);
+  if (offer) resumeMobileSocket(ws, offer.epoch, offer.since, { offer, reattachedLease: !!reattachedLease, needsSnapshot: reattachedLease?.needsSnapshot || owesTier2(ws, offer.since), snapshot: reattachedLease?.snapshot });
+  else {
+    firstSnapshotWaiters.add(ws);
+    sendFirstSnapshot(ws);
+  }
+}
+
+/** Passes on what happens in the app to the clients, until the server stops. */
+function forwardAppEvents(): void {
   // Subscribe to event bus (clean up any stale listeners first)
   unsubscribeEventBus();
   annexEventBus.setActive(true);
@@ -8400,7 +8208,10 @@ function startServer(strict = false): Promise<void> {
   eventSubscriptions.push(onAppEvent((event) => {
     if (event.type === 'actions.changed') noteSnapshotChange();
   }));
+}
 
+/** Once a minute: new TLS ticket keys when they are due, and everything whose time is up. */
+function startEvictionSweep(): void {
   let ticketKeysSetAt = Date.now();
   staleEvictionInterval = setInterval(() => {
     if (tlsServer && Date.now() - ticketKeysSetAt >= TLS_TICKET_KEY_ROTATION_MS) {
@@ -8412,6 +8223,113 @@ function startServer(strict = false): Promise<void> {
     prunePins();
     dropUnconnectedPeers();
   }, 60_000);
+}
+
+/** Advertises this machine over mDNS, in place of whatever was advertised before. */
+function advertise(fingerprint: string): void {
+  try {
+    appLog('core:annex', 'info', 'Creating Bonjour instance for mDNS advertisement...');
+    unpublishBonjour();
+    // Socket errors are logged, never thrown (#1921). One that can't start is replaced after a pause.
+    bonjour = createBonjour('advertise', ({ fatal }) => {
+      if (fatal && republishBonjour) republishLater.start(MDNS_RESTART_DELAY_MS);
+    });
+    const settings = annexSettings.getSettings();
+    const serviceConfig = {
+      name: settings.deviceName,
+      type: 'clubhouse-annex',
+      port: serverPort,
+      txt: {
+        v: '2',
+        pairingPort: String(pairingPort),
+        fingerprint,
+      },
+    };
+    appLog('core:annex', 'info', 'Publishing mDNS service', {
+      meta: { name: serviceConfig.name, type: serviceConfig.type, port: serviceConfig.port, pairingPort },
+    });
+    bonjourService = bonjour.publish(serviceConfig);
+
+    if (bonjourService) {
+      bonjourService.on('error', (err: Error) => {
+        appLog('core:annex', 'error', 'Bonjour service error after publish', {
+          meta: { error: err.message, stack: err.stack },
+        });
+      });
+      bonjourService.on('up', () => {
+        markMdnsUp('advertise');
+        appLog('core:annex', 'info', 'Bonjour service confirmed UP by mDNS stack');
+      });
+    }
+
+    appLog('core:annex', 'info', 'mDNS service published (v2)', {
+      meta: { name: settings.deviceName, mainPort: serverPort, pairingPort, fingerprint },
+    });
+
+    // Broadcast updated status to renderer so UI reflects "Advertising" instead of "Starting..."
+    broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
+  } catch (err) {
+    appLog('core:annex', 'error', 'Failed to publish mDNS', {
+      meta: { error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined },
+    });
+    annexStatusChanged();
+  }
+}
+
+function startServer(strict = false): Promise<void> {
+  reclaimTerminalDropStorage();
+  if (tlsServer || httpServer) {
+    appLog('core:annex', 'debug', 'Annex server start() called but already running');
+    if (strict) throw new Error('Annex is already starting or running; secure readiness for this change cannot be confirmed.');
+    return Promise.resolve();
+  }
+  serverGeneration++;
+
+  appLog('core:annex', 'info', 'Annex server starting...');
+  const serverStartMs = Date.now();
+  const networkProfile = annexNetworkProfile(process.env, annexSettings.getSettings().loopbackOnly);
+  boundHost = networkProfile.host;
+
+  // Generate identity on first enable (lazy creation)
+  const identity = annexIdentity.getOrCreateIdentity();
+  appLog('core:annex', 'info', 'Annex identity ready', {
+    meta: { fingerprint: identity.fingerprint },
+  });
+
+  rotatePin('start', false);
+
+  // --- Pairing server (plain HTTP): identity hint only; pairing itself is on the TLS port ---
+  pairingServer = http.createServer(handlePairingRequest);
+  trackServer(pairingServer);
+
+  // --- Main server (TLS with mTLS) ---
+  try {
+    tlsServer = createSecureServer(identity);
+  } catch (err) {
+    logFailure('core:annex', 'TLS server creation failed; Annex will not serve anything until it can start securely', err, {}, 'error');
+    tlsServer = null;
+    if (strict) throw err;
+    recordTlsFallback();
+  }
+
+  // Without TLS the main port only says so: no authenticated route or WebSocket is served over plain HTTP.
+  const mainServer = tlsServer || http.createServer(handleTlsUnavailable);
+  if (!tlsServer) {
+    httpServer = mainServer as http.Server;
+  }
+  trackServer(mainServer);
+
+  const websocketServer = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD, perMessageDeflate: WS_DEFLATE_OPTIONS });
+  wss = websocketServer;
+
+  mainServer.on('upgrade', (req, socket, head) => handleUpgrade(mainServer, websocketServer, req, socket, head));
+
+  wss.on('headers', (headers) => { headers.push(`X-Clubhouse-Server: ${serializeAnnexClientHeader(localAnnexClientInfo())}`); });
+
+  wss.on('connection', serveSocket);
+
+  forwardAppEvents();
+  startEvictionSweep();
 
   // Shell authorization is swept independently of each client's liveness.
   heartbeatSweep.start();
@@ -8419,62 +8337,12 @@ function startServer(strict = false): Promise<void> {
   // Start both servers
   const listening = new Set<'main' | 'pairing'>();
 
-  function publishBonjour() {
+  const publishBonjour = () => {
     if (listening.size < 2) return;
     rememberBoundPorts();
-    if (!networkProfile.advertise) {
-      broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
-      return;
-    }
-    try {
-      appLog('core:annex', 'info', 'Creating Bonjour instance for mDNS advertisement...');
-      unpublishBonjour();
-      // Socket errors are logged, never thrown (#1921). One that can't start is replaced after a pause.
-      bonjour = createBonjour('advertise', ({ fatal }) => {
-        if (fatal && republishBonjour) republishLater.start(MDNS_RESTART_DELAY_MS);
-      });
-      const settings = annexSettings.getSettings();
-      const serviceConfig = {
-        name: settings.deviceName,
-        type: 'clubhouse-annex',
-        port: serverPort,
-        txt: {
-          v: '2',
-          pairingPort: String(pairingPort),
-          fingerprint: identity.fingerprint,
-        },
-      };
-      appLog('core:annex', 'info', 'Publishing mDNS service', {
-        meta: { name: serviceConfig.name, type: serviceConfig.type, port: serviceConfig.port, pairingPort },
-      });
-      bonjourService = bonjour.publish(serviceConfig);
-
-      if (bonjourService) {
-        bonjourService.on('error', (err: Error) => {
-          appLog('core:annex', 'error', 'Bonjour service error after publish', {
-            meta: { error: err.message, stack: err.stack },
-          });
-        });
-        bonjourService.on('up', () => {
-          markMdnsUp('advertise');
-          appLog('core:annex', 'info', 'Bonjour service confirmed UP by mDNS stack');
-        });
-      }
-
-      appLog('core:annex', 'info', 'mDNS service published (v2)', {
-        meta: { name: settings.deviceName, mainPort: serverPort, pairingPort, fingerprint: identity.fingerprint },
-      });
-
-      // Broadcast updated status to renderer so UI reflects "Advertising" instead of "Starting..."
-      broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
-    } catch (err) {
-      appLog('core:annex', 'error', 'Failed to publish mDNS', {
-        meta: { error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined },
-      });
-      annexStatusChanged();
-    }
-  }
-
+    if (networkProfile.advertise) advertise(identity.fingerprint);
+    else broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
+  };
   republishBonjour = publishBonjour;
   unsubMembership?.();
   unsubMembership = membership.onMembershipChanged(pushNetworkToPhones);
@@ -8652,9 +8520,7 @@ export function stop(): void {
   snapshotOversizeRecheck.clear();
   iconRetryRefresh.clear();
   iconRetryRefreshes = 0;
-  lastLargeFrameLog.clear();
-  lastFrameLimitLog.clear();
-  lastSnapshotLog = null;
+  resetFrameLogs();
   lastIconBudgetWarning = '';
 
   if (staleEvictionInterval) {
@@ -9412,7 +9278,7 @@ export const _testing = {
   },
   safeSendForTest: (ws: WebSocket, data: string) => safeSend(ws, data),
   broadcastForTest: (message: object) => broadcastWs(message),
-  resetFrameLogs: () => lastFrameLimitLog.clear(),
+  resetFrameLogs,
   runMobileCommand,
   readBody,
   authenticatePeer,
