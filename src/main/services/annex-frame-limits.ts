@@ -42,7 +42,7 @@ export function noteFrameSize(data: string, type?: string): void {
  * What a frame of each type becomes when it's over the limit, keeping what it means.
  * Types not here go as they are and are counted: each either has its own bound before this
  * or holds facts that can't be left out. A snapshot isn't here because it has its own
- * limits, in snapshotFrame.
+ * limits, in fitSnapshotFrame.
  */
 const FRAME_FALLBACKS: Readonly<Record<string, (message: { payload: Record<string, unknown> }) => object>> = {
   // Replay and anything else sending one that didn't start in broadcastAndBuffer.

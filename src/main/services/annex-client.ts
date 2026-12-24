@@ -633,7 +633,7 @@ function fetchSatelliteLeftOutIcons(sat: SatelliteConnectionInternal): void {
 /** The agent's terminal buffer, by the client's one request (#4406): direct while connected, else the control link. */
 function fetchSatelliteBuffer(sat: SatelliteConnectionInternal, agentId: string): Promise<SatelliteBuffer | null> {
   return requestSatelliteRaw(sat.fingerprint, {
-    // The host sends at most a frame's worth (annex-server's readBoundedPtyBuffer), so more is refused here.
+    // The host sends at most a frame's worth (annex-frame-limits' readBoundedPtyBuffer), so more is refused here.
     // The limit also sets the cap: 8 MiB at the floor rate, about 128 s, rather than 20 × 5 s.
     method: 'GET', path: `/api/v1/agents/${encodeURIComponent(agentId)}/buffer`, timeoutMs: 5000, maxResponseBytes: ANNEX_FRAME_MAX_BYTES,
   }).then((response): SatelliteBuffer | null => {
