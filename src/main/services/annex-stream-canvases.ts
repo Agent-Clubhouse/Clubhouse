@@ -161,7 +161,7 @@ export class StreamCanvases {
     if (host.snapshot && !refetch.superseded && state) {
       this.add(key ? { canvasState: { ...host.snapshot.canvasState, [key]: state } } : { appCanvasState: state }, refetch.changes, false);
     }
-    if (refetch.again) void this.refetch(marker);
+    if (refetch.again && host.current()) void this.refetch(marker);
   }
 
   /** Puts fetched canvases on the snapshot, then the changes that arrived meanwhile. */
